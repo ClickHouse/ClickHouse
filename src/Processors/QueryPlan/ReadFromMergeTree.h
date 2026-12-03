@@ -343,6 +343,9 @@ public:
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
         bool use_skip_indexes_on_data_read;
+        /// Set if the query can prune parts by the dictionaries of `LowCardinality` columns: identifies the settings
+        /// that decide which parts are pruned, see `MergeTreeLowCardinalityDictionariesFilter::getQueryConditionCacheProfile`.
+        std::optional<UInt64> low_cardinality_dictionaries_profile;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 

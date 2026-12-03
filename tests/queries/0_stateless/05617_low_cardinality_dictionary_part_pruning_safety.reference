@@ -26,3 +26,9 @@ nullable equals default	[4]	1
 nullable empty	[4]	1
 nullable in	[4]	1
 nullable less	[4]	1
+position fixed string	2
+positionUTF8 fixed string	2
+cache on read, disabled	2
+cache on read, too small	2
+cache analysis, disabled	2
+cache analysis, too small	2

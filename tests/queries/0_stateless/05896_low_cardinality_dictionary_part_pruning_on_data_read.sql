@@ -57,7 +57,8 @@ SELECT
     multiIf(log_comment LIKE 'lc_on_read_analysis%' OR log_comment = 'lc_on_read_limit', -1,
         log_comment = 'lc_on_read_cache_2', ProfileEvents['LowCardinalityDictionariesCheckedParts'] BETWEEN 1 AND 7,
         ProfileEvents['LowCardinalityDictionariesCheckedParts'] >= 8) AS checked,
-    if(log_comment = 'lc_on_read_limit', -1, ProfileEvents['LowCardinalityDictionariesPrunedParts'] > 0) AS pruned,
+    -- For the same reason, the second analysis query can prune by the dictionaries too, e.g. with a serialized query plan.
+    if(log_comment IN ('lc_on_read_limit', 'lc_on_read_analysis_cache_2'), -1, ProfileEvents['LowCardinalityDictionariesPrunedParts'] > 0) AS pruned,
     if(log_comment = 'lc_on_read_limit', ProfileEvents['LowCardinalityDictionariesCheckedParts'] < 8, -1) AS checked_fewer_than_all
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'lc_on_read_%'

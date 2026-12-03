@@ -30,6 +30,15 @@ public:
         const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
         const ContextPtr & context);
 
+    /// Identifies the settings that decide which parts the query prunes by the dictionaries, if it can use them at all.
+    /// The exclusions of index analysis are recorded in the query condition cache under a key salted with it, see
+    /// `MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash`: the dictionaries evaluate the arguments of
+    /// `indexHint`, so a part excluded by them can contain rows that match the filter.
+    static std::optional<UInt64> getQueryConditionCacheProfile(
+        const StorageMetadataPtr & metadata_snapshot,
+        const SelectQueryInfo & query_info,
+        const ContextPtr & context);
+
     MergeTreeLowCardinalityDictionariesFilter(
         const StorageMetadataPtr & metadata_snapshot,
         const SelectQueryInfo & query_info,

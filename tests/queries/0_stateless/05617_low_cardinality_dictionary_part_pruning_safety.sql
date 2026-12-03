@@ -9,8 +9,8 @@ DROP TABLE IF EXISTS t_lc_nondeterministic;
 CREATE TABLE t_lc_nondeterministic (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id
 SETTINGS storage_policy = 'default', index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, write_low_cardinality_complete_dictionaries_marker = 1;
 INSERT INTO t_lc_nondeterministic SELECT number, 'a' FROM numbers(10000);
-SELECT 'blockSize', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR blockSize() > 10 SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000;
-SELECT 'rowNumberInBlock', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR (rowNumberInBlock() = 10 AND id < 100) SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000;
+SELECT 'blockSize', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR blockSize() > 10 SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000, force_primary_key_reverse_order = 0;
+SELECT 'rowNumberInBlock', count() FROM t_lc_nondeterministic WHERE s = 'absent' OR (rowNumberInBlock() = 10 AND id < 100) SETTINGS optimize_move_to_prewhere = 0, max_threads = 1, max_block_size = 65536, preferred_block_size_bytes = 1000000, force_primary_key_reverse_order = 0;
 DROP TABLE t_lc_nondeterministic;
 
 -- The filter is evaluated on the values of the rows skipped by the primary key, so it must not throw on them.
@@ -85,3 +85,37 @@ SELECT 'nullable empty', arraySort(groupArray(id)), (SELECT sum(parts) FROM (EXP
 SELECT 'nullable in', arraySort(groupArray(id)), (SELECT sum(parts) FROM (EXPLAIN ESTIMATE SELECT id FROM t_lc_nullable WHERE s IN ('', 'zz'))) FROM t_lc_nullable WHERE s IN ('', 'zz');
 SELECT 'nullable less', arraySort(groupArray(id)), (SELECT sum(parts) FROM (EXPLAIN ESTIMATE SELECT id FROM t_lc_nullable WHERE s < 'c')) FROM t_lc_nullable WHERE s < 'c';
 DROP TABLE t_lc_nullable;
+
+-- `position` throws for a `FixedString` haystack. The row filter does not evaluate the arguments of `indexHint`, so neither may the dictionaries.
+DROP TABLE IF EXISTS t_lc_fixed_string;
+CREATE TABLE t_lc_fixed_string (id UInt64, s LowCardinality(FixedString(1))) ENGINE = MergeTree ORDER BY id
+SETTINGS storage_policy = 'default', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', write_low_cardinality_complete_dictionaries_marker = 1;
+INSERT INTO t_lc_fixed_string VALUES (0, 'a'), (1, 'a');
+SELECT 'position fixed string', count() FROM t_lc_fixed_string WHERE s = 'a' AND indexHint(position(s, 'a') = 1) SETTINGS use_query_condition_cache = 0;
+SELECT 'positionUTF8 fixed string', count() FROM t_lc_fixed_string WHERE s = 'a' AND indexHint(positionUTF8(s, 'a') = 1) SETTINGS use_query_condition_cache = 0;
+DROP TABLE t_lc_fixed_string;
+
+-- A part excluded by the dictionaries because of `indexHint` contains rows that match the filter, so the exclusion recorded
+-- in the query condition cache must not be used by a query that does not prune by the dictionaries, or prunes with other settings.
+-- Both when the parts are pruned right before they are read, and by index analysis.
+DROP TABLE IF EXISTS t_lc_cache_on_read;
+DROP TABLE IF EXISTS t_lc_cache_analysis;
+CREATE TABLE t_lc_cache_on_read (id UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id
+SETTINGS storage_policy = 'default', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', write_low_cardinality_complete_dictionaries_marker = 1;
+CREATE TABLE t_lc_cache_analysis AS t_lc_cache_on_read;
+INSERT INTO t_lc_cache_on_read VALUES (0, 'a'), (1, 'a');
+INSERT INTO t_lc_cache_analysis VALUES (0, 'a'), (1, 'a');
+SET use_query_condition_cache = 1, optimize_move_to_prewhere = 0, use_statistics_for_part_pruning = 0, max_threads = 1;
+
+SET use_skip_indexes_on_data_read = 1;
+SELECT count() FROM t_lc_cache_on_read WHERE s != 'absent' AND indexHint(s = 'missing') FORMAT Null;
+SELECT 'cache on read, disabled', count() FROM t_lc_cache_on_read WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_low_cardinality_dictionaries_for_part_pruning = 0;
+SELECT 'cache on read, too small', count() FROM t_lc_cache_on_read WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS max_low_cardinality_dictionaries_bytes_for_part_pruning = 0;
+
+SET use_skip_indexes_on_data_read = 0;
+SELECT count() FROM t_lc_cache_analysis WHERE s != 'absent' AND indexHint(s = 'missing') FORMAT Null;
+SELECT 'cache analysis, disabled', count() FROM t_lc_cache_analysis WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS use_low_cardinality_dictionaries_for_part_pruning = 0;
+SELECT 'cache analysis, too small', count() FROM t_lc_cache_analysis WHERE s != 'absent' AND indexHint(s = 'missing') SETTINGS max_low_cardinality_dictionaries_bytes_for_part_pruning = 0;
+
+DROP TABLE t_lc_cache_on_read;
+DROP TABLE t_lc_cache_analysis;

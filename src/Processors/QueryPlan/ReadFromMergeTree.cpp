@@ -3792,6 +3792,9 @@ void ReadFromMergeTree::buildIndexes(
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
         query_info_.isFinal());
+
+    indexes->low_cardinality_dictionaries_profile
+        = MergeTreeLowCardinalityDictionariesFilter::getQueryConditionCacheProfile(metadata_snapshot, query_info_, query_context);
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)

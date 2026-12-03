@@ -2194,7 +2194,9 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
 {
     /// Without an effective skip index no exclusion depends on the index profile, so the bare key is
     /// sound. Not under distributed_index_analysis: replicas may prune with skip indexes this set lacks.
-    if (indexes.skip_indexes.empty() && !distributed_index_analysis)
+    /// Not with pruning by `LowCardinality` dictionaries either: like a skip index, it evaluates the arguments
+    /// of `indexHint`, so its exclusions can diverge from the row-level predicate.
+    if (indexes.skip_indexes.empty() && !distributed_index_analysis && !indexes.low_cardinality_dictionaries_profile)
         return condition_hash;
 
     SipHash hash;
@@ -2236,6 +2238,11 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     /// use_skip_indexes_for_disjunctions changes the exclusions produced by the same indexes for OR
     /// predicates, so two queries with different effective modes must not share a key.
     hash.update(indexes.use_skip_indexes_for_disjunctions);
+
+    /// A part is pruned by the dictionaries depending on the settings, so a query that does not prune by them,
+    /// or prunes with other settings, must not consult the exclusions of a query that did.
+    if (indexes.low_cardinality_dictionaries_profile)
+        hash.update(*indexes.low_cardinality_dictionaries_profile);
 
     return hash.get64();
 }

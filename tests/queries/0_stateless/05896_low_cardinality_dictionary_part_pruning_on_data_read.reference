@@ -12,4 +12,4 @@ lc_on_read_cache_1	1	1	1	-1
 lc_on_read_cache_2	1	1	0	-1
 lc_on_read_analysis	1	-1	1	-1
 lc_on_read_analysis_cache_1	1	-1	1	-1
-lc_on_read_analysis_cache_2	1	-1	0	-1
+lc_on_read_analysis_cache_2	1	-1	-1	-1

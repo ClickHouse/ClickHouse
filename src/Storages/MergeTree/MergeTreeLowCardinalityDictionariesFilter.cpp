@@ -2,6 +2,7 @@
 
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/Serializations/SerializationLowCardinality.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -15,6 +16,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -126,7 +128,7 @@ private:
                 if (functions_with_pattern.contains(name))
                     result.safe = result.safe && isPatternValid(node);
                 else
-                    result.safe = result.safe && safe_functions.contains(name) && !canThrowOnArguments(node);
+                    result.safe = result.safe && cannotThrowOnArguments(node);
             }
         }
 
@@ -146,19 +148,47 @@ private:
 
     /// The name of a function is not enough: whether it can throw depends on the types of its arguments.
     /// For example, a comparison of `UInt64` with `Decimal` converts the number and throws `DECIMAL_OVERFLOW`
-    /// if it does not fit, and a comparison of a date with a string parses the string.
-    /// The comparisons always describe it. The other functions of the list are trusted by name
-    /// unless they say that they can throw on these arguments.
-    static bool canThrowOnArguments(const ActionsDAG::Node & node)
+    /// if it does not fit, a comparison of a date with a string parses the string, and `position` throws
+    /// for a `FixedString` haystack. So a function is accepted only if it is known not to throw on these
+    /// arguments: either it says so itself, or it is checked here. Unknown is treated as "can throw".
+    static bool cannotThrowOnArguments(const ActionsDAG::Node & node)
     {
+        const auto & name = node.function_base->getName();
+
+        /// These functions do not compute anything from the values, so they cannot throw on them.
+        if (structural_functions.contains(name))
+            return true;
+
+        if (string_functions.contains(name) && stringFunctionCannotThrow(name, node))
+            return true;
+
+        if (!functions_describing_exceptions.contains(name))
+            return false;
+
         const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get());
         if (!adaptor)
-            return comparison_functions.contains(node.function_base->getName());
+            return false;
 
         const auto can_throw = adaptor->getFunction()->canThrowIfKnown(getArgumentTypes(node));
-        if (comparison_functions.contains(node.function_base->getName()))
-            return can_throw.value_or(true);
-        return can_throw.value_or(false);
+        return can_throw.has_value() && !*can_throw;
+    }
+
+    /// The functions of `string_functions` that do not describe whether they can throw,
+    /// for the argument types they are known not to throw on.
+    static bool stringFunctionCannotThrow(const String & name, const ActionsDAG::Node & node)
+    {
+        auto is_string = [&](size_t i) { return isString(removeLowCardinalityAndNullable(node.children[i]->result_type)); };
+        auto is_string_or_fixed_string = [&](size_t i)
+        {
+            return isStringOrFixedString(removeLowCardinalityAndNullable(node.children[i]->result_type));
+        };
+
+        /// `position` and similar throw for a `FixedString` haystack or needle, and can have a third argument, the start position.
+        if (name.starts_with("position"))
+            return node.children.size() == 2 && is_string(0) && is_string(1);
+
+        /// `length`, `lengthUTF8`, `lower`, `upper` only read the bytes of a string.
+        return node.children.size() == 1 && is_string_or_fixed_string(0);
     }
 
     /// The pattern is compiled and can be invalid, so it must be a constant that is known to compile.
@@ -194,20 +224,24 @@ private:
         return true;
     }
 
-    static inline const std::unordered_set<std::string_view> safe_functions = {
-        "equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals",
+    /// Functions that do not compute anything from the values of their arguments.
+    static inline const std::unordered_set<std::string_view> structural_functions = {
         "in", "notIn", "globalIn", "globalNotIn", "nullIn", "notNullIn", "globalNullIn", "globalNotNullIn",
-        "startsWith", "endsWith", "startsWithUTF8", "endsWithUTF8",
-        "position", "positionCaseInsensitive", "positionUTF8", "positionCaseInsensitiveUTF8",
-        "empty", "notEmpty", "length", "lengthUTF8",
-        "lower", "upper", "lowerUTF8", "upperUTF8",
         "isNull", "isNotNull", "coalesce", "ifNull", "assumeNotNull", "toLowCardinality", "materialize", "identity",
         "and", "or", "not", "xor", "indexHint",
     };
 
-    /// Safe only for the argument types that are compared without a conversion, see `comparisonCanThrow`.
-    static inline const std::unordered_set<std::string_view> comparison_functions = {
+    /// Functions that are safe only if `canThrowIfKnown` says they do not throw on these arguments.
+    static inline const std::unordered_set<std::string_view> functions_describing_exceptions = {
         "equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals",
+        "startsWith", "endsWith", "startsWithUTF8", "endsWithUTF8",
+        "empty", "notEmpty",
+    };
+
+    /// Functions that are safe for the argument types checked in `stringFunctionCannotThrow`.
+    static inline const std::unordered_set<std::string_view> string_functions = {
+        "position", "positionCaseInsensitive", "positionUTF8", "positionCaseInsensitiveUTF8",
+        "length", "lengthUTF8", "lower", "upper",
     };
 
     /// Safe if the pattern is a valid constant.
@@ -254,6 +288,32 @@ MergeTreeLowCardinalityDictionariesFilterPtr MergeTreeLowCardinalityDictionaries
     if (filter->conditions.empty())
         return nullptr;
     return filter;
+}
+
+std::optional<UInt64> MergeTreeLowCardinalityDictionariesFilter::getQueryConditionCacheProfile(
+    const StorageMetadataPtr & metadata_snapshot,
+    const SelectQueryInfo & query_info,
+    const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::use_low_cardinality_dictionaries_for_part_pruning] || !query_info.filter_actions_dag)
+        return {};
+
+    /// A superset of the queries that `create` returns a filter for, which is enough to keep the keys apart.
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool uses_low_cardinality_column = std::ranges::any_of(query_info.filter_actions_dag->getInputs(), [&](const auto * input)
+    {
+        auto column = columns.tryGetPhysical(input->result_name);
+        return column && column->type->lowCardinality();
+    });
+    if (!uses_low_cardinality_column)
+        return {};
+
+    SipHash hash;
+    hash.update(std::string_view("LowCardinalityDictionaries"));
+    hash.update(settings[Setting::max_low_cardinality_dictionaries_bytes_for_part_pruning].value);
+    hash.update(settings[Setting::min_marks_per_part_to_load_statistics].value);
+    return hash.get64();
 }
 
 MergeTreeLowCardinalityDictionariesFilter::MergeTreeLowCardinalityDictionariesFilter(
