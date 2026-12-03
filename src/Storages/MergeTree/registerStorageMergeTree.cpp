@@ -1308,6 +1308,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             && (*storage_settings)[MergeTreeSetting::table_readonly])
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for ReplicatedMergeTree");
 
+        /// A query of a `Replicated` database that is executed by another replica of the database can have an obsolete structure of the table:
+        /// the table could be altered since the query was written to the log of the database.
+        bool need_check_table_structure = true;
+        if (auto txn = args.getLocalContext()->getZooKeeperMetadataTransaction())
+            need_check_table_structure = txn->isInitialQuery();
+
         if (simple_replicated)
         {
             return std::make_shared<StorageSimpleReplicatedMergeTree>(
@@ -1319,12 +1325,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 context,
                 date_column_name,
                 merging_params,
-                std::move(storage_settings));
+                std::move(storage_settings),
+                need_check_table_structure);
         }
-
-        bool need_check_table_structure = true;
-        if (auto txn = args.getLocalContext()->getZooKeeperMetadataTransaction())
-            need_check_table_structure = txn->isInitialQuery();
 
         ZooKeeperRetriesInfo create_query_zk_retries_info{
             local_settings[Setting::keeper_max_retries],
@@ -4910,7 +4913,7 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
 - An `INSERT` adds the nodes of the new parts. An insert of a block into multiple partitions is atomic.
   If the inserted block is a duplicate of a block that was inserted on another replica, and this replica does not have that part yet,
   the replica stores the data as the same part instead of skipping it. So the replica that has acknowledged an `INSERT` has its data,
-  even if the replica that has inserted the data first has failed before it has stored the data.
+  even if the replica that has inserted the data first is not available or has lost the data.
 - A merge replaces the nodes of the source parts with the node of the result part. The node tells how to produce the part,
   so every replica that has the source parts merges them, and the other replicas fetch the result.
   The first replica that has finished the merge writes the checksums of the result, and the other replicas compare their results with it.

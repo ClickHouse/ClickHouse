@@ -21,6 +21,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/extractKeyExpressionList.h>
+#include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -31,6 +32,7 @@
 #include <base/sleep.h>
 
 #include <filesystem>
+#include <limits>
 #include <ranges>
 
 
@@ -55,6 +57,11 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool always_fetch_mutated_part;
     extern const MergeTreeSettingsUInt64 finished_mutations_to_keep;
     extern const MergeTreeSettingsBool share_nested_offsets;
+}
+
+namespace FailPoints
+{
+    extern const char simple_replicated_merge_tree_pause_before_mutations_snapshot[];
 }
 
 namespace ErrorCodes
@@ -455,6 +462,7 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
             ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
             ops.emplace_back(zkutil::makeCreateRequest(
                 fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
+            return true;
         },
         [&](const zkutil::ZooKeeperPtr & zookeeper, Int64 block_number)
         {
@@ -833,6 +841,21 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
     MutationCounters snapshot_counters;
     MutationsSnapshot::MutationsByVersion snapshot_mutations;
 
+    /// The parts of the query are already taken, and a mutation can be finished before its commands are taken.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_mutations_snapshot);
+
+    /// A finished mutation is applied to all parts of the working set, but the parts of the query are taken before the mutations:
+    /// a mutation could be finished in between, and the query still has the parts that were replaced by it.
+    /// So a finished mutation is skipped only if all parts of the query have it applied. If the versions of the parts are not known,
+    /// all mutations are taken, and the commands are chosen for every part by its version, see `getOnFlyMutationCommandsForPart`.
+    Int64 min_part_data_version = std::numeric_limits<Int64>::min();
+    if (params.min_part_data_versions)
+    {
+        min_part_data_version = std::numeric_limits<Int64>::max();
+        for (const auto & [partition_id, version] : *params.min_part_data_versions)
+            min_part_data_version = std::min(min_part_data_version, version);
+    }
+
     std::lock_guard lock(state_mutex);
 
     /// The commands of an ALTER of metadata are applied on the fly to the parts that are written with the older metadata.
@@ -849,7 +872,7 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
             if (mutation.alter_version > params.metadata_version || mutation.alter_version <= params.min_part_metadata_version)
                 continue;
         }
-        else if (mutation.is_done)
+        else if (mutation.is_done && version <= min_part_data_version)
         {
             continue;
         }
@@ -1127,6 +1150,7 @@ void StorageSimpleReplicatedMergeTree::alter(
                 ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
                 ops.emplace_back(zkutil::makeCreateRequest(
                     fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
+                return true;
             },
             [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
             {

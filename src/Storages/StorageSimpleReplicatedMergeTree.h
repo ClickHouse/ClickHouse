@@ -120,7 +120,8 @@ public:
         ContextMutablePtr context_,
         const String & date_column_name,
         const MergingParams & merging_params_,
-        std::unique_ptr<MergeTreeSettings> settings_);
+        std::unique_ptr<MergeTreeSettings> settings_,
+        bool need_check_structure);
 
     ~StorageSimpleReplicatedMergeTree() override;
 
@@ -531,7 +532,9 @@ private:
     /// Create the nodes of the table if they do not exist, and the nodes of the replica.
     /// If the table already exists, check that its structure is the same.
     /// If the replica has data parts (`has_local_parts`), the table must already exist: the parts are compared with its common set of parts.
-    void createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts);
+    /// Without `need_check_structure` the table in Keeper can have a newer structure, and the replica applies it after it is created:
+    /// it is for a query of a `Replicated` database that is executed after the table was altered by another replica.
+    void createTableAndReplicaInKeeper(const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts, bool need_check_structure);
     /// A replica with the same name could exist before, and it is not removed from the entries of the parts when it is dropped.
     /// Remove the name from the entries of all parts before the replica is created: the new replica does not have these parts and their rows.
     /// Returns false if the table is being removed from Keeper.
@@ -621,15 +624,20 @@ private:
 
     /// Allocates `count` block numbers and executes the requests atomically with it.
     /// `make_requests` is called with the first allocated block number and adds the requests (it can be called many times).
+    /// It returns false if the block numbers cannot be used, because the replica already has parts with these block numbers:
+    /// then they were allocated by another replica, the cached block number is obsolete, and it is read again.
     /// `is_committed` is called to find out if the transaction was committed when the connection with Keeper was lost.
+    /// `undo_requests` is called if the transaction is not committed, before another query can allocate block numbers:
+    /// it undoes what `make_requests` has done for the block numbers that are not allocated after all.
     /// Returns ZOK if the transaction is committed, or the error of the request that is not about the allocation of the block number
     /// (the index of the failed request among the ones added by `make_requests` is returned in `failed_request_index`).
     Coordination::Error commitWithBlockNumbers(
         size_t count,
-        const std::function<void(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
+        const std::function<bool(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
         const std::function<bool(const zkutil::ZooKeeperPtr & zookeeper, Int64 first_block_number)> & is_committed,
         Int64 & first_block_number,
-        size_t & failed_request_index);
+        size_t & failed_request_index,
+        const std::function<void()> & undo_requests = {});
 
     /// --- Obtaining the parts of the common set ---
 
@@ -647,12 +655,6 @@ private:
     /// Repeats `registerReplicaForObtainedPart` for the parts whose requests have failed, see `parts_to_register`.
     void registerReplicaForObtainedParts(const zkutil::ZooKeeperPtr & zookeeper);
 
-    /// Add the part to the working set under the name of a part of the common set, if it is the same as on other replicas:
-    /// the replica is registered as having the part, and then the temporary part is renamed and added.
-    /// If it returns false (the part is not needed anymore) or throws (the part is different), the part remains a temporary part,
-    /// so it can be still used under another name. It is used by an `INSERT` of the data that another replica has already inserted.
-    bool commitProducedPart(MutableDataPartPtr & part, const String & part_name, Transaction & transaction);
-
     /// Add the part produced by a merge or a mutation to the working set, if its result is the same as on other replicas.
     /// The part is moved to its place on the disk before the replica is registered as having it, and it becomes visible
     /// for the queries right after that. Returns false if the part is not needed anymore. Throws if the result is different.
@@ -663,6 +665,28 @@ private:
     /// the second one commits the transaction, unless the range of the part was removed in the meantime (then it is rolled back).
     bool renamePartToItsPlace(MutableDataPartPtr & part, Transaction & transaction);
     bool commitRenamedPart(const DataPartPtr & part, Transaction & transaction);
+
+    /// Whether the replica has a part with the name of a new part or a part with the same block numbers.
+    /// An `INSERT` chooses the name of its part by the cached block number, and if it is obsolete, the block number can belong
+    /// to a part of another replica that this replica has already fetched, or that is already merged on this replica.
+    bool hasPartWithBlockNumbersOf(const MergeTreePartInfo & info, DataPartsLock & parts_lock) const;
+
+    /// A part before it is renamed to its place: a temporary part of an `INSERT`, or a part in the `detached` directory that is being attached.
+    struct TemporaryPartState
+    {
+        explicit TemporaryPartState(const MutableDataPartPtr & part);
+
+        String name;
+        MergeTreePartInfo info;
+        String directory;
+        bool is_temp;
+    };
+
+    /// Undo the renaming of a part that was added to the transaction but will not be committed under that name:
+    /// the part is as it was before, so it can be added under another name. It is used by an `INSERT`.
+    /// The directory is renamed back while the part is still in the working set, so another query cannot choose the name
+    /// until the directory with this name does not exist.
+    void returnPartToTemporaryState(MutableDataPartPtr & part, Transaction & transaction, const TemporaryPartState & temporary_state);
 
     /// Add the part to the working set if it is still a part of the common set and is not inside a removed range.
     /// If `is_in_place`, the directory of the part already has its final name, otherwise it is a temporary directory that is renamed.

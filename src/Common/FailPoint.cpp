@@ -33,6 +33,8 @@ namespace DB
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_fetched_part) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_blocks) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_processing_removed_ranges) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_mutations_snapshot) \
+    ONCE(simple_replicated_merge_tree_insert_lose_parts_after_commit) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
     REGULAR(replicas_status_replica_turns_readonly) \

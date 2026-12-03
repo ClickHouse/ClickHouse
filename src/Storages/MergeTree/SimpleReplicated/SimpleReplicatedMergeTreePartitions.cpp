@@ -14,6 +14,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
+#include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
 
 #include <filesystem>
@@ -43,6 +44,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
+    extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
     extern const char simple_replicated_merge_tree_pause_before_processing_removed_ranges[];
     extern const char simple_replicated_merge_tree_pause_before_removing_blocks[];
@@ -159,8 +161,11 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         incompatible_alter_version_to_check = incompatible_alter_node_version;
     }
 
-    /// The replica is registered in Keeper as having the parts before they are in its working set.
-    /// The names of the parts are remembered, so that they are not considered lost in the meantime.
+    /// The transaction that adds the parts to the common set of parts registers the replica as having them.
+    /// So the parts are moved to their places on the disks of the replica before the transaction, and after it only the state in memory
+    /// is changed to make the parts visible for the queries: a replica that is registered for a part has the part,
+    /// even if it stops right after the transaction (then the part is loaded from the disk when the replica starts again).
+    /// The names of the parts are remembered while the parts are not visible, so that they are not considered lost in the meantime.
     /// Several queries can have the same name at once: a name is chosen before the block number is allocated,
     /// and the query that has failed to allocate it chooses another name. So the names are counted.
     SCOPE_EXIT({
@@ -200,6 +205,53 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         }
     };
 
+    /// The parts as they are before they are renamed: a part is returned to this state
+    /// if it is not added to the common set under the name that was chosen for it.
+    std::vector<TemporaryPartState> temporary_states;
+    temporary_states.reserve(parts.size());
+    for (const auto & new_part : parts)
+        temporary_states.emplace_back(new_part.part);
+
+    /// A transaction for every part: a part can be removed with its range of blocks right after it is added to the common set.
+    std::vector<std::unique_ptr<Transaction>> transactions;
+
+    auto return_parts_to_temporary_state = [&]
+    {
+        for (size_t i = 0; i < transactions.size(); ++i)
+            returnPartToTemporaryState(parts[i].part, *transactions[i], temporary_states[i]);
+        transactions.clear();
+    };
+
+    /// If the query fails, the parts are returned to their state instead of being removed by the destructors of the transactions:
+    /// a part that is being attached remains in the `detached` directory.
+    SCOPE_EXIT_MEMORY_SAFE({ return_parts_to_temporary_state(); });
+
+    /// It is called with `commit_mutex` locked, and the parts are returned to their state before the mutex is unlocked
+    /// if the block numbers are not allocated. So another query of this replica cannot choose the same names at the same time.
+    /// Returns false if the names cannot be used, see `hasPartWithBlockNumbersOf`.
+    auto rename_parts_to_their_places = [&]
+    {
+        for (size_t i = 0; i < parts.size(); ++i)
+        {
+            auto & part = parts[i].part;
+            part->info = new_infos[i];
+            part->setName(new_names[i]);
+
+            transactions.push_back(std::make_unique<Transaction>(*this, NO_TRANSACTION_RAW));
+            {
+                auto parts_lock = lockParts();
+                if (hasPartWithBlockNumbersOf(new_infos[i], parts_lock))
+                    return false;
+
+                renameTempPartAndAdd(part, *transactions.back(), parts_lock, /*rename_in_transaction=*/ true);
+            }
+            /// The directory is renamed without the lock.
+            transactions.back()->renameParts();
+        }
+
+        return true;
+    };
+
     Int64 first_block_number = 0;
     size_t failed_request_index = 0;
 
@@ -207,7 +259,16 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         parts.size(),
         [&](Int64 block_number, Coordination::Requests & ops)
         {
+            /// The block number of the previous attempt was allocated by another replica.
+            return_parts_to_temporary_state();
+
             set_new_names(block_number);
+            if (!rename_parts_to_their_places())
+            {
+                return_parts_to_temporary_state();
+                return false;
+            }
+
             request_origins.clear();
 
             for (size_t i = 0; i < parts.size(); ++i)
@@ -254,6 +315,8 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "incompatible_alter", incompatible_alter_version_to_check));
                 request_origins.emplace_back(-1, -1);
             }
+
+            return true;
         },
         [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
         {
@@ -262,10 +325,15 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             return keeper->tryGet(getPartPath(new_infos[0], new_names[0]), data) && PartEntry::parse(data).creator == replica_name;
         },
         first_block_number,
-        failed_request_index);
+        failed_request_index,
+        return_parts_to_temporary_state);
 
     if (code != Coordination::Error::ZOK)
     {
+        /// The parts are not added to the common set, and they are temporary parts again, see `commitWithBlockNumbers`.
+        /// It is repeated here in case it has failed there.
+        return_parts_to_temporary_state();
+
         chassert(failed_request_index < request_origins.size());
         auto [part_index, block_index] = request_origins[failed_request_index];
 
@@ -348,45 +416,45 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         throw Coordination::Exception::fromMessage(code, "Cannot add parts to the common set of parts");
     }
 
-    /// As if the server was stopped right after the parts were committed to Keeper.
-    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_fail_after_commit,
+    /// As if the server was stopped right after the parts were committed to Keeper, and the data of the parts was not on the disk yet
+    /// (the data of an INSERT is not synced to the disk by default). The parts become temporary parts again, and they are removed with the query.
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_lose_parts_after_commit,
     {
         throw Exception(ErrorCodes::FAULT_INJECTED,
-            "Injected fault: the parts are committed to Keeper, but they are not added to the working set of the replica");
+            "Injected fault: the parts are committed to Keeper, but the replica has lost them");
     });
 
-    /// The parts are in the common set of parts. Add them to the working set of the replica.
+    /// The parts are in the common set of parts, and they are on the disks of the replica. Make them visible for the queries.
     Strings added_parts;
     {
-        Transaction transaction(*this, NO_TRANSACTION_RAW);
+        /// The mutex is locked while the parts are being made visible, so it cannot happen
+        /// after the removal of their range was processed, see `processDropMarkers`.
+        std::lock_guard state_lock(state_mutex);
+        auto parts_lock = lockParts();
+
+        for (size_t i = 0; i < parts.size(); ++i)
         {
-            /// The mutex is locked while the parts are being added, so a part cannot be added
-            /// after the removal of its range was processed, see `processDropMarkers`.
-            std::lock_guard state_lock(state_mutex);
-            auto parts_lock = lockParts();
-
-            for (size_t i = 0; i < parts.size(); ++i)
+            if (isInRemovedRange(new_infos[i]))
             {
-                auto & part = parts[i].part;
-                part->info = new_infos[i];
-                part->setName(new_names[i]);
-
-                if (isInRemovedRange(new_infos[i]))
-                {
-                    /// The partition was removed right after the part was inserted.
-                    LOG_INFO(log, "Part {} was removed by a concurrent query right after it was inserted", new_names[i]);
-                    continue;
-                }
-
-                /// Note: the part is not added to `common_parts` here. It will get there when the partition is listed from Keeper,
-                /// along with all parts that were inserted before it by other replicas, see the comment in the header.
-                renameTempPartAndAdd(part, transaction, parts_lock, /*rename_in_transaction=*/ false);
-                added_parts.push_back(new_names[i]);
+                /// The partition was removed right after the part was inserted.
+                LOG_INFO(log, "Part {} was removed by a concurrent query right after it was inserted", new_names[i]);
+                transactions[i]->rollback(&parts_lock);
+                continue;
             }
 
-            transaction.commit(parts_lock);
+            /// Note: the part is not added to `common_parts` here. It will get there when the partition is listed from Keeper,
+            /// along with all parts that were inserted before it by other replicas, see the comment in the header.
+            transactions[i]->commit(parts_lock);
+            added_parts.push_back(new_names[i]);
         }
     }
+    transactions.clear();
+
+    /// The query fails after its parts are committed, for example, while it is waiting for the quorum. The replica has the parts.
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_insert_fail_after_commit,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: the query has failed after its parts were committed");
+    });
 
     {
         std::lock_guard lock(changes_in_keeper->mutex);
@@ -409,8 +477,9 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
     NameSet & blocks_of_removed_parts,
     ContextPtr query_context)
 {
-    /// A replica registers itself for an inserted part by the transaction that creates the part in the common set,
-    /// before the part is in its working set. If the replica stops in between, nobody has the part,
+    /// A replica registers itself for an inserted part by the transaction that creates the part in the common set.
+    /// The part is on the disk of the replica by that time, but the replica can lose it: the data of an INSERT is not synced
+    /// to the disk by default, so the part does not survive a failure of the whole server. Then nobody has the part,
     /// and the part is removed from the common set along with its blocks when the replica finds it out.
     /// An INSERT of the same data must not be skipped as a duplicate in the meantime: its data would be lost.
     /// So a duplicate is skipped only if this replica has the part that the block was inserted with (or a part that covers it),
@@ -546,13 +615,40 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                         });
 
                         auto & part = parts[i].part;
+                        const TemporaryPartState temporary_state(part);
                         part->info = existing_info;
                         part->setName(existing_part_name);
 
-                        /// The replica registers itself for the part and adds the part to the working set.
-                        /// If the part is removed from the common set in the meantime, the block is not a duplicate anymore.
+                        /// The part is moved to its place before the replica registers itself for it, as in `commitNewParts`,
+                        /// and then it is made visible for the queries. If the part is removed from the common set in the meantime,
+                        /// the block is not a duplicate anymore: the part is a temporary part again, and it is inserted under another name.
                         Transaction transaction(*this, NO_TRANSACTION_RAW);
-                        if (!commitProducedPart(part, existing_part_name, transaction))
+                        bool is_committed = false;
+
+                        /// If the part is not stored under the name of the existing part, also if the query fails here, the part is returned
+                        /// to its state instead of being removed by the destructor of the transaction, as in `commitNewParts`.
+                        SCOPE_EXIT_MEMORY_SAFE({
+                            if (!is_committed)
+                                returnPartToTemporaryState(part, transaction, temporary_state);
+                        });
+
+                        if (renamePartToItsPlace(part, transaction) && registerReplicaForPart(zookeeper, existing_info, existing_part_name, headers[i]))
+                        {
+                            {
+                                std::lock_guard state_lock(state_mutex);
+                                if (!isInRemovedRange(existing_info))
+                                {
+                                    auto parts_lock = lockParts();
+                                    transaction.commit(parts_lock);
+                                    is_committed = true;
+                                }
+                            }
+
+                            if (!is_committed)
+                                unregisterReplicaForPart(zookeeper, existing_info, existing_part_name);
+                        }
+
+                        if (!is_committed)
                             return false;
 
                         LOG_INFO(log, "The inserted data is a duplicate of the part {} that was inserted by replica {}. "
@@ -981,6 +1077,8 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
                 marker_infos.push_back(std::move(marker_info));
                 markers.push_back(std::move(marker));
             }
+
+            return true;
         };
 
         auto is_committed = [&](const zkutil::ZooKeeperPtr & keeper, Int64 block_number)
