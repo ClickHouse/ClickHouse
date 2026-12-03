@@ -7816,7 +7816,7 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
             /// a filter of the read may read the subcolumn already, and not return it
             const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
             const auto subcolumn_in_storage = storage_snapshot->tryGetColumn(options, subcolumn_name);
-            return !std::ranges::contains(all_column_names, subcolumn_name)
+            return (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name))
                 && subcolumn_in_storage && subcolumn_in_storage->type->equals(*type->getSubcolumnType(subcolumn));
         });
     };
@@ -7833,7 +7833,8 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
         }
 
         for (const auto & subcolumn : it->second)
-            column_names.push_back(Nested::concatenateName(column, subcolumn));
+            if (auto subcolumn_name = Nested::concatenateName(column, subcolumn); !std::ranges::contains(all_column_names, subcolumn_name))
+                column_names.push_back(std::move(subcolumn_name));
         replaced.insert(*it);
     }
 

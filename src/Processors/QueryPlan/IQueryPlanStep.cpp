@@ -138,13 +138,6 @@ std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInpu
     return std::pair{input, String(name->getDataAt(0))};
 }
 
-/// not if the header has a second column of the name, or a column with the name of a subcolumn
-bool canReplaceWithSubcolumns(const Block & header, const String & name, const NameOrderedSet & subcolumns)
-{
-    return std::ranges::count(header, name, &ColumnWithTypeAndName::name) == 1
-        && std::ranges::none_of(subcolumns, [&](const auto & subcolumn) { return header.has(Nested::concatenateName(name, subcolumn)); });
-}
-
 }
 
 IQueryPlanStep::ColumnsToSubcolumns
@@ -156,10 +149,25 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
 
+    /// an output with the name of the subcolumn has to be the input with the name of the subcolumn:
+    /// the child takes a column of that name for the subcolumn when it replaces the column
+    const auto is_subcolumn_or_absent = [&](const ActionsDAG::Node & output, const String & subcolumn)
+    {
+        const auto name = Nested::concatenateName(output.result_name, subcolumn);
+        const auto * same_name = dag.tryFindInOutputs(name);
+        if (!same_name)
+            return !passes_by(name);
+
+        const auto * source = same_name->getWithoutAlias();
+        return source->type == ActionsDAG::ActionType::INPUT
+            && source->result_name == Nested::concatenateName(output.getWithoutAlias()->result_name, subcolumn);
+    };
+
     for (const auto * output : dag.getOutputs())
     {
         const auto it = needed.find(output->result_name);
-        if (it != needed.end() && !passes_by(it->first))
+        if (it != needed.end() && !passes_by(it->first)
+            && std::ranges::all_of(it->second, [&](const auto & subcolumn) { return is_subcolumn_or_absent(*output, subcolumn); }))
             subcolumns[output->getWithoutAlias()].insert_range(it->second);
         else
             needed_whole.insert(output->getWithoutAlias());
@@ -185,7 +193,27 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
         if (node->type == ActionsDAG::ActionType::INPUT && !needed_whole.contains(node))
             result.emplace(node->result_name, names);
 
-    std::erase_if(result, [&](const auto & column) { return !canReplaceWithSubcolumns(input_header, column.first, column.second); });
+    /// the names must tell the columns apart, and a column with the name of the subcolumn must stay where it is:
+    /// read by the expression if the column is, passing by it if the column does
+    const auto count = [&](const String & name) { return std::ranges::count(input_header, name, &ColumnWithTypeAndName::name); };
+    std::erase_if(result, [&](const auto & column)
+    {
+        const auto & [name, names] = column;
+        const bool is_read = input_names.contains(name);
+        return count(name) != 1 || !std::ranges::all_of(names, [&](const auto & subcolumn)
+        {
+            const auto subcolumn_name = Nested::concatenateName(name, subcolumn);
+            if (is_read)
+                return count(subcolumn_name) == (input_names.contains(subcolumn_name) ? 1 : 0);
+            return count(subcolumn_name) <= 1 && !input_names.contains(subcolumn_name) && !dag.tryFindInOutputs(subcolumn_name);
+        });
+    });
+
+    /// a column that is taken for the subcolumn of another one stays whole
+    for (const auto & [name, names] : ColumnsToSubcolumns(result))
+        for (const auto & subcolumn : names)
+            result.erase(Nested::concatenateName(name, subcolumn));
+
     return result;
 }
 
@@ -212,10 +240,13 @@ IQueryPlanStep::readSubcolumnsOfInputs(ActionsDAG & dag, const ColumnsToSubcolum
         result.erase(it->first);
         for (const auto & subcolumn : it->second)
         {
-            const auto & subcolumn_input = dag.addInput(
-                Nested::concatenateName(input->result_name, subcolumn), input->result_type->getSubcolumnType(subcolumn));
-            subcolumn_inputs.emplace(std::pair{input, subcolumn}, &subcolumn_input);
-            inputs.insert(&subcolumn_input);
+            /// the expression may read the subcolumn already
+            auto name = Nested::concatenateName(input->result_name, subcolumn);
+            const auto existing = std::ranges::find(dag.getInputs(), name, &ActionsDAG::Node::result_name);
+            const auto * subcolumn_input = existing != dag.getInputs().end()
+                ? *existing : &dag.addInput(std::move(name), input->result_type->getSubcolumnType(subcolumn));
+            subcolumn_inputs.emplace(std::pair{input, subcolumn}, subcolumn_input);
+            inputs.insert(subcolumn_input);
         }
     }
 
@@ -240,7 +271,8 @@ IQueryPlanStep::readSubcolumnsOfInputs(ActionsDAG & dag, const ColumnsToSubcolum
         {
             const auto & input = *subcolumn_inputs.at({source, subcolumn});
             auto name = Nested::concatenateName(output->result_name, subcolumn);
-            outputs.push_back(name == input.result_name ? &input : &dag.addAlias(input, std::move(name)));
+            if (!dag.tryFindInOutputs(name))
+                outputs.push_back(name == input.result_name ? &input : &dag.addAlias(input, std::move(name)));
         }
     }
 
