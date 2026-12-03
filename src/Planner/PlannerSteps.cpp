@@ -1135,11 +1135,14 @@ void addCubeOrRollupStepIfNeeded(QueryPlan & query_plan,
     /// ROLLUP and CUBE keep their constant keys (the grouping levels must survive), so the
     /// `empty_result_for_aggregation_by_constant_keys_on_empty_set` translation inside
     /// `getAggregatorParams` -- which requires empty aggregation keys -- never fires for them.
-    /// Re-apply it when every key is constant, so the modifier transform does not synthesize a
-    /// grand-total row the equivalent GROUPING SETS query would not produce.
+    /// Re-apply it when every key is a removable constant. Constant keys are dropped from the
+    /// equivalent GROUPING SETS only when aggregate functions exist: without them the key list
+    /// stays non-empty there as well, its empty set still produces a row, so suppressing here
+    /// would lose the equivalence.
     if (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set]
         && aggregation_analysis_result.group_by_with_constant_keys
-        && aggregation_analysis_result.all_group_by_keys_constant)
+        && aggregation_analysis_result.all_group_by_keys_constant
+        && !aggregation_analysis_result.aggregate_descriptions.empty())
         aggregator_params.empty_result_for_aggregation_by_empty_set = true;
 
     if (query_node.isGroupByWithRollup())

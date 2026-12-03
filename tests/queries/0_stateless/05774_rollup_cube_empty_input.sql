@@ -83,16 +83,37 @@ SELECT count() FROM
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
 );
 
--- With the suppression off, the grand-total row is emitted.
+-- With the suppression off, the constant-key level keeps its zero-count row next to the
+-- grand total, exactly like the equivalent GROUPING SETS query.
 SELECT count() FROM
 (
     SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant')
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
 );
 
--- A mixed key list is never suppressed: the real key keeps its grouping levels.
+-- A mixed key list synthesizes the constant-only subtotal and the grand total.
 SELECT count() FROM
 (
     SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant', number)
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
 );
+
+-- The constant-key grouping set and the grand total, against the GROUPING SETS equivalent.
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k')
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k')
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ())
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+
+-- Without aggregate functions a constant-key set stays keyed and produces no row, so only
+-- the grand total remains, same as GROUPING SETS.
+SELECT grouping('k') FROM numbers(0) GROUP BY ROLLUP('k');
+SELECT grouping('k') FROM numbers(0) GROUP BY CUBE('k');
+SELECT grouping('k') FROM numbers(0) GROUP BY GROUPING SETS (('k'), ());
+
+-- The constant-only subtotal of a mixed key list.
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number)
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ())
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;

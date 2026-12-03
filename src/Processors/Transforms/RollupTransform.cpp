@@ -1,6 +1,7 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -94,7 +95,26 @@ MutableColumnPtr GroupByModifierTransform::getColumnWithDefaults(size_t key, siz
     return result_column;
 }
 
-Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates_mask)
+size_t GroupByModifierTransform::leadingConstantKeys() const
+{
+    size_t leading_const = 0;
+    while (leading_const < keys.size() && isColumnConst(*intermediate_header.getByPosition(keys[leading_const]).column))
+        ++leading_const;
+    return leading_const;
+}
+
+UInt64 GroupByModifierTransform::constantKeysMask() const
+{
+    UInt64 mask = 0;
+    const auto size = keys.size();
+    for (size_t i = 0; i < size; ++i)
+        /// Reverse bit order to support previous behaviour.
+        if (isColumnConst(*intermediate_header.getByPosition(keys[i]).column))
+            mask |= UInt64(1) << (size - i - 1);
+    return mask;
+}
+
+Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates_mask, const ColumnsMask & keys_in_set)
 {
     MutableColumns columns;
     columns.reserve(intermediate_header.columns());
@@ -123,12 +143,18 @@ Chunk GroupByModifierTransform::makeGrandTotalRow(const ColumnsMask & aggregates
             new_column = state_type->createColumn();
             new_column->insertDefault();
         }
+        else if (keys_in_set[i])
+        {
+            /// A key of the synthesized grouping set: a kept constant column carries its
+            /// constant value, which `insertDefault` yields for a const column.
+            new_column = column.column->cloneEmpty();
+            new_column->insertDefault();
+        }
         else
         {
-            new_column = column.column->cloneEmpty();
-            /// Insert the default through the type: enum columns have no member with value 0, and
-            /// `DataTypeEnum::insertDefaultInto` selects the member with the smallest value, which
-            /// is what a native GROUPING SETS grand-total row reads back as.
+            /// A key outside the set: the default of its type (NULL with group_by_use_nulls,
+            /// the smallest member for enums), like a GROUPING SETS row over an empty input.
+            new_column = column.type->createColumn();
             column.type->insertDefaultInto(*new_column);
         }
         columns.push_back(std::move(new_column));
@@ -165,21 +191,32 @@ Chunk RollupTransform::generate()
         chunks.emplace_back(std::move(columns), num_rows);
         current_chunk = merge(std::move(chunks), !use_nulls, false);
     }
-    else if (!gen_chunk.hasRows() && !saw_input && !keys.empty() && !generated_grand_total
-             && !params->params.empty_result_for_aggregation_by_empty_set)
+    else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
+             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
-        /// `GROUPING SETS ((c0), ())` still reports the grand-total row (the Aggregator creates
-        /// its without-key state eagerly). Emit that row once: keys take their default values
-        /// and aggregate states are freshly created, so finalized aggregates report their
-        /// empty-input values (count() = 0). The grand-total set is the last grouping set of a
-        /// ROLLUP, numbered `keys.size()`.
-        ///
-        /// With `empty_result_for_aggregation_by_empty_set = 1` the empty grouping set produces
-        /// no row either, so nothing is emitted here (see AggregatingTransform).
-        generated_grand_total = true;
-        set_counter = keys.size();
-        gen_chunk = makeGrandTotalRow(aggregates_mask);
+        /// `GROUPING SETS` still reports one row per grouping set that aggregates without
+        /// keys: every prefix set made only of constant keys (the planner drops those keys
+        /// when aggregate functions exist, so the set loses its key), and the empty set --
+        /// unless `empty_result_for_aggregation_by_empty_set` suppresses the without-key
+        /// state. Emit those rows once each, finest set first, with the set numbers they
+        /// get in the non-empty flow.
+        if (!synthesizing)
+        {
+            synthesizing = true;
+            synthesis_level = params->params.aggregates.empty() ? 0 : leadingConstantKeys();
+            set_counter = keys.size() - synthesis_level;
+        }
+
+        ColumnsMask keys_in_set(intermediate_header.columns());
+        for (size_t i = 0; i < synthesis_level; ++i)
+            keys_in_set[keys[i]] = true;
+        gen_chunk = makeGrandTotalRow(aggregates_mask, keys_in_set);
+
+        if (synthesis_level == 0)
+            synthesis_done = true;
+        else
+            --synthesis_level;
     }
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);

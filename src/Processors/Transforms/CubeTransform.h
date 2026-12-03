@@ -27,7 +27,11 @@ private:
 
     UInt64 mask = 0;
     UInt64 grouping_set = 0;
-    bool generated_grand_total = false;
+    /// Empty-input synthesis: the subsets made only of constant keys, then the grand total.
+    bool synthesizing = false;
+    bool synthesis_done = false;
+    UInt64 synthesis_const_mask = 0;
+    UInt64 synthesis_mask = 0;
 };
 
 }

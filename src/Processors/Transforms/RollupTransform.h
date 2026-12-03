@@ -22,11 +22,17 @@ protected:
 
     MutableColumnPtr getColumnWithDefaults(size_t key, size_t n) const;
 
-    /// A single grand-total row over the intermediate header: keys take their default
-    /// values (NULLs with group_by_use_nulls) and aggregate states are freshly created
-    /// empty states, so finalized aggregates report their empty-input values (count() = 0).
-    /// Used when the input is empty and nothing was aggregated.
-    Chunk makeGrandTotalRow(const ColumnsMask & aggregates_mask);
+    /// The number of leading grouping keys that stay constant columns (kept by the planner
+    /// for ROLLUP and CUBE), and the constant-key mask in the cube's reverse-bit layout.
+    size_t leadingConstantKeys() const;
+    UInt64 constantKeysMask() const;
+
+    /// A synthetic row over the intermediate header for an empty input: aggregate positions
+    /// get freshly created empty states (so finalized aggregates report their empty-input
+    /// values, count() = 0); a key position in `keys_in_set` keeps its constant value (only
+    /// constant keys can be in a synthesized set); other key positions take their type
+    /// default (NULL with group_by_use_nulls, the smallest member for enums).
+    Chunk makeGrandTotalRow(const ColumnsMask & aggregates_mask, const ColumnsMask & keys_in_set);
 
     AggregatingTransformParamsPtr params;
 
@@ -62,7 +68,10 @@ private:
 
     size_t last_removed_key = 0;
     size_t set_counter = 0;
-    bool generated_grand_total = false;
+    /// Empty-input synthesis: the leading constant-key grouping sets, then the grand total.
+    bool synthesizing = false;
+    bool synthesis_done = false;
+    size_t synthesis_level = 0;
 };
 
 }
