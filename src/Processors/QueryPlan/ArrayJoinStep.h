@@ -45,6 +45,9 @@ public:
     /// its input has the array or its sizes, and its output does not have the column.
     [[nodiscard]] const NameSet & getOnlySizesColumns() const { return only_sizes_columns; }
 
+    /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
+    [[nodiscard]] NameSet getReadColumns() const;
+
     /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
     [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
 
@@ -76,9 +79,6 @@ public:
 
 private:
     void updateOutputHeader() override;
-
-    /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
-    [[nodiscard]] NameSet getReadColumns() const;
 
     /// The position in the input header of each column of the output header.
     [[nodiscard]] VectorWithMemoryTracking<size_t> getInputPositionsOfOutputs() const;

@@ -140,9 +140,13 @@ Block ArrayJoinAction::transformHeader(const Block & header, const NameSet & col
 /// For LEFT ARRAY JOIN an empty array has one element.
 static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
 {
-    auto full_column = column.column->convertToFullIfWrapped();
-    const auto * sizes = typeid_cast<const ColumnUInt64 *>(full_column.get());
-    const auto * array = sizes ? nullptr : getArrayJoinColumnRawPtr(full_column);
+    /// a replicated column keeps its values one time: read the sizes there, do not make the full column
+    auto full_column = column.column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(full_column.get());
+    const auto & values = replicated ? replicated->getNestedColumn() : full_column;
+
+    const auto * sizes = typeid_cast<const ColumnUInt64 *>(values.get());
+    const auto * array = sizes ? nullptr : getArrayJoinColumnRawPtr(values);
     if (!sizes && !array)
         throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array or map argument, or the sizes of an array");
 
@@ -151,7 +155,8 @@ static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & colum
     UInt64 total = 0;
     for (size_t row = 0; row < offsets.size(); ++row)
     {
-        UInt64 size = sizes ? sizes->getData()[row] : array->getOffsets()[row] - array->getOffsets()[static_cast<ssize_t>(row) - 1];
+        size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
+        UInt64 size = sizes ? sizes->getData()[index] : array->getOffsets()[index] - array->getOffsets()[static_cast<ssize_t>(index) - 1];
         total += is_left ? std::max<UInt64>(size, 1) : size;
         offsets[row] = total;
     }

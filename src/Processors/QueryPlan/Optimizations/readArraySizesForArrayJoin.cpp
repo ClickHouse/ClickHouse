@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -75,20 +76,33 @@ size_t tryReadArraySizesForArrayJoin(QueryPlan::Node * parent_node, QueryPlan::N
     size_t updated_layers = 0;
     for (const auto & column : array_join_step->getOnlySizesColumns())
     {
-        if (!isArray(array_join_step->getInputHeaders().front()->getByName(column).type))
+        const auto & type = array_join_step->getInputHeaders().front()->getByName(column).type;
+        if (!isArray(type) && !isMap(type))
             continue;
 
         /// the steps that pass the array from the read, from the top, and the name of the array below each one
         VectorWithMemoryTracking<std::pair<QueryPlan::Node *, String>> passing_steps;
         auto * node = parent_node->children.front();
         String name = column;
-        while (auto * dag = tryGetExpression(*node->step))
+        while (node->children.size() == 1)
         {
-            const auto * input = node->children.size() == 1 ? findPassedInput(*dag, name) : nullptr;
-            if (!input)
+            if (const auto * dag = tryGetExpression(*node->step))
+            {
+                const auto * input = findPassedInput(*dag, name);
+                if (!input)
+                    break;
+                passing_steps.emplace_back(node, name);
+                name = input->result_name;
+            }
+            else if (const auto * lower_array_join_step = typeid_cast<const ArrayJoinStep *>(node->step.get()))
+            {
+                /// it only repeats the rows of the column
+                if (lower_array_join_step->getReadColumns().contains(name))
+                    break;
+                passing_steps.emplace_back(node, name);
+            }
+            else
                 break;
-            passing_steps.emplace_back(node, name);
-            name = input->result_name;
             node = node->children.front();
         }
 
@@ -104,7 +118,8 @@ size_t tryReadArraySizesForArrayJoin(QueryPlan::Node * parent_node, QueryPlan::N
         NameAndTypePair sizes{*sizes_name, std::make_shared<DataTypeUInt64>()};
         for (auto & [passing_node, output_name] : passing_steps | std::views::reverse)
         {
-            replacePassedInput(*tryGetExpression(*passing_node->step), output_name, sizes);
+            if (auto * dag = tryGetExpression(*passing_node->step))
+                replacePassedInput(*dag, output_name, sizes);
             passing_node->step->updateInputHeader(passing_node->children.front()->step->getOutputHeader(), 0);
             sizes.name = output_name;
         }
