@@ -822,7 +822,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
                             "Declare the desired `Date`/`DateTime` or `Date32`/`DateTime64` types directly in the table definition.");
 
         return std::make_shared<StorageMaterializedPostgreSQL>(
-                args.table_id, args.mode, isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+                args.table_id, args.mode, isFreshDefinition(args.mode),
                 configuration.database, configuration.table_or_query.getTableName(), connection_info,
                 metadata, args.getContext(),
                 std::move(postgresql_replication_settings));
