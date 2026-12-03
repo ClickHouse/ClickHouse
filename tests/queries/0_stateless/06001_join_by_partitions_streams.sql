@@ -109,7 +109,8 @@ SETTINGS query_plan_join_shard_by_partitions = 1, enable_join_runtime_filters = 
 
 SELECT 'results when the groups spill';
 -- The streams of a group share the join of the group, which switches to the external join. The share of
--- a group of the threshold is in proportion to its streams.
+-- a group of the threshold is in proportion to its streams, but a threshold as small as this one is not
+-- divided: the share of a group of one stream would be below the size of a hash table of a few rows.
 SET max_bytes_before_external_join = 300000;
 
 SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM jbp_l AS l FULL JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k
