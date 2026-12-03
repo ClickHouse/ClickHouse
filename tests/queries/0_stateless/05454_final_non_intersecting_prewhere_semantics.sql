@@ -149,6 +149,8 @@ SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final =
 DROP TABLE t_final_prewhere_throw;
 
 SELECT 'Not applied with a stateful function in PREWHERE, which would see fewer rows after the filter of the engine';
+-- The rows that `rowNumberInAllBlocks` numbers depend on the direction of the key, which the test runner may reverse.
+SET force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS t_final_prewhere_stateful_prewhere;
 CREATE TABLE t_final_prewhere_stateful_prewhere (key UInt64, v UInt8, ver UInt64, is_deleted UInt8)
 ENGINE = ReplacingMergeTree(ver, is_deleted) ORDER BY key;
