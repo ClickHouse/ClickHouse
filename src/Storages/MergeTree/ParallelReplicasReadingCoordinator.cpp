@@ -185,6 +185,9 @@ public:
     /// Total number of marks a replica wants per coordinator request, announced once by the first replica.
     size_t announced_min_marks_per_request{0};
 
+    /// Parallel replicas protocol version of the replica whose announcement created this coordinator.
+    UInt64 creator_protocol_version{DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION};
+
     ProgressCallback progress_callback;
 
     struct ReplicaStatus
@@ -1213,6 +1216,13 @@ ParallelReadResponse InOrderCoordinator::handleRequest(ParallelReadRequest reque
 }
 
 
+/// Before protocol `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE` a replica read a merge join input in order
+/// where a newer one reads it in `Default` mode. On such a mode mismatch the replica is left out and the others read its share.
+static bool leaveOutOnModeMismatch(UInt64 replica_protocol_version, UInt64 creator_protocol_version)
+{
+    return std::min(replica_protocol_version, creator_protocol_version) < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE;
+}
+
 InitialAllRangesAnnouncementResponse
 ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
 {
@@ -1275,19 +1285,16 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
         }
     }
 
-    /// A replica older than `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE` reads a merge join input in order
-    /// while this initiator reads it in `Default` mode. It is left out, and the other replicas read its share.
-    if (announcement.replica_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE)
+    if (auto it = stream_to_coordinator.find(announcement.stream_id); it != stream_to_coordinator.end()
+        && it->second->getCoordinationMode() != announcement.mode
+        && leaveOutOnModeMismatch(announcement.replica_protocol_version, it->second->creator_protocol_version))
     {
-        auto it = stream_to_coordinator.find(announcement.stream_id);
-        if (it != stream_to_coordinator.end() && it->second->getCoordinationMode() != announcement.mode)
-        {
-            LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"),
-                "Ignoring announcement from replica {} (protocol {}) for stream {} in {} mode, the stream is read in {} mode",
-                announcement.replica_num, announcement.replica_protocol_version, announcement.stream_id,
-                magic_enum::enum_name(announcement.mode), magic_enum::enum_name(it->second->getCoordinationMode()));
-            return response;
-        }
+        LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"),
+            "Ignoring announcement from replica {} (protocol {}) for stream {} in {} mode, the stream is read in {} mode (created by protocol {})",
+            announcement.replica_num, announcement.replica_protocol_version, announcement.stream_id,
+            magic_enum::enum_name(announcement.mode), magic_enum::enum_name(it->second->getCoordinationMode()),
+            it->second->creator_protocol_version);
+        return response;
     }
 
     const bool first_announcement_for_stream = !stream_to_coordinator.contains(announcement.stream_id);
@@ -1295,6 +1302,8 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     const bool needs_parts = announcement.mode != CoordinationMode::Default || announcement.wants_analyzed_ranges;
 
     auto coordinator = getOrCreateCoordinator(announcement.stream_id, announcement.mode);
+    if (first_announcement_for_stream)
+        coordinator->creator_protocol_version = announcement.replica_protocol_version;
 
     if (is_reading_completed)
         return response;
@@ -1386,12 +1395,13 @@ ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelR
 
         if (request.mode != coordinator->getCoordinationMode())
         {
-            if (request.replica_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MERGE_JOIN_DEFAULT_MODE)
+            if (leaveOutOnModeMismatch(request.replica_protocol_version, coordinator->creator_protocol_version))
             {
                 LOG_DEBUG(getLogger("ParallelReplicasReadingCoordinator"),
-                    "Replica {} (protocol {}) asked for stream {} in {} mode, the stream is read in {} mode; telling it that reading is finished",
+                    "Replica {} (protocol {}) asked for stream {} in {} mode, the stream is read in {} mode (created by protocol {}); telling it that reading is finished",
                     request.replica_num, request.replica_protocol_version, request.stream_id,
-                    magic_enum::enum_name(request.mode), magic_enum::enum_name(coordinator->getCoordinationMode()));
+                    magic_enum::enum_name(request.mode), magic_enum::enum_name(coordinator->getCoordinationMode()),
+                    coordinator->creator_protocol_version);
                 return response;
             }
 

@@ -297,5 +297,16 @@ def test_split_topology_merge_join_rolling_upgrade(start_cluster):
             == "1000000\n"
         )
 
+    # Without the local plan any replica can create the stream, including a 26.5 one that reads it in order.
+    no_local_plan_settings = {**split_settings, "parallel_replicas_local_plan": 0}
+    for _ in range(10):
+        assert (
+            split_topology_nodes[2].query(
+                "SELECT count() FROM tm AS x INNER JOIN (SELECT number AS a FROM numbers(100000)) AS y ON x.a = y.a",
+                settings=no_local_plan_settings,
+            )
+            == "1000000\n"
+        )
+
     for node in split_topology_nodes:
         node.query("drop table tm sync")
