@@ -863,10 +863,10 @@ UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
     return result;
 }
 
-Block RegExpTreeDictionary::getReadHeader(Block) const
+Block RegExpTreeDictionary::getReadHeader(Block requested_header) const
 {
     auto string_array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    return Block
+    Block node_header
     {
         {std::make_shared<DataTypeUInt64>(), kId},
         {std::make_shared<DataTypeUInt64>(), kParentId},
@@ -874,6 +874,16 @@ Block RegExpTreeDictionary::getReadHeader(Block) const
         {string_array_type, kKeys},
         {string_array_type, kValues},
     };
+
+    /// A key or an attribute can have the name of a node column but another type, it is not read.
+    Block header;
+    for (const auto & column : node_header)
+    {
+        const auto * requested = requested_header.findByName(column.name);
+        if (!requested || requested->type->equals(*column.type))
+            header.insert(column);
+    }
+    return header;
 }
 
 Pipe RegExpTreeDictionary::read(const Names & , size_t max_block_size, size_t) const
