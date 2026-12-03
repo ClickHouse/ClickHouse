@@ -41,8 +41,11 @@
 #include <absl/container/inlined_vector.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
@@ -69,7 +72,6 @@ namespace Setting
     extern const SettingsBool use_text_index_header_cache;
     extern const SettingsBool use_text_index_postings_cache;
     extern const SettingsUInt64 max_memory_usage;
-    extern const SettingsTimezone session_timezone;
     extern const SettingsBool use_text_index_like_evaluation_by_dictionary_scan;
     extern const SettingsUInt64 text_index_like_min_pattern_length;
     extern const SettingsBool allow_hyperscan;
@@ -1177,15 +1179,13 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
-/// A type-specific subcolumn (`path.:`Type``) reads `path` as `Type`, or the default of `Type` where the path is
-/// missing or has another type, unless `Type` can hold NULL. The index stores nothing for such a granule, so a
-/// predicate that the default satisfies cannot prune it. A subcolumn of the read, such as `.size0`, is not the
-/// value the index stores at all.
+/// `path.:`Type`` reads the default of `Type` where the path is missing or has another type, so a needle equal to
+/// it cannot prune. A subcolumn of the read, such as `.size0`, is not the stored text.
 struct TypedRead
 {
     bool is_subcolumn_of_read = false;
-    DataTypePtr read_type;  /// the type read, null when it is not a typed read
-    DataTypePtr type;       /// null when it is not a typed read or `Type` can hold NULL
+    DataTypePtr read_type;  /// null if this is not a typed read
+    DataTypePtr type;       /// null then, or if `Type` can hold NULL
 };
 
 static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
@@ -1209,7 +1209,7 @@ static TypedRead classifyTypedRead(const RPNBuilderTreeNode & node)
     return read;
 }
 
-/// The text a `String` needle searches for as it is: rendering it by its type would pad a `FixedString` again.
+/// A `String` needle as it is: rendering it would pad a `FixedString` again.
 static String needleText(const Field & value, const DataTypePtr & type)
 {
     return value.getType() == Field::Types::String ? value.safeGet<String>() : serializeFieldAsText(value, type);
@@ -1258,15 +1258,90 @@ static bool hasFixedString(const DataTypePtr & type)
     return false;
 }
 
-/// The text of a `DateTime` without a time zone in its type depends on the session time zone, which the index
-/// does not store. `KeyCondition` declines the analysis under the setting for the same reason.
-static bool sessionTimeZoneIsSet(const ContextPtr & context)
+/// Whether the session's format settings change a rendering: the index text keeps the declared defaults.
+static bool formatSettingsChangeRendering(const ContextPtr & context)
 {
-    return !context->getSettingsRef()[Setting::session_timezone].value.empty();
+    static const std::pair<DataTypePtr, MutableColumnPtr> probes[] = {
+        {DataTypeFactory::instance().get("Bool"), [] { auto c = ColumnUInt8::create(); c->insertValue(1); c->insertValue(0); return c; }()},
+        {DataTypeFactory::instance().get("Float64"), [] { auto c = ColumnFloat64::create(); c->insertValue(0.25); c->insertValue(1e-7); return c; }()},
+        {DataTypeFactory::instance().get("Array(Float64)"), [] { auto n = ColumnFloat64::create(); n->insertValue(0.25); n->insertValue(1.5); n->insertValue(1e-7); auto o = ColumnArray::ColumnOffsets::create(); o->insertValue(2); o->insertValue(3); return ColumnArray::create(std::move(n), std::move(o)); }()},
+        {DataTypeFactory::instance().get("DateTime64(6, 'UTC')"), [] { auto c = ColumnDecimal<DateTime64>::create(6, 0); c->insertValue(123000); return c; }()},
+        {DataTypeFactory::instance().get("Decimal(18, 6)"), [] { auto c = ColumnDecimal<Decimal128>::create(6, 0); c->insertValue(Decimal128(1500000)); return c; }()},
+    };
+    const auto session_settings = getFormatSettings(context);
+    const auto & default_settings = getDefaultFormatSettings();
+    const auto render = [](const DataTypePtr & type, const IColumn & column, size_t row, const FormatSettings & settings)
+    {
+        WriteBufferFromOwnString buf;
+        type->getDefaultSerialization()->serializeText(column, row, buf, settings);
+        return buf.str();
+    };
+    for (const auto & [type, column] : probes)
+        for (size_t row = 0; row < column->size(); ++row)
+            if (render(type, *column, row, session_settings) != render(type, *column, row, default_settings))
+                return true;
+    return false;
 }
 
-/// A `JSONAllValues` index stores the value as rendered at the declared default format settings. `argument` is the
-/// predicate's argument as written, `node` is what the index matches after unwrapping a lossless conversion of it.
+/// A `Date` or `Time` fragment, or a digit for a token or a pattern: a time zone changes only the digits.
+static bool mayTouchTimeZoneDependentText(std::string_view text, bool token_or_pattern)
+{
+    auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (token_or_pattern)
+        return std::ranges::any_of(text, is_digit);
+
+    for (size_t i = 0; i < text.size();)
+    {
+        if (!is_digit(text[i]))
+        {
+            ++i;
+            continue;
+        }
+        size_t digits = 0;
+        while (i + digits < text.size() && is_digit(text[i + digits]))
+            ++digits;
+        /// `YYYY-MM-DD` or `hh:mm:ss`
+        if (digits >= 2 && digits <= 4 && i + digits + 5 < text.size()
+            && (text[i + digits] == '-' || text[i + digits] == ':')
+            && is_digit(text[i + digits + 1]) && is_digit(text[i + digits + 2])
+            && text[i + digits + 3] == text[i + digits]
+            && is_digit(text[i + digits + 4]) && is_digit(text[i + digits + 5]))
+            return true;
+        i += digits;
+    }
+    return false;
+}
+
+static bool needleMayTouchTimeZoneDependentText(const Field & value, bool token_or_pattern)
+{
+    if (value.getType() == Field::Types::String)
+        return mayTouchTimeZoneDependentText(value.safeGet<String>(), token_or_pattern);
+    if (value.getType() != Field::Types::Array)
+        return true;
+    return std::ranges::any_of(value.safeGet<Array>(), [&](const Field & element) { return needleMayTouchTimeZoneDependentText(element, token_or_pattern); });
+}
+
+/// An undeclared path, or a `DateTime` without an explicit time zone in the declared type or in the type read.
+static bool jsonPathMayHoldTimeZoneDependentText(
+    const RPNBuilderTreeNode & node,
+    const JSONSubcolumnIndexInfo & json_info,
+    const JSONIndexArgumentTypes & json_argument_types)
+{
+    const auto read = classifyTypedRead(node);
+    if (read.read_type)
+        return mayDependOnSessionTimeZone(read.read_type);
+    const auto path_type = getTypedPathType(json_info, json_argument_types);
+    return !path_type || mayDependOnSessionTimeZone(*path_type);
+}
+
+/// Whether the argument or the node is `toString()` or a cast to `String`.
+static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, const RPNBuilderTreeNode & node)
+{
+    return stringConversionOfJSONPath(argument) || stringConversionOfJSONPath(node);
+}
+
+/// Whether a conversion of the JSON path compares the stored text, rendered at the declared default format settings.
+/// `argument` is the argument as written, `node` the matched path after a lossless conversion is unwrapped.
 static bool conversionOfJSONPathIsSafeToPrune(
     const RPNBuilderTreeNode & argument,
     const RPNBuilderTreeNode & node,
@@ -1276,8 +1351,8 @@ static bool conversionOfJSONPathIsSafeToPrune(
 {
     const auto path_type = getTypedPathType(json_info, json_argument_types);
 
-    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL, and pruning the granule would
-    /// turn that failure into a result. Every conversion down to the subcolumn counts, not the outer one alone.
+    /// A conversion of a `Nullable` subcolumn to a non-nullable type fails on a NULL: pruning would turn the
+    /// failure into a result.
     const auto subcolumn = node.isFunction() ? node.toFunctionNode().getArgumentAt(0) : node;
     const auto * subcolumn_dag = subcolumn.getDAGNode();
     const bool nullable_subcolumn = (subcolumn_dag && isNullableOrLowCardinalityNullable(subcolumn_dag->result_type))
@@ -1296,24 +1371,17 @@ static bool conversionOfJSONPathIsSafeToPrune(
         }
     }
 
-    /// A cast to another type compares the value, not its text. The cast may be wrapped, so both nodes count.
+    /// A cast to another type compares the value, not its text; it may be wrapped.
     if (isCastOrToString(argument) && !stringConversionOfJSONPath(argument))
         return false;
     if (isCastOrToString(node) && !stringConversionOfJSONPath(node))
         return false;
-    const auto * conversion = stringConversionOfJSONPath(argument);
-    if (!conversion)
-        conversion = stringConversionOfJSONPath(node);
-    if (!conversion)
+    if (!isStringConversionOfJSONPath(argument, node))
         return true;
-    if (hasNonDefaultFormatSettings(context->getSettingsRef()) || sessionTimeZoneIsSet(context))
+    if (formatSettingsChangeRendering(context))
         return false;
-    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops, and renders a `DateTime`
-    /// without an explicit time zone in the time zone of the session that wrote the part.
-    const auto read = classifyTypedRead(node);
-    if ((path_type && hasFixedString(*path_type)) || (read.read_type && mayDependOnSessionTimeZone(read.read_type)))
-        return false;
-    return !path_type || !mayDependOnSessionTimeZone(*path_type);
+    /// The index keeps the trailing zero bytes of a `FixedString` that the conversion drops.
+    return !path_type || !hasFixedString(*path_type);
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1491,6 +1559,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     else if (auto json_info = tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types, {}, true))
     {
+        const bool string_conversion = isStringConversionOfJSONPath(argument_node, index_column_node);
         if (!conversionOfJSONPathIsSafeToPrune(argument_node, index_column_node, *json_info, json_argument_types, getContext()))
             return false;
         has_index_column = true;
@@ -1504,8 +1573,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             && WhichDataType(removeLowCardinalityAndNullable(argument_node.getDAGNode()->result_type)).isStringOrFixedString())
             is_special_text_index_function = true;
 
-        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does not
-        /// keep: a `FixedString` one drops its padding in the comparison only.
+        /// A `Variant` or `Dynamic` constant compares by its active alternative, which the text searched for does
+        /// not keep.
         const WhichDataType needle_type(*removeLowCardinalityAndNullable(value_type));
         if (needle_type.isVariant() || needle_type.isDynamic())
             return false;
@@ -1517,6 +1586,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             value_field = serializeFieldAsText(value_field, value_type);
             value_type = std::make_shared<DataTypeString>();
         }
+
+        /// The index renders a `DateTime` without an explicit time zone in the time zone of the INSERT session.
+        if (string_conversion
+            && jsonPathMayHoldTimeZoneDependentText(index_column_node, *json_info, json_argument_types)
+            && needleMayTouchTimeZoneDependentText(value_field, function_name != "equals"))
+            return false;
 
         json_typed_read = classifyTypedRead(index_column_node);
     }
@@ -2773,6 +2848,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     bool has_index_for_argument = false;
     bool padded = false;
     std::optional<RPNBuilderTreeNode> json_node;
+    std::optional<JSONSubcolumnIndexInfo> json_path_info;
+    bool json_path_conversion = false;
 
     auto has_index = [&](const RPNBuilderTreeNode & argument)
     {
@@ -2795,6 +2872,8 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             if (!conversionOfJSONPathIsSafeToPrune(argument, node, *json_info, json_argument_types, getContext()))
                 return false;
             json_node = node;
+            json_path_info = *json_info;
+            json_path_conversion = isStringConversionOfJSONPath(argument, node);
             return true;
         }
         return false;
@@ -2858,8 +2937,12 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
     const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
 
-    /// A type-specific subcolumn reads the type default where the path is missing or has another type:
-    /// an element equal to the text of that default may match a granule the index has no token of.
+    if (json_path_conversion && jsonPathMayHoldTimeZoneDependentText(*json_node, *json_path_info, json_argument_types))
+        for (size_t i = 0; i < set_column_values.size(); ++i)
+            if (mayTouchTimeZoneDependentText(std::string_view(set_column_values.getDataAt(i)), false))
+                return false;
+
+    /// A set element equal to the default of a type-specific read may match a granule with no token of it.
     if (json_node)
     {
         const auto read = classifyTypedRead(*json_node);

@@ -23,6 +23,8 @@ index condition: toString-wrapped, LIKE
 ['Parts: 1 | Granules: 4','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: [])','Parts: 1/1','Granules: 4/4']
 index condition: toString-wrapped, absent non-string value
 ['Parts: 0 | Granules: 0','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["999"])','Parts: 0/1','Granules: 0/4']
+index condition: toString-wrapped, a format setting that changes no rendering (index used)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 4/4','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 2/4']
 render settings: conversion-wrapped predicates must not use the index
 results: DateTime64 path, default settings (index still used)
 [1]
@@ -116,11 +118,11 @@ index condition: Array(DateTime) path without a time zone (no pruning)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
 index condition: DateTime(UTC) path (index used)
 ['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1','Name: vals','Condition: (mode: All; tokens: ["2024-01-01 00:00:00"])','Parts: 1/1','Granules: 1/1']
-results: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
+results: DateTime(UTC) path, session time zone Asia/Tokyo (index used)
 [1]
 [1]
-index condition: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)
-['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1']
+index condition: DateTime(UTC) path, session time zone Asia/Tokyo (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 1/1','Name: vals','Condition: (mode: All; tokens: ["2024-01-01 00:00:00"])','Parts: 1/1','Granules: 1/1']
 needle padding and Variant constants: the comparison drops the padding, the text searched for keeps it
 results: Variant constant with a FixedString alternative (no pruning)
 [2]
@@ -136,3 +138,22 @@ results: padded FixedString constant equal to the default
 [1,2,3]
 index condition: padded FixedString constant equal to the default (no pruning)
 ['Parts: 1 | Granules: 3','Condition: true','Parts: 1/1','Granules: 3/3']
+a needle that may be a rendering of a DateTime without an explicit time zone cannot prune an undeclared path; other needles keep the index under any session time zone
+index condition: DateTime-shaped needle on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: other needle under a session time zone (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: ["aaa", "host"])','Parts: 1/1','Granules: 1/2']
+index condition: DateTime-shaped needle under a session time zone (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: token with a digit and a letter on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: pattern with a digit and a letter on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+a regexp with a digit matches the rendering of a DateTime in the time zone of the session, not the one of the part
+results: regexp anchored at a digit
+[1]
+[1]
+index condition: regexp with a digit on an undeclared path (no pruning)
+['Parts: 1 | Granules: 2','Condition: true','Parts: 1/1','Granules: 2/2']
+index condition: regexp without a digit on an undeclared path (index used)
+['Parts: 1 | Granules: 1','Condition: true','Parts: 1/1','Granules: 2/2','Name: vals','Condition: (mode: All; tokens: [" do", "azy", "dog", "laz", "y d", "zy "])','Parts: 1/1','Granules: 1/2']

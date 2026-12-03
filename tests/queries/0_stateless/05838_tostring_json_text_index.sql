@@ -1,11 +1,8 @@
 -- Tags: no-fasttest, no-parallel-replicas, no-replicated-database, no-random-merge-tree-settings, no-random-settings
--- A text index over JSONAllValues(json) must also serve filters that wrap the JSON subcolumn
--- into toString(): toString() renders the value's text representation, which is exactly what
--- JSONAllValues stores (string values as-is, other types as text), same as an explicit CAST.
--- The pruning is declined where the predicate does not compare the indexed text or may fail on a row:
--- non-default format settings, a set session time zone, typed FixedString paths and DateTime paths without an
--- explicit time zone, casts to a type other than String, casts of a Nullable subcolumn to a non-nullable type,
--- and type-specific reads of a path (path.:`Type`).
+-- A text index over JSONAllValues(json) also serves filters that wrap the subcolumn into toString(): it renders
+-- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
+-- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
+-- may hold a DateTime without a time zone, casts to another type, Nullable subcolumns, type-specific reads.
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -72,6 +69,11 @@ SELECT groupArray(line) FROM (
 SELECT 'index condition: toString-wrapped, absent non-string value';
 SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index WHERE toString(data.n) = '999')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'index condition: toString-wrapped, a format setting that changes no rendering (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index WHERE toString(data.host) = 'host_aaa' SETTINGS output_format_parquet_batch_size = 2)
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index;
@@ -378,10 +380,10 @@ SELECT groupArray(line) FROM (
 
 SET session_timezone = 'Asia/Tokyo';
 
-SELECT 'results: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)';
+SELECT 'results: DateTime(UTC) path, session time zone Asia/Tokyo (index used)';
 SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00';
 SELECT groupArray(id) FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00' SETTINGS use_skip_indexes = 0;
-SELECT 'index condition: DateTime(UTC) path, session time zone Asia/Tokyo (no pruning)';
+SELECT 'index condition: DateTime(UTC) path, session time zone Asia/Tokyo (index used)';
 SELECT groupArray(line) FROM (
     SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz WHERE toString(data.tu) = '2024-01-01 00:00:00')
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
@@ -440,3 +442,80 @@ SELECT groupArray(line) FROM (
 ) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
 
 DROP TABLE test_tostring_json_text_index_needle_ngrams;
+
+SELECT 'a needle that may be a rendering of a DateTime without an explicit time zone cannot prune an undeclared path; other needles keep the index under any session time zone';
+DROP TABLE IF EXISTS test_tostring_json_text_index_tz_dynamic;
+CREATE TABLE test_tostring_json_text_index_tz_dynamic
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+INSERT INTO test_tostring_json_text_index_tz_dynamic (id, data) VALUES (1, '{"host": "host_aaa", "ts": "2024-01-01 00:00:00"}'), (2, '{"code": "v2"}');
+
+SELECT 'index condition: DateTime-shaped needle on an undeclared path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz_dynamic WHERE toString(data.ts) = '2024-01-01 00:00:00')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = 'Asia/Tokyo';
+
+SELECT 'index condition: other needle under a session time zone (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz_dynamic WHERE toString(data.host) = 'host_aaa')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: DateTime-shaped needle under a session time zone (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz_dynamic WHERE toString(data.ts) = '2024-01-01 00:00:00')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = '';
+
+SELECT 'index condition: token with a digit and a letter on an undeclared path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz_dynamic WHERE hasToken(toString(data.code), 'v2'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: pattern with a digit and a letter on an undeclared path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_tz_dynamic WHERE toString(data.code) LIKE '%v2%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_tz_dynamic;
+
+SELECT 'a regexp with a digit matches the rendering of a DateTime in the time zone of the session, not the one of the part';
+DROP TABLE IF EXISTS test_tostring_json_text_index_regexp_ngrams;
+CREATE TABLE test_tostring_json_text_index_regexp_ngrams
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+SET session_timezone = 'UTC';
+
+INSERT INTO test_tostring_json_text_index_regexp_ngrams (id, data) VALUES (1, '{"ts": "2023-12-31 20:00:00"}'), (2, '{"host": "lazy dog"}');
+
+SET session_timezone = 'Asia/Tokyo';
+
+SELECT 'results: regexp anchored at a digit';
+SELECT groupArray(id) FROM test_tostring_json_text_index_regexp_ngrams WHERE match(toString(data.ts), '^2024');
+SELECT groupArray(id) FROM test_tostring_json_text_index_regexp_ngrams WHERE match(toString(data.ts), '^2024') SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: regexp with a digit on an undeclared path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_regexp_ngrams WHERE match(toString(data.ts), '^2024'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT 'index condition: regexp without a digit on an undeclared path (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_regexp_ngrams WHERE match(toString(data.host), 'lazy dog'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SET session_timezone = '';
+
+DROP TABLE test_tostring_json_text_index_regexp_ngrams;
