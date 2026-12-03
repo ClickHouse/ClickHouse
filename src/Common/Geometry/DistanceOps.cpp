@@ -1266,8 +1266,13 @@ inline bool discInterval(const Point & p, Float64 wx, Float64 wy, const Point & 
     const Float64 qy = p.y - center.y;
     const Float64 a = wx * wx + wy * wy;
     const Float64 b = qx * wx + qy * wy;
-    const Float64 c = qx * qx + qy * qy - distance * distance;
-    const Float64 discriminant = b * b - a * c;
+
+    /// The discriminant of `|q + t * w|^2 = distance^2` is `b^2 - a * (|q|^2 - distance^2)`: the difference of two
+    /// numbers of the size of `|q|^2 * |w|^2`, in which nothing is left of the distance when the segment is
+    /// a hundred million times longer than it. The same number is `a * distance^2 - (q x w)^2`, where the cross
+    /// product is the distance of the centre from the line of the segment times the length of the segment.
+    const Float64 cross = qx * wy - qy * wx;
+    const Float64 discriminant = a * distance * distance - cross * cross;
     if (!(discriminant >= 0) || a == 0)
         return false;
     const Float64 root = std::sqrt(discriminant);
