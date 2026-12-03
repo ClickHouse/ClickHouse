@@ -5,5 +5,8 @@ data_uint64, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
 totals_string, TabSeparated: b a c  z
 totals_uint64, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
 totals_two_rows, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
+totals_zero_rows, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
 data_fewer_columns, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
+data_more_columns, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
 data_other_name, TabSeparated: UNEXPECTED_PACKET_FROM_SERVER
+help: UNEXPECTED_PACKET_FROM_SERVER

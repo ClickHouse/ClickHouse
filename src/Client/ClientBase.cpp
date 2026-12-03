@@ -6880,12 +6880,19 @@ Block ClientBase::fetchInternalQueryResult(
     }, settings_always_sent);
 
     Blocks blocks;
+    Block header;
     while (true)
     {
         Packet packet = connection->receivePacket();
         switch (packet.type)
         {
             case Protocol::Server::Data:
+                if (packet.block.empty())
+                    continue;
+                if (header.empty())
+                    header = packet.block.cloneEmpty();
+                else
+                    checkResultBlockStructure(packet.block, header, "data");
                 /// The first data block is the empty header; only blocks with rows carry results.
                 /// The blocks are concatenated below, and the server may send the same column in a
                 /// different representation in each block (constant, sparse, replicated), while

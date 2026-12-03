@@ -7,9 +7,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # `clickhouse-client` formats every block of the result with the types of the first one, so it must refuse
 # a block of data, totals or extremes of another structure, and totals or extremes of another number of rows.
 # The server is a script that speaks the native protocol and answers as the name of the table says.
+# The interactive `help` command, which concatenates the blocks of its queries, is checked too.
 
 PEER_SCRIPT="${CLICKHOUSE_TMP}/06004_peer_${CLICKHOUSE_DATABASE}.py"
 PEER_PORT_FILE="${CLICKHOUSE_TMP}/06004_peer_${CLICKHOUSE_DATABASE}.port"
+HELP_EXPECT="${CLICKHOUSE_TMP}/06004_help_${CLICKHOUSE_DATABASE}.exp"
+HISTORY_FILE="${CLICKHOUSE_TMP}/06004_history_${CLICKHOUSE_DATABASE}"
 
 rm -f "$PEER_PORT_FILE"
 
@@ -70,7 +73,9 @@ ANSWERS = {
     "totals_string": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=strings(b"z")))],
     "totals_uint64": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=uint64s(1)))],
     "totals_two_rows": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=strings(b"y", b"z")))],
+    "totals_zero_rows": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_TOTALS, block(x=strings()))],
     "data_fewer_columns": [(SERVER_DATA, block(x=strings(b"b"), y=strings(b"c"))), (SERVER_DATA, block(x=strings(b"d")))],
+    "data_more_columns": [(SERVER_DATA, block(x=strings(b"b"))), (SERVER_DATA, block(x=strings(b"c"), y=strings(b"d")))],
     "data_other_name": [(SERVER_DATA, block(x=strings(b"b", b"a", b"c"))), (SERVER_DATA, block(y=strings(b"d")))],
 }
 
@@ -146,9 +151,27 @@ def skip_block(reader):
     reader.varuint()
 
 
+# The `help` command: the header, a block of the result and a block of another type.
+DOCUMENTATION = [
+    (SERVER_DATA, block(name=strings(), type=strings(), description=strings())),
+    (SERVER_DATA, block(name=strings(b"zzz"), type=strings(b"Function"), description=strings(b"d"))),
+    (SERVER_DATA, block(name=uint64s(1), type=strings(b"Function"), description=strings(b"d"))),
+]
+
+# The questions about `readonly` and `dialect` of the session, which may precede the queries of the `help` command.
+# The client sends no query parameters at this revision, so both get the same answer.
+SETTINGS = [(SERVER_DATA, block(value=strings())), (SERVER_DATA, block(value=strings(b"0")))]
+
+
 def answer(query):
-    table = re.search(r"FROM (\w+)", query).group(1)
-    return b"".join(packet(packet_type, content) for packet_type, content in ANSWERS[table]) + varuint(SERVER_END_OF_STREAM)
+    if "system.documentation" in query:
+        packets = DOCUMENTATION
+    elif "system.settings" in query:
+        packets = SETTINGS
+    else:
+        table = re.search(r"FROM (\w+)", query)
+        packets = ANSWERS.get(table.group(1), []) if table else []
+    return b"".join(packet(packet_type, content) for packet_type, content in packets) + varuint(SERVER_END_OF_STREAM)
 
 
 def serve(connection):
@@ -194,7 +217,7 @@ EOF
 python3 "$PEER_SCRIPT" "$PEER_PORT_FILE" &
 PEER_PID=$!
 # shellcheck disable=SC2064
-trap "kill $PEER_PID 2>/dev/null; rm -f '$PEER_SCRIPT' '$PEER_PORT_FILE'" EXIT
+trap "kill $PEER_PID 2>/dev/null; rm -f '$PEER_SCRIPT' '$PEER_PORT_FILE' '$HELP_EXPECT' '$HISTORY_FILE'" EXIT
 
 for _ in {1..300}; do
     [ -s "$PEER_PORT_FILE" ] && break
@@ -232,5 +255,32 @@ query_client data_uint64 TabSeparated
 query_client totals_string TabSeparated
 query_client totals_uint64 TabSeparated
 query_client totals_two_rows TabSeparated
+query_client totals_zero_rows TabSeparated
 query_client data_fewer_columns TabSeparated
+query_client data_more_columns TabSeparated
 query_client data_other_name TabSeparated
+
+cat > "$HELP_EXPECT" <<'EOF'
+log_user 0
+set timeout 60
+
+spawn bash -c [lindex $argv 0]
+expect {
+    ":) " {}
+    timeout { puts "help: no prompt"; exit 0 }
+    eof { puts "help: no prompt"; exit 0 }
+}
+send -- "help zzz\r"
+expect {
+    "Unexpected structure of a block of data from the server" { puts "help: UNEXPECTED_PACKET_FROM_SERVER" }
+    "Received signal" { puts "help: crash" }
+    -re {The help command failed:[^\n]*\n} { puts "help: another error" }
+    ":) " { puts "help: no error" }
+    eof { puts "help: crash" }
+    timeout { puts "help: timeout" }
+}
+send -- "\4"
+expect eof
+EOF
+
+expect -f "$HELP_EXPECT" "${CLICKHOUSE_CLIENT_BINARY} --host 127.0.0.1 --port ${PEER_PORT} --compression 0 --disable_suggestion --no-warnings --progress no --highlight 0 --history_file=${HISTORY_FILE}"
