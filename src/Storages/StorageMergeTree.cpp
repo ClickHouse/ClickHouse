@@ -2883,6 +2883,18 @@ std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const 
     }
 }
 
+/// Whether an entry in memory and an entry that was just read from the file of the same version are the same mutation.
+/// The version of a mutation is a block number, and a node that starts with a table that has neither parts nor
+/// mutations counts the block numbers from the beginning. So for a node that has loaded the mutations before that,
+/// the version alone does not tell which mutation it is (see `loadMutations`).
+static bool isSameMutation(const MergeTreeMutationEntry & in_memory, const MergeTreeMutationEntry & from_file)
+{
+    /// What the file has, see `MergeTreeMutationEntry::writeText`. The CSN is added to the file later.
+    return in_memory.create_time == from_file.create_time
+        && in_memory.tid == from_file.tid
+        && in_memory.commands->toString(/*with_pure_metadata_commands=*/ false) == from_file.commands->toString(/*with_pure_metadata_commands=*/ false);
+}
+
 void StorageMergeTree::loadMutations(bool reloading)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::loadMutations");
@@ -2963,7 +2975,7 @@ void StorageMergeTree::loadMutations(bool reloading)
                 if (reloading)
                 {
                     auto existing = current_mutations_by_version.find(block_number);
-                    if (existing != current_mutations_by_version.end())
+                    if (existing != current_mutations_by_version.end() && isSameMutation(existing->second, entry))
                     {
                         auto & loaded = existing->second;
                         if (!loaded.tid.isNonTransactional() && !loaded.csn)
@@ -2977,6 +2989,23 @@ void StorageMergeTree::loadMutations(bool reloading)
                             }
                         }
                         continue;
+                    }
+
+                    if (existing != current_mutations_by_version.end())
+                    {
+                        /// The file is another mutation than the one that this node has loaded under this version:
+                        /// the table was emptied, a leader started and counted the block numbers from the beginning
+                        /// (as it does with the names of the parts), and this version was given to a new mutation.
+                        /// The mutation in memory does not exist anymore, and its commands must not run instead of
+                        /// the ones in the file: the leader has accepted the mutation of the file, and the parts
+                        /// that it has to change would get its version without its changes. So the entry is loaded
+                        /// from the file, like an entry that this node has not seen.
+                        LOG_INFO(log, "Mutation {} on shared storage is not the mutation that was loaded under this version before "
+                            "(the version was reused after the table was emptied); replacing its in-memory entry", name);
+                        if (!existing->second.is_done)
+                            decrementMutationsCounters(mutation_counters, *existing->second.commands);
+                        current_mutations_by_version.erase(existing);
+                        pruned = true;
                     }
                 }
 
