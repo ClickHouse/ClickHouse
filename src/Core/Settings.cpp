@@ -10928,14 +10928,14 @@ or Unity catalog throws.
     DECLARE(Bool, iceberg_insert_single_manifest_for_all_partitions, false, R"(
 An `INSERT` into a partitioned Iceberg table writes one manifest file for all the partitions it touches, like Spark
 and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
-per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_seconds`.
+per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_minutes`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
 `ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
-    DECLARE(Seconds, iceberg_insert_snapshot_interval_seconds, 0, R"(
-How often an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible before the
-`INSERT` ends. Every insert stream commits the data files it has written in a snapshot of their own at the first block it
+    DECLARE(Float, iceberg_insert_snapshot_interval_minutes, 0, R"(
+How often, in minutes, an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible
+before the `INSERT` ends. A fraction of a minute is allowed. Every insert stream commits the data files it has written in a snapshot of their own at the first block it
 consumes once this interval has passed since it began or started its last commit, and the rest are committed at the end. So with
 `max_insert_threads` greater than `1`, every stream commits its own snapshots. With `0`, the `INSERT` commits one snapshot.
 An incremental refresh of a materialized view always commits one snapshot. A failure of the `INSERT` does not roll back the

@@ -106,7 +106,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
     extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
     extern const SettingsUInt64 iceberg_insert_max_sort_buffer_bytes;
-    extern const SettingsSeconds iceberg_insert_snapshot_interval_seconds;
+    extern const SettingsFloat iceberg_insert_snapshot_interval_minutes;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 iceberg_insert_commit_retry_initial_backoff_ms;
     extern const SettingsUInt64 iceberg_insert_commit_retry_max_backoff_ms;
@@ -529,6 +529,22 @@ IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const Chun
     return partition_writers.emplace_back(partition_key, std::move(writer));
 }
 
+namespace
+{
+
+UInt64 snapshotIntervalNanoseconds(Float64 minutes)
+{
+    const Float64 nanoseconds = minutes * 60e9;
+    if (!std::isfinite(nanoseconds) || nanoseconds < 0 || nanoseconds >= static_cast<Float64>(std::numeric_limits<UInt64>::max()))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The setting `iceberg_insert_snapshot_interval_minutes` must be a non-negative number of minutes, got {}",
+            minutes);
+    return static_cast<UInt64>(nanoseconds);
+}
+
+}
+
 IcebergStorageSink::IcebergStorageSink(
     std::shared_ptr<IcebergWriteSession> session_,
     SharedHeader sample_block_,
@@ -548,7 +564,7 @@ IcebergStorageSink::IcebergStorageSink(
     , partitioner(std::move(partitioner_))
     , data_file_uploads(max_data_files_in_upload)
     , column_sketches(session->createColumnSketches())
-    , snapshot_interval_ns(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_seconds].totalMicroseconds() * 1000)
+    , snapshot_interval_ns(snapshotIntervalNanoseconds(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_minutes]))
 {
 }
 

@@ -8,7 +8,7 @@ DROP TABLE IF EXISTS t;
 CREATE TABLE t (x Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/t/', 'Parquet');
 
 INSERT INTO t SELECT number + throwIf(number = 750) FROM numbers(1000)
-SETTINGS iceberg_insert_snapshot_interval_seconds = 0.00001; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SETTINGS iceberg_insert_snapshot_interval_minutes = 0.0000002; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 SELECT summary['added-records'], summary['total-records']
 FROM system.iceberg_history WHERE database = currentDatabase() AND table = 't'

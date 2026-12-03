@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS t;
 SELECT '--- every stream commits a snapshot per block';
 CREATE TABLE t (x Int64) ENGINE = IcebergLocal({CLICKHOUSE_DATABASE:String} || '/t/', 'Parquet');
 INSERT INTO t SELECT number FROM numbers_mt(20000)
-SETTINGS iceberg_insert_snapshot_interval_seconds = 0.00001, max_threads = 4, max_insert_threads = 4;
+SETTINGS iceberg_insert_snapshot_interval_minutes = 0.0000002, max_threads = 4, max_insert_threads = 4;
 SELECT count(), sum(toUInt64(summary['added-records'])), uniqExact(summary['added-records'])
 FROM system.iceberg_history WHERE database = currentDatabase() AND table = 't';
 SELECT count() FROM system.iceberg_history

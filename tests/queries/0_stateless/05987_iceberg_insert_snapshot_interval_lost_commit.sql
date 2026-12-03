@@ -13,7 +13,7 @@ INSERT INTO t VALUES (-1);
 
 SYSTEM ENABLE FAILPOINT iceberg_writes_lose_metadata_commit_request;
 INSERT INTO t SELECT number FROM numbers_mt(1000000)
-SETTINGS iceberg_insert_snapshot_interval_seconds = 0.00001, max_threads = 8, max_insert_threads = 8,
+SETTINGS iceberg_insert_snapshot_interval_minutes = 0.0000002, max_threads = 8, max_insert_threads = 8,
     max_block_size = 1000, min_insert_block_size_rows = 1000, min_insert_block_size_bytes = 0; -- { serverError CANNOT_WRITE_TO_FILE, DATALAKE_DATABASE_ERROR }
 SYSTEM DISABLE FAILPOINT iceberg_writes_lose_metadata_commit_request;
 

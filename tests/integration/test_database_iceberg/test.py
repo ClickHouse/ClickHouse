@@ -1049,7 +1049,7 @@ def test_insert_snapshot_interval(started_cluster):
     node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
     node.query(
         f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
-        settings={**write_settings, "iceberg_insert_snapshot_interval_seconds": 0.00001},
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
     )
 
     catalog = load_catalog_impl(started_cluster)

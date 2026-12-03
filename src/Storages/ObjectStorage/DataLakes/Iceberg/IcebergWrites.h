@@ -58,7 +58,7 @@ String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent = 0);
 Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata);
 
 /// One insert into an Iceberg table: reads the table metadata at the start, and commits the files written by its sinks.
-/// A sink may commit its files early in a snapshot of their own, see `iceberg_insert_snapshot_interval_seconds`; the rest are committed in one snapshot.
+/// A sink may commit its files early in a snapshot of their own, see `iceberg_insert_snapshot_interval_minutes`; the rest are committed in one snapshot.
 class IcebergWriteSession final : public IStorageWriteSession, public std::enable_shared_from_this<IcebergWriteSession>
 {
 public:
@@ -242,14 +242,14 @@ private:
     std::unordered_map<ChunkPartitioner::PartitionKey, SortedPendingFile, ChunkPartitioner::PartitionKeyHasher> sorted_pending_file_per_partition_key;
     /// Bytes of all pending files; writing the largest early bounds it by `iceberg_insert_max_sort_buffer_bytes`.
     size_t pending_bytes = 0;
-    /// `iceberg_insert_snapshot_interval_seconds`, zero if the sink commits its files only at the end of the insert.
+    /// `iceberg_insert_snapshot_interval_minutes`, zero if the sink commits its files only at the end of the insert.
     const UInt64 snapshot_interval_ns;
     /// Since the sink began or started the last commit of its files.
     Stopwatch snapshot_watch;
 
     MultipleFileWriter & getWriter(const ChunkPartitioner::PartitionKey & partition_key);
     void writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file);
-    /// Commits the rows consumed so far in a snapshot, if `iceberg_insert_snapshot_interval_seconds` has passed since the last one.
+    /// Commits the rows consumed so far in a snapshot, if `iceberg_insert_snapshot_interval_minutes` has passed since the last one.
     void commitEarlyIfDue();
     void finalizeBuffers();
     void releaseBuffers();
