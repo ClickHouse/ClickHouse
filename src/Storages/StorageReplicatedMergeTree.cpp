@@ -711,7 +711,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     catch (...)
     {
         /// Only an initiating CREATE owns what it registered: a SECONDARY_CREATE replays a published DDL
-        /// entry or restores a backup, so its registration is shared with whoever else is creating it.
+        /// entry and a RESTORE restores a backup, so their registration is shared with whoever else creates it.
         if (mode == LoadingStrictnessLevel::CREATE)
             tryRemoveOwnReplicaFromZooKeeper();
 
