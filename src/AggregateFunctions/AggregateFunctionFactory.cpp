@@ -2,7 +2,6 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/AggregateFunctionVariantAdapter.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionMerge.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionNull.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionSimpleState.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
@@ -153,8 +152,7 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     NullsAction action,
     const DataTypes & argument_types,
     const Array & parameters,
-    AggregateFunctionProperties & out_properties,
-    bool implicit_merge_of_states) const
+    AggregateFunctionProperties & out_properties) const
 {
     /// This to prevent costly string manipulation in parsing the aggregate function combinators.
     /// Example: avgArrayArrayArrayArray...(1000 times)...Array
@@ -171,7 +169,7 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
         auto nested_types = getVariantArgumentsConversion(name, action, types_without_low_cardinality, /* including_nested = */ false);
         if (!nested_types.empty())
         {
-            auto nested_function = get(name, action, nested_types, parameters, out_properties, implicit_merge_of_states);
+            auto nested_function = get(name, action, nested_types, parameters, out_properties);
             return std::make_shared<AggregateFunctionVariantAdapter>(nested_function, types_without_low_cardinality, nested_types, parameters);
         }
     }
@@ -204,7 +202,7 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
             [](const auto & type) { return type->onlyNull(); });
 
         AggregateFunctionPtr nested_function = getImpl(
-            name, action, nested_types, nested_parameters, out_properties, has_null_arguments, implicit_merge_of_states);
+            name, action, nested_types, nested_parameters, out_properties, has_null_arguments);
 
         /// Functions from `Nothing` can return nullptr.
         auto function = combinator->transformAggregateFunction(
@@ -213,7 +211,7 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     }
 
     auto with_original_arguments = getImpl(
-        name, action, types_without_low_cardinality, parameters, out_properties, false, implicit_merge_of_states);
+        name, action, types_without_low_cardinality, parameters, out_properties, false);
 
     if (!with_original_arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionFactory returned nullptr");
@@ -339,50 +337,130 @@ String AggregateFunctionFactory::getCanonicalName(const String & name_param, Nul
     return name;
 }
 
-AggregateFunctionPtr AggregateFunctionFactory::tryGetMergeOfStates(
-    const String & name,
-    NullsAction action,
-    const DataTypes & argument_types,
-    const Array & parameters,
-    AggregateFunctionProperties & out_properties) const
+namespace
 {
-    if (argument_types.size() != 1)
-        return nullptr;
 
-    const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get());
-    if (!state_type)
-        return nullptr;
+/// The states can be passed to an aggregate function inside the containers that the combinators unwrap (-Array, -ForEach, -Map).
+bool containsAggregateFunctionState(const DataTypePtr & type)
+{
+    if (typeid_cast<const DataTypeAggregateFunction *>(type.get()))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return containsAggregateFunctionState(array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+        return containsAggregateFunctionState(map_type->getValueType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+        return std::ranges::any_of(tuple_type->getElements(), containsAggregateFunctionState);
+    return false;
+}
 
+}
+
+template <typename Predicate>
+std::optional<AggregateFunctionFactory::FunctionOfState> AggregateFunctionFactory::tryFindFunctionOfState(
+    const String & name_param, NullsAction action, const DataTypes & argument_types, Predicate && predicate) const
+{
+    /// Most of the aggregate functions are not called with states, and nothing else is done for them.
+    if (!std::ranges::any_of(argument_types, containsAggregateFunctionState))
+        return {};
+
+    /// The name is too long, and `get` throws an exception about it.
+    if (name_param.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
+        return {};
+
+    String name = name_param;
+    DataTypes types = argument_types;
+    String combinators;
+
+    /// The nested functions are found the same way as `get` creates them: every combinator gets the arguments as `get` passes them,
+    /// after the same checks. If a function cannot be created, either nothing is found here, and `get` throws an exception,
+    /// or the exception of `get` is thrown here.
+    while (true)
+    {
+        /// `LowCardinality` arguments are processed outside of an aggregate function.
+        types = convertLowCardinalityTypesToNested(types);
+
+        /// `Variant` arguments that the function does not support are converted around it.
+        if (std::ranges::any_of(types, containsVariant))
+            if (auto converted_types = getVariantArgumentsConversion(name, action, types, /* including_nested = */ false);
+                !converted_types.empty())
+                types = std::move(converted_types);
+
+        /// `Nullable` arguments are processed by the `Null` combinator.
+        for (auto & type : types)
+            if (!type->onlyNull())
+                type = removeNullable(type);
+
+        if (types.size() == 1)
+            if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(types[0].get()))
+                if (predicate(name, *state_type))
+                    return FunctionOfState{.name = name, .combinators = combinators, .state_type = types[0]};
+
+        name = getAliasToOrName(name);
+        if (aggregate_functions.contains(name) || case_insensitive_aggregate_functions.contains(Poco::toLower(name)))
+            return {};
+
+        AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator || combinator->isForInternalUsageOnly())
+            return {};
+
+        /// The nested function of -Merge gets the arguments of the function of the state instead of the arguments of the query.
+        /// The nested functions of a combinator with several of them (-Tuple) share the name, while the arguments differ.
+        if (combinator->consumesStatesOfNestedFunction() || combinator->transformsMultipleNestedFunctions())
+            return {};
+
+        const String & combinator_name = combinator->getName();
+        String nested_name = name.substr(0, name.size() - combinator_name.size());
+
+        /// Nested identical combinators are not supported.
+        if (!combinator->supportsNesting() && nested_name.ends_with(combinator_name))
+            return {};
+
+        combinators.insert(0, combinator_name);
+        types = combinator->transformArguments(types);
+        name = std::move(nested_name);
+    }
+}
+
+std::optional<String> AggregateFunctionFactory::tryGetNameWithMergeOfStates(
+    const String & name, NullsAction action, const DataTypes & argument_types) const
+{
     /// The states are merged if the function of the state is this function, possibly with other parameters. It is checked
-    /// by the names first, because a function cannot be created with the arguments of an unrelated function to compare them:
+    /// by the names, because a function cannot be created with the arguments of an unrelated function to compare them:
     /// `any(state)` selects one of the states of `argMax(x, y)`, while there is no function `any(x, y)`.
     /// The functions `quantile*` and `quantiles*` have the same states, see `AggregateFunctionQuantile::haveSameStateRepresentationImpl`.
-    String function_name = GatherFunctionQuantileData::toFusedNameOrSelf(getCanonicalName(name, action));
-    String state_function_name = GatherFunctionQuantileData::toFusedNameOrSelf(
-        getCanonicalName(state_type->getFunctionName(), NullsAction::EMPTY));
-    if (function_name != state_function_name)
-        return nullptr;
+    /// Whether the state is compatible (ex: `uniqCombined(12)` and `uniqCombined(17)` are not) is checked by the -Merge combinator.
+    auto is_function_of_state = [&](const String & function_name, const DataTypeAggregateFunction & state_type)
+    {
+        String canonical_name = GatherFunctionQuantileData::toFusedNameOrSelf(getCanonicalName(function_name, action));
 
-    /// The function is named with the -Merge combinator, and the combinator cannot be nested (`sumMergeMerge`).
-    if (function_name.ends_with("Merge"))
-        return nullptr;
+        /// The function `merge` and a function with the -Merge combinator merge the states already.
+        if (canonical_name == "merge" || canonical_name.ends_with("Merge"))
+            return false;
 
-    /// The same as the -Merge combinator does: the nested function is created with the arguments of the function of the state.
-    auto nested_function = get(name, action, state_type->getArgumentsDataTypes(), parameters, out_properties);
+        return canonical_name
+            == GatherFunctionQuantileData::toFusedNameOrSelf(getCanonicalName(state_type.getFunctionName(), NullsAction::EMPTY));
+    };
 
-    /// The parameters of some functions change the states (ex: `uniqCombined(12)` and `uniqCombined(17)`). Instead of falling back
-    /// to the function that processes the states as ordinary values (which is rarely intended, ex: the number of different states),
-    /// it is an error. The states can be passed as ordinary values with `implicit_merge_of_aggregate_function_states = 0`.
-    if (!nested_function->haveSameStateRepresentation(*state_type->getFunction()))
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Illegal type {} of argument for aggregate function {}: it is a state of this aggregate function with different "
-            "parameters or types of arguments, so it cannot be merged. Expected a state of type {}",
-            argument_types[0]->getName(),
-            nested_function->getName(),
-            nested_function->getStateType()->getName());
+    auto function = tryFindFunctionOfState(name, action, argument_types, is_function_of_state);
+    if (!function)
+        return {};
 
-    return std::make_shared<AggregateFunctionMerge>(nested_function, argument_types[0], parameters);
+    return function->name + "Merge" + function->combinators;
+}
+
+std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetProperties(
+    const String & name, NullsAction action, const DataTypes & argument_types) const
+{
+    auto is_function_merge = [&](const String & function_name, const DataTypeAggregateFunction &)
+    {
+        return getAliasToOrName(function_name) == "merge";
+    };
+
+    if (auto function = tryFindFunctionOfState(name, action, argument_types, is_function_merge))
+        return tryGetProperties(assert_cast<const DataTypeAggregateFunction &>(*function->state_type).getFunctionName(), NullsAction::EMPTY);
+
+    return tryGetProperties(name, action);
 }
 
 AggregateFunctionPtr AggregateFunctionFactory::getImpl(
@@ -391,8 +469,7 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
     const DataTypes & argument_types,
     const Array & parameters,
     AggregateFunctionProperties & out_properties,
-    bool has_null_arguments,
-    bool implicit_merge_of_states) const
+    bool has_null_arguments) const
 {
     String name = getAliasToOrName(name_param);
     String case_insensitive_name;
@@ -416,17 +493,6 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
     ContextPtr query_context;
     if (CurrentThread::isInitialized())
         query_context = CurrentThread::get().tryGetQueryContext();
-
-    if (implicit_merge_of_states)
-    {
-        if (auto merge_of_states = tryGetMergeOfStates(name, action, argument_types, parameters, out_properties))
-        {
-            /// The function is the same as with the explicit -Merge combinator, so it is logged the same way.
-            if (query_context && query_context->getSettingsRef()[Setting::log_queries])
-                query_context->addQueryFactoriesInfo(Context::QueryLogFactories::AggregateFunctionCombinator, "Merge");
-            return merge_of_states;
-        }
-    }
 
     if (found)
     {
@@ -506,8 +572,6 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
 
             VectorWithMemoryTracking<AggregateFunctionPtr> nested_functions;
             nested_functions.reserve(nested_arguments_list.size());
-            /// The states are not merged implicitly by the nested functions: the combined function is named by the name
-            /// that the nested functions share (see below), which cannot tell that some of them merge the states.
             for (const auto & nested_arguments : nested_arguments_list)
                 nested_functions.push_back(get(nested_name, action, nested_arguments, nested_parameters, out_properties));
 
@@ -522,13 +586,7 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
         {
             DataTypes nested_types = combinator->transformArguments(argument_types);
 
-            /// The nested function receives the arguments of the combined function, so it merges the states passed to it as well:
-            /// `sumIf(state, cond)` is `sumMergeIf(state, cond)`. The combined function is named after the nested one.
-            /// But the nested function of -Merge is created exactly as the function of the state, see `consumesStatesOfNestedFunction`.
-            bool nested_implicit_merge_of_states = implicit_merge_of_states && !combinator->consumesStatesOfNestedFunction();
-
-            AggregateFunctionPtr nested_function
-                = get(nested_name, action, nested_types, nested_parameters, out_properties, nested_implicit_merge_of_states);
+            AggregateFunctionPtr nested_function = get(nested_name, action, nested_types, nested_parameters, out_properties);
             combined_function = combinator->transformAggregateFunction(nested_function, out_properties, argument_types, parameters);
         }
 

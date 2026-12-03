@@ -98,7 +98,6 @@ namespace Setting
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool transform_null_in;
     extern const SettingsBool force_grouping_standard_compatibility;
-    extern const SettingsBool implicit_merge_of_aggregate_function_states;
     extern const SettingsBool validate_enum_literals_in_operators;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsUInt64 max_rows_in_set;
@@ -3482,16 +3481,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             std::string aggregate_function_name = rewriteAggregateFunctionNameIfNeeded(function_name, action, argument_types, parameters, scope.context);
 
-            /// A state of the same function passed as the single argument is merged: the function is resolved
-            /// as the function with the -Merge combinator, and the node gets the name with the combinator.
             AggregateFunctionProperties properties;
-            function_node.resolveAsAggregateFunction(aggregate_function_factory.get(
-                aggregate_function_name,
-                action,
-                argument_types,
-                parameters,
-                properties,
-                scope.context->getSettingsRef()[Setting::implicit_merge_of_aggregate_function_states]));
+            function_node.resolveAsAggregateFunction(
+                aggregate_function_factory.get(aggregate_function_name, action, argument_types, parameters, properties));
         }
 
         bool window_node_is_identifier = function_node.getWindowNode()->getNodeType() == QueryTreeNodeType::IDENTIFIER;
@@ -3616,17 +3608,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         std::string aggregate_function_name
             = rewriteAggregateFunctionNameIfNeeded(function_name, action, argument_types, parameters, scope.context);
 
-        /// A state of the same function passed as the single argument is merged: `sum(state)` is resolved as `sumMerge(state)`,
-        /// and the node gets the name with the combinator. So the passes below, the shards of a distributed query and
-        /// the repeated analysis see the explicit name, which does not depend on the setting anymore.
         AggregateFunctionProperties properties;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(
-            aggregate_function_name,
-            action,
-            argument_types,
-            parameters,
-            properties,
-            scope.context->getSettingsRef()[Setting::implicit_merge_of_aggregate_function_states]);
+        auto aggregate_function
+            = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, parameters, properties);
 
         function_node.resolveAsAggregateFunction(std::move(aggregate_function));
 

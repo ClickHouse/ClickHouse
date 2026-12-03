@@ -76,23 +76,30 @@ public:
     void registerNullsActionTransformation(const String & source_ignores_nulls, const String & target_respect_nulls);
 
     /// Throws an exception if not found.
-    ///
-    /// If `implicit_merge_of_states` is true, a function called with a single argument that is a state of the same function
-    /// (`AggregateFunction(...)`) merges the states, as with the -Merge combinator: `sum(state)` is created as `sumMerge(state)`,
-    /// and `sumIf(state, cond)` as `sumMergeIf(state, cond)`. The created function has the name with the explicit combinator,
-    /// so it is created the same way from its name without this flag, for example, from the name of the type of its intermediate states.
-    /// The flag is for the functions written in a query. It must not be set for the functions in the names of data types:
-    /// `AggregateFunction(any, AggregateFunction(any, String))` is the function `any` of states, with the states as the values.
     AggregateFunctionPtr
     get(const String & name,
         NullsAction action,
         const DataTypes & argument_types,
         const Array & parameters,
-        AggregateFunctionProperties & out_properties,
-        bool implicit_merge_of_states = false) const;
+        AggregateFunctionProperties & out_properties) const;
 
     /// Get properties if the aggregate function exists.
     [[nodiscard]] std::optional<AggregateFunctionProperties> tryGetProperties(String name, NullsAction action) const;
+
+    /// The properties of the function called with the arguments of these types. They differ from the properties by the name
+    /// for the function `merge`, also under combinators: it has the properties of the function of the states that it merges.
+    [[nodiscard]] std::optional<AggregateFunctionProperties>
+    tryGetProperties(const String & name, NullsAction action, const DataTypes & argument_types) const;
+
+    /// If the function is called with a single argument that is a state of the same function (`AggregateFunction(...)`),
+    /// returns the name of the function that merges the states, which is the name with the -Merge combinator:
+    /// `sumMerge` for `sum(state)`, and `sumMergeIf` for `sumIf(state, cond)`, where the nested function gets the state.
+    /// Otherwise, returns nothing: the function is not called with a state, or it is a state of another function.
+    ///
+    /// It is for the functions written in a query, if the states are merged implicitly there. It is not for the functions
+    /// in the names of data types: `AggregateFunction(any, AggregateFunction(any, String))` is the function `any` of states.
+    [[nodiscard]] std::optional<String>
+    tryGetNameWithMergeOfStates(const String & name, NullsAction action, const DataTypes & argument_types) const;
 
     [[nodiscard]] bool isAggregateFunctionName(const String & name) const;
 
@@ -114,18 +121,25 @@ private:
         const DataTypes & argument_types,
         const Array & parameters,
         AggregateFunctionProperties & out_properties,
-        bool has_null_arguments,
-        bool implicit_merge_of_states) const;
+        bool has_null_arguments) const;
 
-    /// If the function `name` is called with a single argument that is a state of the same function, returns the function
-    /// that merges the states, the same as the function with the -Merge combinator. Otherwise, returns nullptr.
-    /// See `implicit_merge_of_states` in `get`.
-    AggregateFunctionPtr tryGetMergeOfStates(
-        const String & name,
-        NullsAction action,
-        const DataTypes & argument_types,
-        const Array & parameters,
-        AggregateFunctionProperties & out_properties) const;
+    /// An aggregate function that gets a state as its single argument: the function itself, or the function nested in it
+    /// under combinators, such as `sum` in `sumIf(state, cond)`.
+    struct FunctionOfState
+    {
+        /// The name of the function without the combinators below.
+        String name;
+        /// The combinators applied to the function, as they are written in the name.
+        String combinators;
+        /// The type of the argument, `DataTypeAggregateFunction`.
+        DataTypePtr state_type;
+    };
+
+    /// Goes from the function `name` to the functions nested in it under combinators, and returns the first function
+    /// that gets a state as its single argument and for which `predicate(name, state_type)` is true.
+    template <typename Predicate>
+    std::optional<FunctionOfState>
+    tryFindFunctionOfState(const String & name, NullsAction action, const DataTypes & argument_types, Predicate && predicate) const;
 
     /// The name under which the function `name` with `action` is registered, with the aliases resolved and the case normalized,
     /// also under the combinator suffixes. It is the name that the created function returns from `IAggregateFunction::getName`,

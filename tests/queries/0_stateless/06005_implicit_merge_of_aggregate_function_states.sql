@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS rollup_mv;
 DROP TABLE IF EXISTS states;
 DROP TABLE IF EXISTS states_of_states;
 DROP TABLE IF EXISTS rollup;
+DROP TABLE IF EXISTS states_or_null;
 
 CREATE TABLE states
 (
@@ -79,9 +80,32 @@ SELECT 'Combinators';
 SELECT sumIf(s, k = 1), uniqIf(u, k > 100), sumArray([s, s]), sumForEach([s, s]) FROM states;
 SELECT sumOrNull(s), sumOrDefault(s), toTypeName(sumOrNull(s)) FROM states WHERE k > 100;
 SELECT toTypeName(sumState(s)), finalizeAggregation(sumState(s)), toTypeName(quantileExactState(0.9)(q)), finalizeAggregation(quantileExactState(0.9)(q)) FROM states;
-SELECT sum(s), toTypeName(sum(s)) FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
 -- The combinators that transform the arguments pass the states to the nested function.
 SELECT uniqMap(map(k, u)), uniqDistinct(u), sumArrayIf([s, s], k = 1), toTypeName(uniqStateMap(map(k, u))) FROM states;
+-- The arguments of the combinators are processed as usual: the condition can be `Nullable` or NULL.
+SELECT sumIf(s, toNullable(k = 1)), sumMergeIf(s, toNullable(k = 1)), sumIf(s, k = 1 AND NULL), sumMergeIf(s, k = 1 AND NULL), sumIf(s, NULL), sumMergeIf(s, NULL) FROM states;
+-- The exceptions about the combinators are the same as without the states.
+SELECT sumIfIf(s, k = 1, k = 1) FROM states; -- { serverError ILLEGAL_AGGREGATION }
+SELECT sumIf(s, 'hello') FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sumResample(s, k) FROM states; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+SELECT 'The names of the functions are rewritten as with the -Merge combinator';
+-- The function of the state is found by the name written in the query: before -Distinct is removed as redundant.
+SELECT uniqDistinct(ud), uniqDistinctMerge(ud) FROM (SELECT uniqDistinctState(number) AS ud FROM numbers(10)) SETTINGS optimize_redundant_distinct_in_aggregate_functions = 1;
+SELECT uniqDistinct(ud), uniqDistinctMerge(ud) FROM (SELECT uniqDistinctState(number) AS ud FROM numbers(10)) SETTINGS optimize_redundant_distinct_in_aggregate_functions = 0;
+SELECT uniqDistinct(ud) OVER (), uniqDistinctMerge(ud) OVER () FROM (SELECT uniqDistinctState(number) AS ud FROM numbers(10)) SETTINGS optimize_redundant_distinct_in_aggregate_functions = 1;
+-- -OrNull is added to `sumMerge`, and it is not added to `countMerge`.
+SELECT sum(s), sumMerge(s), count(c), countMerge(c), toTypeName(sum(s)), toTypeName(sumMerge(s)), toTypeName(count(c)), toTypeName(countMerge(c))
+FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT toTypeName(sumState(s)), toTypeName(sumMergeState(s)), toTypeName(countState(c)), toTypeName(countMergeState(c)) FROM states SETTINGS aggregate_functions_null_for_empty = 1;
+-- `count(DISTINCT state)` is `uniqExact(state)`: the number of distinct states, if they are not the states of `uniqExact`.
+SELECT count(DISTINCT c), count(DISTINCT s), uniqExact(s) FROM states;
+SELECT count(DISTINCT ue), uniqExact(ue), uniqExactMerge(ue) FROM (SELECT uniqExactState(number) AS ue FROM numbers(10) GROUP BY number % 2);
+-- A function that becomes the function of the state after it is rewritten merges the states as well, also on the shards.
+CREATE TABLE states_or_null (x AggregateFunction(anyOrNull, String)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO states_or_null SELECT anyOrNullState('hello') FROM numbers(3) GROUP BY number;
+SELECT any(x), toTypeName(any(x)) FROM states_or_null SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT any(x), toTypeName(any(x)) FROM remote('127.0.0.{1,2}', currentDatabase(), states_or_null) SETTINGS aggregate_functions_null_for_empty = 1;
 
 SELECT 'Window';
 SELECT k, sum(s) OVER (ORDER BY k) FROM (SELECT k, sumState(s) AS s FROM states GROUP BY k) ORDER BY k;
@@ -93,6 +117,9 @@ SELECT parity, sum(s), uniq(u) FROM rollup GROUP BY parity ORDER BY parity;
 SELECT 'Distributed';
 SELECT sum(s), count(c), uniq(u), quantileExact(0.9)(q), max(m), argMax(am) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
 SELECT k, sum(s), sumIf(s, k = 1), count(c) FROM remote('127.0.0.{1,2}', currentDatabase(), states) GROUP BY k ORDER BY k;
+-- An optimization does not make `uniq(state)` out of another expression: the shards would merge the states instead of counting them.
+SELECT uniq(tuple(u)), uniq(u), uniq(tuple(n)) FROM (SELECT uniqState(number) AS u, 1 AS n FROM numbers(10)) SETTINGS optimize_injective_functions_inside_uniq = 1;
+SELECT uniq(tuple(u)), uniq(u), uniq(tuple(n)) FROM remote('127.0.0.{1,2}', view(SELECT uniqState(number) AS u, 1 AS n FROM numbers(10))) SETTINGS optimize_injective_functions_inside_uniq = 1;
 
 SELECT 'States of other functions are ordinary values';
 SELECT count(s), count(u), toTypeName(any(s)), length(groupArray(u)), toTypeName(argMax(q, k)) FROM states;
@@ -115,3 +142,4 @@ DROP TABLE rollup_mv;
 DROP TABLE states;
 DROP TABLE states_of_states;
 DROP TABLE rollup;
+DROP TABLE states_or_null;

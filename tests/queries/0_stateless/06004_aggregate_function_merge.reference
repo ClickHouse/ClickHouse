@@ -31,4 +31,9 @@ Distributed
 1	9900	7	9900
 2	10000	7	0
 3	10100	7	0
+The setting aggregate_functions_null_for_empty
+0	0	UInt64	UInt64	\N	\N	Nullable(UInt64)	Nullable(UInt64)
+AggregateFunction(count)	AggregateFunction(count)	AggregateFunction(sum, UInt64)	AggregateFunction(sum, UInt64)	Nullable(UInt64)	Nullable(UInt64)
+200	19900	200	4950
+0	\N
 Errors

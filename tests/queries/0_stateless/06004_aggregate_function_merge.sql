@@ -11,7 +11,8 @@ CREATE TABLE states
     q AggregateFunction(quantilesExact(0.5, 0.9), UInt64),
     a AggregateFunction(avg, UInt64),
     am AggregateFunction(argMax, String, UInt64),
-    g AggregateFunction(groupArray(3), UInt64)
+    g AggregateFunction(groupArray(3), UInt64),
+    c AggregateFunction(count)
 )
 ENGINE = MergeTree ORDER BY k;
 
@@ -23,7 +24,8 @@ SELECT
     quantilesExactState(0.5, 0.9)(number),
     avgState(number),
     argMaxState(toString(number), number),
-    groupArrayState(3)(number)
+    groupArrayState(3)(number),
+    countState()
 FROM numbers(100)
 GROUP BY ALL;
 
@@ -35,7 +37,8 @@ SELECT
     quantilesExactState(0.5, 0.9)(number),
     avgState(number),
     argMaxState(toString(number), number),
-    groupArrayState(3)(number)
+    groupArrayState(3)(number),
+    countState()
 FROM numbers(100, 100)
 GROUP BY ALL;
 
@@ -65,6 +68,15 @@ SELECT k, initializeAggregation('merge', s) FROM (SELECT k, mergeState(s) AS s F
 SELECT 'Distributed';
 SELECT merge(s), merge(u), merge(q), merge(a), merge(am) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
 SELECT k, merge(s), merge(u), mergeIf(s, k = 1) FROM remote('127.0.0.{1,2}', currentDatabase(), states) GROUP BY k ORDER BY k;
+
+SELECT 'The setting aggregate_functions_null_for_empty';
+-- The function is processed the same way as the function with the -Merge combinator: the functions like `count` return zero.
+SELECT merge(c), countMerge(c), toTypeName(merge(c)), toTypeName(countMerge(c)), merge(s), sumMerge(s), toTypeName(merge(s)), toTypeName(sumMerge(s))
+FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT toTypeName(mergeState(c)), toTypeName(countMergeState(c)), toTypeName(mergeState(s)), toTypeName(sumMergeState(s)), toTypeName(mergeIf(s, k = 1)), toTypeName(sumMergeIf(s, k = 1))
+FROM states SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT merge(c), merge(s), finalizeAggregation(mergeState(c)), mergeIf(s, k = 1) FROM states SETTINGS aggregate_functions_null_for_empty = 1;
+SELECT merge(c), merge(s) FROM remote('127.0.0.{1,2}', currentDatabase(), states) WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
 
 SELECT 'Errors';
 SELECT merge(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
