@@ -139,7 +139,7 @@ When the composite key consists of a single attribute, the key value can be pass
 
 Composite keys are matched by their serialized bytes, not by SQL floating-point equality. For `Float32` and `Float64` key components, positive and negative zero are distinct keys, as are NaNs with different bit patterns. For example, if a dictionary stores only `0.0`, `dictHas` for `tuple(-0.0)` returns `0`, and `dictGetOrDefault` returns its supplied default. This applies to the `complex_key_*` layouts, including `complex_key_direct`.
 
-A `direct` join against a dictionary uses these dictionary key-matching semantics. Other join algorithms may match floating-point keys differently.
+A join with the `direct` algorithm matches the keys as the dictionary does. It is the first choice of the default [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) when the right table is a dictionary and the join is by its key. The other join algorithms read the whole dictionary and match floating-point keys by their own rules: for example, the hash-based algorithms treat `0.0` and `-0.0` as the same key.
 
 If these distinctions are unwanted, normalize the keys consistently in both the dictionary source and lookup expressions, or use a non-floating-point key. For `direct` and `cache` layouts, source-side comparisons and conversions also affect which rows can be fetched.
 
