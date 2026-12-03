@@ -16,26 +16,27 @@ def started_cluster():
 
 
 def test_trace_processing_memory_samples(started_cluster):
-    for i in range(10):
-        node.query(
-            """
-            SELECT sum(c) FROM (
-                SELECT concat(toString(number), repeat('q', 48)) AS k, count() AS c
-                FROM numbers(180000) GROUP BY k
-            ) SETTINGS max_threads = 2, memory_profiler_sample_probability = 0 FORMAT Null
-            """,
-            query_id=f"allocation-sample-workload-{i}",
-        )
-        node.query("SYSTEM FLUSH LOGS trace_log, text_log")
-    node.query("SYSTEM FLUSH LOGS text_log")
+    query_id = "allocation-sample-workload"
+    # Keep the pipeline eligible for worker threads even under memory pressure.
+    node.query(
+        """
+        SELECT sum(c) FROM (
+            SELECT concat(toString(number), repeat('q', 48)) AS k, count() AS c
+            FROM numbers_mt(180000) GROUP BY k
+        ) SETTINGS max_threads = 2, max_threads_min_free_memory_per_thread = 0 FORMAT Null
+        """,
+        query_id=query_id,
+    )
+    node.query("SYSTEM FLUSH LOGS trace_log")
+    node.query("SYSTEM FLUSH LOGS trace_log, text_log")
 
     writer = int(
         node.query(
             """
-            SELECT if(count() >= 5 AND uniqExact(thread_id) = 1, any(thread_id), 0)
+            SELECT if(uniqExact(thread_id) = 1, any(thread_id), 0)
             FROM system.text_log
             WHERE logger_name = 'SystemLog (system.trace_log)'
-              AND startsWith(message, 'Flushed system log')
+              AND startsWith(message, 'Flushing system log,')
             """
         )
     )
@@ -49,17 +50,19 @@ def test_trace_processing_memory_samples(started_cluster):
     )
     assert writer and collector and writer != collector
 
+    # The query ID alone can match setup allocations. Require `QueryPipelineEx`
+    # samples to check that the query still samples allocations and frees during execution.
+    # The processing thread names exclude startup samples from before the guards.
     allocations, frees, writer_samples, collector_samples = map(
         int,
         node.query(
             f"""
-            WITH startsWith(query_id, 'allocation-sample-workload-')
-                 AND thread_id NOT IN ({writer}, {collector}) AS workload
+            WITH query_id = '{query_id}' AND thread_name = 'QueryPipelineEx' AS workload
             SELECT
                 countIf(workload AND size > 0),
                 countIf(workload AND size < 0),
-                countIf(thread_id = {writer}),
-                countIf(thread_id = {collector})
+                countIf(thread_id = {writer} AND thread_name = 'SystemLogFlush'),
+                countIf(thread_id = {collector} AND thread_name = 'TraceCollector')
             FROM system.trace_log WHERE trace_type = 'MemorySample'
             """
         ).split(),

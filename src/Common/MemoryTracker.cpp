@@ -99,13 +99,10 @@ inline std::string_view toDescription(OvercommitResult result)
     }
 }
 
-static thread_local bool memory_samples_blocked = false;
+thread_local bool memory_samples_blocked = false;
 
 bool shouldTrackAllocation(Float64 probability, void * ptr)
 {
-    if (memory_samples_blocked)
-        return false;
-
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-const-int-float-conversion"
     return static_cast<double>(intHash64(uintptr_t(ptr))) < static_cast<double>(std::numeric_limits<uint64_t>::max()) * probability;
@@ -128,7 +125,7 @@ MemorySamplingBlockerInThread::~MemorySamplingBlockerInThread()
 
 void AllocationTrace::onAllocImpl(void * ptr, size_t size) const
 {
-    if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
+    if (memory_samples_blocked || (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr)))
         return;
 
     auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
@@ -142,7 +139,7 @@ void AllocationTrace::onAllocImpl(void * ptr, size_t size) const
 
 void AllocationTrace::onFreeImpl(void * ptr, size_t size) const
 {
-    if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
+    if (memory_samples_blocked || (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr)))
         return;
 
     auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
