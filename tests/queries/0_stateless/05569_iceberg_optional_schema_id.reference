@@ -77,6 +77,10 @@ download	6
 20	10	14
 download	6
 [0]
+--- legacy, manifest without schema, avro_data_files
+ICEBERG_SPECIFICATION_VIOLATION: only Parquet and ORC files are matched with it by field ids
+--- legacy, manifest without schema, avro_data_files_with_mapping
+ICEBERG_SPECIFICATION_VIOLATION: only Parquet and ORC files are matched with it by field ids
 --- legacy, manifest without schema, files without field ids, no_mapping
 1	Alex	view	2020-01-01 08:00:00.000000
 3	Alan	click	2020-01-01 09:00:00.000000
@@ -99,6 +103,14 @@ ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read th
 2	Lisa	download	2020-01-01 10:00:00.000000	([],{})
 --- legacy, manifest without schema, files without field ids, nested_mapping_of_other_name
 ICEBERG_SPECIFICATION_VIOLATION: data files without field ids have to be read through the name mapping, which is not supported
+--- legacy, manifest without schema, renamed with a snapshot, iceberg_partitioned
+1	Alex	view
+2	Lisa	download
+3	Alan	click
+--- legacy, manifest without schema, renamed with a snapshot, legacy_v1_orc
+\N	Alan	click
+\N	Alex	view
+\N	Lisa	download
 --- snapshots, absent
 ok
 0	val0	0	2020-01-01	\N

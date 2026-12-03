@@ -180,6 +180,11 @@ public:
     /// version of it, and a manifest without `schema` and `schema-id` in its header does not tell the schema of its data
     /// files either. Columns of a data file can be matched by name, so the names of the fields must not have changed
     /// since the file was written. The metadata can tell that in two ways.
+    /// It cannot tell a rename that was committed together with a snapshot from the snapshot alone. So the legacy `schema`
+    /// is used only for Parquet and ORC files (see `ManifestFileIterator::processRow`), which are matched by field ids
+    /// when they have them. A file without field ids is then read by the names of the table's schema, which is how the
+    /// Iceberg reference reader reads such an ORC file when the table has no name mapping: a field that the file has under
+    /// another name is NULL.
     struct LegacySchemaScope
     {
         Int32 schema_id = 0;

@@ -102,19 +102,24 @@ done
 # - `schema.name-mapping.default` names every field, including the nested ones, as the schema does: a rename adds the new name
 #   to the mapping or leaves it with the old one, so the names are the ones of the files of any snapshot.
 # Otherwise the manifest is refused instead of reading a renamed column as NULL or as another column.
+# The metadata cannot tell a rename that was committed together with a snapshot, so the legacy `schema` is used only for Parquet
+# and ORC files, which are matched by field ids when they have them. An Avro file is matched by names even when it has field ids.
 
 # Prints the result of the query, or the name of the error with the reason why the legacy `schema` is not used.
 local_query_or_refusal()
 {
     local_query "$1" 2>&1 | sed -E \
         -e 's/^Code: [0-9]+\..* (data files without field ids have to be read through the name mapping, which is not supported).*\(([A-Z_]+)\).*$/\2: \1/' \
-        -e 's/^Code: [0-9]+\..* (so the schema of (its data files|that data file) is unknown).*\(([A-Z_]+)\).*$/\3: \1/'
+        -e 's/^Code: [0-9]+\..* (so the schema of (its data files|that data file) is unknown).*\(([A-Z_]+)\).*$/\3: \1/' \
+        -e 's/^Code: [0-9]+\..* (only Parquet and ORC files are matched with it by field ids).*\(([A-Z_]+)\).*$/\2: \1/'
 }
 
 # The Parquet files of `iceberg_partitioned` have field ids. The snapshot that added the manifest is in the metadata without
 # `schema-id`, or is not there at all, or the first entry of the manifest is EXISTING from a snapshot that is not there.
 # The last two are read only with a name mapping, as the Impala table that has such a manifest has one.
-for mode in snapshot_present snapshot_missing existing_entry snapshot_missing_with_mapping existing_entry_with_mapping; do
+# `avro_data_files` tells in the entries of the manifest that the data files are Avro: refused with and without a mapping.
+for mode in snapshot_present snapshot_missing existing_entry snapshot_missing_with_mapping existing_entry_with_mapping \
+    avro_data_files avro_data_files_with_mapping; do
     echo "--- legacy, manifest without schema, $mode"
     rm -rf "$TMP_DIR/no_schema"
     cp -r "$T" "$TMP_DIR/no_schema"
@@ -143,8 +148,9 @@ mode = sys.argv[2]
 for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
     data = open(path, 'rb').read()
     data = data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1)
-    if mode.startswith('existing_entry'):
-        # Skip the header map and the sync marker, then rewrite the status and snapshot_id of the first entry of the first block.
+    if mode.startswith('existing_entry') or mode.startswith('avro_data_files'):
+        # Skip the header map and the sync marker, then rewrite the first block: the status and snapshot_id of its first entry,
+        # or the file_format of its entries.
         pos = 4
         while True:
             count, pos = read_long(data, pos)
@@ -157,10 +163,14 @@ for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
         count, size_pos = read_long(data, pos)
         size, block_pos = read_long(data, size_pos)
         block = zlib.decompress(data[block_pos:block_pos + size], -15)
-        _, entry_pos = read_long(block, 0)
-        branch, entry_pos = read_long(block, entry_pos)
-        _, entry_pos = read_long(block, entry_pos)
-        block = write_long(0) + write_long(branch) + write_long(1234) + block[entry_pos:]
+        if mode.startswith('existing_entry'):
+            _, entry_pos = read_long(block, 0)
+            branch, entry_pos = read_long(block, entry_pos)
+            _, entry_pos = read_long(block, entry_pos)
+            block = write_long(0) + write_long(branch) + write_long(1234) + block[entry_pos:]
+        else:
+            assert write_long(7) + b'PARQUET' in block
+            block = block.replace(write_long(7) + b'PARQUET', write_long(4) + b'AVRO')
         compressor = zlib.compressobj(-1, zlib.DEFLATED, -15)
         block = compressor.compress(block) + compressor.flush()
         data = data[:size_pos] + write_long(len(block)) + block + data[block_pos + size:]
@@ -177,7 +187,7 @@ if mode.endswith('with_mapping'):
 json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_schema" "$mode"
     local_query_or_refusal "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
-    if [[ "$mode" == snapshot_present || "$mode" == *_with_mapping ]]; then
+    if [[ "$mode" == snapshot_present || "$mode" == snapshot_missing_with_mapping || "$mode" == existing_entry_with_mapping ]]; then
         local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
         local_query "
             CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
@@ -230,6 +240,44 @@ if 'no_mapping' not in mode:
 json.dump(metadata, open(path, 'w'))
 " "$TMP_DIR/no_ids" "$mode"
     local_query_or_refusal "SELECT * FROM icebergLocal('$TMP_DIR/no_ids') ORDER BY event_time, user LIMIT 3"
+done
+
+# A rename of `id` committed together with a snapshot, as a transaction of an Iceberg writer does: the next metadata version
+# has the time of its new snapshot, so the metadata records nothing but snapshots, and the files of the earlier snapshot are
+# read with the renamed `schema`. They are matched with it the way the Iceberg reference reader matches every data file, as it
+# does not use the schema of a manifest: by field ids when the file has them, as the Parquet files of `iceberg_partitioned`
+# do, and by the names of the table's schema otherwise. So the renamed column of the ORC files of `legacy_v1_orc` is NULL,
+# which is also what the Iceberg specification tells for a field id that a data file does not have when the table has no
+# name mapping.
+for table in "$T" "$CUR_DIR/data_iceberg/legacy_v1_orc"; do
+    echo "--- legacy, manifest without schema, renamed with a snapshot, $(basename "$table")"
+    rm -rf "$TMP_DIR/renamed_with_snapshot"
+    cp -r "$table" "$TMP_DIR/renamed_with_snapshot"
+    python3 -c "
+import copy, glob, json, os, sys
+
+for path in glob.glob(sys.argv[1] + '/metadata/*-m0.avro'):
+    data = open(path, 'rb').read()
+    open(path, 'wb').write(data.replace(b'\x0cschema', b'\x0cschemX', 1).replace(b'\x1cpartition-spec', b'\x1cpartition-speX', 1))
+
+path = max(glob.glob(sys.argv[1] + '/metadata/*.metadata.json'))
+version = int(os.path.basename(path)[1:].split('.')[0])
+metadata = json.load(open(path))
+metadata['schema']['fields'][0]['name'] = 'row_id'
+snapshot = copy.deepcopy(metadata['snapshots'][-1])
+snapshot['parent-snapshot-id'] = snapshot['snapshot-id']
+snapshot['snapshot-id'] += 1
+snapshot['timestamp-ms'] += 1000
+metadata['snapshots'].append(snapshot)
+metadata['snapshot-log'].append({'timestamp-ms': snapshot['timestamp-ms'], 'snapshot-id': snapshot['snapshot-id']})
+metadata['current-snapshot-id'] = snapshot['snapshot-id']
+metadata.setdefault('metadata-log', []).append(
+    {'timestamp-ms': metadata['last-updated-ms'], 'metadata-file': metadata['location'] + '/metadata/' + os.path.basename(path)})
+metadata['last-updated-ms'] = snapshot['timestamp-ms']
+json.dump(metadata, open(sys.argv[1] + '/metadata/v%d.metadata.json' % (version + 1), 'w'))
+open(sys.argv[1] + '/metadata/version-hint.text', 'w').write(str(version + 1))
+" "$TMP_DIR/renamed_with_snapshot"
+    local_query_or_refusal "SELECT row_id, user, action FROM icebergLocal('$TMP_DIR/renamed_with_snapshot') ORDER BY row_id, user LIMIT 3"
 done
 
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel

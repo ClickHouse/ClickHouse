@@ -571,6 +571,7 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
     auto legacy_schema_scope = schema_json_string.has_value() ? nullptr : std::move(legacy_schema_scope_);
 
     Int32 manifest_schema_id = 0;
+    bool manifest_schema_is_legacy = false;
     if (header_schema_id.has_value() && tolerate_conflicting_manifest_schemas
         && schema_processor.isSchemaRegisteredFromMetadata(*header_schema_id))
     {
@@ -583,7 +584,10 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
         else if (auto snapshot_schema_id = schema_processor.tryGetSchemaIdForSnapshot(inherited_snapshot_id_))
             manifest_schema_id = *snapshot_schema_id;
         else if (legacy_schema_scope && legacy_schema_scope->covers(inherited_snapshot_id_))
+        {
             manifest_schema_id = legacy_schema_scope->schema_id;
+            manifest_schema_is_legacy = true;
+        }
         else if (legacy_schema_scope && legacy_schema_scope->needs_name_mapping)
             throw Exception(
                 ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
@@ -644,8 +648,9 @@ std::shared_ptr<ManifestFileIterator> ManifestFileIterator::create(
             schema_object, IcebergSchemaProcessor::SchemaSource::ManifestFile, tolerate_conflicting_manifest_schemas);
     }
 
-    /// The entries carried over from other snapshots are read with the legacy schema of the manifest as far as it is theirs.
-    if (legacy_schema_scope && manifest_schema_id != legacy_schema_scope->schema_id)
+    /// A manifest that takes its schema from the scope keeps the scope: it tells which of the entries carried over from other
+    /// snapshots the legacy schema is of as well, and marks the data files of the manifest as read with the legacy schema.
+    if (!manifest_schema_is_legacy)
         legacy_schema_scope = nullptr;
 
     /// Every entry of this manifest carries one partition value per spec field, including the
@@ -829,6 +834,26 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
             f_schema_id,
             resolved_snapshot_id,
             parsed_entry->file_path_key);
+    /// The legacy schema is the current schema of the table, and the scope tells that the names of its fields have not changed
+    /// only as far as the metadata records it: a rename committed together with a snapshot leaves no record of its own.
+    /// So the data file has to be one that is matched with the table's schema the way the Iceberg reference reader matches
+    /// every data file (it does not use the schema of a manifest): by field ids if the file has them. Parquet and ORC files
+    /// are; a file without field ids is matched by the names of the schema, which is what the reference reader does with
+    /// an ORC file of a table without a name mapping. An Avro file is matched by names even if it has field ids.
+    if (legacy_schema_scope && !schema_id_opt.has_value())
+    {
+        const String file_format = Poco::toUpper(parsed_entry->file_format);
+        if (file_format != "PARQUET" && file_format != "ORC")
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Manifest file '{}' has no '{}' in its Avro metadata, and the legacy '{}' of the table metadata is not used for "
+                "its data file '{}' of the format {}: only Parquet and ORC files are matched with it by field ids",
+                path_to_manifest_file,
+                f_schema,
+                f_schema,
+                parsed_entry->file_path_key,
+                parsed_entry->file_format);
+    }
     if (!schema_id_opt.has_value())
     {
         /// This is expected when the referenced snapshot was expired by the catalog (snapshot expiry is a
