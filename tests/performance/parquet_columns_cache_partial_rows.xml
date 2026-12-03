@@ -18,6 +18,8 @@
     <!-- A local file is cached only once it has not been modified for 3 seconds. -->
     <fill_query>SELECT sleep(3) FORMAT Null</fill_query>
 
-    <query>SELECT count(), sum(length(URL)), sum(length(Title)), sum(length(Referer)) FROM file('test_parquet_partial_rows.parquet') WHERE SearchPhrase != '' FORMAT Null</query>
+    <!-- The rows a query caches must fit in `columns_cache_max_bytes_to_write_to_cache` (half of the cache by default),
+         or the first measured run still writes the rest. -->
+    <query>SELECT count(), sum(length(URL)) FROM file('test_parquet_partial_rows.parquet') WHERE SearchPhrase != '' FORMAT Null</query>
     <query>SELECT * FROM file('test_parquet_partial_rows.parquet') ORDER BY WatchID LIMIT 10000 FORMAT Null</query>
 </test>
