@@ -660,7 +660,7 @@ private:
     }
 
     /// The name of the index, or its hash salted with the UUID of the table if the source of the read is hidden.
-    String getIndexNameForVirtualColumn(const String & index_name) const
+    [[nodiscard]] String getIndexNameForVirtualColumn(const String & index_name) const
     {
         if (!hidden_source_uuid)
             return index_name;
