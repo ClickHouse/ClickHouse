@@ -16,15 +16,8 @@
 #endif
 
 #if USE_MONGODB
-#include <bsoncxx/builder/stream/array.hpp>
-#include <bsoncxx/builder/stream/document.hpp>
-#include <bsoncxx/json.hpp>
-#include <bsoncxx/types.hpp>
-#include <mongocxx/client.hpp>
-#include <mongocxx/collection.hpp>
-#include <mongocxx/database.hpp>
-#include <mongocxx/exception/exception.hpp>
-#include <mongocxx/instance.hpp>
+#include <Core/MongoDB/BSON.h>
+#include <Core/MongoDB/Client.h>
 #endif
 
 #if USE_LIBPQXX
@@ -267,22 +260,21 @@ class MongoDBIntegration : public ClickHouseIntegration
 private:
     std::ofstream out_file;
     std::vector<char> binary_data;
-    std::vector<bsoncxx::document::value> documents;
-    mongocxx::client client;
-    mongocxx::database database;
+    std::vector<DB::BSON::Document> documents;
+    std::unique_ptr<DB::MongoDB::Client> client;
 
-    template <typename T>
-    void documentAppendBottomType(RandomGenerator & rg, const String & cname, T & output, SQLType * tp);
+    /// Appends a value to a document (with the name of the element) or to an array (without it).
+    template <typename T, typename... Name>
+    void documentAppendBottomType(RandomGenerator & rg, T & output, SQLType * tp, Name &&... name);
 
-    void documentAppendArray(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, ArrayType * at);
-    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, SQLType * tp);
+    void documentAppendArray(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, ArrayType * at);
+    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, SQLType * tp);
 
 public:
-    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, mongocxx::client & mcon, mongocxx::database & db)
+    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, std::unique_ptr<DB::MongoDB::Client> client_)
         : ClickHouseIntegration(fcc, scc)
         , out_file(std::ofstream(scc.query_log_file, std::ios::out | std::ios::trunc))
-        , client(std::move(mcon))
-        , database(std::move(db))
+        , client(std::move(client_))
     {
     }
 

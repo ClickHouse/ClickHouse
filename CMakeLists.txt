@@ -184,16 +184,16 @@ if (OS_LINUX)
     #   and whatever is poisoning it by LD_PRELOAD should not link to our symbols.
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--no-export-dynamic -Wl,--gc-sections")
 
-    if (LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--fatal-warnings")
     endif ()
 
-    if (LINKER_NAME MATCHES "lld" AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
+    if (LINKER_IS_LLD AND NOT SANITIZE AND NOT SANITIZE_COVERAGE AND NOT WITH_COVERAGE)
         # Fold identical code and data sections to reduce binary size.
         # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
         # This only matters for code that compares the addresses of two different functions with identical bodies.
         # zlib-ng did so (`zfree == zcfree`, and gRPC's `zfree_gpr` is folded with `zcfree`), which corrupted the heap
-        # in gRPC compression; our fork of zlib-ng no longer compares the allocation callbacks.
+        # in gRPC compression; the implementation of zlib in `src/IO/Deflate` never compares the allocation callbacks.
         # Most of what `all` adds are instances of one template whose address is stored and called, never compared
         # (`IAggregateFunctionHelper<T>::addFree`, the type-erased thunks of `std::function`), and the whole Rust
         # library, whose address-significance table is lost when its symbols are stripped. Data is not affected:
@@ -204,7 +204,8 @@ if (OS_LINUX)
 
     # In Release builds, strip residual debug sections that may come from contrib
     # libraries or Rust crates compiled with debug info by their own build systems.
-    if (CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS)
+    option (STRIP_DEBUG_SYMBOLS_AT_LINK "Strip debug symbols at link time, without changing the compile commands" OFF)
+    if ((CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS) OR STRIP_DEBUG_SYMBOLS_AT_LINK)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--strip-debug")
     endif ()
 endif ()
@@ -278,8 +279,7 @@ if (BUILD_STANDALONE_KEEPER)
 endif ()
 
 # Create BuildID when using lld. For other linkers it is created by default.
-# (NOTE: LINKER_NAME can be either path or name, and in different variants)
-if (LINKER_NAME MATCHES "lld" AND NOT LINKER_NAME MATCHES "ld64")
+if (LINKER_IS_LLD AND NOT OS_DARWIN)
     # SHA1 is not cryptographically secure but it is the best what lld is offering.
     # ld64.lld (MachO linker) does not support --build-id.
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--build-id=sha1")
@@ -401,7 +401,7 @@ option (ENABLE_BUILD_PROFILING "Enable profiling of build time" OFF)
 if (ENABLE_BUILD_PROFILING)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -ftime-trace")
 
-    if (LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         set (LINK_TIME_TRACE_GRANULARITY 50000 CACHE STRING "Minimum duration in microseconds of an event recorded in the linker time trace (lld --time-trace-granularity)")
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
         set (CMAKE_MODULE_LINKER_FLAGS "${CMAKE_MODULE_LINKER_FLAGS} -Wl,--time-trace -Wl,--time-trace-granularity=${LINK_TIME_TRACE_GRANULARITY}")
@@ -630,6 +630,16 @@ option(ENABLE_THINLTO "Clang-specific link time optimization" OFF)
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 
+# An `unreachable` instruction that remains after optimization is compiled into a trap instead of nothing, so that
+# reaching it stops the program instead of running into the code that follows, as with
+# https://github.com/llvm/llvm-project/issues/247718. No trap is added after a call to a `noreturn` function.
+# Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
+# (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
+# return, and stopping there is better than continuing with wrong results.
+set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
+set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+
 # CFI requires ThinLTO. Validate here, after ENABLE_THINLTO has been resolved by
 # the option() call above. sanitize.cmake is included earlier (before the option()
 # declaration) so the check must live here where ENABLE_THINLTO is fully defined.
@@ -679,22 +689,24 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
     # ThinLTO instead of being optimized in one serial regular LTO module. The name must be unique in a link.
     string (APPEND CMAKE_CXX_COMPILE_OBJECT " -funique-source-file-names -funique-source-file-identifier=<OBJECT>")
     set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -flto=thin -fwhole-program-vtables")
-    # For sources that many modules import from and that change often (see src/CMakeLists.txt): the key of a module
-    # in the ThinLTO cache includes the hash of every module it imports from, and native objects are not imported.
-    set (NO_LTO_COMPILE_OPTIONS -fno-lto -fno-whole-program-vtables)
 
-    if(LINKER_NAME MATCHES "lld")
+    if (LINKER_IS_LLD)
         # Do not verify every module with debug info again on each load and import; the LTO pipeline still verifies each module.
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-disable-auto-upgrade-debug-info")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--lto-whole-program-visibility")
         # ThinLTO generates code in the linker, which does not see -falign-loops.
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-align-loops=32")
+        # Nor `-trap-unreachable`, see above. Shared libraries (`ENABLE_OPENSSL_DYNAMIC`) are generated by ThinLTO too.
+        set(THINLTO_TRAP_UNREACHABLE_FLAGS "-Wl,-mllvm,-trap-unreachable -Wl,-mllvm,-no-trap-after-noreturn")
+        set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
+        set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
+        # lld removes the least recently used entries above this size after each link.
+        set (THINLTO_CACHE_SIZE "20g" CACHE STRING "Maximum size of the ThinLTO cache, as the `cache_size_bytes` of lld: a number of bytes with an optional `k`, `m` or `g` suffix")
         if (ENABLE_THINLTO_CACHE)
-            # lld removes the least recently used entries above this size after each link.
-            set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-cache-dir=${THINLTO_CACHE_DIR} -Wl,--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=40g")
+            set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-cache-dir=${THINLTO_CACHE_DIR} -Wl,--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=${THINLTO_CACHE_SIZE}")
         endif ()
     endif()
 
@@ -720,9 +732,12 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set (CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=default")
         set (CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
         set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${CFI_FLAGS} -fvisibility=hidden")
-        # NO_LTO_COMPILE_OPTIONS is only for sources that define data and no functions or classes: CFI has nothing to
-        # check in them, and they have no vtable that whole-program devirtualization would miss.
-        list (APPEND NO_LTO_COMPILE_OPTIONS -fno-sanitize=cfi)
+        # For the check in clickhouse_add_no_lto_sources, which every executable of clickhouse_add_executable depends on.
+        ch_find_program (LLVM_DIS_PATH NAMES "llvm-dis-${COMPILER_VERSION_MAJOR}" "llvm-dis")
+        if (NOT LLVM_DIS_PATH)
+            message (FATAL_ERROR "ENABLE_CFI requires llvm-dis.")
+        endif ()
+        add_custom_target (check_no_lto_sources)
         if (GLIBC_COMPATIBILITY)
             # Rust std finds `__pthread_get_minstack` with `dlsym` (see base/glibc-compatibility/pthread_get_minstack.c).
             set (CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--export-dynamic-symbol=__pthread_get_minstack")
@@ -731,6 +746,51 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
 elseif (ENABLE_THINLTO)
     message (${RECONFIGURE_MESSAGE_LEVEL} "Cannot enable ThinLTO")
 endif ()
+
+# Compiles the given sources of <target> without LTO. For sources that many modules import from and that change often:
+# the key of a module in the ThinLTO cache includes the hash of every module it imports from, and native objects are
+# not imported.
+function (clickhouse_add_no_lto_sources target)
+    if (NOT ENABLE_THINLTO OR ENABLE_TESTS OR SANITIZE)
+        return ()
+    endif ()
+    set (options -fno-lto -fno-whole-program-vtables)
+    if (ENABLE_CFI)
+        # Clang has no CFI without LTO. The check below fails the build if the CFI bitcode of the sources has a CFI
+        # check or a vtable, which compiling them without LTO would lose (cmake/check_no_lto_sources.cmake).
+        list (APPEND options -fno-sanitize=cfi)
+    endif ()
+    set_source_files_properties (${ARGN} PROPERTIES COMPILE_OPTIONS "${options}")
+    if (NOT ENABLE_CFI)
+        return ()
+    endif ()
+
+    list (GET ARGN 0 first_source)
+    get_filename_component (check "${first_source}" NAME_WE)
+    set (check "no_lto_check_${check}")
+    # The options of a source apply to every target in its directory, so the check compiles files that include it.
+    set (check_sources)
+    foreach (source IN LISTS ARGN)
+        get_filename_component (path "${source}" ABSOLUTE)
+        get_filename_component (name "${source}" NAME)
+        file (CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${check}/${name}" CONTENT "#include \"${path}\"\n")
+        list (APPEND check_sources "${CMAKE_CURRENT_BINARY_DIR}/${check}/${name}")
+    endforeach ()
+    add_library (${check} OBJECT EXCLUDE_FROM_ALL ${check_sources})
+    target_include_directories (${check} PRIVATE $<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>)
+    target_compile_definitions (${check} PRIVATE $<TARGET_PROPERTY:${target},COMPILE_DEFINITIONS>)
+    # Here the include directories of <target> are not marked as system ones, and only the bitcode is used.
+    target_compile_options (${check} PRIVATE -w)
+
+    set (stamp "${CMAKE_CURRENT_BINARY_DIR}/${check}.stamp")
+    set (script "${PROJECT_SOURCE_DIR}/cmake/check_no_lto_sources.cmake")
+    add_custom_command (OUTPUT "${stamp}"
+        COMMAND "${CMAKE_COMMAND}" "-DLLVM_DIS=${LLVM_DIS_PATH}" "-DOBJECTS=$<TARGET_OBJECTS:${check}>" "-DSTAMP=${stamp}" -P "${script}"
+        DEPENDS ${check} $<TARGET_OBJECTS:${check}> "${script}"
+        VERBATIM)
+    add_custom_target (${check}_run DEPENDS "${stamp}")
+    add_dependencies (check_no_lto_sources ${check}_run)
+endfunction ()
 
 if(COMPILER_PIPE)
     set(MAX_COMPILER_MEMORY 2500)
@@ -941,6 +1001,9 @@ macro (clickhouse_add_executable target)
         if (TARGET pthread_get_minstack)
             target_sources (${target} PRIVATE $<TARGET_OBJECTS:pthread_get_minstack>)
         endif ()
+        if (TARGET check_no_lto_sources)
+            add_dependencies (${target} check_no_lto_sources)
+        endif ()
 
         # In case of static jemalloc, because zone_register() is located in zone.c and
         # is never used outside (it is declared as constructor) it is omitted
@@ -1081,7 +1144,7 @@ if (FUZZER)
                 # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
-                if (LINKER_NAME MATCHES "lld" AND COMPRESS_DEBUG_SECTIONS)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle

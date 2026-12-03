@@ -498,6 +498,9 @@ def main():
         print("NOTE: no AMD performance comparison in this PR - build without ThinLTO, PGO and BOLT")
         assert "-DENABLE_THINLTO=1" in cmake_cmd
         cmake_cmd = cmake_cmd.replace("-DENABLE_THINLTO=1", "-DENABLE_THINLTO=0")
+        # Only official builds need debug info. `-DDISABLE_ALL_DEBUG_SYMBOLS=1` would change the
+        # compile commands and miss the compiler cache of `amd_binary`, so strip it at link time.
+        cmake_cmd += " -DSTRIP_DEBUG_SYMBOLS_AT_LINK=1"
 
     cmake_cmd += flavor_cmake_options(
         cmake_cmd,
