@@ -285,8 +285,10 @@ ColumnUInt8::Ptr DirectDictionary<dictionary_key_type>::hasKeys(
 
                 const auto * it = requested_key_to_index.find(block_key);
 
-                /// The source can return a key that is not byte-identical to the requested one,
-                /// e.g. `0` for `-0.0` or the canonical NaN for another NaN, so the requested key is not found.
+                /// Never trust the answer of the source: it is an independent party, and it can be buggy or malicious.
+                /// It can return a key that was not requested at all, e.g. the whole table instead of the requested keys,
+                /// or a key that is not byte-identical to the requested one, e.g. `0` for `-0.0` or the canonical NaN
+                /// for another NaN. Such keys are ignored, as in `getColumns`.
                 if (!it)
                 {
                     block_keys_extractor.rollbackCurrentKey();
