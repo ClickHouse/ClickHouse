@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_bool;
 DROP TABLE IF EXISTS t_array;
 DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_tuple_bool;
+DROP TABLE IF EXISTS t_tuple_named;
 DROP TABLE IF EXISTS t_bloom;
 DROP TABLE IF EXISTS t_bloom_map;
 DROP TABLE IF EXISTS t_bloom_array;
@@ -22,6 +23,8 @@ INSERT INTO t_array VALUES ([1]), ([2]), ([3]);
 INSERT INTO t_tuple VALUES ((1, 1)), ((2, 1)), ((3, 1));
 CREATE TABLE t_tuple_bool (t Tuple(UInt16, Bool)) ENGINE = MergeTree ORDER BY t SETTINGS index_granularity = 1;
 INSERT INTO t_tuple_bool VALUES ((1, true)), ((2, true)), ((3, true));
+CREATE TABLE t_tuple_named (t Tuple(a Bool, b UInt16)) ENGINE = MergeTree ORDER BY t SETTINGS index_granularity = 1;
+INSERT INTO t_tuple_named VALUES ((false, 0)), ((false, 1)), ((false, 2)), ((false, 3));
 CREATE TABLE t_bloom (w UInt8, v UInt16, INDEX iw w TYPE bloom_filter(0.001) GRANULARITY 1, INDEX iv v TYPE bloom_filter(0.001) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO t_bloom VALUES (0, 0), (1, 1), (2, 2), (3, 3);
@@ -46,6 +49,8 @@ SELECT groupArray(w) FROM (SELECT w FROM t_u8 WHERE w IN (SELECT true) ORDER BY 
 SELECT groupArray(a) FROM (SELECT a FROM t_array WHERE a IN (SELECT [true]) ORDER BY a) SETTINGS use_primary_key = 1;
 SELECT groupArray(t) FROM (SELECT t FROM t_tuple WHERE t IN (SELECT tuple(true, toUInt8(1))) ORDER BY t) SETTINGS use_primary_key = 1;
 SELECT groupArray(t) FROM (SELECT t FROM t_tuple_bool WHERE t IN (SELECT tuple(true, true)) ORDER BY t) SETTINGS use_primary_key = 1;
+SELECT groupArray(t) FROM (SELECT t FROM t_tuple_named WHERE t IN (SELECT CAST(tuple(true, toUInt32(0)), 'Tuple(b Bool, a UInt32)')) ORDER BY t) SETTINGS use_primary_key = 1;
+SELECT groupArray(t) FROM (SELECT t FROM t_tuple_named WHERE t IN (SELECT CAST(tuple(true, toUInt32(0)), 'Tuple(b Bool, a UInt32)')) ORDER BY t) SETTINGS use_primary_key = 0;
 
 SELECT 'probe';
 SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(true)), materialize(toUInt16(2)) IN (SELECT anySimpleState(true));
@@ -72,6 +77,7 @@ DROP TABLE t_bool;
 DROP TABLE t_array;
 DROP TABLE t_tuple;
 DROP TABLE t_tuple_bool;
+DROP TABLE t_tuple_named;
 DROP TABLE t_bloom;
 DROP TABLE t_bloom_map;
 DROP TABLE t_bloom_array;

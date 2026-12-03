@@ -8390,11 +8390,16 @@ bool KeyCondition::setElementHasBoolOverNonBoolKey(const DataTypePtr & element_t
 
     const auto * element_tuple = typeid_cast<const DataTypeTuple *>(element.get());
     const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
-    if (element_tuple && key_tuple && element_tuple->getElements().size() == key_tuple->getElements().size())
+    const auto positions = element_tuple && key_tuple ? tryGetTupleCastElementPositions(*key_tuple, *element_tuple) : std::nullopt;
+    if (positions)
     {
-        for (size_t i = 0; i < element_tuple->getElements().size(); ++i)
-            if (setElementHasBoolOverNonBoolKey(element_tuple->getElement(i), key_tuple->getElement(i)))
+        for (size_t i = 0; i < positions->size(); ++i)
+        {
+            const auto & position = (*positions)[i];
+            if (position ? setElementHasBoolOverNonBoolKey(element_tuple->getElement(i), key_tuple->getElement(*position))
+                         : anyInTypeTree(*element_tuple->getElement(i), is_bool))
                 return true;
+        }
         return false;
     }
 
