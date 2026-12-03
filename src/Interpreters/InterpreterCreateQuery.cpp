@@ -1214,8 +1214,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
-    /// Only for new tables: the definitions of the existing tables are not changed.
-    if (isFreshDefinition(mode) && !create.attach
+    /// Only for the tables that are created by `CREATE`: the definitions of the existing tables are not changed,
+    /// and `RESTORE` has to create a table with the definition of the backup, because it compares the definitions afterwards.
+    if (mode == LoadingStrictnessLevel::CREATE && !create.attach
         && getContext()->getSettingsRef()[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
         replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create);
 

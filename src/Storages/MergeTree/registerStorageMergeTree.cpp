@@ -479,6 +479,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     const bool replicated = isReplicated(args.engine_name) || simple_replicated;
     std::string_view name_part = getNamePart(args.engine_name);
 
+    /// Fresh definitions only, as for the other experimental features: a table that already exists is loaded without the setting.
     if (simple_replicated && isFreshDefinition(args.mode)
         && !local_settings[Setting::enable_simple_replicated_merge_tree]
         && !local_settings[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
@@ -4887,7 +4888,8 @@ If the data in ClickHouse Keeper was lost or damaged, you can save data by movin
 # SimpleReplicatedMergeTree table engine
 
 <Note>
-This engine is experimental. Set `enable_simple_replicated_merge_tree = 1` to create tables with it.
+This engine is experimental. Set `enable_simple_replicated_merge_tree = 1` to create tables with it, to restore them from a backup, or to attach them with a full definition.
+The tables that already exist are loaded without the setting.
 </Note>
 
 A replicated table engine of the `MergeTree` family with a simplified coordination between replicas.
