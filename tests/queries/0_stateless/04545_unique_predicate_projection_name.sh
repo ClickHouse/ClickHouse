@@ -19,10 +19,10 @@ mask_number() { echo "$1" | sed -E 's/_subquery_[0-9]+/_subquery_<N>/g'; }
 # The name built by only_analyze (here via DESCRIBE) must equal the name built by execution.
 # Capture the full output first, then take the first line, so the client is never killed by a
 # broken pipe (which the test harness would report as a failure).
-analyze_out=$($CLICKHOUSE_CLIENT --enable_analyzer=1 -q \
+analyze_out=$($CLICKHOUSE_CLIENT -q \
     "DESCRIBE (SELECT UNIQUE((SELECT number FROM numbers(3))))")
 analyze_name=$(echo "$analyze_out" | head -n 1 | cut -f 1)
-execute_out=$($CLICKHOUSE_CLIENT --enable_analyzer=1 -q \
+execute_out=$($CLICKHOUSE_CLIENT -q \
     "SELECT UNIQUE((SELECT number FROM numbers(3))) FORMAT TSVWithNames")
 execute_name=$(echo "$execute_out" | head -n 1)
 [ "$analyze_name" = "$execute_name" ] \
@@ -39,7 +39,7 @@ two_out=$($CLICKHOUSE_CLIENT -q \
 mask_number "$two_out"
 
 # The name must not depend on whether the subquery is actually unique.
-dup_out=$($CLICKHOUSE_CLIENT --enable_analyzer=1 -q \
+dup_out=$($CLICKHOUSE_CLIENT -q \
     "SELECT UNIQUE((SELECT number % 2 FROM numbers(4))) FORMAT TSVWithNames")
 # Compare the names with the subquery numbers masked.
 name_dup=$(echo "$dup_out" | head -n 1)
@@ -49,5 +49,5 @@ name_dup=$(echo "$dup_out" | head -n 1)
 
 # Distributed sanity: UNIQUE over a remote source must not fail with a header/block-structure
 # mismatch when the initiator builds the header via only_analyze and the shards execute the query.
-$CLICKHOUSE_CLIENT --enable_analyzer=1 --prefer_localhost_replica=0 -q \
+$CLICKHOUSE_CLIENT --prefer_localhost_replica=0 -q \
     "SELECT UNIQUE((SELECT number FROM numbers(3))) FROM remote('127.0.0.{1,2}', system.one) ORDER BY ALL"
