@@ -284,14 +284,24 @@ function raise_resource_limits() {
     # arguments of the server, and it is lifted up to the system maximum: the value is for the server to parse
     # (e.g. `100K`). Without `max_open_files` the server would raise its soft limit up to that maximum as well, and
     # the maximum can be two billion.
-    local max_open_files arg
-    max_open_files="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=max_open_files --try || true)"
+    #
+    # The server takes a property from an argument with any number of leading dashes, as `--key=value` or
+    # `--key value`, and the last one wins. This way the arguments can also choose another configuration file
+    # (`-- --config-file=/etc/clickhouse-server/custom.xml`), and then it is the one to look into.
+    local config_file="$CLICKHOUSE_CONFIG" max_open_files="" arg previous=""
     for arg in "$@"; do
-        # The server takes it as `--max_open_files=100K` or `--max_open_files 100K`, with any number of dashes.
-        if [[ "$arg" =~ ^-+max_open_files(=|$) ]]; then
+        if [[ "$arg" =~ ^-+config-file=(.*)$ ]]; then
+            config_file="${BASH_REMATCH[1]}"
+        elif [[ "$previous" =~ ^-+config-file$ && "$arg" != -* && "$arg" != *=* ]]; then
+            config_file="$arg"
+        elif [[ "$arg" =~ ^-+max_open_files(=|$) ]]; then
             max_open_files="$arg"
         fi
+        previous="$arg"
     done
+    if [ -z "$max_open_files" ]; then
+        max_open_files="$(clickhouse extract-from-config --config-file "$config_file" --key=max_open_files --try || true)"
+    fi
     if [ -n "$max_open_files" ] && [ -r /proc/sys/fs/nr_open ]; then
         ulimit -H -n "$(< /proc/sys/fs/nr_open)" 2> /dev/null || true
     fi
