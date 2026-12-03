@@ -114,6 +114,7 @@ namespace ErrorCodes
     extern const int TABLE_WAS_NOT_DROPPED;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int ILLEGAL_COLUMN;
 }
 
 namespace
@@ -252,7 +253,7 @@ public:
                     continue;
                 }
 
-                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
+                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
                 ++idx;
             }
 
@@ -430,6 +431,7 @@ StorageKeeperMap::StorageKeeperMap(
     const StorageID & table_id,
     const StorageInMemoryMetadata & metadata,
     bool attach,
+    bool fresh_definition,
     std::string_view primary_key_,
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
@@ -495,6 +497,14 @@ StorageKeeperMap::StorageKeeperMap(
 
     if (attach)
     {
+        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
+        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
+        if (fresh_definition)
+        {
+            const auto status = getTableStatus(context_);
+            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
+                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+        }
         checkTable<false>(context_);
         return;
     }
@@ -686,7 +696,7 @@ StorageKeeperMap::StorageKeeperMap(
 class ReadFromKeeperMap : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromKeeperMap"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromKeeperMap"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -723,7 +733,7 @@ private:
     template<typename KeyContainerPtr>
     void initializePipelineImpl(QueryPipelineBuilder & pipeline, KeyContainerPtr key_container);
 
-    Strings getAllKeys() const;
+    [[nodiscard]] Strings getAllKeys() const;
 };
 
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
@@ -1082,19 +1092,37 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
-    zookeeper->removeChildrenRecursive(zk_data_path_);
+    bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
+    if (!remove_data_recursively)
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
 
     bool completely_removed = false;
     Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
-
     Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+    auto remove_metadata = [&]
+    {
+        ops.clear();
+        responses.clear();
+        ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
+        if (remove_data_recursively)
+            ops.emplace_back(zkutil::makeRemoveRecursiveRequest(*zookeeper, zk_data_path_, /*remove_nodes_limit=*/ 1000));
+        else
+            ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
+        ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
+        return zookeeper->tryMulti(ops, responses);
+    };
+
+    auto code = remove_metadata();
+    /// RemoveRecursive returns ZNOTEMPTY above its node limit.
+    if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
+    {
+        remove_data_recursively = false;
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        code = remove_metadata();
+    }
     using enum Coordination::Error;
     switch (code)
     {
@@ -1797,7 +1825,7 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
 
                 wb_key.restart();
 
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
                 delete_requests.emplace_back(zkutil::makeRemoveRequest(fullPathForKey(base64Encode(wb_key.str(), true)), version));
             }
 
@@ -1923,6 +1951,11 @@ StoragePtr create(const StorageFactory::Arguments & args)
     if (engine_args.size() > 1)
         keys_limit = checkAndGetLiteralArgument<UInt64>(engine_args[1], "keys_limit");
 
+    if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()) && args.columns.hasNotAlias(String(version_column_name)))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Cannot create table with column '{}' for KeeperMap engine because it is reserved for a virtual column. Use another name",
+            version_column_name);
+
     StorageInMemoryMetadata metadata;
     metadata.setColumns(args.columns);
     metadata.setConstraints(args.constraints);
@@ -1945,7 +1978,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, primary_key_names[0], zk_root_path, keys_limit, override_metadata);
+        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
 }
 
 }
@@ -1959,7 +1992,6 @@ void registerStorageKeeperMap(StorageFactory & factory)
         SecretArgumentsSpec{},
         {
             .supports_sort_order = true,
-            .supports_parallel_insert = true,
         },
         Documentation{
             .description = R"DOCS_MD(
