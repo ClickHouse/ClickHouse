@@ -60,6 +60,29 @@ svc=$(networksetup -listallnetworkservices | sed -n 2p); sudo networksetup -setd
 scutil --dns | grep -m2 nameserver
 sudo killall -HUP mDNSResponder; sleep 2; sample "with the host's resolver HOST_NS, after a cache flush"; sample "again"
 for i in $(seq 2 21); do sudo ifconfig lo0 alias 127.0.0.$i up; done; sleep 5; sample "after 20 lo0 aliases"
+python3 - <<'PY'
+import http.server, socketserver, threading, time, urllib.request
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+
+class NoLookupServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+for cls in (http.server.ThreadingHTTPServer, NoLookupServer):
+    t = time.time()
+    server = cls(("127.0.0.1", 0), Handler)
+    created = time.time() - t
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    body = urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/", timeout=5).read()
+    total = time.time() - t
+    server.shutdown()
+    print(f"{cls.__name__}: created in {created:.2f} s, answered {body!r} in {total:.2f} s")
+assert body == b"ok" and total < 2, f"NoLookupServer took {total:.2f} s, answered {body!r}"
+PY
 """
 
 
