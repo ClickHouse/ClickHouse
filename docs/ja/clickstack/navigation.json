@@ -371,6 +371,7 @@
             "ja/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "ja/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "ja/clickstack/managed-onboarding/tuning-clickstack-schema",
+            "ja/clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "ja/clickstack/observability/managed-onboarding/instrument-application",
             "ja/clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "ja/clickstack/observability/managed-onboarding/monitoring-kubernetes",

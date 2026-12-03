@@ -7,44 +7,44 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-03T22:57:41.272Z",
+          "updatedAt": "2026-12-03T23:35:51.381Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "es": {
-          "updatedAt": "2026-12-03T22:57:40.593Z",
+          "updatedAt": "2026-12-03T23:35:50.547Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "zh": {
-          "updatedAt": "2026-12-03T22:57:41.103Z",
+          "updatedAt": "2026-12-03T23:35:51.161Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T22:57:40.924Z",
+          "updatedAt": "2026-12-03T23:35:50.924Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ja": {
-          "updatedAt": "2026-12-03T22:57:40.751Z",
+          "updatedAt": "2026-12-03T23:35:50.665Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ru": {
-          "updatedAt": "2026-12-03T22:57:41.015Z",
+          "updatedAt": "2026-12-03T23:35:51.044Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ar": {
-          "updatedAt": "2026-12-03T22:57:41.185Z",
+          "updatedAt": "2026-12-03T23:35:51.274Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ko": {
-          "updatedAt": "2026-12-03T22:57:40.840Z",
+          "updatedAt": "2026-12-03T23:35:50.798Z",
           "fileName": "docs.json",
-          "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
+          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         }
       },
       "fileName": "docs.json"
@@ -158189,6 +158189,53 @@
         }
       },
       "fileName": "resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx"
+    },
+    {
+      "fileId": "ed09d9183e33bf7caea313428c27884231db286fb721c8ba4364e86305f656ee",
+      "versionId": "78ca88fea12941daa06cf031783d3dac24081f2a105d2a88526ff046a1c6a88c",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-03T23:35:54.121Z",
+          "fileName": "ru/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "2e11893567c62092d9c5794cdde90308136d506df6cc42e2e8ecdc383fd904b9"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T23:35:54.122Z",
+          "fileName": "pt-BR/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "ff94bf18f1edd78973b99d3f0bc7390cae49319ebb24caeeacab88794c348d7d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T23:35:54.123Z",
+          "fileName": "ko/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "8dc512bc3ef8c70dd52943a755e682c2139f58dc85fa6588382b48fced14fb72"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T23:35:54.123Z",
+          "fileName": "fr/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "dc7cab1ae25fec06b36fb3984a13852cb0d29f0065ce17e84517bb0eb14c0a07"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T23:35:54.124Z",
+          "fileName": "ar/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "53c44f948d7e5cac0dd643cab8259415524d57dac82ddec6a1afd36dc1db5cc7"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T23:35:54.124Z",
+          "fileName": "ja/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "e72b3dcb012df2a0adb6b4c14326bceb11cd7b5625b5c1291c0f72861cf911e8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T23:35:54.126Z",
+          "fileName": "zh/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "4d4be1e1a98f896faa6c1d8bebeb67cb33953c6da75fd5dc92c5c2be9f92a012"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T23:35:54.126Z",
+          "fileName": "es/clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx",
+          "postProcessHash": "c3baa1db08d7483d73e1b623c3083b375488e7e01a493e1b90108ede8b85ec0e"
+        }
+      },
+      "fileName": "clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx"
     }
   ]
 }
