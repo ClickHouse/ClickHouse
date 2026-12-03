@@ -7,44 +7,44 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-03T00:43:27.422Z",
+          "updatedAt": "2026-12-03T00:59:04.058Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "fr": {
-          "updatedAt": "2026-12-03T00:43:27.943Z",
+          "updatedAt": "2026-12-03T00:59:04.771Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "zh": {
-          "updatedAt": "2026-12-03T00:43:27.802Z",
+          "updatedAt": "2026-12-03T00:59:04.603Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T00:43:27.659Z",
+          "updatedAt": "2026-12-03T00:59:04.402Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "ru": {
-          "updatedAt": "2026-12-03T00:43:27.732Z",
+          "updatedAt": "2026-12-03T00:59:04.503Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "ko": {
-          "updatedAt": "2026-12-03T00:43:27.587Z",
+          "updatedAt": "2026-12-03T00:59:04.297Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "ar": {
-          "updatedAt": "2026-12-03T00:43:27.872Z",
+          "updatedAt": "2026-12-03T00:59:04.687Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         },
         "ja": {
-          "updatedAt": "2026-12-03T00:43:27.509Z",
+          "updatedAt": "2026-12-03T00:59:04.195Z",
           "fileName": "docs.json",
-          "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
+          "postProcessHash": "54bea7c4a79148543670eae681ad1281f938e5b541815ba9fcd4c7ee7b0ad1ff"
         }
       },
       "fileName": "docs.json"
@@ -103005,47 +103005,47 @@
     },
     {
       "fileId": "b749ae4e6faf6838df2b0bba323bc2b926a113c16aa280174a4d057aba9d3a62",
-      "versionId": "004ba9c586cf0ab7a545fb8ecf92a7bc6f099562514cb079ee321f5d834c089d",
+      "versionId": "9f6f2f0ee7cb6f976f77ae94f66a93b40dcedfeb2fdd4860d363a0724c829c6d",
       "translations": {
-        "ar": {
-          "updatedAt": "2026-12-02T22:10:30.392Z",
-          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "2f7c01d78522820618300cd712319386e926d162171e28982be73ed83bad12ad"
-        },
-        "ja": {
-          "updatedAt": "2026-12-02T22:10:30.398Z",
-          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "1fc7864c3e06771b0eda6180e8f50c877a8de9300d71379b37afd25f4f185ca2"
-        },
-        "ko": {
-          "updatedAt": "2026-12-02T22:10:30.401Z",
-          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "70f54da212f650ff1ff58dc82f3855297b29ccc6b04e42f716acbf9de5180c21"
-        },
         "es": {
-          "updatedAt": "2026-12-02T22:10:30.402Z",
+          "updatedAt": "2026-12-03T00:59:07.083Z",
           "fileName": "snippets/es/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "fd7696259c4f284ffdf3cbec1432d0ba4627a175a366365ee7127747f562562f"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T22:10:30.403Z",
-          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "a25e75f516605e87f02f2415ba6218fa7730bee6fa348f475876b273f11709cb"
+          "postProcessHash": "6236bc84ab52d533d5943a563937faf3b92f871698e3036a476b86e6a22623b1"
         },
         "fr": {
-          "updatedAt": "2026-12-02T22:10:30.404Z",
+          "updatedAt": "2026-12-03T00:59:07.086Z",
           "fileName": "snippets/fr/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "16e434e03ede9fcbe50a82da962d10e124edacb46cb5ce80b3d172cd42915486"
+          "postProcessHash": "9a5f2b14a9aff976474d4ed83c5ef584b7e247f8e0c2a4d5b7943f3810cd8963"
         },
         "zh": {
-          "updatedAt": "2026-12-02T22:10:30.405Z",
+          "updatedAt": "2026-12-03T00:59:07.089Z",
           "fileName": "snippets/zh/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "0c470f918aaa4eeb263c58b83ae0b86b0c705bc0679d29bc481c546754de26fa"
+          "postProcessHash": "49534511880efbaedd593bdb79c0928d72595f46e5f012b9a91695d2b594d7ca"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.095Z",
+          "fileName": "snippets/pt-BR/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "9fbbff43a9455da02094be447610990c55b8ae925e9a291c1b84e66f56e8b7b5"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.097Z",
+          "fileName": "snippets/ko/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "6b9e511fe810d2b87af9fc83d96c7c1af23901c6b4294515147607a320d15500"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.102Z",
+          "fileName": "snippets/ja/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "cfe4fb75ddb0e262e0a2460e36b371553ffbd5fa2a28f982ff19151252af0673"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.108Z",
+          "fileName": "snippets/ar/components/KBExplorer/kb-data.jsx",
+          "postProcessHash": "8cdf70e981c16c3bf8a0e4fa21e9ebf3b7a27d7c744075d03715c9b15c52f3a6"
         },
         "ru": {
-          "updatedAt": "2026-12-02T22:10:30.406Z",
+          "updatedAt": "2026-12-03T00:59:07.112Z",
           "fileName": "snippets/ru/components/KBExplorer/kb-data.jsx",
-          "postProcessHash": "408b736b07ceccfc7aa96f00e873648b3e936a7929e40f3e0a56fd98b2a5621c"
+          "postProcessHash": "d87c7d500a55477db02fccc43846b6b22d46c7126c833dd134b9f2157491bbc2"
         }
       },
       "fileName": "snippets/components/KBExplorer/kb-data.jsx"
@@ -156499,6 +156499,758 @@
         }
       },
       "fileName": "products/cloud/reference/billing/marketplace/vercel-marketplace.mdx"
+    },
+    {
+      "fileId": "ddc7447fc29670c43d4df099a22c9ca299e5fab3f73fe8b80ba42949cccb2fd7",
+      "versionId": "0a4633d30e75189c6e752908016273dea87c229adee2fd0a69eea1835d052ebc",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.080Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "3bd3dcf8bc0587ddc3e8f0c18d786dfb47b8ffc62a8ef80e7f1d7aa1fe8a7d93"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.082Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "8f6554e27a748cc38af545e8657cf083c8b92ebc9c24351a5473b3601a1bffdb"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.091Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "f49773233206fff5901b717aedaa6b18540916aa509ec578640083b1deb0822e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.096Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "b1e04cc685e0ff04b898538f5323a3eb622935c67b68c3a065dd86fd4fb53ab9"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.096Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "567660b8dd110431c502a55e4811b5e6fac08f4b8755f4345b2c0ccfd8c33f79"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.102Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "513cb146d3f821e7c611061ff9711f5b6ca9335cec72924d4a2bdc30f620facf"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.107Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "d8ea5469a913989b09bf909a1291e45c1dcae50d73ff6ae63d453671313d5926"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.107Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx",
+          "postProcessHash": "52d8d6220aee80f0ce548433c794b141a30128927caef52594764b0066aebd2b"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap.mdx"
+    },
+    {
+      "fileId": "3c777103635a822f186d0634596e2818f687fd39c93ed7a56baef3b11f40a57c",
+      "versionId": "d6bc4aa5bff945edb5141f5887cfede7b5533b4d187ac75e1888556cd5c10025",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.081Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "60da35ae4782446b636e59538787e7ae56c95f60e175ad6c9e5ae33947f755c5"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.086Z",
+          "fileName": "zh/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "9baf58bcd0cfa44dd3ccf0898ffbb32d6a94dc0e9f970d46b74c7b7f0c43da4d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.088Z",
+          "fileName": "ru/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "7f339619fd7328f4ddadda6a7db3a6f98634df4aa63ab52caf59d0651f432210"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "es/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "bdc8c82866b1b1ea2724b07be449f20f927d99ec456b6c2169eac9dfcf572ecd"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "fr/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "f7064f4084439ea564e097e8ade321cb00bfbf621cd62875d34a5c7a5ac7c4a5"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.101Z",
+          "fileName": "ja/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "d81e2568be0d12d102eb9c6a27036af27d95a1024e11a12a65a17d8f6471b8cb"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "ko/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "f7f5389a6ba6f6889025f91894ad362648d24e951248dc1cb9d39b060c07446f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.115Z",
+          "fileName": "ar/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx",
+          "postProcessHash": "0b8aee6bc5a70b65350972630a4c38b1067d76a4229a803e149798caf20e8971"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name.mdx"
+    },
+    {
+      "fileId": "cbce81d2e15296a137b10c582c7ecf1d42689c530cacc8d41a40169c8b12bd52",
+      "versionId": "1c537eea4b46f05e1919c83cfce0dbb62b156a66bfa0216379ed35255584b222",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.081Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "73128591c709174a297115379abc13a6e189fa9c8abb9853e78e7d9b665b10f1"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.086Z",
+          "fileName": "ar/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "a14da711f8b15eb4634ccc39763509af8fee8c0d1766973c5a85cd2feb85ed3e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.095Z",
+          "fileName": "fr/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "0a872d6b20d826db21358e0dfb2d833115b1a8cb942d2130d8bb3531671916b8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.096Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "0a923e72edae6ae5d265aef58c61c28b46a3354edf5169ad6445aca8326e093a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.097Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "e28af1e9f926c889cc168a4a8a94b9f0d015f883571249d63b49f53f9d3cc64f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.105Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "cf479d71d430aa7e425512b7c07332b85e8b738cebb541234121bfe214e21c0e"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.113Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "9a79b0b0495a437e742df51538b98beaa715f0e8a3390f62e065467a8a2f2d4c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.114Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx",
+          "postProcessHash": "7e60289c57a1dbd995c47c17c17772bfe9478c8dce32ab9c650da9e48858dc04"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary.mdx"
+    },
+    {
+      "fileId": "510ab07b29f99fc13bf0590ac510961f1b4cc82b4b489913893e6e0709ef6854",
+      "versionId": "334a448d38eff3a0fd97c7e87e5efc3db40a7b026c98f39bd0684729e9e28b20",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.082Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "5ef13b842fd3ea7f612f0216407af9c8d95196e375f8f7a26b6e66b0ac7a3be0"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.084Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "aa509faef59ef9b62d5fbca44a38e7706e87c7ed4d954308381797b6259de1db"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.086Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "c6f988d0129c7c2a395710d1b30dd597ed874d281a2b3aaa05432f042e08da46"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.087Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "2d3d096e50c2d78e5f3e46e0f1d9e9ae9daa0e5e3cfd1e92b92f6982dd8767ec"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.087Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "6e4265a8eb4e5c58fd751f3753a7e2364a6d5a85a08925a22157642e26014c8f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.103Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "bb707a4717053a38e7c2923e2dcc6251b70501e178a5b156d7f49b1011f975da"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.110Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "fc8935a26ea41c399f7634a34568780129b5c8b0af40fc21437d42d31bcc7de6"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.115Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx",
+          "postProcessHash": "ee05b4cf43d2659d4e61770115fdca3e81fc4c94865f6f7a172a5cd90f3620d7"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function.mdx"
+    },
+    {
+      "fileId": "9e59792820561144adb5c6a90ffb642a3e05d2faad28d0415f890dab40a7312f",
+      "versionId": "67a364d9361631591a4e65995369b66c8d28dfd5c4812fae6365441610ff4ee9",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.082Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "85a92ba28493af3c15731b7855a0bb6dae2776c4079bcaafe8ee5080b36e2672"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.090Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "2378eacb021af1f4bc928d0e648a21d1e1538a73d946cc38b1f16ac579c40e70"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "221755dfd27b9d51b0ec129a1980427b75cb873f0b87322fd484ad1971ecbc75"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.095Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "2e05ef7950c8f56cd04fa8c05d84f4eb277d783d600fc90d5d3ec23a9b0ce5dd"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.099Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "1e31b0ff38b64b329af1f0ced9251ec73dc68a30532e0d434b161acfc1108c0e"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.103Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "4333ec186248f9c27dfa5cf8ea971766fc1ca9c183015a54d59a47d65c5bf6c8"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.105Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "9d3b8c883db268cae0726eb4c57edd5fe0f9d890d38ba6ed062705d8747136f4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.113Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx",
+          "postProcessHash": "985702509899f944ff2e88466fbd051443bf1a870aa7ec442b6d86c3bfeca23c"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column.mdx"
+    },
+    {
+      "fileId": "b0e273187ade131b40e25b0247618ae4acbd79f13f373dcfa3d6dde022b19ed7",
+      "versionId": "80a97cfd76cbb8c1ed00ed022baab138e6cc3de9b32220ff0a6ab4ac51749abe",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.083Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "91b29f054293c708488a2237690eaaafd68db9116c1e717a30e80be04453c6f8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.087Z",
+          "fileName": "ru/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "8d88d3d15cfd459aaab930ba1ed65df06a78462c5a72bf4f94fa6f054d1c6ee2"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.088Z",
+          "fileName": "fr/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "f032fe6ad67414ecfd5d21b025c6a44c195d860ce9d5f82a5ecc9b64ef9b6ff7"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "es/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "a1a11e501019b079f44e45dd8195e9d1a8b8b3c82c904453911ed57679884ccc"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.107Z",
+          "fileName": "ar/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "678073928bdcee19a48614903225603666e1ae19e2605fa67e28d147f60b59b8"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.109Z",
+          "fileName": "zh/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "e498954a8a021d09cc62e31033943f6171a7efdcc8226efa5a4b7433e941cc54"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.116Z",
+          "fileName": "ja/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "fe6ca4bd698ae2d004d0557998f87c9eb6db7d0bfb11061796e49d1df42bc36a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.117Z",
+          "fileName": "ko/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx",
+          "postProcessHash": "93d585155b050f5dc38d7737fecaeafc5de71df47a6b107bffd288acf56bf49a"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse.mdx"
+    },
+    {
+      "fileId": "88da91eebbfd019556c1fe239b137f8ce83a7155a5f38b15f25146ee0b97e594",
+      "versionId": "61882cc3e82146be01a7e6692adc215b14fe3e543a57ed723127864d33fe98ad",
+      "translations": {
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.083Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "7a4b7a393efaad1364f7e0f7d2fc1a37a6d2191fa6cee1160928072fc3ddae26"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.089Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "2b3d96b815081a504838fa807113400a4ba921b708d993bae6553e9fc4ccb369"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.090Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "785ed9fccb9a5600f6590b6c4c8bcca81e11efcffbe48ed4203c8fb9fef7a7ef"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.091Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "39ec608c09118a1005cd27e3f70cb0a31873cd5877f5f719eab4278751f6a552"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.096Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "2b04e0a8bae84b346f4143b82da7f28cf7470c482d4cb44acaacd44c8cc0b405"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.100Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "2cdab7e0fadb495f377417fdaea6a194a93a4081dc0ec8bede1be855c2e9d4e8"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.103Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "7a5cf35ea0beb06b5ffa6e73a0e9440342c0d0a9297d8418d4b72b7a6b9abdaa"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx",
+          "postProcessHash": "55f4aad44cf3fc6f2ec030018cd5b9993e435e842d34cc05bc16857db2d8035d"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes.mdx"
+    },
+    {
+      "fileId": "f0e04393b1c7b10732da50f6eda68cbf989cb82119e604594f0990a7cced36b7",
+      "versionId": "3ffe6a5cfa7b4f974fefd6aa352b24fb99a690be572acaf479fc420aba59849d",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.083Z",
+          "fileName": "ru/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "e23b5c2dcf68046f21889447ffaf5f4b2d39270c01a40e7d8b67bb2a0a3c1138"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.084Z",
+          "fileName": "ko/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "fc78c239d477ff99d941dbc20d27b0a3f29ddec3fafddecd11c7674941c448a6"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.084Z",
+          "fileName": "zh/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "f6a39416a6bbf21f9423333c4689aa15650408f97ccb97939939699a73b745ab"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.085Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "f04646f1fb29874fd6fb1af85c274390aebc6bc751e6dd28cb71eefed45e2fe0"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.091Z",
+          "fileName": "es/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "cea12b952d01a4039cf955e47b90bd73179fc19514e07fa39894308299824e01"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.091Z",
+          "fileName": "ar/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "c132d33d15fa59df5f714ad339ea572f3d67f194c91abfaa21135f91b9cb4962"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "fr/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "634e3bf55b1b48a6415df96a0fdb3ad068233f1a7133c75e756e0a98b30e37fe"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.114Z",
+          "fileName": "ja/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx",
+          "postProcessHash": "6a53dea5079e83be7f2885cb7193c8323deb016a649a8379781c5ca7a67d771f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column.mdx"
+    },
+    {
+      "fileId": "a352a89d6d9c3c250ad158126c5bc22ae0cfec4e6a2e6a5be8e603dabf3bd35b",
+      "versionId": "6c207896c09aa6f2ee060aad9b55dda70c9b347598b71868765ed8208e9c6e1b",
+      "translations": {
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.084Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "d0e9a400a3aa781e81616075c6c2fda42359ed8b25be17900126b5161aa93d14"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.085Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "b99e9f3551be80bf0a0c69a0a9804321eb1ef4db7ff474f1afcf0f9e2f393479"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.086Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "92bba484363f8982e6a57a6cef67bfa359235175f07c37589863bc7a9465f052"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.090Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "3829544e40b1eb2f3a7fc9a1b588ef8ccfd62d02ae271a3404db7e576557a4d5"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.093Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "5b78d9129c1029586b71d3d00f6e8af1ccfa8d531f9f387eb504233f12e84eb0"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.096Z",
+          "fileName": "ar/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "0a46a6bbf008447068a6d2eb3b9b8e18fe5917a2bc6e7f78b6d7f0e0126729c4"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.103Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "c93bfb0de35f903292f481fe3a16b2c0f45b7f2d64feb07d92c9ce4c9b447d2d"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.105Z",
+          "fileName": "fr/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx",
+          "postProcessHash": "3cd9af934f360e7b941286f1f46f711aeecf134efb4b5b7a99af4660bc02a645"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition.mdx"
+    },
+    {
+      "fileId": "c944296a4b514c04409a16a6ce8e60e2bad76cfa432b5c2b038791abff695cb3",
+      "versionId": "94472b0c8da533d5a559410068d1809191488839842b91ab797b924aba0fc063",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.087Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "115b3e04b310f24bcb1df767fb8fab7c47e66772ed5f04b799ab99678dc1bcfa"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.091Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "b9f4d3a47040036df8ce8f6a1aff2c404ff6509ae87d4d4510dca45aec328814"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.094Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "e9e6e8b1ac930b0619a8099508100916833edc987c8ace241ffd4ece8d1df44e"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.098Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "74135a18416c5f1ac0925f60df957d2540d39e18a83945c806063879327371a6"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.100Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "72843ad4841ccb1f1e6cd7476d773e649875210d71c0a7568ab8e90f0a2eebf0"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.105Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "cc14e740751b9025d52364b2ad37816edcfd4a55476f5130710a034c0ade3c5e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.113Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "2a08a0d2f8f4d381719724a616448b786e8e0698d53b879211d632f0bc5d24a3"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.113Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx",
+          "postProcessHash": "f26f0a8047a548478187973782794843214bbc00381d5ecff4a0333403571249"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone.mdx"
+    },
+    {
+      "fileId": "e62f15a5ef2bceb0d66f236ccdd37c58ba631dd61ec036f0f6480da182eaebef",
+      "versionId": "1c1bac8058e0ca7c02b0ae5668fdc269e7cb760179b917496b6474246c6cbdec",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.087Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "0c190a66e236d5ebed074571404f1b2e4985eb852082d02e079fc54bbf769114"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "23acfc0894f4a228a4c09bd59b5fe15624903fb330150bc16a1817fab9744058"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.093Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "3748e812458164857a5d92b3a4ba95f227adf87d5982a5806002dfe6415e065a"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.094Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "441dea7ab5adb45e18475ce8a1aeee98896eda439cfb5b1e4ca553aafbba356b"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.094Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "3bfa778bac387e99398e168d6a373e1ad0c1a4fe40fbc155ecbd0dcd1b14e244"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.100Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "bfb754c0357d52698234a116ab4460823aa84a873c5f2ddfb1a4ca600d1d171c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "fd801cccc5b0b329b372aae9a2ce37bb03b63a3df88a585b31b3a0b47d91e7ee"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.109Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx",
+          "postProcessHash": "09e24b628d1f9177436097db96d8f9cf0e4aaaa27c8536f7b4a29c631d38b2c2"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/parse-string-as-array.mdx"
+    },
+    {
+      "fileId": "1897885521c011c41ed40914f4e8ba0572ad8657d5cdfeb08c9be22b97c29e1f",
+      "versionId": "2ac9eb9de6e06f447ea62e4dfaaf058a4e586b90ec3836ebc1bb88661e31151d",
+      "translations": {
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.088Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "eebb932e90f716db79ad0963dc537a0a25785384d6882ed26e0f84d029024e71"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "ar/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "0918d1825d8bf44737d956614f125440f18ebd8f0be7e312272922f200de4103"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.093Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "b870d36703fdfa4c56a82c2f6b711e93f0b8518c0dfbb508307f138128bc6889"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.100Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "755f64ea7a2b783daa0915abf640b1716467ca9b2a093f57f99c245c5c77bd00"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.107Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "df067efb330dabb6086f43cb2867720cec4b91943d9a1b0efab8ec8d7d488e5f"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.109Z",
+          "fileName": "fr/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "5da550e49cf5d291b289c2c8af374f60e16648d29b5a03b1d7040988f9f98bd2"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.109Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "5e538e9f61e31e753afd00a2d2c2664e4c40e4005107b39cb8051351d07aeaef"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.110Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx",
+          "postProcessHash": "21dd647ea7f4c3e9552d08706ce5baf8482ebaf8fa675bc5bf060fcc04d61a1a"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/data-management/reduce-backup-size.mdx"
+    },
+    {
+      "fileId": "5f4b609288a6082bbce3c513a686a48afa63272b9f48cb5a97d5fcfb6274947a",
+      "versionId": "c5e51c19b8c1af255365f0210c20341e725fc95b41da0f1df51788b9a2570842",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.088Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "394e8a8376ca33be1423226fbd53af995c104733458e859b55ed20fbd31f8023"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.090Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "7b7b8bf74fb1a3d7e2e972f553fcdd014c2e91d66aa81ce0ef40564727b27a81"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.092Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "0f334343782589c04106f849497ba764b7e20f0d141dda82b09c2692bec8702c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.098Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "4638285b14f7ea87510dd9a0babdb6dca73486b3af8e612110b50f4b8461b599"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.106Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "aa2882b098b72b8f92314b739b98c0d427b3bf0f94a555ab51a17d0ea0029dfa"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.106Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "9bc762d7295d0a1c5b86df5ee8426dab80b15be6ae577e805cc67dac11cfd9fd"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.107Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "e4c891131b246a51632f5ebe4982016812fa287eddd8c1b69a0246fd239b0246"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.109Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx",
+          "postProcessHash": "cbd3fe68170f2ae8e6aa3097734fdac5b9c3b663b29dadd9027a654991db6fa9"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/softmax-udf.mdx"
+    },
+    {
+      "fileId": "c02ed30502c97a8d62930e723ebf8eeaaaf7ccc5e0bf348e24456d273b1c9b4e",
+      "versionId": "416c19ab30a59b39bc19b7979eb0bb7f3b5894f297f66403f8e91452fb290bcf",
+      "translations": {
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.089Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "a5d20fd39536762ea514b713ceec09a31218ea2094ee91828125aa5961a84bfb"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.103Z",
+          "fileName": "ar/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "873a633895bd3267fcc6c8a67f9642e43738b0b22ba59f500e906103ff7bb17d"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.105Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "a352b7495209f3b7c72c68c685f9a3e2517ed00807cee1977c071ae9accc0d83"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.106Z",
+          "fileName": "fr/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "10bfb605369408f5d8c6e434b01f3ae458a8ce791233408ce5687baeba92543c"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.106Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "9399bbf4ef73094462cadc4769986e44b072b4b8467d3fd4907d29b6a402012a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.106Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "27f9a082d3eee2060607752057199e0d34215b183aba2b898df90bdfbf355791"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.114Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "a2b8b28112903b5593192fb290ecaae0f8d213f70b3334c9d4840f7a20e747a5"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.116Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx",
+          "postProcessHash": "ff8e4b5ad2b60f3607f9e748791d3df7aafabbef0a9b805d952a4be527497fbc"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/data-management/backup-restore-on-cluster.mdx"
+    },
+    {
+      "fileId": "749b085fa0f9e74c07a0b0314230b63ef899339bfe9c344daff6b94f25461c73",
+      "versionId": "f84402713484d51b729f0c0ff365f3336a49413e4d669b88fcae995760a8dfa4",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.093Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "ae0f30f3136a75b6a76762538e340b06995302e33068458bb55d865df390f884"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.094Z",
+          "fileName": "ru/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "4b10aa79ad296405733785adcde77f76892bc3dc1553e004cfc95c1d99103246"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.099Z",
+          "fileName": "es/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "5a729cdccf7d198fdd9f357a688c3d5568da1bf396b6bfdc48af2404539e5cc1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.102Z",
+          "fileName": "fr/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "882395d6b13bda5a1e3e8bc43e31549fdf0e34a1785e398abfbab1193b608f2f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.111Z",
+          "fileName": "ko/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "e469310001d62d1bc13c434f25ae8789da45c10e8e4411b10f3358089dbc61f1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.112Z",
+          "fileName": "ja/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "b82587efa466c24224852de64ad691cbdbdd7063cd72ac90d195bb6d08b4c04c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.114Z",
+          "fileName": "ar/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "b972a5a396a1c7653f7ffcffc9311a719670e0eb1131dac03e68678df61e2329"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.115Z",
+          "fileName": "zh/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx",
+          "postProcessHash": "9c04affce169f74fb477e7b8c0e15d7cf4f707a87b937ab0f6e976dcb2708d2f"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent.mdx"
+    },
+    {
+      "fileId": "7067cbb5792e44ec9eec4b4d212ec9d16c218104064c50f9ff90445b4234e618",
+      "versionId": "f7dc834a1e8254d2408d727ff22f4413dd7caa6cb618c3b88b5c6b7bef8185d1",
+      "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:59:07.101Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "d05c6acb4fa2da94db64b3259b91c69cfb6ae7c223cad3fa98cd932643aa4367"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T00:59:07.101Z",
+          "fileName": "fr/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "44c7f398ab5b8142758570ce64130ae71ceb7f9ec97f0338e4c216e566cf2a54"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:59:07.104Z",
+          "fileName": "zh/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "68efd0e1039ab4fe3a358dc13789e7fa1d5f1f1111da84cbccc1784491542dde"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:59:07.114Z",
+          "fileName": "es/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "acf52c146c51f6e69190855da8cc25b568e23ec6a54ce669edbc345a07842220"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:59:07.115Z",
+          "fileName": "ja/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "f5989c09c5796bd4f7e3c0ef5ec6f1744ab9861b12ccf9e900092d45693d766f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:59:07.115Z",
+          "fileName": "ko/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "3aa6c0f9b7ba097e42aafe359bc64a18261c93b8e7fab206948810b7dca1cc8a"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:59:07.116Z",
+          "fileName": "ru/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "7b1d5d84b34310e3780533b1dbf4dbfc0e132e98a76dc408c901e71e4f88255a"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:59:07.116Z",
+          "fileName": "ar/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx",
+          "postProcessHash": "1efc9b464b730d1a2ae605c8d8dda001eb70475e9eaa3d145ffa1591248d3a22"
+        }
+      },
+      "fileName": "resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key.mdx"
     }
   ]
 }

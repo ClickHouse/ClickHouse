@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "如何使用另一列中存储的时区转换时间戳",
+      "description": "当时区取自某一列时，toTimeZone 会报 ILLEGAL_COLUMN 错误。了解时区必须为常量的原因，以及如何使用 toString 或 formatDateTime 获取每一行的本地时间。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "如何创建使用字符串键和值的 ClickHouse 字典",
       "description": "了解如何以 MergeTree 表为数据源，使用字符串键和值创建 ClickHouse 字典，并附有设置和使用示例。",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "如何使用 REPLACE PARTITION 代替变更来批量删除或修正行",
+      "description": "不通过变更操作，删除或修正分区 MergeTree 表中的大量行：在暂存表中重建受影响的分区，再使用 REPLACE PARTITION 替换原表中的对应分区。",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "如何用 SQL 用户自定义函数实现 softmax",
+      "description": "ClickHouse 没有内置的 softmax 函数。了解如何使用数组函数实现适用于数组的数值稳定的 softmax，并将其封装为 SQL 用户自定义函数。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "如何在 ClickHouse 中实现缓慢变化维度（SCD 类型 2）",
+      "description": "在 append-only 表中保留维度行的所有版本，使用 materialized view 在写入时检测变化，并使用窗口函数或 ASOF JOIN 查询有效期区间。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "如何将 JSON 导入 ClickHouse？",
       "description": "本页介绍如何将 JSON 导入 ClickHouse",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "如何根据一个 array 中的键查找另一个 array 中的值",
+      "description": "如何使用 mapFromArrays 和 arrayMap，将键组成的 array 或嵌套数组映射为另一个 array 中的对应值，以及找不到键时如何处理。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "如何在不返回行的情况下测量查询处理时间",
       "description": "了解如何使用 ClickHouse 中的 `FORMAT Null` 选项在不向客户端返回任何行的情况下测量查询处理时间。",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "如何将包含 array 的字符串解析为 Array 列",
+      "description": "如何使用 JSONExtract 将包含 JSON 风格 array 的 String 转换为 Array(String)，为什么直接使用 CAST 无法完成此转换，以及如何处理 NULL 值。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "如何通过 merge 表函数查询具有不同 schema 的表",
+      "description": "使用 merge 表函数或 Merge 表一起查询新旧表时，如何读取从 Map 中的键迁移到独立列的字段。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "如何减小备份体积",
+      "description": "了解 ClickHouse 备份体积过大的原因及缩减方法，涵盖保留策略、未使用的数据、变更和合并操作重写的数据片段，以及列编解码器，并附实测示例。",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "如何重命名名称中包含点号的列",
+      "description": "为什么对名称中含点号的列执行 RENAME COLUMN 会失败并提示“无法将嵌套结构中的列重命名为普通列，反之亦然”，以及如何将数据迁移到新列。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "如何重命名 sorting key 或主键中的列",
+      "description": "用于 ORDER BY、PRIMARY KEY 或 PARTITION BY 的列无法重命名。添加 ALIAS 列即可使用新名称查询该列，无需重写数据，且仍可使用主索引。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "如何通过字典使用另一张表中的值更新某列",
+      "description": "将另一张表加载到字典中，并在 ALTER TABLE ... UPDATE 中调用 dictGet，即可使用从该表中查到的值填充或修正某列。",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "是否应该在主键中使用高精度时间戳？",
+      "description": "对比在 sorting key 中使用微秒级 DateTime64 时间戳、向下取整后的时间戳及向下取整表达式对查询读取的数据粒度数量的影响，并说明如何选择。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "在 BACKUP 和 RESTORE 中使用 ON CLUSTER",
+      "description": "介绍在自管理集群上结合 ON CLUSTER 使用 BACKUP 和 RESTORE 时的行为、每台主机都需要使用相同备份目标位置的原因，以及复制表和非复制表的恢复方式。",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "ClickHouse 中有什么功能等价于 Snowflake 中用于处理 JSON 的 FLATTEN 函数？",
+      "description": "如何在 ClickHouse 中使用 ARRAY JOIN 和 JSON 函数，将 JSON 对象的键或 JSON array 的元素转换为行，实现 Snowflake 中 LATERAL FLATTEN 的效果。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/zh/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "在 ClickHouse 中应使用哪个函数统计不同值的数量？",
+      "description": "比较 uniq、uniqExact、uniqCombined、uniqCombined64、uniqHLL12、uniqTheta、uniqUpTo 和 groupBitmap，并说明统计不同值的数量时应如何选择。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "为什么带有日期时间参数的参数化视图返回的行与直接对表执行相同查询时不同？",
+      "description": "参数化视图的日期时间参数按服务器时区解析，而不是按与该参数进行比较的列的时区解析。了解如何使两者保持一致。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

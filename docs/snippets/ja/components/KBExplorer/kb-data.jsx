@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "別のカラムに格納されたタイムゾーンを使ってタイムスタンプを変換する方法",
+      "description": "タイムゾーンをカラムから取得すると、toTimeZone は ILLEGAL_COLUMN エラーで失敗します。タイムゾーンが定数でなければならない理由と、toString または formatDateTime で各行の現地時刻を取得する方法を解説します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "文字列キーと値を使用したClickHouseディクショナリの作成方法",
       "description": "MergeTreeテーブルをソースとして文字列キーと値を使用したClickHouseディクショナリの作成方法を、セットアップと使用例とともに学びます。",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "ミューテーションの代わりに REPLACE PARTITION で行を一括削除または修正する方法",
+      "description": "パーティション分割された MergeTreeテーブルの多数の行を、ミューテーションを使わずに削除または修正する方法を解説します。対象のパーティションをステージングテーブルで再構築し、REPLACE PARTITION で置き換えます。",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "softmax 関数を SQL ユーザー定義関数として実装する方法",
+      "description": "ClickHouse には組み込みの softmax 関数がありません。配列関数を使って Array に対する数値的に安定した softmax を実装し、SQL ユーザー定義関数にまとめる方法を解説します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "ClickHouse で緩やかに変化する次元（SCD タイプ 2）を実装する方法",
+      "description": "次元の各行の全バージョンを追記専用テーブルに保持し、materialized view で挿入時に変更を検出して、ウィンドウ関数または ASOF JOIN で有効期間をクエリします。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "ClickHouseにJSONをインポートする方法",
       "description": "このページでは、ClickHouseにJSONをインポートする方法を説明します。",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "別の配列のキーを使って配列の値を検索する方法",
+      "description": "mapFromArrays と arrayMap を使い、キーの配列やキーを含むネストされた Array を、別の配列内の対応する値に変換する方法と、キーが存在しない場合の動作を解説します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "行を返さずにクエリ処理時間を測定する方法",
       "description": "クライアントに行を返さずにクエリ処理時間を測定するために、ClickHouseの`FORMAT Null`オプションを使用する方法を学びます。",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "配列を含む文字列をパースして Array カラムに格納する方法",
+      "description": "JSON 形式の配列を含む String を JSONExtract で Array(String) に変換する方法、単純な CAST では失敗する理由、および NULL 値の扱いを解説します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "merge テーブル関数で異なるスキーマのテーブルをクエリする方法",
+      "description": "merge テーブル関数または Merge テーブルで新旧のテーブルをまとめてクエリする際に、Map のキーから独立したカラムに移されたフィールドを読み取る方法を解説します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "バックアップのサイズを削減する方法",
+      "description": "ClickHouse のバックアップが大きくなる要因とサイズを削減する方法を、保持期間、未使用データ、ミューテーションやマージで書き換えられるデータパート、カラムのコーデックの観点から、実測例とともに解説します。",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "名前にドットを含むカラムの名前を変更する方法",
+      "description": "名前にドットを含むカラムで RENAME COLUMN が「ネストされた構造体のカラムから通常のカラムへ、またはその逆への名前変更はできません」というエラーで失敗する理由と、新しいカラムにデータを移す方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "sorting key または主キーの一部であるカラムの名前を変更する方法",
+      "description": "ORDER BY、PRIMARY KEY、PARTITION BY で使用されるカラムの名前は変更できません。ALIAS カラムを追加すると、データを書き換えずに新しい名前でそのカラムをクエリでき、プライマリインデックスも引き続き使用できます。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "Dictionary を使用して別のテーブルの値でカラムを更新する方法",
+      "description": "別のテーブルを Dictionary に読み込み、ALTER TABLE ... UPDATE で dictGet を呼び出して、そのテーブルから取得した値でカラムに値を設定したり、既存の値を修正したりする方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "主キーに高精度のタイムスタンプを使用すべきですか？",
+      "description": "マイクロ秒精度の DateTime64 タイムスタンプ、その値を切り捨てたコピー、切り捨て式をそれぞれ sorting key に使用した場合に、クエリが読み取るグラニュール数がどう変わるかを測定し、どれを選ぶべきかを説明します。",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "BACKUP および RESTORE での ON CLUSTER の使用",
+      "description": "自己管理クラスターで ON CLUSTER を指定した場合の BACKUP と RESTORE の動作、すべてのホストで同じバックアップ先が必要な理由、およびレプリケートテーブルと非レプリケーションテーブルがどのように復元されるかを説明します。",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "Snowflake の JSON 向け FLATTEN 関数と同等の処理を ClickHouse で行うには？",
+      "description": "Snowflake の LATERAL FLATTEN と同様に、ClickHouse で ARRAY JOIN と JSON 関数を使用して、JSON オブジェクトのキーや JSON 配列の要素を行に変換する方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/ja/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "ClickHouse で異なる値の数を数えるには、どの関数を使用すべきですか？",
+      "description": "uniq、uniqExact、uniqCombined、uniqCombined64、uniqHLL12、uniqTheta、uniqUpTo、groupBitmap を比較し、異なる値の数を数える際にどれを使用すべきかを説明します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "DateTime パラメータを持つパラメーター化ビューが、テーブルに対して同じクエリを実行した場合と異なる行を返すのはなぜですか？",
+      "description": "パラメーター化ビューの DateTime パラメータは、比較対象のカラムのタイムゾーンではなく、サーバーのタイムゾーンで解釈されます。両者を一致させる方法を説明します。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

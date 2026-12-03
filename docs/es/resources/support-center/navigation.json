@@ -143,7 +143,11 @@
             "es/resources/support-center/knowledge-base/tables-schema/recreate-table-across-terminals",
             "es/resources/support-center/knowledge-base/tables-schema/runbook-json",
             "es/resources/support-center/knowledge-base/tables-schema/schema-migration-tools",
-            "es/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard"
+            "es/resources/support-center/knowledge-base/tables-schema/search-across-node-for-tables-with-a-wildcard",
+            "es/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+            "es/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+            "es/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+            "es/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column"
           ]
         },
         {
@@ -157,7 +161,15 @@
             "es/resources/support-center/knowledge-base/queries-sql/how-to-insert-all-rows-from-another-table",
             "es/resources/support-center/knowledge-base/queries-sql/pivot",
             "es/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting",
-            "es/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes"
+            "es/resources/support-center/knowledge-base/queries-sql/using-array-join-to-extract-and-query-attributes",
+            "es/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+            "es/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+            "es/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+            "es/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+            "es/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+            "es/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+            "es/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+            "es/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column"
           ]
         },
         {
@@ -216,7 +228,11 @@
             "es/resources/support-center/knowledge-base/data-management/dictionary-using-strings",
             "es/resources/support-center/knowledge-base/data-management/read-consistency",
             "es/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats",
-            "es/resources/support-center/knowledge-base/data-management/when-is-ttl-applied"
+            "es/resources/support-center/knowledge-base/data-management/when-is-ttl-applied",
+            "es/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+            "es/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+            "es/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+            "es/resources/support-center/knowledge-base/data-management/reduce-backup-size"
           ]
         },
         {

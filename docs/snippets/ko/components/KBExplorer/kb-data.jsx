@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "다른 컬럼에 저장된 시간대를 사용해 타임스탬프를 변환하는 방법",
+      "description": "시간대를 컬럼에서 가져오면 toTimeZone이 ILLEGAL_COLUMN 오류로 실패합니다. 시간대가 상수여야 하는 이유와 toString 또는 formatDateTime으로 각 행의 현지 시간을 구하는 방법을 알아봅니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "문자열 키와 값을 사용하여 ClickHouse 딕셔너리를 만드는 방법",
       "description": "MergeTree 테이블을 소스로 사용하여 문자열 키와 값으로 ClickHouse 딕셔너리를 만드는 방법을 설정 및 사용 예제와 함께 알아보세요.",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "뮤테이션 대신 REPLACE PARTITION으로 행(rows)을 대량으로 삭제하거나 수정하는 방법",
+      "description": "뮤테이션 없이 파티션으로 나뉜 MergeTree 테이블(MergeTree table)의 행(rows)을 대량으로 삭제하거나 수정합니다. 대상 파티션을 스테이징 테이블에서 다시 구성한 다음 REPLACE PARTITION으로 교체합니다.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "softmax 함수를 SQL 사용자 정의 함수(user-defined function)로 구현하는 방법",
+      "description": "ClickHouse에는 내장 softmax 함수가 없습니다. 배열 함수를 조합해 배열(arrays)을 처리하는 수치적으로 안정적인 softmax를 구현하고, 이를 SQL 사용자 정의 함수(user-defined function)로 만드는 방법을 알아봅니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "ClickHouse에서 완만하게 변화하는 차원(dimensions)(SCD 유형 2)을 구현하는 방법",
+      "description": "추가 전용 테이블에 차원 행의 모든 버전을 보관하고, materialized view로 삽입 시점(insert time)에 변경 사항을 감지하며, 윈도 함수 또는 ASOF JOIN으로 유효 기간을 조회합니다.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "ClickHouse에 JSON을 가져오는 방법",
       "description": "이 페이지에서는 ClickHouse에 JSON을 가져오는 방법을 설명합니다.",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "다른 배열의 키를 사용해 한 배열의 값을 조회하는 방법",
+      "description": "mapFromArrays와 arrayMap을 사용해 키 배열 또는 중첩된 키 배열(arrays)을 두 번째 배열의 해당 값으로 변환하는 방법과 일치하는 키가 없을 때의 동작을 알아봅니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "행을 반환하지 않고 쿼리 처리 시간을 측정하는 방법",
       "description": "ClickHouse의 `FORMAT Null` 옵션을 사용하여 클라이언트에 행을 반환하지 않고 쿼리 처리 시간을 측정하는 방법을 알아보세요.",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "배열이 포함된 문자열을 파싱하여 배열 컬럼(array column)으로 변환하는 방법",
+      "description": "JSONExtract로 JSON 형식의 배열이 담긴 String을 Array(String)으로 변환하는 방법, CAST만으로는 변환에 실패하는 이유, NULL 값(NULL value)의 처리 방식을 알아봅니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "merge 테이블 함수로 스키마(schema)가 서로 다른 테이블(tables)을 쿼리하는 방법",
+      "description": "merge 테이블 함수 또는 Merge 테이블로 이전 테이블과 새 테이블을 함께 쿼리할 때, Map의 키에서 별도 컬럼으로 옮겨진 필드를 읽는 방법을 알아봅니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "백업(backup) 크기를 줄이는 방법",
+      "description": "ClickHouse 백업(backup)의 크기가 커지는 원인과 크기를 줄이는 방법을 실제 측정 예시와 함께 알아봅니다. 보존 기간, 사용하지 않는 데이터, 뮤테이션과 머지로 다시 작성된 데이터 파트, 컬럼 코덱을 다룹니다.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "이름에 점이 포함된 컬럼의 이름을 변경하는 방법",
+      "description": "점이 포함된 컬럼(column) 이름에 RENAME COLUMN을 실행할 때 \"Cannot rename column from nested struct to normal column and vice versa\" 오류가 발생하는 이유와 데이터를 새 컬럼으로 옮기는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "정렬 키(sorting key) 또는 프라이머리 키(primary key)에 포함된 컬럼의 이름을 변경하는 방법",
+      "description": "ORDER BY, PRIMARY KEY 또는 PARTITION BY에 사용되는 컬럼은 이름을 변경할 수 없습니다. ALIAS 컬럼을 추가하면 데이터를 다시 쓰지 않고도 새 이름으로 쿼리(query)하면서 프라이머리 인덱스(primary index)를 계속 사용할 수 있습니다.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "딕셔너리(dictionary)를 사용하여 다른 테이블(table)의 값으로 컬럼을 UPDATE하는 방법",
+      "description": "다른 테이블을 딕셔너리에 로드하고 ALTER TABLE ... UPDATE에서 dictGet을 호출하여 해당 테이블에서 조회한 값으로 컬럼을 채우거나 수정합니다.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "프라이머리 키에 고정밀 타임스탬프(timestamp)를 사용해야 합니까?",
+      "description": "정렬 키에 마이크로초 정밀도의 DateTime64 타임스탬프, 이를 내림한 복사본, 내림 표현식을 각각 사용할 때 쿼리가 읽는 그래뉼(granule) 수가 어떻게 달라지는지 측정하고 어떤 방식을 선택해야 하는지 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "BACKUP 및 RESTORE와 함께 ON CLUSTER 사용",
+      "description": "자체 관리형 클러스터(cluster)에서 ON CLUSTER와 함께 실행한 BACKUP 및 RESTORE의 동작, 모든 호스트에 동일한 백업 대상 위치가 필요한 이유, 복제된 테이블(replicated tables)과 비복제 테이블(Non-replicated Tables)의 복원 방식을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "ClickHouse 실행을 위한 서드파티 의존성은 무엇입니까?",
       "description": "ClickHouse는 독립적으로 실행되며 런타임 의존성이 없습니다.",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "Snowflake의 JSON용 FLATTEN 함수와 동등한 ClickHouse 함수는 무엇입니까?",
+      "description": "Snowflake의 LATERAL FLATTEN처럼 ClickHouse에서 ARRAY JOIN과 JSON 함수를 사용하여 JSON 객체의 키 또는 JSON 배열의 요소를 행(rows)으로 변환하는 방법을 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "OPTIMIZE FINAL과 FINAL의 차이점은 무엇입니까?",
       "description": "OPTIMIZE FINAL과 FINAL의 차이점, 그리고 각각을 언제 사용하고 언제 피해야 하는지 설명합니다.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/ko/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "ClickHouse에서 고유 값(distinct values)의 개수를 세려면 어떤 함수를 사용해야 합니까?",
+      "description": "uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo, groupBitmap을 비교하고 고유 값(distinct values)의 개수를 셀 때 어떤 함수를 사용해야 하는지 설명합니다.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "DateTime 매개변수가 있는 매개변수화된 뷰(parameterized view)가 테이블에 직접 실행한 동일한 쿼리와 다른 행(rows)을 반환하는 이유는 무엇입니까?",
+      "description": "매개변수화된 뷰(parameterized view)의 DateTime 매개변수는 비교 대상 컬럼의 시간대가 아닌 서버 시간대를 기준으로 해석됩니다. 두 시간대를 일치시키는 방법을 알아보십시오.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

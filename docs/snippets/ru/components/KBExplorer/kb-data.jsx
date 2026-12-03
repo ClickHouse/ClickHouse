@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "Как преобразовать временные метки с учётом часового пояса из другого столбца",
+      "description": "toTimeZone возвращает ошибку ILLEGAL_COLUMN, если часовой пояс берётся из столбца. Узнайте, почему часовой пояс должен быть константой и как получить локальное время для каждой строки с помощью toString или formatDateTime.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "Как создать словарь ClickHouse со строковыми ключами и значениями",
       "description": "Узнайте, как создать словарь ClickHouse, используя строковые ключи и значения из таблицы MergeTree в качестве источника, с примерами настройки и использования.",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "Как массово удалить или исправить строки с помощью REPLACE PARTITION вместо мутации",
+      "description": "Удалите или исправьте множество строк в партиционированной таблице семейства MergeTree без мутации: пересоздайте затронутые партиции в staging-таблице и замените ими исходные с помощью REPLACE PARTITION.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "Как реализовать softmax в виде пользовательской функции SQL",
+      "description": "В ClickHouse нет встроенной функции softmax. Узнайте, как реализовать численно устойчивую функцию softmax для массивов с помощью функций для работы с массивами и оформить её как пользовательскую функцию SQL.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "Как реализовать медленно изменяющиеся измерения (SCD типа 2) в ClickHouse",
+      "description": "Храните все версии строки измерения в таблице, поддерживающей только добавление, выявляйте изменения в момент вставки с помощью materialized view и запрашивайте интервалы действия с помощью оконной функции или ASOF JOIN.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "Как импортировать JSON в ClickHouse?",
       "description": "На этой странице показано, как импортировать JSON в ClickHouse",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "Как найти значения в одном массиве по ключам из другого",
+      "description": "Как преобразовать массив ключей или вложенные массивы ключей в соответствующие значения из второго массива с помощью mapFromArrays и arrayMap и что происходит, если ключ не найден.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "Как измерить время обработки запроса без возврата строк",
       "description": "Узнайте, как использовать параметр `FORMAT Null` в ClickHouse для измерения времени обработки запроса без возврата каких-либо строк клиенту.",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "Как разобрать строку с массивом и записать результат в столбец типа Array",
+      "description": "Как преобразовать строку типа String, содержащую массив в формате JSON, в Array(String) с помощью JSONExtract, почему обычный CAST не подходит для этого и как обрабатываются значения NULL.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "Как запрашивать данные из таблиц с разными схемами с помощью табличной функции merge",
+      "description": "Как прочитать поле, перенесённое из ключа Map в отдельный столбец, при одновременном запросе данных из старых и новых таблиц с помощью табличной функции merge или таблицы Merge.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "Как уменьшить размер резервной копии",
+      "description": "Почему резервные копии ClickHouse занимают много места и как уменьшить их размер: сроки хранения, неиспользуемые данные, части данных, перезаписанные при мутациях и слияниях, и кодеки столбцов — с примерами и результатами измерений.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "Как переименовать столбец с точкой в имени",
+      "description": "Почему RENAME COLUMN завершается ошибкой «Cannot rename column from nested struct to normal column and vice versa», если имя столбца содержит точку, и как перенести данные в новый столбец.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "Как переименовать столбец, входящий в ключ сортировки или первичный ключ",
+      "description": "Столбец, используемый в ORDER BY, PRIMARY KEY или PARTITION BY, нельзя переименовать. Добавьте столбец ALIAS, чтобы обращаться к нему в запросах по новому имени без перезаписи данных и продолжать использовать первичный индекс.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "Как обновить столбец значениями из другой таблицы с помощью словаря",
+      "description": "Заполните столбец или исправьте его значения данными из другой таблицы, загрузив её в словарь и вызвав dictGet в ALTER TABLE ... UPDATE.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "Стоит ли использовать временную метку высокой точности в первичном ключе?",
+      "description": "Сравнение того, как использование в ключе сортировки временной метки DateTime64 с микросекундной точностью, её округлённой вниз копии или выражения округления вниз влияет на число гранул, считываемых запросом, и рекомендации по выбору варианта.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "Использование предложения ON CLUSTER с BACKUP и RESTORE",
+      "description": "Как работают BACKUP и RESTORE с предложением ON CLUSTER в кластере под самостоятельным управлением, почему всем узлам нужен один и тот же пункт назначения резервной копии и как восстанавливаются реплицируемые и нереплицируемые таблицы.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "Какой в ClickHouse есть эквивалент функции FLATTEN для JSON из Snowflake?",
+      "description": "Как преобразовать ключи объекта JSON или элементы массива JSON в строки в ClickHouse с помощью ARRAY JOIN и функций JSON — аналогично LATERAL FLATTEN в Snowflake.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/ru/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "Какую функцию использовать для подсчёта уникальных значений в ClickHouse?",
+      "description": "Сравнение функций uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo и groupBitmap и рекомендации по выбору функции для подсчёта уникальных значений.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "Почему параметризованное представление с параметром даты и времени возвращает другие строки, чем тот же запрос к таблице?",
+      "description": "Параметр даты и времени параметризованного представления интерпретируется в часовом поясе сервера, а не столбца, с которым он сравнивается. Узнайте, как согласовать эти часовые пояса.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

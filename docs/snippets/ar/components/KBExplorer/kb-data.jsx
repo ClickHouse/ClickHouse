@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "كيفية تحويل الطوابع الزمنية باستخدام منطقة زمنية مخزّنة في عمود آخر",
+      "description": "تفشل دالة toTimeZone مع ظهور الخطأ ILLEGAL_COLUMN عندما تُؤخذ المنطقة الزمنية من عمود. تعرّف على سبب اشتراط أن تكون المنطقة الزمنية ثابتة، وكيفية الحصول على الوقت المحلي لكل صف باستخدام toString أو formatDateTime.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "كيفية إنشاء قاموس ClickHouse بمفاتيح وقيم نصية",
       "description": "تعرّف على كيفية إنشاء قاموس ClickHouse باستخدام مفاتيح وقيم نصية من جدول MergeTree كمصدر، مع أمثلة على الإعداد والاستخدام.",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "كيفية حذف الصفوف أو تصحيحها دفعة واحدة باستخدام REPLACE PARTITION بدلًا من إجراء تعديل",
+      "description": "احذف أو صحّح عددًا كبيرًا من الصفوف في جدول MergeTree مقسّم إلى أقسام دون إجراء تعديل: أعد بناء التقسيمات المتأثرة في جدول مرحلي، ثم استبدل التقسيمات الأصلية بها باستخدام REPLACE PARTITION.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "كيفية تنفيذ دالة softmax بوصفها دالة SQL معرّفة من قبل المستخدم",
+      "description": "لا يتضمن ClickHouse دالة softmax مضمّنة. تعرّف على كيفية إنشاء دالة softmax مستقرة عدديًا للمصفوفات باستخدام دوال المصفوفات، وتغليفها في دالة SQL معرّفة من قبل المستخدم.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "كيفية تنفيذ الأبعاد بطيئة التغيّر (SCD من النوع 2) في ClickHouse",
+      "description": "احتفظ بجميع إصدارات صف البُعد في جدول للإلحاق فقط، واكتشف التغييرات في وقت الإدراج باستخدام عرض مُجسَّد، واستعلم عن فترات الصلاحية باستخدام دالة النافذة أو ASOF JOIN.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "كيفية استيراد JSON إلى ClickHouse؟",
       "description": "تعرض هذه الصفحة كيفية استيراد JSON إلى ClickHouse",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "كيفية البحث عن قيم مصفوفة باستخدام مفاتيح من مصفوفة أخرى",
+      "description": "كيفية تحويل مصفوفة من المفاتيح، أو مصفوفات متداخلة من المفاتيح، إلى القيم المطابقة لها من مصفوفة ثانية باستخدام mapFromArrays وarrayMap، وما يحدث عند غياب المفاتيح.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "كيفية قياس وقت معالجة الاستعلام دون إرجاع صفوف",
       "description": "تعرّف على كيفية استخدام خيار `FORMAT Null` في ClickHouse لقياس وقت معالجة الاستعلام دون إرجاع أي صفوف إلى العميل.",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "كيفية تحليل string يحتوي على مصفوفة وتحويله إلى عمود من نوع Array",
+      "description": "كيفية تحويل String يحتوي على مصفوفة بتنسيق JSON إلى Array(String) باستخدام JSONExtract، وسبب فشل التحويل المباشر باستخدام CAST، وكيفية التعامل مع قيم NULL.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "كيفية الاستعلام عن جداول ذات مخططات مختلفة باستخدام دالة الجدول merge",
+      "description": "كيفية قراءة حقل نُقل من مفتاح في Map إلى عمود مستقل عند الاستعلام عن الجداول القديمة والجديدة معًا باستخدام دالة الجدول merge أو جدول Merge.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "استكشاف الأخطاء وإصلاحها",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "كيفية تقليل حجم النسخة الاحتياطية",
+      "description": "أسباب كِبَر حجم نسخ ClickHouse الاحتياطية وكيفية تقليله: الاحتفاظ بالبيانات، والبيانات غير المستخدمة، وأجزاء البيانات التي تعيد عمليات التعديل والدمج كتابتها، وبرامج ترميز الأعمدة، مع أمثلة مدعومة بقياسات.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "كيفية إعادة تسمية عمود يحتوي اسمه على نقطة",
+      "description": "سبب فشل RENAME COLUMN مع ظهور الرسالة «لا يمكن إعادة تسمية عمود من بنية متداخلة إلى عمود عادي والعكس صحيح» عندما يحتوي اسم العمود على نقطة، وكيفية نقل البيانات إلى عمود جديد.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "كيفية إعادة تسمية عمود يشكّل جزءًا من مفتاح الفرز أو المفتاح الأساسي",
+      "description": "لا يمكن إعادة تسمية عمود مستخدم في ORDER BY أو PRIMARY KEY أو PARTITION BY. أضف عمود ALIAS للاستعلام عنه باسم جديد دون إعادة كتابة البيانات، مع الاستمرار في استخدام الفهرس الأساسي.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "كيفية تحديث عمود بقيم من جدول آخر باستخدام قاموس",
+      "description": "املأ عمودًا أو صحّح قيمه باستخدام قيم من جدول آخر، وذلك بتحميل الجدول الآخر إلى قاموس واستدعاء dictGet في ALTER TABLE ... UPDATE.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "هل ينبغي استخدام طابع زمني عالي الدقة في المفتاح الأساسي؟",
+      "description": "قياس تأثير استخدام طابع زمني من نوع DateTime64 بدقة الميكروثانية، أو نسخة مقرّبة منه، أو تعبير تقريب في مفتاح الفرز على عدد الحبيبات التي يقرؤها الاستعلام، مع توضيح الخيار الأنسب.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "استخدام ON CLUSTER مع BACKUP وRESTORE",
+      "description": "كيفية عمل BACKUP وRESTORE مع ON CLUSTER على عنقود مُدار ذاتيًا، وسبب حاجة جميع المضيفين إلى وجهة النسخ الاحتياطي نفسها، وكيفية استعادة الجداول المنسوخة نسخًا متماثلًا والجداول غير المكررة.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "ما الدالة المكافئة في ClickHouse لدالة FLATTEN لمعالجة JSON في Snowflake؟",
+      "description": "كيفية تحويل مفاتيح كائن JSON أو عناصر مصفوفة JSON إلى صفوف في ClickHouse، كما يفعل LATERAL FLATTEN في Snowflake، باستخدام ARRAY JOIN ودوال JSON.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/ar/resources/support-center/knowledge-base/setup-installation/production",
       "category": "الإعداد والتثبيت",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "ما الدالة التي ينبغي استخدامها لعدّ القيم المميزة في ClickHouse؟",
+      "description": "مقارنة بين uniq وuniqExact وuniqCombined وuniqCombined64 وuniqHLL12 وuniqTheta وuniqUpTo وgroupBitmap، مع توضيح الدالة المناسبة لعدّ القيم المميزة.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "لماذا يُرجع عرض ذو معلمات يتضمن مَعلمة من نوع DateTime صفوفًا تختلف عن الصفوف التي يُرجعها الاستعلام نفسه على الجدول؟",
+      "description": "تُقرأ مَعلمة من نوع DateTime في عرض ذي معلمات وفق المنطقة الزمنية للخادم، لا المنطقة الزمنية للعمود الذي تُقارَن به. تعرّف على كيفية توحيد المنطقتين الزمنيتين.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

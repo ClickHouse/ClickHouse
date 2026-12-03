@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "Cómo convertir marcas de tiempo con una zona horaria almacenada en otra columna",
+      "description": "toTimeZone devuelve el error ILLEGAL_COLUMN cuando la zona horaria procede de una columna. Descubra por qué la zona horaria debe ser constante y cómo obtener la hora local de cada fila con toString o formatDateTime.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "Cómo crear un diccionario de ClickHouse con claves y valores de tipo cadena",
       "description": "Aprenda a crear un diccionario de ClickHouse usando claves y valores de tipo cadena de una tabla MergeTree como fuente, con ejemplos de configuración y uso.",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "Cómo eliminar o corregir filas de forma masiva con REPLACE PARTITION en lugar de una mutación",
+      "description": "Elimine o corrija muchas filas de una tabla MergeTree particionada sin recurrir a una mutación: reconstruya las particiones afectadas en una tabla temporal de preparación y sustituya las originales con REPLACE PARTITION.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "Cómo implementar una función softmax como función SQL definida por el usuario",
+      "description": "ClickHouse no dispone de una función softmax integrada. Aprenda a crear una función softmax numéricamente estable para matrices a partir de funciones de arrays y a encapsularla en una función SQL definida por el usuario.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "Cómo implementar dimensiones lentamente cambiantes (SCD de tipo 2) en ClickHouse",
+      "description": "Conserve cada versión de una fila de dimensión en una table de solo adición, detecte cambios en el momento de inserción con una vista materializada y consulte los intervalos de validez con una función de ventana o ASOF JOIN.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "¿Cómo importar JSON en ClickHouse?",
       "description": "Esta página muestra cómo importar JSON en ClickHouse",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "Cómo buscar valores de un array mediante claves de otro array",
+      "description": "Cómo obtener los valores de un segundo array que corresponden a un array de claves o a matrices anidadas de claves mediante mapFromArrays y arrayMap, y qué ocurre cuando faltan claves.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "Cómo medir el tiempo de procesamiento de consultas sin devolver filas",
       "description": "Aprenda a usar la opción `FORMAT Null` en ClickHouse para medir el tiempo de procesamiento de consultas sin devolver ninguna fila al cliente.",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "Cómo analizar una cadena que contiene un array para convertirla en una columna de tipo array",
+      "description": "Cómo convertir un String que contiene un array con formato JSON en Array(String) con JSONExtract, por qué falla un CAST simple en este caso y cómo se gestionan los valores NULL.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "Cómo consultar tablas con distintos esquemas mediante la función de tabla merge",
+      "description": "Cómo leer un campo que pasó de ser una clave de Map a tener su propia columna al consultar conjuntamente tablas antiguas y nuevas con la función de tabla merge o una tabla Merge.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Solución de problemas y errores",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "Cómo reducir el tamaño de las copias de seguridad",
+      "description": "Por qué las copias de seguridad de ClickHouse ocupan tanto espacio y cómo reducir su tamaño: retención, datos no utilizados, partes reescritas por mutaciones y fusiones, y códecs de columna, con ejemplos y mediciones.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "Cómo cambiar el nombre de una columna cuyo nombre contiene un punto",
+      "description": "Por qué RENAME COLUMN falla con el mensaje «Cannot rename column from nested struct to normal column and vice versa» cuando el nombre de la columna contiene un punto, y cómo trasladar los datos a una nueva columna.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "Cómo cambiar el nombre de una columna que forma parte de la clave de ordenación o de la clave primaria",
+      "description": "No se puede cambiar el nombre de una columna utilizada en ORDER BY, PRIMARY KEY o PARTITION BY. Añada una columna ALIAS para consultarla con un nuevo nombre sin reescribir los datos y seguir utilizando el índice primario.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "Cómo actualizar una columna con valores de otra table mediante un diccionario",
+      "description": "Rellene o corrija una columna con valores de otra table cargando esta última en un diccionario y llamando a dictGet en ALTER TABLE ... UPDATE.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "¿Debo utilizar una marca de tiempo de alta precision en la clave primaria?",
+      "description": "Evalúa cómo varía el número de gránulos que lee una consulta al usar en la clave de ordenación una marca de tiempo DateTime64 con resolución de microsegundos, una copia redondeada de esta o una expresión de redondeo, y explica qué opción elegir.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "Uso de ON CLUSTER con BACKUP y RESTORE",
+      "description": "Cómo funcionan BACKUP y RESTORE con ON CLUSTER en un cluster autogestionado, por qué todos los hosts necesitan el mismo destino de la copia de seguridad y cómo se restauran las tablas replicadas y no replicadas.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "¿Cuál es el equivalente en ClickHouse de la función FLATTEN de Snowflake para JSON?",
+      "description": "Cómo convertir las claves de un objeto JSON o los elementos de un array JSON en filas en ClickHouse mediante ARRAY JOIN y funciones JSON, al igual que hace LATERAL FLATTEN en Snowflake.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/es/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Configuración e instalación",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "¿Qué función debo utilizar para contar valores distintos en ClickHouse?",
+      "description": "Compara uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo y groupBitmap, y explica cuál utilizar para contar valores distintos.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "¿Por qué una vista parametrizada con un parámetro DateTime devuelve filas distintas de las que devuelve la misma consulta sobre la table?",
+      "description": "Un parámetro DateTime de una vista parametrizada se interpreta en la zona horaria del servidor, no en la de la columna con la que se compara. Aprenda a hacer que ambas coincidan.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },

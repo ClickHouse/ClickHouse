@@ -739,6 +739,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "Comment convertir des timestamps à l’aide d’un time zone stocké dans une autre colonne",
+      "description": "toTimeZone renvoie l’erreur ILLEGAL_COLUMN lorsque le time zone provient d’une colonne. Découvrez pourquoi le time zone doit être constant et comment obtenir l’heure locale de chaque ligne avec toString ou formatDateTime.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "Comment créer un dictionnaire ClickHouse avec des clés et des valeurs de type chaîne",
       "description": "Apprenez à créer un dictionnaire ClickHouse en utilisant des clés et des valeurs de type chaîne provenant d'une table MergeTree comme source, avec des exemples de configuration et d'utilisation.",
@@ -756,6 +767,17 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "Comment supprimer ou corriger des lignes en masse avec REPLACE PARTITION plutôt qu’avec une mutation",
+      "description": "Supprimez ou corrigez de nombreuses lignes d’une table MergeTree partitionnée sans mutation : reconstruisez les partitions concernées dans une table intermédiaire, puis remplacez les partitions d’origine avec REPLACE PARTITION.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -878,6 +900,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/softmax-udf",
+      "title": "Comment implémenter une fonction softmax sous forme de fonction SQL définie par l’utilisateur",
+      "description": "ClickHouse ne dispose pas de fonction softmax intégrée. Découvrez comment créer une fonction softmax numériquement stable pour les tableaux à l’aide des fonctions de tableau et l’encapsuler dans une fonction SQL définie par l’utilisateur.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "Comment implémenter des dimensions à évolution lente (SCD de type 2) dans ClickHouse",
+      "description": "Conservez chaque version d’une ligne de dimension dans une table en ajout uniquement, détectez les changements au moment de l’insertion avec une vue matérialisée et interrogez les intervalles de validité avec une fonction de fenêtrage ou ASOF JOIN.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "data-import-export/json-import",
       "title": "Comment importer du JSON dans ClickHouse ?",
       "description": "Cette page vous explique comment importer du JSON dans ClickHouse",
@@ -950,6 +994,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "Comment rechercher les valeurs d’un tableau à partir des clés d’un autre tableau",
+      "description": "Découvrez comment obtenir, à partir d’un tableau de clés ou de tableaux de clés imbriqués, les valeurs correspondantes d’un second tableau avec mapFromArrays et arrayMap, et ce qui se passe lorsqu’une clé est absente.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "Comment mesurer le temps de traitement des requêtes sans retourner de lignes",
       "description": "Apprenez à utiliser l'option `FORMAT Null` dans ClickHouse pour mesurer le temps de traitement des requêtes sans retourner aucune ligne au client.",
@@ -992,6 +1046,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "Comment analyser une string contenant un tableau pour l’insérer dans une colonne de type Array",
+      "description": "Comment convertir une Chaîne contenant un tableau au format JSON en Array(String) avec JSONExtract, pourquoi un simple CAST échoue et comment les valeurs NULL sont traitées.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "Comment interroger des tables aux schémas différents avec la fonction de table merge",
+      "description": "Comment lire un champ auparavant stocké dans une clé de Map, puis déplacé vers une colonne dédiée, lorsque vous interrogez conjointement d’anciennes et de nouvelles tables avec la fonction de table merge ou une table Merge.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "Comment recréer rapidement une petite table sur différents terminaux",
       "description": "Apprenez à recréer rapidement une petite table et ses données sur différents terminaux en utilisant le copier/coller pour les environnements de développement.",
@@ -1009,6 +1085,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "Comment réduire la taille des sauvegardes",
+      "description": "Pourquoi les sauvegardes ClickHouse sont volumineuses et comment réduire leur taille : rétention, données inutilisées, blocs de données réécrits par les mutations et les fusions, et codecs de colonne, avec des exemples chiffrés.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1033,6 +1121,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "Comment renommer une colonne dont le nom contient un point",
+      "description": "Pourquoi RENAME COLUMN échoue avec le message « Cannot rename column from nested struct to normal column and vice versa » lorsque le nom de colonne contient un point, et comment transférer les données vers une nouvelle colonne.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "Comment renommer une colonne faisant partie de la clé de tri ou de la clé primaire",
+      "description": "Une colonne utilisée dans ORDER BY, PRIMARY KEY ou PARTITION BY ne peut pas être renommée. Ajoutez une colonne ALIAS pour l’interroger sous un nouveau nom sans réécrire les données, tout en continuant à utiliser l’index primaire.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1112,6 +1224,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "Comment mettre à jour une colonne avec des valeurs provenant d’une autre table à l’aide d’un dictionnaire",
+      "description": "Remplissez ou corrigez une colonne avec des valeurs provenant d’une autre table en chargeant cette dernière dans un dictionnaire, puis en appelant dictGet dans ALTER TABLE ... UPDATE.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1536,6 +1659,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "Faut-il utiliser un timestamp de haute précision dans la clé primaire ?",
+      "description": "Comparaison de l’effet de trois options dans la clé de tri sur le nombre de granules lus par une requête : un timestamp DateTime64 à la microseconde, une copie arrondie de ce timestamp et une expression d’arrondi, avec des conseils pour choisir.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1665,6 +1800,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "Utiliser ON CLUSTER avec BACKUP et RESTORE",
+      "description": "Fonctionnement de BACKUP et RESTORE avec ON CLUSTER sur un cluster autogéré, raisons pour lesquelles chaque hôte doit utiliser la même destination de sauvegarde et modalités de restauration des tables répliquées et non répliquées.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1735,6 +1882,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "Quel est l’équivalent dans ClickHouse de la fonction FLATTEN de Snowflake pour JSON ?",
+      "description": "Comment transformer les clés d’un objet JSON ou les éléments d’un tableau JSON en lignes dans ClickHouse, comme le fait LATERAL FLATTEN dans Snowflake, à l’aide d’ARRAY JOIN et des fonctions JSON.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1769,6 +1927,17 @@ export const kbIndex = {
       "href": "/fr/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "Quelle fonction utiliser pour compter les valeurs distinctes dans ClickHouse ?",
+      "description": "Comparaison de uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo et groupBitmap, et conseils pour choisir la fonction à utiliser pour compter les valeurs distinctes.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1857,6 +2026,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "Pourquoi une vue paramétrée avec un paramètre DateTime renvoie-t-elle des lignes différentes de celles renvoyées par la même requête sur la table ?",
+      "description": "Un paramètre DateTime d’une vue paramétrée est interprété selon la time zone du serveur, et non celle de la colonne à laquelle il est comparé. Découvrez comment faire en sorte que les deux concordent.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },
