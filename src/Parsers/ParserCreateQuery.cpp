@@ -2917,6 +2917,53 @@ High compression levels are useful for asymmetric scenarios, like compress once,
 This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 </Note>
 
+### MinLZ {#minlz}
+
+<ExperimentalBadge/>
+
+`MinLZ[(level)]` — [MinLZ compression algorithm](https://github.com/minio/minlz) with configurable `level`. Possible levels: -1 and \[1, 7\]. Default level: 5.
+
+`MinLZ` is a codec for fast compression: it compresses about as fast as `LZ4`, and better. The levels are four compressors, from the fastest one to the one with the smallest output, and each of them writes blocks of one of two types:
+
+- Levels -1, 1, 2 and 3 write classic blocks: byte-aligned LZ, like `LZ4`.
+- Levels 4, 5, 6 and 7 are the same four compressors in the same order, with blocks where the literals and the descriptions of the matches are coded with Huffman tables, in streams that are decoded with SIMD instructions. These blocks are smaller. When a block holds 64 KiB of data or more, it is also decompressed faster than a classic one. A block of 16 KiB or less is still smaller, but with levels 4, 5 and 6 it is compressed two to three and a half times slower than a classic one, and decompressed 1.1 to 2 times slower.
+
+Data that is mostly long runs of the same values is an exception: a classic block is several times smaller there, and it is decompressed several times faster. So when levels 4 to 7 make the data of a block at least 16 times smaller, they compress it once more as a classic block (level 7 does it with the compressor of level 6), and write the smaller block of the two. This takes 5% to 8% of the compression speed on average. It makes decompression 15% to 20% faster on average, and up to 1.9 times faster for a table with many such columns.
+
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, on AWS Graviton4, with the speed in MB of uncompressed data per second on one CPU core:
+
+| Codec | Compression ratio | Compression speed | Decompression speed |
+|---|---:|---:|---:|
+| `LZ4` | 3.10 | 1111 | 3937 |
+| `LZ4HC` | 4.16 | 43.2 | 4280 |
+| `ZXC(1)` | 2.51 | 1323 | 11998 |
+| `ZXC(3)` | 3.21 | 401 | 9507 |
+| `ZXC(7)` | 5.28 | 11.5 | 5659 |
+| `ZSTD(1)` | 5.16 | 648 | 2027 |
+| `ZSTD(3)` | 5.44 | 540 | 2255 |
+| `ZSTD(9)` | 5.74 | 93.1 | 2405 |
+| `MinLZ(-1)` | 2.79 | 1795 | 4460 |
+| `MinLZ(1)` | 3.48 | 1117 | 3154 |
+| `MinLZ(2)` | 3.92 | 595 | 2754 |
+| `MinLZ(3)` | 4.23 | 30.2 | 2980 |
+| `MinLZ(4)` | 4.48 | 894 | 4496 |
+| `MinLZ(5)` | 5.01 | 698 | 4163 |
+| `MinLZ(6)` | 5.39 | 409 | 4033 |
+| `MinLZ(7)` | 5.79 | 41.7 | 4165 |
+
+- `MinLZ(4)` is close to `LZ4` in speed, and the data is 31% smaller on average (24% to 38%, depending on the table). It compresses at 0.5 to 1.1 of the speed of `LZ4` and decompresses at 0.9 to 1.5 of it.
+- `MinLZ(5)`, the default, is close to `ZSTD(1)` in the compression ratio. On four tables of the five, the data is within 3% of its size with `ZSTD(1)`, and it is compressed 1.0 to 1.4 times faster. The fifth table is NOAA, columns of numbers with many repeated values, where `ZSTD(1)` compresses 13% better and 1.3 times faster. On all five tables, the data of `MinLZ(5)` is decompressed 1.7 to 3.2 times faster.
+- `MinLZ(6)` compresses about as well as `ZSTD(3)` (1% worse on average) and 1.3 times slower. `MinLZ(7)` compresses as well as `ZSTD(9)` and 2.2 times slower. Both decompress 1.7 to 1.8 times faster than `ZSTD`.
+- `MinLZ(-1)` is the fastest to compress: 1.6 times faster than `LZ4`, with 11% larger data.
+- Levels 2 and 3 have no use for the blocks that `MergeTree` writes: level 4 compresses better and faster than both, and its data is decompressed faster.
+- `ZXC` decompresses 1.4 to 3 times faster than `MinLZ` at the same compression ratio, and compresses 2 to 50 times slower. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data that is written often.
+
+A thread that used the codec keeps the working memory of the library: buffers of the size of a block and the tables of the compressor. For blocks of 1 MiB, it is up to 2 MiB with levels -1, 1 and 2, 3 to 4 MiB with levels 4, 5 and 6, 10 MiB with level 3 and 15 MiB with level 7.
+
+<Note>
+This codec is experimental and requires `SET enable_minlz_codec = 1` to use.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>
