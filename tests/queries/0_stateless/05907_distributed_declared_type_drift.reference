@@ -78,6 +78,10 @@ JOIN USING
 1	32768	1
 2	65536	1
 \N	\N	2
+1	32768
+2	65536
+3	98304
+3	98304
 LowCardinality over FixedString
 1	a	1
 2	b	1
@@ -101,9 +105,6 @@ ARRAY JOIN and a subcolumn of the declared type
 2	0
 0	2
 \N	2
-1	0
-2	0
-3	\N
 1	n.null=0	1
 2	n.null=0	2
 2	8	65533	65533

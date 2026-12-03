@@ -87,6 +87,8 @@ SELECT n, bitNot(n) FROM d1 RIGHT JOIN t_u USING (n) ORDER BY n;
 SELECT n, bitShiftLeft(n, 15) FROM d1 FULL JOIN t_i USING (n) ORDER BY n SETTINGS join_use_nulls = 1;
 SELECT max(n), bitShiftLeft(max(n), 15) FROM d2 INNER JOIN t_i USING (n);
 SELECT n, bitShiftLeft(n, 15), count() FROM d1 INNER JOIN t_i USING (n) GROUP BY ROLLUP(n) ORDER BY n SETTINGS group_by_use_nulls = 1;
+SELECT n, bitShiftLeft(n, 15) FROM d1 RIGHT JOIN t_u USING (n) FULL JOIN t_i USING (n) ORDER BY n SETTINGS join_use_nulls = 1;
+SELECT max(n), bitShiftLeft(max(n), 15) FROM d2 RIGHT JOIN t_u USING (n) FULL JOIN t_i USING (n);
 
 SELECT 'LowCardinality over FixedString';
 CREATE TABLE t_fs (k UInt32, s FixedString(4)) ENGINE = MergeTree ORDER BY k;
@@ -113,7 +115,8 @@ SELECT k, bitNot(x) FROM d_arr LEFT ARRAY JOIN a AS x WHERE bitNot(x) > 65532 OR
 SELECT max(x) FROM d_arr2 ARRAY JOIN a AS x;
 SELECT k, n.null FROM d_arr WHERE n.null = 1 OR k = 2 ORDER BY k;
 SELECT n.null, count() FROM d_arr GROUP BY ROLLUP(n.null) ORDER BY n.null SETTINGS group_by_use_nulls = 1;
-SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
+-- Not on the side that `join_use_nulls` makes Nullable, as on master.
+SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT k, formatRowNoNewline('TSKV', n.null), t.n FROM d_arr ARRAY JOIN [tuple(n)] AS t ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1, serialize_query_plan = 0;
 -- A column named like the subcolumn is read as stored; a dotted column is cast like any other.
 CREATE TABLE t_s (k UInt32, n UInt8, `n.null` UInt8, `p.q` UInt8) ENGINE = MergeTree ORDER BY k;

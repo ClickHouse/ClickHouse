@@ -94,22 +94,13 @@ findSubcolumnOfDeclaredType(const String & name, const DriftedColumnTypes & type
     return {};
 }
 
-/// The subcolumn `subcolumn_name` of the column `drifted` cast to its declared type. With `null_if_column_is_null`, NULL where
-/// `join_use_nulls` made the column NULL: a source type without that subcolumn is not Nullable, so only an unmatched row is.
+/// The subcolumn `subcolumn_name` of the column `drifted` cast to its declared type.
 QueryTreeNodePtr buildSubcolumnOfCast(
-    DriftedColumnTypes::const_iterator drifted,
-    const String & subcolumn_name,
-    const TableExpressionNodePtr & table_expression,
-    const ContextPtr & context,
-    bool null_if_column_is_null)
+    DriftedColumnTypes::const_iterator drifted, const String & subcolumn_name, const TableExpressionNodePtr & table_expression, const ContextPtr & context)
 {
     auto source_column = std::make_shared<ColumnNode>(NameAndTypePair{drifted->first, drifted->second.first}, table_expression);
-    auto subcolumn = createResolvedFunction(
-        context, "getSubcolumn", {buildCastFunction(source_column, drifted->second.second, context), std::make_shared<ConstantNode>(subcolumn_name)});
-    if (!null_if_column_is_null)
-        return subcolumn;
     return createResolvedFunction(
-        context, "if", {createResolvedFunction(context, "isNull", {source_column}), std::make_shared<ConstantNode>(Field{}), std::move(subcolumn)});
+        context, "getSubcolumn", {buildCastFunction(source_column, drifted->second.second, context), std::make_shared<ConstantNode>(subcolumn_name)});
 }
 
 /// Whether `node` compares columns and constants of number types, which gives the same values over the source and the declared types.
@@ -227,7 +218,8 @@ void collectColumns(const QueryTreeNodePtr & node, VectorWithMemoryTracking<cons
             collectColumns(child, columns);
 }
 
-/// Adds the columns of each `USING` key in `node` that takes a value from a column of `table_expression` named in `types`.
+/// Adds the columns of each `USING` key in `node` that takes a value from a column of `table_expression` named in `types`,
+/// or from a column of such a key of an inner `JOIN`.
 void collectUsingKeyColumns(
     const QueryTreeNodePtr & node,
     const QueryTreeNodePtr & join_tree,
@@ -264,7 +256,12 @@ void collectUsingKeyColumns(
         VectorWithMemoryTracking<const ColumnNode *> columns;
         collectColumns(key_column->getExpression(), columns);
         if (std::ranges::none_of(columns, [&](const ColumnNode * column)
-                { return column->getColumnSourceOrNull().get() == table_expression && types.contains(column->getColumnName()); }))
+                {
+                    const auto * source = column->getColumnSourceOrNull().get();
+                    return (source == table_expression && types.contains(column->getColumnName()))
+                        || std::ranges::any_of(key_columns, [&](const UsingKeyColumn & inner_key)
+                               { return inner_key.source == source && inner_key.name == column->getColumnName(); });
+                }))
             continue;
         for (const auto * column : columns)
         {
@@ -324,13 +321,14 @@ void castColumnsToTypes(
         {
             const auto & type = column->getColumnType();
             const auto subcolumn_type = subcolumn->first->second.second->getSubcolumnType(subcolumn->second);
-            /// `group_by_use_nulls` wraps the rewritten reference again, unlike `join_use_nulls`.
-            if (removeNullableOrLowCardinalityNullable(type)->equals(*removeNullableOrLowCardinalityNullable(subcolumn_type)))
+            /// `group_by_use_nulls` wraps the rewritten reference again. Not where `join_use_nulls` made it Nullable: the cast of a
+            /// column that a shard stores as Nullable cannot tell a row added by the JOIN from a stored NULL.
+            if (removeNullableOrLowCardinalityNullable(type)->equals(*removeNullableOrLowCardinalityNullable(subcolumn_type))
+                && !(keep_nullable && !type->equals(*subcolumn_type)))
             {
                 /// Replacing `node` can destroy `column`.
                 auto column_name = column->getColumnName();
-                node = buildSubcolumnOfCast(
-                    subcolumn->first, subcolumn->second, table_expression, context, keep_nullable && !type->equals(*subcolumn_type));
+                node = buildSubcolumnOfCast(subcolumn->first, subcolumn->second, table_expression, context);
                 casts.insert(node.get());
                 if (named_casts)
                     named_casts->emplace_back(std::move(column_name), node);
