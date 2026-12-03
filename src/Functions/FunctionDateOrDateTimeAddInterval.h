@@ -1,10 +1,8 @@
 #pragma once
 #include <base/arithmeticOverflow.h>
 #include <type_traits>
-#include <Core/AccurateComparison.h>
 #include <Core/DecimalFunctions.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/NaNUtils.h>
 
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
@@ -20,7 +18,6 @@
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/castTypeToEither.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 
 #include <IO/ReadBufferFromString.h>
@@ -34,7 +31,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int DECIMAL_OVERFLOW;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -781,6 +777,81 @@ struct SubtractQuartersImpl : SubtractIntervalImpl<AddQuartersImpl> { static con
 struct SubtractYearsImpl : SubtractIntervalImpl<AddYearsImpl> { static constexpr auto name = "subtractYears"; };
 
 
+/// The interval argument of `addDays` and the like has any of the ten native numeric types, and the transforms take `Int64`.
+/// The loops over the rows are not compiled for every type of the interval: every loop with an interval
+/// that is not constant would have ten copies, for every function and every type of the first argument.
+/// Instead, the interval is brought to one of two types by code that is compiled once for all of these functions:
+/// - to `Int32`, if the type of the interval is `Int32` or narrower;
+/// - to `Int64` otherwise. A value that is NaN or does not fit into `Int64` is an exception.
+///
+/// There are two types and not only `Int64`, because the width of the interval matters for the simplest transforms,
+/// like the addition of days to `Date` or of seconds to `DateTime`: their loops are vectorized, and with intervals
+/// of 64 bits they process half as many rows per instruction.
+
+/// For a constant interval: the value of the data column of the constant.
+Int64 getConstantIntervalDelta(const IColumn & column);
+
+/// Whether the interval column has a type that `IntervalDeltas<Int32>` takes.
+bool isIntervalRepresentableAsInt32(const IColumn & column);
+
+/// The values of an interval column that is not constant, as `Delta`: one chunk of consecutive rows after another.
+/// The chunks are small: the converted values are in the L1 cache when the loop of the transform reads them,
+/// and no memory is allocated.
+template <typename Delta>
+class IntervalDeltas
+{
+public:
+    explicit IntervalDeltas(const IColumn & column_);
+
+    /// Calls `function(offset, deltas, count)` for the chunks: `deltas[i]` is the interval of the row `offset + i`.
+    template <typename Function>
+    ALWAYS_INLINE void forEachChunk(size_t rows, Function && function)
+    {
+        for (size_t offset = 0; offset < rows;)
+        {
+            size_t count = rows - offset;
+            const Delta * chunk = get(offset, count);
+            function(offset, chunk, count);
+            offset += count;
+        }
+    }
+
+private:
+    static constexpr size_t chunk_size = 1024;
+
+    /// Gives the values of `count` rows starting from `offset`: in `buffer`, or in the column itself if nothing has to be converted.
+    using GetChunk = const Delta * (*)(const IColumn & column, size_t offset, size_t count, Delta * buffer);
+
+    /// `count` is the number of rows that the caller needs, and it is set to the number of rows that are returned.
+    const Delta * get(size_t offset, size_t & count);
+
+    const IColumn & column;
+    /// If the column has the type `Delta`: all its rows are returned at once.
+    const Delta * column_data = nullptr;
+    GetChunk get_chunk = nullptr;
+    Delta buffer[chunk_size];
+};
+
+extern template class IntervalDeltas<Int32>;
+extern template class IntervalDeltas<Int64>;
+
+/// Calls `function` with the `IntervalDeltas` for the type of the interval column.
+template <typename Function>
+ALWAYS_INLINE void withIntervalDeltas(const IColumn & column, Function && function)
+{
+    if (isIntervalRepresentableAsInt32(column))
+    {
+        IntervalDeltas<Int32> deltas(column);
+        function(deltas);
+    }
+    else
+    {
+        IntervalDeltas<Int64> deltas(column);
+        function(deltas);
+    }
+}
+
+
 template <typename Transform, typename FromDataType>
 inline constexpr bool supports_fixed_offset_dispatch
     = (std::is_base_of_v<AddDaysImpl, Transform> || std::is_base_of_v<AddWeeksImpl, Transform>)
@@ -797,17 +868,7 @@ struct Processor
         : transform(std::move(transform_))
     {}
 
-    template <typename FromDataType,
-        typename FromColumnType = typename FromDataType::ColumnType,
-        typename ToColumnType>
-    void vectorConstant(const FromColumnType & col_from, ToColumnType & col_to, const IColumn & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
-    {
-        castTypeToEither<
-            ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64,
-            ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-            ColumnFloat32, ColumnFloat64>(
-            &delta, [&](const auto & column){ vectorConstant<FromDataType>(col_from, col_to, checkOverflow(column.getData()[0]), time_zone, scale, input_rows_count); return true; });
-    }
+    /// The loops below do not depend on the type of the interval argument: it is converted outside of them, see `IntervalDeltas`.
 
     template <typename FromDataType,
         typename FromColumnType = typename FromDataType::ColumnType,
@@ -825,7 +886,7 @@ struct Processor
             for (size_t i = 0 ; i < input_rows_count; ++i)
             {
                 std::string_view from = col_from.getDataAt(i);
-                vec_to[i] = executeTransform<FromDataType>(from, checkOverflow(delta), time_zone, utc_time_zone, scale);
+                vec_to[i] = executeTransform<FromDataType>(from, delta, time_zone, utc_time_zone, scale);
             }
         }
         else
@@ -838,43 +899,104 @@ struct Processor
             if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
             {
                 for (size_t i = 0; i < input_rows_count; ++i)
-                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(vec_from[i], checkOverflow(delta), time_zone, utc_time_zone, scale));
+                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(vec_from[i], delta, time_zone, utc_time_zone, scale));
             }
             else
             {
                 for (size_t i = 0; i < input_rows_count; ++i)
                     vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(
-                        executeTransform<FromDataType>(vec_from[i], checkOverflow(delta), time_zone, utc_time_zone, scale));
+                        executeTransform<FromDataType>(vec_from[i], delta, time_zone, utc_time_zone, scale));
             }
         }
     }
 
     template <typename FromDataType,
         typename FromColumnType = typename FromDataType::ColumnType,
-        typename ToColumnType>
-    void vectorVector(const FromColumnType & col_from, ToColumnType & col_to, const IColumn & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
+        typename ToColumnType,
+        typename Delta>
+    NO_INLINE NO_SANITIZE_UNDEFINED void vectorVector(
+        const FromColumnType & col_from, ToColumnType & col_to, IntervalDeltas<Delta> & deltas, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
     {
-        castTypeToEither<
-            ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64,
-            ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-            ColumnFloat32, ColumnFloat64>(
-            &delta, [&](const auto & column){ vectorVector<FromDataType>(col_from, col_to, column, time_zone, scale, input_rows_count); return true; });
+        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+
+        if constexpr (std::is_same_v<FromColumnType, ColumnString>)
+        {
+            auto & vec_to = col_to.getData();
+
+            vec_to.resize(input_rows_count);
+
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    std::string_view from = col_from.getDataAt(offset + i);
+                    vec_to[offset + i] = executeTransform<FromDataType>(from, chunk[i], time_zone, utc_time_zone, scale);
+                }
+            });
+        }
+        else
+        {
+            const auto & vec_from = col_from.getData();
+            auto & vec_to = col_to.getData();
+
+            vec_to.resize(input_rows_count);
+
+            if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
+            {
+                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+                {
+                    for (size_t i = 0; i < count; ++i)
+                        vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
+                            transform.executeForTime(vec_from[offset + i], chunk[i], time_zone, utc_time_zone, scale));
+                });
+            }
+            else
+            {
+                deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+                {
+                    for (size_t i = 0; i < count; ++i)
+                        vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
+                            executeTransform<FromDataType>(vec_from[offset + i], chunk[i], time_zone, utc_time_zone, scale));
+                });
+            }
+        }
     }
 
     template <typename FromDataType,
         typename FromType = typename FromDataType::FieldType,
-        typename ToColumnType>
-    void constantVector(const FromType & from, ToColumnType & col_to, const IColumn & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
+        typename ToColumnType,
+        typename Delta>
+    NO_INLINE NO_SANITIZE_UNDEFINED void constantVector(
+        const FromType & from, ToColumnType & col_to, IntervalDeltas<Delta> & deltas, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
     {
-        castTypeToEither<
-            ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64,
-            ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64,
-            ColumnFloat32, ColumnFloat64>(
-            &delta, [&](const auto & column){ constantVector<FromDataType>(from, col_to, column, time_zone, scale, input_rows_count); return true; });
+        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+
+        auto & vec_to = col_to.getData();
+
+        vec_to.resize(input_rows_count);
+
+        if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
+        {
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            {
+                for (size_t i = 0; i < count; ++i)
+                    vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
+                        transform.executeForTime(from, chunk[i], time_zone, utc_time_zone, scale));
+            });
+        }
+        else
+        {
+            deltas.forEachChunk(input_rows_count, [&](size_t offset, const Delta * chunk, size_t count)
+            {
+                for (size_t i = 0; i < count; ++i)
+                    vec_to[offset + i] = static_cast<typename ToColumnType::Container::value_type>(
+                        executeTransform<FromDataType>(from, chunk[i], time_zone, utc_time_zone, scale));
+            });
+        }
     }
 
 private:
-    /// Called once per row from the loops below. The transforms are small, but whether the inliner takes them
+    /// Called once per row from the loops above. The transforms are small, but whether the inliner takes them
     /// varied between otherwise identical builds (one left `DecimalUtils::multiplyAdd` as a call in the loop of
     /// `addSeconds` on `DateTime64`, 40% more instructions), so force it.
     template <typename FromDataType, typename T>
@@ -888,88 +1010,6 @@ private:
         else
         {
             [[clang::always_inline]] return transform.execute(t, delta, time_zone, utc_time_zone, scale);
-        }
-    }
-
-    template <typename Value>
-    static Int64 checkOverflow(Value val)
-    {
-        if constexpr (is_floating_point<Value>)
-            if (isNaN(val))
-                throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
-
-        Int64 result = 0;
-        if (accurate::convertNumeric<Value, Int64, false>(val, result))
-            return result;
-        throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
-    }
-
-    template <typename FromDataType,
-        typename FromColumnType = typename FromDataType::ColumnType,
-        typename ToColumnType,
-        typename DeltaColumnType>
-    NO_INLINE NO_SANITIZE_UNDEFINED void vectorVector(
-        const FromColumnType & col_from, ToColumnType & col_to, const DeltaColumnType & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
-    {
-        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
-
-        if constexpr (std::is_same_v<FromColumnType, ColumnString>)
-        {
-            auto & vec_to = col_to.getData();
-
-            vec_to.resize(input_rows_count);
-
-            for (size_t i = 0 ; i < input_rows_count; ++i)
-            {
-                std::string_view from = col_from.getDataAt(i);
-                vec_to[i] = executeTransform<FromDataType>(
-                    from, checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale);
-            }
-        }
-        else
-        {
-            const auto & vec_from = col_from.getData();
-            auto & vec_to = col_to.getData();
-
-            vec_to.resize(input_rows_count);
-
-            if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
-            {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(vec_from[i], checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
-            }
-            else
-            {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(executeTransform<FromDataType>(
-                        vec_from[i], checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
-            }
-        }
-    }
-
-    template <typename FromDataType,
-        typename FromType = typename FromDataType::FieldType,
-        typename ToColumnType,
-        typename DeltaColumnType>
-    NO_INLINE NO_SANITIZE_UNDEFINED void constantVector(
-        const FromType & from, ToColumnType & col_to, const DeltaColumnType & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
-    {
-        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
-
-        auto & vec_to = col_to.getData();
-
-        vec_to.resize(input_rows_count);
-
-        if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(from, checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
-        }
-        else
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(executeTransform<FromDataType>(
-                    from, checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
         }
     }
 };
@@ -1016,13 +1056,25 @@ private:
         if (const auto * sources = checkAndGetColumn<FromColumnType>(&source_column))
         {
             if (const auto * delta_const_column = typeid_cast<const ColumnConst *>(&delta_column))
-                processor.template vectorConstant<FromDataType>(*sources, *col_to, delta_const_column->getDataColumn(), time_zone, scale, input_rows_count);
+            {
+                processor.template vectorConstant<FromDataType>(
+                    *sources, *col_to, getConstantIntervalDelta(delta_const_column->getDataColumn()), time_zone, scale, input_rows_count);
+            }
             else
-                processor.template vectorVector<FromDataType>(*sources, *col_to, delta_column, time_zone, scale, input_rows_count);
+            {
+                withIntervalDeltas(delta_column, [&](auto & deltas)
+                {
+                    processor.template vectorVector<FromDataType>(*sources, *col_to, deltas, time_zone, scale, input_rows_count);
+                });
+            }
         }
         else if (const auto * sources_const = checkAndGetColumnConst<FromColumnType>(&source_column))
         {
-            processor.template constantVector<FromDataType>(sources_const->template getValue<FromValueType>(), *col_to, delta_column, time_zone, scale, input_rows_count);
+            withIntervalDeltas(delta_column, [&](auto & deltas)
+            {
+                processor.template constantVector<FromDataType>(
+                    sources_const->template getValue<FromValueType>(), *col_to, deltas, time_zone, scale, input_rows_count);
+            });
         }
         else
         {
