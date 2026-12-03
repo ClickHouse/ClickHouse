@@ -7640,6 +7640,10 @@ void StorageReplicatedMergeTree::alter(
             }
 
             {
+                /// ALTER was refused on a readonly replica when it started, but the replica could become readonly since then,
+                /// and then it cannot pull the log.
+                assertNotReadonly();
+
                 auto [_, mutations_version] = queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
                 /// If the logs were pulled above, the mutations were checked against that state: its version stays.
                 if (!pulled_queue)
@@ -7804,6 +7808,9 @@ void StorageReplicatedMergeTree::alter(
                 const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
                 if (haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart}))
                     throw_because_of_unknown_data_parts();
+
+                /// The mutation could wait, and the replica could become readonly meanwhile: then it cannot pull the log.
+                assertNotReadonly();
 
                 queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
 
@@ -9604,6 +9611,11 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
                 const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
                 covers_parts_with_unknown_keys = haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart});
 
+                /// A mutation can be assigned on a readonly replica, which has not initialized its queue (or initializes it
+                /// again with a new session): such a replica cannot pull the log, and it does not know what it has to get.
+                if (!covers_parts_with_unknown_keys && is_readonly)
+                    covers_parts_with_unknown_keys = true;
+
                 if (!covers_parts_with_unknown_keys)
                 {
                     queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
@@ -9824,6 +9836,10 @@ bool StorageReplicatedMergeTree::hasDataPartsWithUnknownSortingKeys(const zkutil
                 if (block.op == CommittingBlock::Op::NewPart || block.op == CommittingBlock::Op::Unknown)
                     return true;
     }
+
+    /// A replica that has become readonly cannot pull the log, and it does not know what it has to get.
+    if (is_readonly)
+        return true;
 
     /// The logs are pulled after that: a part that was committed before is in the queue until this replica has it.
     queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);

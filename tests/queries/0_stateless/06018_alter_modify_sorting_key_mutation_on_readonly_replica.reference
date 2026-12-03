@@ -1,0 +1,10 @@
+t_modify_key_readonly_r1	1
+t_modify_key_readonly_r2	0
+all_0_0_0	0
+-- a mutation of a column of the previous sorting key: the readonly replica does not know the keys of the parts
+CANNOT_ASSIGN_ALTER
+-- a mutation of another column is assigned, and the other replica does it
+(UPDATE v = v + 1 WHERE 1)
+1	30	1
+2	20	1
+3	10	1
