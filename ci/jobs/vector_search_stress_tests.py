@@ -75,6 +75,7 @@ FETCH_MULTIPLIERS = "fetch_multipliers"
 IVF_CLUSTERS = "ivf_clusters"
 IVF_SAMPLE_MODULO = "ivf_sample_modulo"
 IVF_NPROBES = "ivf_nprobes"
+IVF_MAX_THREADS = "ivf_max_threads"
 
 TRUTH_SET_QUERY_SOURCE_ID = "id"
 TRUTH_SET_QUERY_SOURCE_VECTOR = "vector"
@@ -479,7 +480,8 @@ test_params_hackernews_10m_ivf = {
     IVF_CLUSTERS: 2048,
     IVF_SAMPLE_MODULO: 50,  # 2% of the rows, ~100 samples per cluster
     IVF_NPROBES: [32, 64],
-    FETCH_MULTIPLIERS: [1, 5, 10],
+    FETCH_MULTIPLIERS: [5, 10],
+    IVF_MAX_THREADS: [4, 16],
 }
 
 # 2048 clusters of ~9800 rows: ~1.3 MB of rabitq codes (1024 bits + 4 bytes per row) are read per probed cluster
@@ -493,8 +495,11 @@ test_params_cohere_wiki_20m_ivf = {
     SESSION_SETTINGS: "enable_quantized_codec = 1, allow_experimental_clustered_vector_merge_tree = 1",
     IVF_CLUSTERS: 2048,
     IVF_SAMPLE_MODULO: 100,  # 1% of the rows, ~100 samples per cluster
+    # The 3M row insert blocks of the HNSW test would be converted to Float32 at once by the cluster assignment (12 GB)
+    OTHER_SETTINGS: None,
     IVF_NPROBES: [32, 64],
-    FETCH_MULTIPLIERS: [1, 5, 10],
+    FETCH_MULTIPLIERS: [5, 10],
+    IVF_MAX_THREADS: [4, 16],
 }
 
 
@@ -612,7 +617,11 @@ class RunTest:
             ]
         if self._search_method == SEARCH_METHOD_IVF:
             return [
-                (f"nprobe {n}, mult {m}", f"ivf_nprobe = {n}, vector_search_index_fetch_multiplier = {m}, max_threads = 4")
+                (
+                    f"nprobe {n}, mult {m}, {t} thr",
+                    f"ivf_nprobe = {n}, vector_search_index_fetch_multiplier = {m}, max_threads = {t}",
+                )
+                for t in self._test_params[IVF_MAX_THREADS]
                 for n in self._test_params[IVF_NPROBES]
                 for m in self._test_params[FETCH_MULTIPLIERS]
             ]
@@ -1280,7 +1289,7 @@ def print_summary():
         "Summary - searches:",
         [
             ("Table", "table", 22, True),
-            ("Search variant", "variant", 24, True),
+            ("Search variant", "variant", 26, True),
             ("Recall", "recall", 6, False),
             ("ms/query", "latency_ms", 8, False),
             ("MiB/query", "read_mib", 9, False),
@@ -1401,11 +1410,11 @@ TESTS_TO_RUN = [
     #     dataset_cohere_wiki_20m,
     #     test_params_cohere_wiki_20m,
     # ),
-    (
-        "Test using the hackernews dataset with a ClusteredVectorMergeTree table",
-        dataset_hackernews_openai_ivf,
-        test_params_hackernews_10m_ivf,
-    ),
+    # (
+    #     "Test using the hackernews dataset with a ClusteredVectorMergeTree table",
+    #     dataset_hackernews_openai_ivf,
+    #     test_params_hackernews_10m_ivf,
+    # ),
     (
         "Test using the cohere wiki dataset with a ClusteredVectorMergeTree table",
         dataset_cohere_wiki_20m_ivf,
