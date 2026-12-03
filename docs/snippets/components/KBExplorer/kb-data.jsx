@@ -232,6 +232,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "ClickPipes times out over AWS PrivateLink although the NLB targets are healthy",
+      "description": "A security group on the Network Load Balancer behind a VPC endpoint service can drop ClickPipes traffic while every AWS health check stays green. How to confirm and fix it.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "security/common-rbac-queries",
       "title": "Common RBAC queries",
       "description": "Queries to help grant specific permissions to users.",
@@ -366,6 +378,18 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "general-faqs/perfect-forward-secrecy",
+      "title": "Does ClickHouse support perfect forward secrecy?",
+      "description": "Every TLS 1.3 connection and every SSH session of ClickHouse is forward secret: a private key stolen tomorrow cannot decrypt traffic recorded today. The page tells the story of forward secrecy, of the incidents where it was missing, and lists what ClickHouse guarantees.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
+      ]
+    },
+    {
       "id": "general-faqs/updates",
       "title": "Does ClickHouse support real-time updates?",
       "description": "ClickHouse supports lightweight real-time updates",
@@ -381,6 +405,18 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
+      ]
+    },
+    {
+      "id": "general-faqs/post-quantum-cryptography",
+      "title": "Does ClickHouse use post-quantum cryptography?",
+      "description": "Data at rest in ClickHouse is encrypted with AES, which a quantum computer does not break. Data in transit is protected by the hybrid post-quantum key exchange X25519MLKEM768 in TLS 1.3, negotiated by default and enforceable by configuration.",
+      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
+      "category": "General & FAQs",
+      "tags": [
+        "Security and Authentication",
+        "Concepts",
+        "Server Admin"
       ]
     },
     {
@@ -619,6 +655,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "How to add or remove IP access list entries of a ClickHouse Cloud service with the API",
+      "description": "Use the ClickHouse Cloud API to add addresses to and remove addresses from the IP access list of a service with one PATCH request, and to check the resulting list.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
       "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
       "title": "How to aggregate data into several time buckets with a single materialized view",
       "description": "Use ARRAY JOIN in one materialized view to write 5-minute, hourly and daily aggregates into a single AggregatingMergeTree table, and check them against the source table.",
@@ -659,6 +707,18 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "How to check the CPU and memory allocated to and used by a ClickHouse Cloud service with SQL",
+      "description": "SQL queries on system tables that show the CPU and memory allocated to each replica of a ClickHouse Cloud service and how much of them the service uses over time.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -772,6 +832,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
+      "title": "How to convert timestamps using a time zone stored in another column",
+      "description": "toTimeZone fails with ILLEGAL_COLUMN when the time zone comes from a column. Learn why the time zone must be constant and how to get the local time of each row with toString or formatDateTime.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "data-management/dictionary-using-strings",
       "title": "How to Create a ClickHouse Dictionary with String Keys and Values",
       "description": "Learn how to create a ClickHouse dictionary using string keys and values from a MergeTree table as the source, with examples of setup and usage.",
@@ -789,6 +860,28 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "How to create a user and role with full access to a single database in ClickHouse Cloud",
+      "description": "Create a role that holds every privilege you can grant on one database with GRANT CURRENT GRANTS, assign it to a user, and check what the user can and cannot do.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
+      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "title": "How to delete or correct rows in bulk with REPLACE PARTITION instead of a mutation",
+      "description": "Remove or fix many rows of a partitioned MergeTree table without a mutation: rebuild the affected partitions in a staging table and swap them in with REPLACE PARTITION.",
+      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices"
       ]
     },
     {
@@ -869,6 +962,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "How to get the history of the size of a ClickHouse Cloud service from system tables",
+      "description": "Query system.asynchronous_metric_log to see the number of replicas, the total CPU and the total memory of a ClickHouse Cloud service over time, and when they changed.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
+      ]
+    },
+    {
       "id": "integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
       "title": "How to handle duplicates, retry storms and bad timestamps from log shippers such as Vector or Cribl",
       "description": "Log pipelines that deliver at least once cause duplicate rows, retry storms and rejected batches. How to recognize each of them in ClickHouse and what to change in the pipeline.",
@@ -908,6 +1013,28 @@ export const kbIndex = {
       "category": "Configuration & settings",
       "tags": [
         "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/softmax-udf",
+      "title": "How to implement a softmax function as a SQL user-defined function",
+      "description": "ClickHouse has no built-in softmax function. Learn how to build a numerically stable softmax for arrays from array functions and wrap it in a SQL user-defined function.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Use Cases"
+      ]
+    },
+    {
+      "id": "tables-schema/scd-type-2-in-clickhouse",
+      "title": "How to implement slowly changing dimensions (SCD type 2) in ClickHouse",
+      "description": "Keep every version of a dimension row in an append-only table, detect changes at insert time with a materialized view, and query validity intervals with a window function or ASOF JOIN.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
       ]
     },
     {
@@ -994,6 +1121,16 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "title": "How to look up values of one array by keys from another array",
+      "description": "How to translate an array of keys, or nested arrays of keys, into the matching values from a second array with mapFromArrays and arrayMap, and what happens for missing keys.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
+      ]
+    },
+    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "How to Measure Query Processing Time Without Returning Rows",
       "description": "Learn how to use the `FORMAT Null` option in ClickHouse to measure query processing time without returning any rows to the client.",
@@ -1036,6 +1173,28 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "queries-sql/parse-string-as-array",
+      "title": "How to parse a string containing an array into an Array column",
+      "description": "How to convert a String that holds a JSON-style array into Array(String) with JSONExtract, why a plain CAST fails for it, and how NULL values are handled.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
+      "id": "queries-sql/merge-table-function-with-schema-changes",
+      "title": "How to query tables with different schemas through the merge table function",
+      "description": "How to read a field that moved from a Map key to its own column when you query old and new tables together with the merge table function or a Merge table.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
+      "category": "Queries & SQL",
+      "tags": [
+        "Data Modelling",
+        "Functions"
+      ]
+    },
+    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1053,6 +1212,18 @@ export const kbIndex = {
       "category": "Troubleshooting & errors",
       "tags": [
         "Troubleshooting"
+      ]
+    },
+    {
+      "id": "data-management/reduce-backup-size",
+      "title": "How to reduce backup size",
+      "description": "What makes ClickHouse backups large and how to shrink them: retention, unused data, parts rewritten by mutations and merges, and column codecs, with measured examples.",
+      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Best Practices",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1077,6 +1248,30 @@ export const kbIndex = {
         "Security and Authentication",
         "Server Admin",
         "Deployments and Scaling"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-column-with-dot-in-name",
+      "title": "How to rename a column that has a dot in its name",
+      "description": "Why RENAME COLUMN fails with \"Cannot rename column from nested struct to normal column and vice versa\" for a column name with a dot, and how to move the data to a new column.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
+      "category": "Tables & schema",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
+      "id": "tables-schema/rename-key-column-with-alias-column",
+      "title": "How to rename a column that is part of the sorting key or primary key",
+      "description": "A column used in ORDER BY, PRIMARY KEY or PARTITION BY cannot be renamed. Add an ALIAS column to query it under a new name without rewriting data, and keep using the primary index.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
+      "category": "Tables & schema",
+      "tags": [
+        "Managing Data",
+        "Data Modelling",
+        "Errors and Exceptions"
       ]
     },
     {
@@ -1202,6 +1397,17 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-management/update-column-from-another-table-using-dictionary",
+      "title": "How to update a column with values from another table using a dictionary",
+      "description": "Fill or correct a column with values looked up in another table by loading that table into a dictionary and calling dictGet in ALTER TABLE ... UPDATE.",
+      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Functions"
       ]
     },
     {
@@ -1496,6 +1702,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Resolving \"Previous mutation queries are not finished yet\" on ALTER",
+      "description": "An ALTER is rejected or fails because earlier mutations of the table are not finished. Find the mutation that is stuck in system.mutations and remove it with KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "Resolving \"Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop\"",
       "description": "Why ClickHouse refuses to drop or truncate a large MergeTree table or partition with error 359, and how to lift the limit for one query, for the server, or with a flag file.",
@@ -1626,6 +1844,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "tables-schema/timestamp-precision-in-primary-key",
+      "title": "Should I use a high-precision timestamp in the primary key?",
+      "description": "Measures how a microsecond DateTime64 timestamp, a rounded copy of it and a rounding expression in the sorting key change the number of granules a query reads, and which one to choose.",
+      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
+      "category": "Tables & schema",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "data-import-export/json-simple-example",
       "title": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
       "description": "Simple example flow for extracting JSON data using a landing table with a Materialized View",
@@ -1647,6 +1877,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud cannot connect to ClickHouse Cloud: add the Tableau Cloud IP addresses to the IP access list",
+      "description": "A data source published to Tableau Cloud connects from the servers of Tableau Cloud, not from your computer. Add their IP addresses to the IP access list of your ClickHouse Cloud service.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1664,6 +1906,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Troubleshooting \"Lost connection to MySQL server\" with the ClickHouse Cloud MySQL interface",
+      "description": "Four things to check when a MySQL client fails with ERROR 2013 \"Lost connection to MySQL server\" against ClickHouse Cloud: the interface switch, the user name, the IP access list and the password type.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {
@@ -1755,6 +2009,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-management/backup-restore-on-cluster",
+      "title": "Using ON CLUSTER with BACKUP and RESTORE",
+      "description": "What BACKUP and RESTORE do with ON CLUSTER on a self-managed cluster, why every host needs the same backup destination, and how replicated and non-replicated tables are restored.",
+      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
+      "category": "Data management",
+      "tags": [
+        "Managing Data",
+        "Deployments and Scaling",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
@@ -1825,6 +2091,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "queries-sql/snowflake-flatten-json-equivalent",
+      "title": "What is the ClickHouse equivalent of the Snowflake FLATTEN function for JSON?",
+      "description": "How to turn the keys of a JSON object or the elements of a JSON array into rows in ClickHouse, the way LATERAL FLATTEN does in Snowflake, with ARRAY JOIN and JSON functions.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Data Formats"
+      ]
+    },
+    {
       "id": "performance-optimization/optimize-final-vs-final",
       "title": "What is the difference between OPTIMIZE FINAL and FINAL?",
       "description": "Discusses the differences between OPTIMIZE FINAL and FINAL, and when to use and avoid them.",
@@ -1859,6 +2136,17 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/setup-installation/production",
       "category": "Setup & installation",
       "tags": []
+    },
+    {
+      "id": "queries-sql/choosing-a-count-distinct-function",
+      "title": "Which function should I use to count distinct values in ClickHouse?",
+      "description": "Compares uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo and groupBitmap, and explains which one to use for counting distinct values.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions",
+        "Performance and Optimizations"
+      ]
     },
     {
       "id": "security/grafana-dashboard-grants",
@@ -1947,6 +2235,17 @@ export const kbIndex = {
       "tags": [
         "Troubleshooting",
         "Native Clients and Interfaces",
+        "Settings"
+      ]
+    },
+    {
+      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "title": "Why does a parameterized view with a DateTime parameter return different rows than the same query on the table?",
+      "description": "A DateTime parameter of a parameterized view is read in the server time zone, not in the time zone of the column it is compared with. Learn how to make both agree.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
+      "category": "Queries & SQL",
+      "tags": [
+        "Troubleshooting",
         "Settings"
       ]
     },
