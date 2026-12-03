@@ -30,7 +30,7 @@ struct ConsumerSubscription
 
     bool operator==(const ConsumerSubscription &) const = default;
 
-    Bytes encode() const;
+    [[nodiscard]] Bytes encode() const;
     static ConsumerSubscription decode(std::string_view data);
 };
 
@@ -41,7 +41,7 @@ struct ConsumerAssignment
 
     bool operator==(const ConsumerAssignment &) const = default;
 
-    Bytes encode() const;
+    [[nodiscard]] Bytes encode() const;
     /// Empty bytes decode as an empty assignment.
     static ConsumerAssignment decode(std::string_view data);
 };

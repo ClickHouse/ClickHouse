@@ -34,11 +34,11 @@ public:
     void writeAll(std::string_view data, const Deadline & deadline) override;
     bool readable() override;
     void close() override;
-    bool isOpen() const override;
+    [[nodiscard]] bool isOpen() const override;
 
 private:
     /// Client SSL context built from tls_config.
-    Poco::Net::Context::Ptr makeContext() const;
+    [[nodiscard]] Poco::Net::Context::Ptr makeContext() const;
 
     TLSConfig tls_config;
 

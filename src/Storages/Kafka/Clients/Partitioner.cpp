@@ -4,6 +4,7 @@
 
 #include <Common/thread_local_rng.h>
 
+#include <array>
 #include <cstring>
 #include <random>
 
@@ -72,6 +73,92 @@ Int32 partitionForKey(std::string_view key, Int32 partition_count)
 
     /// Java's Utils.toPositive: clear the sign bit, then take the modulo.
     return static_cast<Int32>(murmur2(key) & 0x7fffffff) % partition_count;
+}
+
+UInt32 crc32(std::string_view data)
+{
+    static constexpr auto table = []
+    {
+        std::array<UInt32, 256> res{};
+        for (UInt32 i = 0; i < 256; ++i)
+        {
+            UInt32 value = i;
+            for (int bit = 0; bit < 8; ++bit)
+                value = (value & 1) ? (0xEDB88320U ^ (value >> 1)) : (value >> 1);
+            res[i] = value;
+        }
+        return res;
+    }();
+
+    UInt32 crc = 0xFFFFFFFFU;
+    for (const char c : data)
+        crc = table[(crc ^ static_cast<UInt8>(c)) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFU;
+}
+
+UInt32 fnv1a(std::string_view data)
+{
+    UInt32 hash = 0x811C9DC5U;
+    for (const char c : data)
+    {
+        hash ^= static_cast<UInt8>(c);
+        hash *= 0x01000193U;
+    }
+    /// The absolute value of the hash as a signed number; the minimum stays as it is.
+    if (hash & 0x80000000U)
+        hash = 0U - hash;
+    return hash;
+}
+
+std::optional<PartitionerType> tryParsePartitionerType(std::string_view name)
+{
+    if (name == "consistent_random")
+        return PartitionerType::ConsistentRandom;
+    if (name == "consistent")
+        return PartitionerType::Consistent;
+    if (name == "murmur2_random")
+        return PartitionerType::Murmur2Random;
+    if (name == "murmur2")
+        return PartitionerType::Murmur2;
+    if (name == "fnv1a_random")
+        return PartitionerType::FNV1ARandom;
+    if (name == "fnv1a")
+        return PartitionerType::FNV1A;
+    if (name == "random")
+        return PartitionerType::Random;
+    return std::nullopt;
+}
+
+std::optional<Int32> choosePartition(PartitionerType type, const std::optional<Bytes> & key, Int32 partition_count)
+{
+    if (partition_count <= 0)
+        throw Exception(ErrorKind::Config, "Partition count must be positive, got {}", partition_count);
+
+    const auto count = static_cast<UInt32>(partition_count);
+    switch (type)
+    {
+        case PartitionerType::Random:
+            return std::uniform_int_distribution<Int32>(0, partition_count - 1)(thread_local_rng);
+        case PartitionerType::ConsistentRandom:
+            if (!key || key->empty())
+                return std::nullopt;
+            return static_cast<Int32>(crc32(*key) % count);
+        case PartitionerType::Consistent:
+            if (!key)
+                return std::nullopt;
+            return static_cast<Int32>(crc32(*key) % count);
+        case PartitionerType::Murmur2Random:
+        case PartitionerType::Murmur2:
+            if (!key)
+                return std::nullopt;
+            return partitionForKey(*key, partition_count);
+        case PartitionerType::FNV1ARandom:
+        case PartitionerType::FNV1A:
+            if (!key)
+                return std::nullopt;
+            return static_cast<Int32>(fnv1a(*key) % count);
+    }
+    throw Exception(ErrorKind::Config, "Unknown partitioner");
 }
 
 Int32 StickyPartitioner::partition(Int32 partition_count)

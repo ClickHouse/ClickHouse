@@ -83,6 +83,40 @@ I2o4hbAhU0JcVZ2kWKJrn7LoWQMg3SiJ6QAC7lvbyH6ld1iFy5n+SumvDuag3Bf1
 -----END PRIVATE KEY-----
 )";
 
+/// The same key protected with the passphrase `secret`. Generated with:
+///   openssl pkcs8 -topk8 -in key.pem -passout pass:secret -v2 aes-256-cbc
+constexpr const char * encrypted_server_key_pem = R"(-----BEGIN ENCRYPTED PRIVATE KEY-----
+MIIFNTBfBgkqhkiG9w0BBQ0wUjAxBgkqhkiG9w0BBQwwJAQQ3aehkkFITVq0yJSX
+bOCRvQICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEFcQc/r4cZGUvtCB
+tUb5lpwEggTQ/7AiJhn8q1ef74ouaM9Fr6s/w2vqsAK78gat/f4D2C8rm/xoLClo
+msnI8kxFDwoBXElizLQPl864cwK5EhPQZBiM+qfRYT52kukXHKopQHHpvnw2j+9J
+p6iiBnUWw0fJMRQM5PxH1+txDK4UXSvmqvU6U0dpu9yyVu6NV4qgVYhJ4b9iJ6mk
+4uqnQxjz2f1EHNis11dOWwlgeayXnvKUO+IN5mIQ2vmMR84ClvOkITLYJHJnHxja
+jsQda7OHlIBj8GxzJekWx5liiRg9Kg+U/cqEeH6U28CUx9UKRFPRHxGVcdvbzhp7
+U6iCQMbkNdA6+XZDbqV/I1akv7wgOVniThZfVlaF/DVYAWKT+kEcLWC5aAL99Vkb
+wyYsuHf+4zu9ukLbv00yHgjvNwXnx6ys3P3T3zFP3D/2L6HnY9TtJ3hjXRHDJ6Id
+OIwRDLDYWINZNtkebf1lW5YJ8fQTKJVJXGHPVYNF/+Qb4+fmSWZiG0FG7w8Vzfrb
+Mlku4IZ3K98iNxMbwLRiY3gKE0JEsGNy3QT+1yOuLY2pOu9t45CU/ls4lhIU0xhb
+tsQqA22OlIJwWj+AAjMAkFu3C7paeXnvBQw2z2X+CXRXf2w5YQWMuhP56byrcCCi
+K4sfpufc5ar2933/4fm24UdXmmfpcL5LtFM0kGyW4lcGanYZPaDXDkqLDSB29bGy
+UyyvQ7qi3u05xNtDxcjmcAMzYbg0yVjpyul7ElyyB3tJI2hjbQOSDcGBtVqQQud4
+UaVKUECAaz03vHe6dZi3KouEeY9Ds+sNjj+hygvb6+6O+Mu2wyY0VdXrSjIbWpMB
+g6T5MtSNYLoCKOSVTzKbXoDQw2haNv9QXwVoD/zxkR2bGpAngpIhZsxu8Pf6kl1d
+JKPnJut18f7mhDOeHsIt1olDcJKOo7JnqCSIzonfpn95BRaevXzlzCczWIhXelXe
+GiK8RZyOaosQK8iu1gLlcpXydVsgnsqXtNVjuFZjVQzLThr5kJ71bB5x6sNyNlBI
+X7Ld2cszJAZ8sSNrwb10w7gRcuVjBA317Hh11cXGEEkjXnY932avPnmOwZK/s3uY
+7Jwji9cFkPaH0GhhwXluxzw3qY6p8NqetnIMm6J89Ypje/jhaV0T6zfHb7wvHMRS
+1vFu0OSHYTxYTTb7XQXkxkd2njx+uAE4tmUyrZq6tIjgmj7wOYrlHEoEfKhyA7M8
+PeZoomalDFyc6SHr8K/eGn7iIzw9jGkunpFAY11LjRwNwlwgxww9BA47bBXCSrpL
+UElq1g+lUB5wl4mkZaLDcPqyV66J0Xx4cNRSGjCAuggUjmMd0uH1u+BH1zLbdJUw
+RZFGHkzsVY1bq8CgZLEfo5Qk0horFbJ3ku7XkY7jv/fzHgOALcAHlHUJlAKJ42mh
+Dwshd1/qCUqt+7DSyHgU/92lqpZUgEQbAej9G3IhU6E37fXiLPwwTsLZe1/pzqjS
+eXhQWwQInULt+oF8jADUbiV0sqD2PFqGVr/5jUBolLk79RkFt83JB86xC/Pgi15f
+Zl6oaBTrrDQqFRq4520wkGVwM1cWb1xLJkJyXtIC/tMC9mRy0ZuvThaom/OkSUgX
+qvwrcr8UIXR725YxuXh0H9sY2iaEtm2VCjlASrJ7aYtyobjA+w21oB0=
+-----END ENCRYPTED PRIVATE KEY-----
+)";
+
 }
 
 /// Thread-own TLS echo server on an ephemeral loopback port, with the
@@ -108,6 +142,34 @@ protected:
         server.emplace(Poco::Net::SocketAddress("127.0.0.1", 0), /*backlog*/ 64, server_context);
     }
 
+    /// Makes the server ask for a certificate of the client and refuse a client without it.
+    /// The certificate of the server is the only trusted one.
+    void requireClientCertificate()
+    {
+        Poco::Net::Context::Params params;
+        params.certificateFile = cert_file.path();
+        params.privateKeyFile = key_file.path();
+        params.caLocation = cert_file.path();
+        params.verificationMode = Poco::Net::Context::VERIFY_STRICT;
+        server_context = new Poco::Net::Context(Poco::Net::Context::SERVER_USE, params);
+        SSL_CTX_set_num_tickets(server_context->sslContext(), 0);
+        server.emplace(Poco::Net::SocketAddress("127.0.0.1", 0), /*backlog*/ 64, server_context);
+    }
+
+    /// Sends five bytes and expects them back.
+    void expectEcho(TLSTransport & transport, const String & host = "127.0.0.1")
+    {
+        transport.connect(host, port(), Deadline::after(5s));
+        EXPECT_TRUE(transport.isOpen());
+        transport.writeAll("hello", Deadline::after(5s));
+        char buf[5];
+        size_t got = 0;
+        while (got < 5)
+            got += transport.readSome(buf + got, 5 - got, Deadline::after(5s));
+        EXPECT_EQ(String(buf, 5), "hello");
+        transport.close();
+    }
+
     static void writeFile(const String & path, const char * content)
     {
         std::ofstream out(path, std::ios::trunc);
@@ -115,10 +177,10 @@ protected:
         ASSERT_TRUE(out.good());
     }
 
-    UInt16 port() const { return server->address().port(); }
+    [[nodiscard]] UInt16 port() const { return server->address().port(); }
 
     /// The client TLSConfig that trusts the self-signed server certificate.
-    TLSConfig trustedConfig() const
+    [[nodiscard]] TLSConfig trustedConfig() const
     {
         TLSConfig tls;
         tls.ca_location = cert_file.path();
@@ -284,6 +346,186 @@ TEST_F(KafkaClientTLSTransport, ReadableSeesSSLBufferedData)
 
     responder.join();
     transport.close();
+}
+
+TEST_F(KafkaClientTLSTransport, TrustsTheCertificatesOfAPEMText)
+{
+    auto echo = echoThread(5);
+
+    TLSConfig tls;
+    tls.ca_pem = server_certificate_pem;
+    TLSTransport transport(nullptr, tls);
+    expectEcho(transport);
+
+    echo.join();
+}
+
+TEST_F(KafkaClientTLSTransport, RejectsAPEMTextWithoutCertificates)
+{
+    for (const char * text : {"not a certificate", "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"})
+    {
+        TLSConfig tls;
+        tls.ca_pem = text;
+        try
+        {
+            TLSTransport transport(nullptr, tls);
+            transport.connect("127.0.0.1", port(), Deadline::after(5s));
+            FAIL() << "expected a configuration error";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Config) << e.message();
+        }
+    }
+}
+
+TEST_F(KafkaClientTLSTransport, TheHostNameCheckCanBeTurnedOffAlone)
+{
+    /// The certificate is issued for 127.0.0.1, and the server is at another address.
+    server.emplace(Poco::Net::SocketAddress("127.0.0.2", 0), /*backlog*/ 64, server_context);
+
+    {
+        auto echo = echoThread(1);
+        TLSTransport transport(nullptr, trustedConfig());
+        try
+        {
+            transport.connect("127.0.0.2", port(), Deadline::after(5s));
+            FAIL() << "expected a mismatch of the host name";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Connection) << e.message();
+        }
+        echo.join();
+    }
+
+    {
+        auto echo = echoThread(5);
+        TLSConfig tls = trustedConfig();
+        tls.verify_hostname = false;
+        TLSTransport transport(nullptr, tls);
+        expectEcho(transport, "127.0.0.2");
+        echo.join();
+    }
+
+    {
+        /// The chain is still verified: the system store does not have the certificate.
+        auto echo = echoThread(1);
+        TLSConfig tls;
+        tls.verify_hostname = false;
+        TLSTransport transport(nullptr, tls);
+        try
+        {
+            transport.connect("127.0.0.2", port(), Deadline::after(5s));
+            FAIL() << "expected a TLS verification failure";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Connection) << e.message();
+        }
+        echo.join();
+    }
+}
+
+TEST_F(KafkaClientTLSTransport, ClientCertificateAndKeyFromPEMTexts)
+{
+    requireClientCertificate();
+
+    {
+        /// The server refuses a client without a certificate. With TLS 1.3 the client
+        /// learns about it only when it reads.
+        auto echo = echoThread(5);
+        TLSTransport transport(nullptr, trustedConfig());
+        EXPECT_THROW(expectEcho(transport), DB::Kafka::Exception);
+        echo.join();
+    }
+
+    for (const bool with_passphrase : {false, true})
+    {
+        auto echo = echoThread(5);
+        TLSConfig tls;
+        tls.ca_pem = server_certificate_pem;
+        tls.certificate_pem = server_certificate_pem;
+        tls.key_pem = with_passphrase ? encrypted_server_key_pem : server_key_pem;
+        if (with_passphrase)
+            tls.key_password = "secret";
+        TLSTransport transport(nullptr, tls);
+        expectEcho(transport);
+        echo.join();
+    }
+
+    {
+        /// A text can be combined with a file.
+        auto echo = echoThread(5);
+        TLSConfig tls = trustedConfig();
+        tls.certificate_location = cert_file.path();
+        tls.key_pem = server_key_pem;
+        TLSTransport transport(nullptr, tls);
+        expectEcho(transport);
+        echo.join();
+    }
+}
+
+TEST_F(KafkaClientTLSTransport, RejectsABrokenClientCertificateOrKey)
+{
+    const auto expect_config_error = [&](const TLSConfig & tls)
+    {
+        try
+        {
+            TLSTransport transport(nullptr, tls);
+            transport.connect("127.0.0.1", port(), Deadline::after(5s));
+            FAIL() << "expected a configuration error";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Config) << e.message();
+        }
+    };
+
+    TLSConfig valid = trustedConfig();
+    valid.certificate_pem = server_certificate_pem;
+    valid.key_pem = server_key_pem;
+
+    {
+        TLSConfig tls = valid;
+        tls.certificate_pem = "not a certificate";
+        expect_config_error(tls);
+    }
+    {
+        TLSConfig tls = valid;
+        tls.key_pem = "not a key";
+        expect_config_error(tls);
+    }
+    {
+        /// The passphrase is wrong.
+        TLSConfig tls = valid;
+        tls.key_pem = encrypted_server_key_pem;
+        tls.key_password = "wrong";
+        expect_config_error(tls);
+    }
+    {
+        /// The passphrase is missing.
+        TLSConfig tls = valid;
+        tls.key_pem = encrypted_server_key_pem;
+        expect_config_error(tls);
+    }
+    {
+        /// The same thing as a file and as a text.
+        TLSConfig tls = valid;
+        tls.certificate_location = cert_file.path();
+        expect_config_error(tls);
+    }
+    {
+        TLSConfig tls = valid;
+        tls.key_location = key_file.path();
+        expect_config_error(tls);
+    }
+    {
+        /// A passphrase without a key.
+        TLSConfig tls = trustedConfig();
+        tls.key_password = "secret";
+        expect_config_error(tls);
+    }
 }
 
 #endif

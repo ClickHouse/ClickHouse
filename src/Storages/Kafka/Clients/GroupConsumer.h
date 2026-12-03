@@ -105,6 +105,9 @@ public:
         /// that failed, a partition without a leader. Called on the thread that hit the error
         /// (the consuming one or the one that calls `heartbeat`).
         std::function<void(const Exception &)> on_error;
+        /// An attempt to join the group failed and is going to be repeated. Called on the
+        /// consuming thread, before `on_error` for the same failure.
+        std::function<void()> on_rebalance_failed;
     };
 
     /// `factory` is for the tests, see `Cluster`.
@@ -332,6 +335,8 @@ private:
     /// revokes the assignment and joins again.
     bool rejoin_needed = false;
     Clock::time_point next_join_attempt{};
+    /// How many attempts to join the group have failed in a row.
+    size_t failed_joins = 0;
     Clock::time_point last_poll{};
     Clock::time_point last_heartbeat{};
     std::optional<Clock::time_point> last_rebalance;

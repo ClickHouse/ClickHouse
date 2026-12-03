@@ -40,7 +40,7 @@ class PlainMechanism : public SASLMechanism
 public:
     explicit PlainMechanism(SASLPlainConfig config_) : config(std::move(config_)) { }
 
-    const char * name() const override { return "PLAIN"; }
+    [[nodiscard]] const char * name() const override { return "PLAIN"; }
 
     /// message = [authzid] UTF8NUL authcid UTF8NUL passwd
     Bytes firstMessage() override
@@ -140,7 +140,7 @@ public:
     {
     }
 
-    const char * name() const override
+    [[nodiscard]] const char * name() const override
     {
         return config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? "SCRAM-SHA-256" : "SCRAM-SHA-512";
     }
@@ -177,7 +177,7 @@ private:
         Done,
     };
 
-    const EVP_MD * messageDigest() const
+    [[nodiscard]] const EVP_MD * messageDigest() const
     {
         return config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? EVP_sha256() : EVP_sha512();
     }
@@ -286,7 +286,11 @@ private:
 class OAuthBearerMechanism : public SASLMechanism
 {
 public:
-    explicit OAuthBearerMechanism(SASLOAuthBearerConfig config_) : config(std::move(config_)) { }
+    explicit OAuthBearerMechanism(SASLOAuthBearerConfig config_) : config(std::move(config_))
+    {
+        for (const auto & [key, value] : config.extensions)
+            checkExtension(key, value);
+    }
 
     const char * name() const override { return "OAUTHBEARER"; }
 
@@ -297,8 +301,18 @@ public:
         const OAuthToken token = config.token_provider();
         if (token.value.empty())
             throw Exception(ErrorKind::Config, "The OAUTHBEARER token provider returned an empty token");
-        /// GS2 header, then the auth key/value pair framed by 0x01 separators.
-        return "n,,\x01" "auth=Bearer " + token.value + "\x01\x01";
+        /// GS2 header, then the key/value pairs (the token, then the extensions), each of them
+        /// ended by 0x01, and one more 0x01 at the end.
+        Bytes message = "n,,\x01" "auth=Bearer " + token.value + "\x01";
+        for (const auto & [key, value] : config.extensions)
+        {
+            message += key;
+            message += '=';
+            message += value;
+            message += '\x01';
+        }
+        message += '\x01';
+        return message;
     }
 
     std::optional<Bytes> nextMessage(const Bytes & server_response) override
@@ -316,6 +330,25 @@ public:
     }
 
 private:
+    /// The rules of RFC 7628 for a key and a value of the message; `auth` is the key of the token.
+    /// Anything else would let an extension change the structure of the message.
+    static void checkExtension(const String & key, const String & value)
+    {
+        const auto is_letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        if (key.empty() || key == "auth" || !std::ranges::all_of(key, is_letter))
+            throw Exception(
+                ErrorKind::Config,
+                "A name of an OAUTHBEARER extension must consist of Latin letters and must not be `auth`, got `{}`",
+                key);
+
+        const auto is_allowed = [](char c) { return (c >= '\x21' && c <= '\x7E') || c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+        if (!std::ranges::all_of(value, is_allowed))
+            throw Exception(
+                ErrorKind::Config,
+                "The value of the OAUTHBEARER extension `{}` must consist of printable ASCII characters, spaces, tabs and line breaks",
+                key);
+    }
+
     const SASLOAuthBearerConfig config;
     std::optional<String> error_challenge;
 };
@@ -393,7 +426,7 @@ public:
             gss_release_cred(&minor, &credential);
     }
 
-    const char * name() const override { return "GSSAPI"; }
+    [[nodiscard]] const char * name() const override { return "GSSAPI"; }
 
     Bytes firstMessage() override
     {
@@ -585,10 +618,11 @@ std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & conf
 
 #endif
 
-std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, const String & broker_host)
+std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[maybe_unused]] const String & broker_host)
 {
     return std::visit(
-        [&broker_host](const auto & mechanism_config) -> std::unique_ptr<SASLMechanism>
+        /// The host name is used only by GSSAPI, which is absent from a build without krb5.
+        [&](const auto & mechanism_config) -> std::unique_ptr<SASLMechanism>
         {
             using T = std::decay_t<decltype(mechanism_config)>;
             if constexpr (std::is_same_v<T, SASLPlainConfig>)

@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <thread>
 
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
@@ -23,6 +24,9 @@ namespace
 {
 
 const auto short_timeout = std::chrono::milliseconds{200};
+/// For the cases where the producer has to wait before it sends a batch again.
+const auto long_timeout = std::chrono::milliseconds{10'000};
+const auto no_backoff = std::chrono::milliseconds{1};
 
 String frameResponse(Int32 correlation_id, bool flexible_header, const std::function<void(Writer &)> & body)
 {
@@ -226,7 +230,7 @@ TEST(KafkaClientProducer, ABrokerErrorFailsItsBatchButKeepsThePipelineDrainable)
     EXPECT_EQ(acks[2].base_offset, 30);
 }
 
-TEST(KafkaClientProducer, AConnectionLossFailsAllOutstandingBatchesAndReconnectsOnNextSend)
+TEST(KafkaClientProducer, AConnectionLossSendsTheOutstandingBatchesAgain)
 {
     Rig rig(
         {
@@ -234,35 +238,139 @@ TEST(KafkaClientProducer, AConnectionLossFailsAllOutstandingBatchesAndReconnects
             {apiVersionsFrame(), produceAckFrame(2, 0)}, // then EOF with 2 outstanding
             /// Reconnect: the metadata refresh opens this connection to the
             /// leader node first, the producer then reuses it from the pool.
-            {apiVersionsFrame(), metadataFrame(2), produceAckFrame(3, 50)},
+            {apiVersionsFrame(), metadataFrame(2), produceAckFrame(3, 5), produceAckFrame(4, 10)},
         },
         /*leader_readable=*/false);
     rig.transports[1]->scriptEof();
 
-    PartitionProducer producer(rig.cluster, {"t", 0}, {.max_in_flight = 5});
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.max_in_flight = 5, .retry_backoff = no_backoff});
     producer.send(makeRecords(5), short_timeout);
     producer.send(makeRecords(5), short_timeout);
+    producer.send(makeRecords(5), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 3);
+
+    /// The caller does not see the lost connection: the two batches without an
+    /// acknowledgement are written again on a new one.
+    const auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 3);
+    EXPECT_EQ(acks[0].base_offset, 0);
+    EXPECT_EQ(acks[1].base_offset, 5);
+    EXPECT_EQ(acks[2].base_offset, 10);
+    EXPECT_EQ(producer.inFlight(), 0);
+    EXPECT_EQ(producer.queued(), 0);
+    EXPECT_EQ(rig.transports[2]->writtenFrames().size(), 4); // APIVersions + Metadata + 2 produce
+}
+
+TEST(KafkaClientProducer, ARetriableBrokerErrorSendsTheBatchAgain)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            /// The leader moved: the producer asks for the metadata again and
+            /// sends the same batch once more.
+            {apiVersionsFrame(),
+             produceAckFrame(2, -1, BrokerError::NOT_LEADER_OR_FOLLOWER),
+             metadataFrame(3),
+             produceAckFrame(4, 7)},
+        },
+        /*leader_readable=*/false);
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.retry_backoff = no_backoff});
+    producer.send(makeRecords(5), short_timeout);
+    const auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1);
+    EXPECT_EQ(acks[0].base_offset, 7);
+    EXPECT_EQ(acks[0].record_count, 5);
+    EXPECT_EQ(producer.inFlight(), 0);
+    EXPECT_EQ(producer.queued(), 0);
+
+    /// Both produce requests carry the same records.
+    const auto frames = rig.transports[1]->writtenFrames();
+    ASSERT_EQ(frames.size(), 4); // APIVersions + produce + Metadata + produce
+    String first_records;
+    for (const size_t i : {size_t{1}, size_t{3}})
+    {
+        Reader r(frames[i]);
+        const auto header = RequestHeader::decode(r, true);
+        ASSERT_EQ(header.api_key, toWire(APIKey::Produce));
+        const auto request = ProduceRequest::decode(r, 9);
+        const auto & records = *request.topic_data[0].partition_data[0].records;
+        if (i == 1)
+            first_records = records;
+        else
+            EXPECT_EQ(records, first_records);
+    }
+}
+
+TEST(KafkaClientProducer, MaxRetriesLimitsTheAttempts)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame()}, // then EOF with a batch outstanding
+        },
+        /*leader_readable=*/false);
+    rig.transports[1]->scriptEof();
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.retry_backoff = no_backoff, .max_retries = 0});
+    producer.send(makeRecords(5), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 1);
+
+    try
+    {
+        producer.flush(long_timeout);
+        FAIL() << "expected the final failure";
+    }
+    catch (const Exception & e)
+    {
+        /// The batch was on the wire once, and it must not be sent again.
+        EXPECT_EQ(e.getKind(), ErrorKind::Connection);
+        EXPECT_TRUE(String(e.message()).contains("Cannot deliver 5 record(s) in 1 batch(es) to t[0] in 1 attempt(s)")) << e.message();
+    }
+    EXPECT_EQ(producer.inFlight(), 0);
+    EXPECT_EQ(producer.queued(), 0);
+    EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 2); // APIVersions + one produce
+}
+
+TEST(KafkaClientProducer, ATimeoutLosesNothingAndTheDeliveryTimeoutIsFinal)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame()}, // the acknowledgement never comes
+        },
+        /*leader_readable=*/false);
+
+    const auto delivery_timeout = std::chrono::milliseconds{30};
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
     producer.send(makeRecords(5), short_timeout);
 
     try
     {
-        producer.flush(short_timeout);
-        FAIL() << "expected connection failure";
+        producer.flush(std::chrono::milliseconds{1});
+        FAIL() << "expected a timeout";
     }
     catch (const Exception & e)
     {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+    }
+    /// The batch is still there, and the next call continues to wait for it.
+    EXPECT_EQ(producer.inFlight(), 1);
+
+    std::this_thread::sleep_for(delivery_timeout);
+    try
+    {
+        producer.flush(short_timeout);
+        FAIL() << "expected the delivery timeout";
+    }
+    catch (const Exception & e)
+    {
+        /// Not a timeout of the call: the records are given up.
         EXPECT_EQ(e.getKind(), ErrorKind::Connection);
-        EXPECT_TRUE(String(e.message()).contains("2 batch(es) outstanding"));
+        EXPECT_TRUE(String(e.message()).contains("Cannot deliver 5 record(s)"));
     }
     EXPECT_EQ(producer.inFlight(), 0);
-    /// The first ack survived.
-    EXPECT_EQ(producer.poll().size(), 1);
-
-    /// Next send reconnects (fresh metadata + connection) and succeeds.
-    producer.send(makeRecords(5), short_timeout);
-    const auto acks = producer.flush(short_timeout);
-    ASSERT_EQ(acks.size(), 1);
-    EXPECT_EQ(acks[0].base_offset, 50);
+    EXPECT_EQ(producer.queued(), 0);
 }
 
 TEST(KafkaClientProducer, RecordsAreSplitIntoBatchesUnderMaxBatchBytes)

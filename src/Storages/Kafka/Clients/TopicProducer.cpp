@@ -2,9 +2,14 @@
 
 #include <Storages/Kafka/Clients/Cluster.h>
 #include <Storages/Kafka/Clients/PartitionProducer.h>
-#include <Storages/Kafka/Clients/Partitioner.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 
+#include <Common/logger_useful.h>
+
+#include <algorithm>
+#include <iterator>
 #include <map>
+#include <optional>
 #include <utility>
 
 namespace DB::Kafka
@@ -29,20 +34,38 @@ size_t approximateRecordSize(const Record & record)
     return size;
 }
 
+/// One partition does not wait longer than this while the other ones have work: a partition whose
+/// leader is not available must not stall the rest of the topic.
+constexpr std::chrono::milliseconds time_slice{100};
+
 }
 
 struct TopicProducer::Impl
 {
+    using Clock = std::chrono::steady_clock;
+
     Cluster & cluster;
     String topic;
     Options options;
+    LoggerPtr log;
+    /// Zero until the brokers have told how many partitions the topic has.
     Int32 partition_count = 0;
+    /// The records that were accepted before that: they cannot be routed yet.
+    std::vector<Record> unrouted;
+    /// When the oldest of them was accepted.
+    Clock::time_point unrouted_since{};
+    /// When the brokers were asked about the topic for the first time.
+    std::optional<Clock::time_point> topic_requested_at;
+    /// The brokers are not asked about the topic again before this time.
+    Clock::time_point retry_at{};
+    /// Why the partitions of the topic are not known yet.
+    String last_error;
     /// Lazily created, one per partition that ever received a record.
     /// PartitionProducer is neither copyable nor movable; try_emplace
     /// constructs it in place inside the map node.
     std::map<Int32, PartitionProducer> producers;
     StickyPartitioner sticky;
-    size_t unkeyed_bytes_since_stick = 0;
+    size_t sticky_bytes_since_stick = 0;
     /// Acks drained from the per-partition producers and not returned yet;
     /// kept here so a throwing poll()/flush() loses nothing — the next call
     /// returns them.
@@ -52,14 +75,115 @@ struct TopicProducer::Impl
         : cluster(cluster_)
         , topic(std::move(topic_))
         , options(options_)
+        , log(cluster.getLogger())
     {
-        const auto metadata = cluster.topicMetadata(topic, Deadline::after(cluster.getConfig().request_timeout));
-        if (metadata.partitions.empty())
-            throw Exception(ErrorKind::Config, "Topic '{}' has no partitions", topic);
-        partition_count = static_cast<Int32>(metadata.partitions.size());
     }
 
-    PartitionProducer::Options partitionOptions() const
+    /// Asks the brokers how many partitions the topic has.
+    void requestPartitionCount()
+    {
+        if (!topic_requested_at)
+            topic_requested_at = Clock::now();
+        cluster.refreshMetadata(
+            {topic},
+            options.allow_auto_create_topics,
+            /* tolerate_topic_errors = */ false,
+            Deadline::after(cluster.getConfig().request_timeout));
+        const auto metadata = cluster.cachedTopic(topic);
+        /// A topic that is being created has no partitions in the first answers.
+        if (!metadata || metadata->partitions.empty())
+            throw Exception(BrokerCode{BrokerError::UNKNOWN_TOPIC_OR_PARTITION}, "Topic '{}' has no partitions", topic);
+        partition_count = static_cast<Int32>(metadata->partitions.size());
+    }
+
+    /// The records that wait for the partitions of the topic are given up.
+    size_t dropUnrouted()
+    {
+        const size_t records = unrouted.size();
+        unrouted.clear();
+        return records;
+    }
+
+    [[noreturn]] void throwPartitionsNotKnown() const
+    {
+        throw Exception(
+            ErrorKind::Timeout,
+            "Producing to topic '{}' is not finished in time: its partitions are not known ({})",
+            topic,
+            last_error);
+    }
+
+    /// Finds out the partitions of the topic and routes the records that waited for them.
+    /// While the brokers are not reachable or do not know the topic, the records wait, like the
+    /// batches of a partition wait for its leader: not longer than `delivery_timeout`, and for a
+    /// topic that the brokers do not know, not longer than `topic_propagation_timeout`.
+    void resolve(const Deadline & deadline)
+    {
+        while (partition_count == 0)
+        {
+            const auto now = Clock::now();
+            if (now - unrouted_since >= options.delivery_timeout)
+                throw Exception(
+                    ErrorKind::Connection,
+                    "Cannot deliver {} record(s) to topic '{}' in {} ms{}",
+                    dropUnrouted(),
+                    topic,
+                    options.delivery_timeout.count(),
+                    last_error.empty() ? String{} : ": " + last_error);
+
+            if (now < retry_at)
+            {
+                const auto pause = std::chrono::ceil<std::chrono::milliseconds>(retry_at - now);
+                cluster.backoff(deadline.remainingClamped(pause), Deadline::never());
+                if (Clock::now() < retry_at)
+                    throwPartitionsNotKnown();
+                continue;
+            }
+
+            try
+            {
+                requestPartitionCount();
+            }
+            catch (const Exception & e)
+            {
+                if (e.getKind() == ErrorKind::Wakeup)
+                    throw;
+
+                const bool unknown_topic
+                    = e.getKind() == ErrorKind::Broker && e.getBrokerCode() == BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
+                if (unknown_topic && Clock::now() - *topic_requested_at >= options.topic_propagation_timeout)
+                    throw Exception(
+                        BrokerCode{BrokerError::UNKNOWN_TOPIC_OR_PARTITION},
+                        "Cannot deliver {} record(s): topic '{}' does not exist",
+                        dropUnrouted(),
+                        topic);
+
+                if (e.getKind() != ErrorKind::Timeout && !e.isRetriable())
+                {
+                    /// Another attempt cannot fix it.
+                    dropUnrouted();
+                    throw;
+                }
+
+                last_error = e.message();
+                retry_at = Clock::now() + options.retry_backoff;
+                LOG_DEBUG(
+                    log,
+                    "Topic '{}': {}; {} record(s) wait for the partitions of the topic, the next attempt is in {} ms",
+                    topic,
+                    last_error,
+                    unrouted.size(),
+                    options.retry_backoff.count());
+                /// Not only the pause ends at the deadline of the caller: the attempts do as well.
+                if (deadline.expired())
+                    throwPartitionsNotKnown();
+            }
+        }
+
+        route(std::exchange(unrouted, {}), unrouted_since);
+    }
+
+    [[nodiscard]] PartitionProducer::Options partitionOptions() const
     {
         PartitionProducer::Options mapped;
         mapped.acks = options.acks;
@@ -67,6 +191,10 @@ struct TopicProducer::Impl
         mapped.max_batch_bytes = options.max_batch_bytes;
         mapped.compression = options.compression;
         mapped.compression_level = options.compression_level;
+        mapped.delivery_timeout = options.delivery_timeout;
+        mapped.retry_backoff = options.retry_backoff;
+        mapped.max_retries = options.max_retries;
+        mapped.ack_timeout = options.ack_timeout;
         return mapped;
     }
 
@@ -84,43 +212,120 @@ struct TopicProducer::Impl
             collected.push_back({partition, ack.base_offset, ack.log_append_time_ms, ack.record_count});
     }
 
-    void send(const std::vector<Record> & records, std::chrono::milliseconds timeout)
+    static bool isDone(const PartitionProducer & producer, bool until_acknowledged)
     {
-        if (records.empty())
-            return;
+        return producer.queued() == 0 && (!until_acknowledged || producer.inFlight() == 0);
+    }
 
-        /// Re-stick only between send() calls, so one call's unkeyed records
-        /// stay on one partition (they batch together); once the accumulated
-        /// unkeyed data exceeds max_batch_bytes, the NEXT send picks a fresh
-        /// sticky partition.
-        if (unkeyed_bytes_since_stick > options.max_batch_bytes)
+    /// Lets every partition work until all of them are done or the deadline expires. A partition
+    /// that cannot finish gets a slice of time in a round, so the other ones go on.
+    void run(const Deadline & deadline, bool until_acknowledged)
+    {
+        if (!unrouted.empty())
+            resolve(deadline);
+
+        while (true)
+        {
+            size_t unfinished = 0;
+            /// A partition that has nothing to do and cannot wait for it either: another round
+            /// would not give it anything.
+            bool cannot_wait = false;
+            String last_timeout;
+            for (auto & [partition, producer] : producers)
+            {
+                if (isDone(producer, until_acknowledged))
+                {
+                    if (until_acknowledged)
+                        collect(partition, producer.poll());
+                    continue;
+                }
+
+                const auto slice = deadline.remainingClamped(time_slice);
+                const auto started = std::chrono::steady_clock::now();
+                try
+                {
+                    if (until_acknowledged)
+                        collect(partition, producer.flush(slice));
+                    else
+                        producer.pump(slice);
+                }
+                catch (const Exception & e)
+                {
+                    /// The acknowledgements that the partition has collected are returned by its next call.
+                    if (e.getKind() != ErrorKind::Timeout)
+                        throw;
+                    ++unfinished;
+                    last_timeout = e.message();
+                    if (std::chrono::steady_clock::now() - started < slice)
+                        cannot_wait = true;
+                }
+            }
+
+            if (!unfinished)
+                return;
+            if (cannot_wait || deadline.expired())
+                throw Exception(
+                    ErrorKind::Timeout,
+                    "Producing to topic '{}' is not finished in time for {} partition(s): {}",
+                    topic,
+                    unfinished,
+                    last_timeout);
+        }
+    }
+
+    /// Gives the records to the producers of their partitions.
+    void route(std::vector<Record> records, Clock::time_point accepted_at)
+    {
+        /// Re-stick only between the calls, so one call's records without
+        /// a partition of their own stay on one partition (they batch
+        /// together); once the accumulated data exceeds max_batch_bytes, the
+        /// NEXT call picks a fresh sticky partition.
+        if (sticky_bytes_since_stick > options.max_batch_bytes)
         {
             sticky.reset();
-            unkeyed_bytes_since_stick = 0;
+            sticky_bytes_since_stick = 0;
         }
-
-        const auto deadline = Deadline::after(timeout);
 
         /// Group by target partition, preserving the record order per group.
         std::map<Int32, std::vector<Record>> groups;
-        for (const auto & record : records)
+        for (auto & record : records)
         {
             Int32 partition = 0;
-            /// An empty string is a key; only a missing key is unkeyed.
-            if (record.key)
+            if (const auto chosen = choosePartition(options.partitioner, record.key, partition_count))
             {
-                partition = partitionForKey(*record.key, partition_count);
+                partition = *chosen;
             }
             else
             {
                 partition = sticky.partition(partition_count);
-                unkeyed_bytes_since_stick += approximateRecordSize(record);
+                sticky_bytes_since_stick += approximateRecordSize(record);
             }
-            groups[partition].push_back(record);
+            groups[partition].push_back(std::move(record));
         }
 
         for (const auto & [partition, group] : groups)
-            producerFor(partition).send(group, deadline.remainingClamped(timeout));
+            producerFor(partition).enqueue(group, accepted_at);
+    }
+
+    void send(std::vector<Record> records, std::chrono::milliseconds timeout)
+    {
+        if (records.empty())
+            return;
+
+        const auto deadline = Deadline::after(timeout);
+
+        /// All records are accepted before anything can fail or time out: the caller never has to
+        /// find out which part of them was taken.
+        if (partition_count == 0)
+        {
+            if (unrouted.empty())
+                unrouted_since = Clock::now();
+            unrouted.insert(unrouted.end(), std::make_move_iterator(records.begin()), std::make_move_iterator(records.end()));
+        }
+        else
+            route(std::move(records), Clock::now());
+
+        run(deadline, /* until_acknowledged = */ false);
     }
 
     std::vector<Ack> poll()
@@ -132,20 +337,24 @@ struct TopicProducer::Impl
 
     std::vector<Ack> flush(std::chrono::milliseconds timeout)
     {
-        const auto deadline = Deadline::after(timeout);
-        /// A throwing per-partition flush propagates; the acks collected so
-        /// far stay in `collected` and the other partitions' batches stay
-        /// drainable by a later poll()/flush().
-        for (auto & [partition, producer] : producers)
-            collect(partition, producer.flush(deadline.remainingClamped(timeout)));
+        run(Deadline::after(timeout), /* until_acknowledged = */ true);
         return std::exchange(collected, {});
     }
 
-    size_t inFlight() const
+    [[nodiscard]] size_t inFlight() const
     {
         size_t total = 0;
         for (const auto & [partition, producer] : producers)
             total += producer.inFlight();
+        return total;
+    }
+
+    [[nodiscard]] size_t queued() const
+    {
+        /// The records that wait for the partitions of the topic are going to be at least one batch.
+        size_t total = unrouted.empty() ? 0 : 1;
+        for (const auto & [partition, producer] : producers)
+            total += producer.queued();
         return total;
     }
 };
@@ -166,9 +375,14 @@ TopicProducer::TopicProducer(Cluster & cluster, String topic, Options options)
 
 TopicProducer::~TopicProducer() = default;
 
-void TopicProducer::send(const std::vector<Record> & records, std::chrono::milliseconds timeout)
+void TopicProducer::send(std::vector<Record> records, std::chrono::milliseconds timeout)
 {
-    impl->send(records, timeout);
+    impl->send(std::move(records), timeout);
+}
+
+void TopicProducer::pump(std::chrono::milliseconds timeout)
+{
+    impl->run(Deadline::after(timeout), /* until_acknowledged = */ false);
 }
 
 std::vector<TopicProducer::Ack> TopicProducer::poll()
@@ -184,6 +398,11 @@ std::vector<TopicProducer::Ack> TopicProducer::flush(std::chrono::milliseconds t
 size_t TopicProducer::inFlight() const
 {
     return impl->inFlight();
+}
+
+size_t TopicProducer::queued() const
+{
+    return impl->queued();
 }
 
 }

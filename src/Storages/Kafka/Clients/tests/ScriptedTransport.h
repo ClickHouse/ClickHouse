@@ -35,10 +35,10 @@ public:
 
     void scriptEof() { actions.emplace_back(Eof{}); }
 
-    const String & getWritten() const { return written; }
+    [[nodiscard]] const String & getWritten() const { return written; }
 
     /// Written bytes split into frames (i32 size prefix stripped).
-    std::vector<String> writtenFrames() const
+    [[nodiscard]] std::vector<String> writtenFrames() const
     {
         std::vector<String> frames;
         size_t pos = 0;
@@ -86,7 +86,7 @@ public:
     void setReadableProbe(bool enabled) { readable_enabled = enabled; }
 
     void close() override { open = false; }
-    bool isOpen() const override { return open; }
+    [[nodiscard]] bool isOpen() const override { return open; }
 
 private:
     struct Chunk

@@ -2,6 +2,7 @@
 
 #include <Storages/Kafka/Clients/Cluster.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
@@ -26,6 +27,8 @@ namespace
 {
 
 const auto short_timeout = std::chrono::milliseconds{200};
+/// For the calls that return as soon as they are done.
+const auto long_timeout = std::chrono::seconds{30};
 
 String frameResponse(Int32 correlation_id, bool flexible_header, const std::function<void(Writer &)> & body)
 {
@@ -89,13 +92,17 @@ struct Rig
         , cluster(makeConfig(), [this] { return next(); })
     {
         for (auto & frames : scripts)
-        {
-            auto transport = std::make_unique<ScriptedTransport>();
-            for (auto & frame : frames)
-                transport->script(std::move(frame));
-            transports.push_back(transport.get());
-            pending->push_back(std::move(transport));
-        }
+            add(std::move(frames));
+    }
+
+    /// One more connection that the cluster can open.
+    void add(std::vector<String> frames)
+    {
+        auto transport = std::make_unique<ScriptedTransport>();
+        for (auto & frame : frames)
+            transport->script(std::move(frame));
+        transports.push_back(transport.get());
+        pending->push_back(std::move(transport));
     }
 
     static ClientConfig makeConfig()
@@ -335,19 +342,160 @@ TEST(KafkaClientTopicProducer, MixedKeysAndUnkeyed)
     EXPECT_EQ(total_records, records.size());
 }
 
-TEST(KafkaClientTopicProducer, EmptyTopicThrows)
+TEST(KafkaClientTopicProducer, ATopicWithoutPartitionsFailsAfterThePropagationTimeout)
 {
+    /// A topic that is being created has no partitions in the first answers of the brokers, so
+    /// the records wait for them. With no time to wait, the first answer is the final one.
     Rig rig({
         {apiVersionsFrame(), metadataFrame(2, 0)},
     });
 
+    TopicProducer producer(rig.cluster, "t", {.topic_propagation_timeout = std::chrono::milliseconds{0}});
     try
     {
-        TopicProducer producer(rig.cluster, "t", {});
-        FAIL() << "expected a Config error for a topic with no partitions";
+        producer.send(makeUnkeyedRecords(3), long_timeout);
+        FAIL() << "expected an error for a topic with no partitions";
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.getKind(), ErrorKind::Config);
+        EXPECT_EQ(e.getKind(), ErrorKind::Broker);
+        EXPECT_EQ(e.getBrokerCode(), BrokerError::UNKNOWN_TOPIC_OR_PARTITION);
+        EXPECT_NE(e.message().find("Cannot deliver 3 record(s): topic 't' does not exist"), String::npos) << e.message();
     }
+    /// The records are given up.
+    EXPECT_EQ(producer.queued(), 0u);
+}
+
+TEST(KafkaClientTopicProducer, RecordsWaitForTheBrokersThatAreNotReachable)
+{
+    /// Nothing is requested from the brokers before the first record.
+    Rig rig(std::vector<std::vector<String>>{});
+    TopicProducer producer(rig.cluster, "t", {.retry_backoff = std::chrono::milliseconds{1}});
+
+    /// No broker is reachable: the producer takes the records and keeps asking.
+    try
+    {
+        producer.send(makeUnkeyedRecords(2), std::chrono::milliseconds{1});
+        FAIL() << "expected a timeout";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+    }
+    EXPECT_EQ(producer.queued(), 1u);
+    EXPECT_EQ(producer.inFlight(), 0u);
+
+    /// The brokers are back: the records that waited are routed and delivered.
+    rig.add({apiVersionsFrame(), metadataFrame(2, 1)});
+    rig.add({apiVersionsFrame(), produceAckFrame(2, 0, 7)});
+    const auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].partition, 0);
+    EXPECT_EQ(acks[0].base_offset, 7);
+    EXPECT_EQ(acks[0].record_count, 2u);
+    EXPECT_EQ(producer.queued(), 0u);
+
+    const auto sent = decodeProduce(*rig.transports[1]);
+    ASSERT_TRUE(sent.has_value());
+    EXPECT_EQ(sent->values, (std::vector<String>{"u0", "u1"}));
+}
+
+TEST(KafkaClientTopicProducer, TheDeliveryTimeoutIsFinalForTheRecordsThatWaitForTheBrokers)
+{
+    Rig rig(std::vector<std::vector<String>>{});
+    TopicProducer producer(
+        rig.cluster, "t", {.delivery_timeout = std::chrono::milliseconds{1}, .retry_backoff = std::chrono::milliseconds{1}});
+
+    try
+    {
+        producer.send(makeUnkeyedRecords(2), long_timeout);
+        FAIL() << "expected the final error of the delivery";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Connection);
+        EXPECT_NE(e.message().find("Cannot deliver 2 record(s) to topic 't' in 1 ms"), String::npos) << e.message();
+    }
+    EXPECT_EQ(producer.queued(), 0u);
+}
+
+TEST(KafkaClientTopicProducer, TheDefaultPartitionerOfLibrdkafkaRoutesByCRC32)
+{
+    constexpr Int32 partition_count = 3;
+    const String key = "k1";
+    const auto key_partition = static_cast<Int32>(crc32(key) % partition_count);
+
+    std::vector<std::vector<String>> scripts;
+    scripts.push_back({apiVersionsFrame(), metadataFrame(2, partition_count)});
+    for (Int32 i = 0; i < partition_count; ++i)
+        scripts.push_back({apiVersionsFrame()});
+    Rig rig(std::move(scripts));
+
+    TopicProducer producer(rig.cluster, "t", {.partitioner = PartitionerType::ConsistentRandom});
+
+    /// A key, an empty key and no key: the last two go to the sticky partition together.
+    std::vector<Record> records(3);
+    records[0].key = key;
+    records[0].value = "keyed";
+    records[1].key = Bytes{};
+    records[1].value = "empty-key";
+    records[2].value = "no-key";
+    for (auto & record : records)
+        record.timestamp_ms = 1'000;
+    producer.send(records, short_timeout);
+
+    std::map<Int32, std::vector<String>> wire;
+    for (size_t i = 1; i < rig.transports.size(); ++i)
+        if (const auto produce = decodeProduce(*rig.transports[i]))
+            wire[produce->partition] = produce->values;
+
+    ASSERT_TRUE(wire.contains(key_partition));
+    EXPECT_TRUE(contains(wire[key_partition], "keyed"));
+
+    Int32 sticky_partition = -1;
+    for (const auto & [partition, values] : wire)
+        if (contains(values, "empty-key"))
+            sticky_partition = partition;
+    ASSERT_NE(sticky_partition, -1);
+    EXPECT_TRUE(contains(wire[sticky_partition], "no-key"));
+}
+
+TEST(KafkaClientTopicProducer, ATimeoutOfSendKeepsTheRecords)
+{
+    /// The partition has a window of one request, and its acknowledgement does not come: the
+    /// second `send` cannot put its records on the wire in time. It still owns them.
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2, 1)},
+        {apiVersionsFrame()},
+    });
+
+    TopicProducer producer(rig.cluster, "t", {.max_in_flight = 1});
+    producer.send(makeUnkeyedRecords(2), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 1u);
+
+    try
+    {
+        producer.send(makeUnkeyedRecords(3), std::chrono::milliseconds{1});
+        FAIL() << "expected a timeout";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+    }
+    EXPECT_EQ(producer.inFlight(), 1u);
+    EXPECT_EQ(producer.queued(), 1u);
+
+    /// The acknowledgement arrives: `pump` continues from where `send` stopped.
+    rig.transports[1]->script(produceAckFrame(2, 0, 10));
+    producer.pump(short_timeout);
+    EXPECT_EQ(producer.queued(), 0u);
+    EXPECT_EQ(producer.inFlight(), 1u);
+
+    rig.transports[1]->script(produceAckFrame(3, 0, 12));
+    const auto acks = producer.flush(short_timeout);
+    ASSERT_EQ(acks.size(), 2u);
+    EXPECT_EQ(acks[0].base_offset, 10);
+    EXPECT_EQ(acks[0].record_count, 2u);
+    EXPECT_EQ(acks[1].base_offset, 12);
+    EXPECT_EQ(acks[1].record_count, 3u);
 }

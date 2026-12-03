@@ -24,6 +24,9 @@ namespace
 
 /// The pause before retrying after an error of a broker or of the network.
 constexpr std::chrono::milliseconds retry_backoff{500};
+/// The longest pause between the attempts to join the group that fail one after another
+/// (it is the default of `reconnect.backoff.max.ms` of librdkafka).
+constexpr std::chrono::milliseconds max_join_backoff{10'000};
 /// How often the group leader looks whether a subscribed topic that does not exist was created.
 constexpr std::chrono::milliseconds missing_topics_check_interval{5'000};
 constexpr std::chrono::milliseconds close_timeout{5'000};
@@ -368,6 +371,7 @@ void GroupConsumer::onSyncGroupResponse(const Protocol::SyncGroupResponse & resp
     last_heartbeat = now;
     last_rebalance = now;
     ++rebalances;
+    failed_joins = 0;
     state = State::Stable;
 }
 
@@ -396,7 +400,13 @@ bool GroupConsumer::failJoin(const Exception & e)
     if (code == BrokerError::UNKNOWN_MEMBER_ID)
         member_id.clear();
     if (code == BrokerError::UNKNOWN_MEMBER_ID || code == BrokerError::ILLEGAL_GENERATION || code == BrokerError::REBALANCE_IN_PROGRESS)
+    {
+        /// The usual course of a rebalance, not an error: the group has changed while the consumer
+        /// was joining it (another member came or left), and the consumer joins again at once.
         next_join_attempt = Clock::now();
+        LOG_DEBUG(log, "Group '{}': {}; joining again", config.group_id, e.message());
+        return false;
+    }
     if (BrokerError::isCoordinatorStale(code) || e.getKind() == ErrorKind::Connection || e.getKind() == ErrorKind::Timeout)
         cluster.invalidateCoordinator(config.group_id);
 
@@ -405,6 +415,15 @@ bool GroupConsumer::failJoin(const Exception & e)
     if (fatal)
         return true;
 
+    /// Every next attempt after a failure waits twice as long, so that brokers that are down are not
+    /// asked, and the same error is not reported, twice a second for hours.
+    static constexpr size_t max_doublings = 16;
+    const std::chrono::milliseconds backoff = std::min(max_join_backoff, retry_backoff * (Int64{1} << std::min(failed_joins, max_doublings)));
+    ++failed_joins;
+    next_join_attempt = Clock::now() + backoff;
+
+    if (callbacks.on_rebalance_failed)
+        callbacks.on_rebalance_failed();
     reportError(e);
     return false;
 }
@@ -653,7 +672,11 @@ std::chrono::milliseconds GroupConsumer::heartbeat()
         if (e.getKind() != ErrorKind::Wakeup)
         {
             cluster.invalidateCoordinator(config.group_id);
-            reportError(e);
+            /// An error of a broker says what it is about by itself.
+            if (e.getKind() == ErrorKind::Broker)
+                reportError(e);
+            else
+                reportError(Exception(e.getKind(), "The heartbeat failed: {}", e.message()));
         }
         std::lock_guard lock(coordinator_mutex);
         last_heartbeat = {};

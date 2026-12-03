@@ -3,32 +3,42 @@
 #include <Storages/Kafka/Clients/Client.h>
 
 #include <chrono>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace DB::Kafka
 {
 
 /// Pipelined ("async") producer for one topic-partition — zero threads, like
-/// everything else here: progress happens only inside send()/poll()/flush()
+/// everything else here: progress happens only inside send()/pump()/poll()/flush()
 /// on the caller's thread; between calls, pending acks sit in the kernel
 /// socket buffer.
 ///
 /// send() encodes the records into wire batches (auto-split under the
-/// broker's batch limit), writes them on a held connection and returns
-/// WITHOUT waiting for acks, keeping at most max_in_flight produce requests
-/// outstanding (it blocks on the oldest ack when the window is full).
+/// broker's batch limit), takes them over, writes them on a held connection
+/// and returns WITHOUT waiting for acks, keeping at most max_in_flight produce
+/// requests outstanding (it blocks on the oldest ack when the window is full).
 /// flush() drains every outstanding ack.
 ///
 /// Semantics:
-///  * Broker errors surface late — at the send()/poll()/flush() call that
-///    drains the failing ack. After such a throw the producer stays usable;
-///    the remaining in-flight batches are still drainable (call flush again).
-///  * A connection failure fails ALL outstanding batches (the throw says how
-///    many); the next send() reconnects. There is no internal re-send (no
-///    idempotence in v1) — a caller that retries may produce duplicates.
-///  * A flush()/poll() timeout that fires while waiting for the first byte of
-///    an ack is non-destructive: the connection and the window stay intact.
+///  * The producer owns a batch from the moment it is accepted until it is
+///    acknowledged or fails for good. A batch that hit a transient condition -
+///    a lost connection, a moved partition leader, not enough replicas - is
+///    sent again after a pause, until `delivery_timeout` passes since it was
+///    accepted or until it has been sent again `max_retries` times.
+///    Like in other clients without idempotence, a batch that is sent
+///    again can be written twice (the broker wrote it, the acknowledgement was
+///    lost) and can be written after a later batch.
+///  * `ErrorKind::Timeout` from send()/pump()/flush() only says that the work
+///    is not finished by the caller's deadline. Nothing is lost and nothing has
+///    to be passed again: call pump() or flush() to continue.
+///  * Any other exception is the final failure of some batches: the broker
+///    rejected them with an error that another attempt cannot fix, or they
+///    were not delivered in `delivery_timeout` or in `max_retries` more
+///    attempts. The producer stays usable; the
+///    batches that are not affected are still drainable.
 ///  * Not thread-safe: one instance per producing thread.
 class PartitionProducer
 {
@@ -47,6 +57,21 @@ public:
         Compression compression = Compression::None;
         /// -1 = the codec's default level.
         int compression_level = -1;
+        /// How long a batch may stay undelivered before the producer gives up
+        /// on it (`message.timeout.ms` of librdkafka).
+        std::chrono::milliseconds delivery_timeout{300'000};
+        /// The pause before a batch is sent again.
+        std::chrono::milliseconds retry_backoff{100};
+        /// How many times a batch that was on the wire and was not acknowledged
+        /// is sent again before the producer gives up on it
+        /// (`message.send.max.retries` of librdkafka). Zero: every batch is sent
+        /// at most once.
+        size_t max_retries = std::numeric_limits<size_t>::max();
+        /// How long a broker may wait for the acknowledgements of the replicas
+        /// before it answers with an error (`request.timeout.ms` of a producer
+        /// of librdkafka). By default it is the request timeout of the client,
+        /// but not less than a second and not more than 30 seconds.
+        std::optional<std::chrono::milliseconds> ack_timeout{};
     };
 
     /// One acknowledged produce request.
@@ -65,9 +90,19 @@ public:
     PartitionProducer(const PartitionProducer &) = delete;
     PartitionProducer & operator=(const PartitionProducer &) = delete;
 
-    /// Pipeline the records. Record offsets are assigned by the broker; set
-    /// key/value/headers/timestamp_ms (-1 = now). Blocks only while the
-    /// in-flight window is full.
+    /// Accept the records: encode them into batches and queue the batches. No
+    /// I/O. Record offsets are assigned by the broker; set
+    /// key/value/headers/timestamp_ms (-1 = now).
+    void enqueue(const std::vector<Record> & records);
+    /// The same for the records that the caller accepted earlier:
+    /// `delivery_timeout` is counted from `accepted_at`.
+    void enqueue(const std::vector<Record> & records, std::chrono::steady_clock::time_point accepted_at);
+
+    /// Put the accepted batches on the wire. Blocks only while the in-flight
+    /// window is full or a failed batch waits for its next attempt.
+    void pump(std::chrono::milliseconds timeout);
+
+    /// enqueue() + pump().
     void send(const std::vector<Record> & records, std::chrono::milliseconds timeout);
 
     /// Collect acks without blocking for new ones: drains whatever responses
@@ -75,11 +110,13 @@ public:
     std::vector<Ack> poll();
 
     /// Wait for every outstanding ack; returns all acks collected since the
-    /// last poll()/flush(). Throws on the first failed batch (see above).
+    /// last poll()/flush().
     std::vector<Ack> flush(std::chrono::milliseconds timeout);
 
     /// Produce requests currently awaiting an ack.
-    size_t inFlight() const;
+    [[nodiscard]] size_t inFlight() const;
+    /// Accepted batches that are not on the wire: not sent yet, or waiting to be sent again.
+    [[nodiscard]] size_t queued() const;
 
 private:
     struct Impl;

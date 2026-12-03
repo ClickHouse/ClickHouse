@@ -6,6 +6,7 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -37,15 +38,25 @@ constexpr bool usesSASL(SecurityProtocol protocol)
 
 struct TLSConfig
 {
-    /// PEM file or directory with the trusted CA certificates; empty = the
-    /// system default store.
+    /// PEM file or directory with the trusted CA certificates.
     String ca_location;
+    /// The trusted CA certificates as PEM text, in addition to the ones of
+    /// `ca_location`. When both are empty, the system default store is used.
+    String ca_pem;
     /// Client certificate + private key (PEM) for mutual TLS; usually empty.
     String certificate_location;
     String key_location;
+    /// The same as PEM text instead of files (the certificate may be followed
+    /// by its chain). A file and a text of the same thing exclude each other.
+    String certificate_pem;
+    String key_pem;
     String key_password;
     /// Verify the broker's certificate chain and host name.
     bool verify = true;
+    /// Check that the certificate is issued for the host name of the broker.
+    /// Turning it off keeps the verification of the chain (librdkafka's
+    /// `ssl.endpoint.identification.algorithm=none`). No effect without `verify`.
+    bool verify_hostname = true;
 };
 
 struct SASLPlainConfig
@@ -84,6 +95,11 @@ struct SASLOAuthBearerConfig
     /// (the client owns no threads, so there is no background refresh — a
     /// caching provider is the caller's job). Throws => the connection fails.
     std::function<OAuthToken()> token_provider;
+    /// SASL extensions (KIP-342): the pairs of a name and a value that are sent
+    /// to the broker together with the token. A name consists of Latin letters
+    /// and is not `auth`; a value consists of printable ASCII characters,
+    /// spaces, tabs and line breaks (RFC 7628).
+    std::vector<std::pair<String, String>> extensions;
 };
 
 /// GSSAPI/Kerberos (RFC 4752). Usable only in builds with krb5 support.

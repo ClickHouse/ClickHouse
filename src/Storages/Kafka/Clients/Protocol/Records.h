@@ -77,16 +77,16 @@ struct RecordBatch
 
     bool operator==(const RecordBatch &) const = default;
 
-    CompressionType compressionType() const { return static_cast<CompressionType>(attributes & 0x07); }
+    [[nodiscard]] CompressionType compressionType() const { return static_cast<CompressionType>(attributes & 0x07); }
     /// attributes bit 3: every record carries the broker-assigned max_timestamp.
-    bool usesLogAppendTime() const { return (attributes & 0x08) != 0; }
+    [[nodiscard]] bool usesLogAppendTime() const { return (attributes & 0x08) != 0; }
     /// attributes bit 4: the batch belongs to a transaction (KIP-98).
-    bool isTransactional() const { return (attributes & 0x10) != 0; }
+    [[nodiscard]] bool isTransactional() const { return (attributes & 0x10) != 0; }
     /// Control batches carry transaction markers; consumers skip their records
     /// but must still advance past their offsets.
-    bool isControl() const { return (attributes & 0x20) != 0; }
+    [[nodiscard]] bool isControl() const { return (attributes & 0x20) != 0; }
     /// The offset right after this batch.
-    Int64 nextOffset() const { return base_offset + last_offset_delta + 1; }
+    [[nodiscard]] Int64 nextOffset() const { return base_offset + last_offset_delta + 1; }
 
     /// Build a non-idempotent, non-transactional, uncompressed batch.
     static RecordBatch make(Int64 base_offset, std::vector<BatchRecord> records);

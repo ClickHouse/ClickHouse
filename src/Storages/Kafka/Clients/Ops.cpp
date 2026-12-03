@@ -420,19 +420,32 @@ Client::ProduceResult produce(Cluster & cluster, const Client::ProduceSpec & spe
 
 void ensureTopic(Cluster & cluster, const String & topic, const Deadline & deadline)
 {
+    static constexpr std::chrono::milliseconds pause{100};
     for (;;)
     {
-        /// Auto-created topics return zero partitions (or transient
-        /// UNKNOWN_TOPIC / LEADER_NOT_AVAILABLE) on the first responses while
-        /// creation runs asynchronously — poll until partitions appear.
-        cluster.refreshMetadata({topic}, true, true, deadline);
-        const auto cached = cluster.cachedTopic(topic);
-        if (cached && !cached->partitions.empty())
-            return;
+        /// The creation of a topic is asynchronous: in the first answers the topic has no partitions,
+        /// or the brokers say that they do not know it or that its partitions have no leaders.
+        /// Any other error of the topic is final.
+        try
+        {
+            cluster.refreshMetadata({topic}, true, false, deadline);
+            const auto cached = cluster.cachedTopic(topic);
+            if (cached && !cached->partitions.empty())
+                return;
+        }
+        catch (const Exception & e)
+        {
+            if (e.getKind() != ErrorKind::Broker || e.getBrokerCode() != BrokerError::UNKNOWN_TOPIC_OR_PARTITION)
+                throw;
+        }
         cluster.invalidateTopic(topic);
-        if (deadline.expired())
-            throw Exception(ErrorKind::Timeout, "Topic '{}' did not become ready in time", topic);
-        cluster.backoff(std::chrono::milliseconds{100}, deadline);
+        /// The reason is what the brokers say, not that the time is over.
+        if (deadline.remainingClamped(pause) < pause)
+            throw Exception(
+                BrokerCode{BrokerError::UNKNOWN_TOPIC_OR_PARTITION},
+                "Topic '{}' does not exist, and the brokers have not created it",
+                topic);
+        cluster.backoff(pause, deadline);
     }
 }
 

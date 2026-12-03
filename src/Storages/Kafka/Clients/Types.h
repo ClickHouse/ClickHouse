@@ -19,10 +19,10 @@ struct TopicID
     std::array<UInt8, 16> data{};
 
     bool operator==(const TopicID &) const = default;
-    bool isZero() const { return *this == TopicID{}; }
+    [[nodiscard]] bool isZero() const { return *this == TopicID{}; }
 
     /// Hyphenated lowercase hex: 8-4-4-4-12.
-    String toString() const;
+    [[nodiscard]] String toString() const;
 };
 
 struct TopicPartition
@@ -44,7 +44,7 @@ struct TopicPartitionOffset
     /// Optional commit metadata stored broker-side next to the offset.
     std::optional<String> metadata;
 
-    TopicPartition topicPartition() const { return {topic, partition}; }
+    [[nodiscard]] TopicPartition topicPartition() const { return {topic, partition}; }
 };
 
 struct RecordHeader
@@ -91,7 +91,7 @@ public:
     static OffsetSpec forTimestamp(Int64 timestamp_ms) { return OffsetSpec{timestamp_ms}; }
 
     /// The raw value sent in ListOffsetsRequest.timestamp.
-    Int64 wireTimestamp() const { return wire_timestamp; }
+    [[nodiscard]] Int64 wireTimestamp() const { return wire_timestamp; }
 
 private:
     explicit OffsetSpec(Int64 wire_timestamp_) : wire_timestamp(wire_timestamp_) { }

@@ -151,8 +151,8 @@ public:
             encodeOne(*this, item);
     }
 
-    size_t size() const { return buf.size(); }
-    std::string_view view() const { return buf; }
+    [[nodiscard]] size_t size() const { return buf.size(); }
+    [[nodiscard]] std::string_view view() const { return buf; }
     String take() { return std::move(buf); }
 
     /// Back-fill helpers for size prefixes / CRC fields written after the fact.
@@ -285,9 +285,9 @@ public:
         return readElements<T>(static_cast<UInt32>(len), std::forward<F>(decodeOne));
     }
 
-    size_t remaining() const { return data.size() - pos; }
-    bool empty() const { return remaining() == 0; }
-    size_t position() const { return pos; }
+    [[nodiscard]] size_t remaining() const { return data.size() - pos; }
+    [[nodiscard]] bool empty() const { return remaining() == 0; }
+    [[nodiscard]] size_t position() const { return pos; }
 
 private:
     template <typename T, typename F>

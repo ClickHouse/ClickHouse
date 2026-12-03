@@ -30,8 +30,8 @@ public:
     void writeAll(std::string_view data, const Deadline & deadline) override;
     bool readable() override;
     void close() override;
-    bool isOpen() const override { return socket.impl()->initialized(); }
-    int getPollFD() const override { return isOpen() ? sockFd() : -1; }
+    [[nodiscard]] bool isOpen() const override { return socket.impl()->initialized(); }
+    [[nodiscard]] int getPollFD() const override { return isOpen() ? sockFd() : -1; }
 
 protected:
     /// Wait until the socket is ready for `events` (POLLIN/POLLOUT), the
@@ -39,7 +39,7 @@ protected:
     /// `events` has the native type of pollfd::events.
     void waitReady(short events, const Deadline & deadline, const char * op); /// NOLINT(google-runtime-int)
 
-    int sockFd() const { return socket.impl()->sockfd(); }
+    [[nodiscard]] int sockFd() const { return socket.impl()->sockfd(); }
 
     std::shared_ptr<const WakeupSource> wakeup_source;
     /// TLSTransport swaps in a SecureStreamSocket after the TCP connect.

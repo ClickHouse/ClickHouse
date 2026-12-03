@@ -1,7 +1,9 @@
 #pragma once
 
+#include <Storages/Kafka/Clients/Types.h>
 #include <base/types.h>
 
+#include <optional>
 #include <string_view>
 
 namespace DB::Kafka
@@ -14,6 +16,37 @@ UInt32 murmur2(std::string_view data);
 
 /// Partition for a keyed record: Java's Utils.toPositive(murmur2(key)) % count.
 Int32 partitionForKey(std::string_view key, Int32 partition_count);
+
+/// CRC-32 (IEEE 802.3, the one of zlib): the hash behind the `consistent` partitioners of librdkafka.
+UInt32 crc32(std::string_view data);
+
+/// FNV-1a with the absolute value taken, as in librdkafka's `rd_fnv1a` (compatible with the default
+/// partitioner of the Sarama client).
+UInt32 fnv1a(std::string_view data);
+
+/// The partitioners of librdkafka, under the names of its `partitioner` property.
+enum class PartitionerType : UInt8
+{
+    /// CRC-32 of the key; records with an empty key or without a key go to the sticky partition.
+    /// The default of librdkafka.
+    ConsistentRandom,
+    /// CRC-32 of the key, also of an empty one.
+    Consistent,
+    /// The partitioner of the Java client: `murmur2` of the key.
+    Murmur2Random,
+    Murmur2,
+    FNV1ARandom,
+    FNV1A,
+    /// A random partition for every record.
+    Random,
+};
+
+std::optional<PartitionerType> tryParsePartitionerType(std::string_view name);
+
+/// The partition for a record, or nothing when the record goes to the sticky partition: this is
+/// what all partitioners except `Random` do for a record without a key (as librdkafka does since
+/// it has sticky partitioning; the `_random` suffix of a name does not change it anymore).
+std::optional<Int32> choosePartition(PartitionerType type, const std::optional<Bytes> & key, Int32 partition_count);
 
 /// Sticky choice for unkeyed records (the Java >= 2.4 behavior): all records
 /// go to one random partition until the owner re-sticks, which batches far

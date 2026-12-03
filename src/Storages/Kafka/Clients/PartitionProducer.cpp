@@ -1,11 +1,16 @@
 #include <Storages/Kafka/Clients/PartitionProducer.h>
 
 #include <Storages/Kafka/Clients/Cluster.h>
+#include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
+#include <Common/logger_useful.h>
+
+#include <algorithm>
 #include <deque>
+#include <limits>
 
 namespace DB::Kafka
 {
@@ -14,36 +19,72 @@ using Net::Deadline;
 
 struct PartitionProducer::Impl
 {
+    using Clock = std::chrono::steady_clock;
+
     Impl(Cluster & cluster_, TopicPartition tp_, Options options_)
         : cluster(cluster_)
         , tp(std::move(tp_))
         , options(options_)
+        , log(cluster.getLogger())
     {
         if (options.acks != -1 && options.acks != 0 && options.acks != 1)
             throw Exception(ErrorKind::Config, "Acks must be -1, 0 or 1");
         if (options.max_in_flight == 0)
             throw Exception(ErrorKind::Config, "Option max_in_flight must be at least 1");
+        if (options.ack_timeout
+            && (options.ack_timeout->count() <= 0 || options.ack_timeout->count() > std::numeric_limits<Int32>::max()))
+            throw Exception(ErrorKind::Config, "Option ack_timeout must be a positive number of milliseconds that fits into Int32");
     }
 
-    struct PendingBatch
+    /// An accepted batch: the encoded records of one produce request.
+    struct Batch
     {
-        BrokerConnection::PendingResponse response;
+        /// The order of acceptance.
+        UInt64 sequence = 0;
+        String blob;
         size_t record_count = 0;
+        Clock::time_point accepted_at{};
+        /// How many times the batch was on the wire and was not acknowledged.
+        size_t failed_attempts = 0;
+    };
+
+    struct InFlight
+    {
+        Batch batch;
+        BrokerConnection::PendingResponse response;
+        Clock::time_point sent_at{};
     };
 
     Cluster & cluster;
     TopicPartition tp;
     Options options;
-    std::optional<Cluster::Lease> lease;
-    std::deque<PendingBatch> pending;
-    std::vector<Ack> acks;
+    LoggerPtr log;
 
-    void ensureLease(const Deadline & deadline)
+    std::optional<Cluster::Lease> lease;
+    /// The batches that are not on the wire, ordered by `sequence`: the ones that have to be sent
+    /// again are in front of the ones that were never sent.
+    std::deque<Batch> unsent;
+    /// The batches that wait for an acknowledgement, in the order they were sent on the connection.
+    std::deque<InFlight> in_flight;
+    std::vector<Ack> acks;
+    UInt64 next_sequence = 0;
+
+    /// Nothing is sent before this time: a batch failed, and the next attempt waits.
+    Clock::time_point retry_at{};
+    /// The partition leader may have moved: the connection is replaced as soon as nothing is in flight on it.
+    bool reconnect = false;
+    /// What made the producer send a batch again the last time, for the message about the delivery timeout.
+    String last_error;
+
+    [[nodiscard]] Deadline connectDeadline() const { return Deadline::after(cluster.getConfig().connect_timeout); }
+    [[nodiscard]] Deadline requestDeadline() const { return Deadline::after(cluster.getConfig().request_timeout); }
+
+    /// How long the broker may wait for the replicas before it answers with an error.
+    [[nodiscard]] std::chrono::milliseconds brokerTimeout() const
     {
-        if (lease)
-            return;
-        const auto leader = cluster.leaderFor(tp, deadline);
-        lease.emplace(cluster.acquire(leader.node_id, leader.address, deadline));
+        if (options.ack_timeout)
+            return *options.ack_timeout;
+        return std::clamp(cluster.getConfig().request_timeout, std::chrono::milliseconds{1'000}, std::chrono::milliseconds{30'000});
     }
 
     BrokerConnection & connection()
@@ -53,67 +94,306 @@ struct PartitionProducer::Impl
         return **lease;
     }
 
-    /// Connection gone: every outstanding batch is lost.
-    [[noreturn]] void failAll(const Exception & cause)
+    /// Puts a batch that was on the wire back into the queue.
+    void requeue(Batch && batch)
     {
-        const size_t lost = pending.size();
-        pending.clear();
-        lease.reset();
-        cluster.invalidateTopic(tp.topic);
-        throw Exception(
-            cause.getKind(),
-            PreformattedMessage::create(
-                "Produce pipeline to {}[{}] failed with {} batch(es) outstanding: {}", tp.topic, tp.partition, lost, cause.message()),
-            cause.getBrokerCode());
+        ++batch.failed_attempts;
+        const auto it = std::lower_bound(
+            unsent.begin(), unsent.end(), batch.sequence, [](const Batch & lhs, UInt64 sequence) { return lhs.sequence < sequence; });
+        unsent.insert(it, std::move(batch));
     }
 
-    /// Receive the oldest ack. Resumable timeouts (no bytes consumed yet)
-    /// propagate without losing the pipeline; everything else fails it.
-    void receiveOne(const Deadline & deadline)
+    /// The acknowledgements of the batches in flight are not going to be read: they are sent again.
+    void dropConnection()
     {
+        for (auto & entry : in_flight)
+            requeue(std::move(entry.batch));
+        in_flight.clear();
+        lease.reset();
+        reconnect = false;
+    }
+
+    void connect()
+    {
+        const auto leader = cluster.leaderFor(tp, requestDeadline());
+        lease.emplace(cluster.acquire(leader.node_id, leader.address, connectDeadline()));
+        if (options.compression == Compression::Zstd
+            && connection().negotiateVersion(
+                   Protocol::APIKey::Produce, Protocol::ProduceRequest::min_version, Protocol::ProduceRequest::max_version)
+                < Protocol::produce_zstd_min_version)
+            throw Exception(
+                ErrorKind::NotSupported, "The broker is too old for the zstd compression (it requires Produce v7, Kafka 2.1)");
+    }
+
+    /// Waits for `time`, but not longer than the deadline.
+    void waitUntil(Clock::time_point time, const Deadline & deadline)
+    {
+        const auto now = Clock::now();
+        if (now >= time)
+            return;
+        const auto pause = std::chrono::duration_cast<std::chrono::milliseconds>(time - now) + std::chrono::milliseconds{1};
+        cluster.backoff(deadline.remainingClamped(pause), Deadline::never());
+    }
+
+    /// Returns true when the error is final and has to be thrown to the caller. Otherwise the
+    /// batches that were in flight are queued again, and the next attempt is scheduled.
+    bool handleFailure(const Exception & e)
+    {
+        const bool retriable = e.getKind() == ErrorKind::Timeout || e.isRetriable();
+        if (e.getKind() == ErrorKind::Wakeup || !retriable)
+        {
+            if (lease && connection().isPoisoned())
+                dropConnection();
+            return true;
+        }
+
+        last_error = e.message();
+        const size_t was_in_flight = in_flight.size();
+        dropConnection();
+        cluster.invalidateTopic(tp.topic);
+        retry_at = Clock::now() + options.retry_backoff;
+        LOG_DEBUG(
+            log,
+            "Produce to {}[{}]: {}; {} batch(es) that were in flight and {} queued one(s) are going to be sent in {} ms",
+            tp.topic,
+            tp.partition,
+            last_error,
+            was_in_flight,
+            unsent.size() - was_in_flight,
+            options.retry_backoff.count());
+        return false;
+    }
+
+    /// Throws the final error if a batch cannot be delivered: it is too old, or it was sent too many times.
+    void checkLimits()
+    {
+        std::optional<Clock::time_point> oldest;
+        if (!unsent.empty())
+            oldest = unsent.front().accepted_at;
+        for (const auto & entry : in_flight)
+            if (!oldest || entry.batch.accepted_at < *oldest)
+                oldest = entry.batch.accepted_at;
+
+        String reason;
+        if (oldest && Clock::now() - *oldest >= options.delivery_timeout)
+            reason = fmt::format("in {} ms", options.delivery_timeout.count());
+        else if (std::ranges::any_of(unsent, [&](const Batch & batch) { return batch.failed_attempts > options.max_retries; }))
+            reason = fmt::format("in {} attempt(s)", options.max_retries + 1);
+        else
+            return;
+
+        size_t records = 0;
+        for (const auto & batch : unsent)
+            records += batch.record_count;
+        for (const auto & entry : in_flight)
+            records += entry.batch.record_count;
+        const size_t batches = unsent.size() + in_flight.size();
+
+        /// The batches accepted later are given up as well: the caller is going to fail anyway,
+        /// and it must not find them delivered behind its back afterwards.
+        unsent.clear();
+        in_flight.clear();
+        lease.reset();
+        reconnect = false;
+
+        throw Exception(
+            ErrorKind::Connection,
+            "Cannot deliver {} record(s) in {} batch(es) to {}[{}] {}{}",
+            records,
+            batches,
+            tp.topic,
+            tp.partition,
+            reason,
+            last_error.empty() ? String{} : ": " + last_error);
+    }
+
+    /// Receive the oldest acknowledgement, waiting for it not longer than the deadline.
+    /// Returns false if there is nothing to receive and the transport cannot wait for it.
+    bool receiveOne(const Deadline & deadline)
+    {
+        auto & front = in_flight.front();
+
+        /// The broker answers in `brokerTimeout` at the latest, with an error if it has to. Silence
+        /// for much longer means that the connection is dead.
+        const auto response_timeout = brokerTimeout() + cluster.getConfig().request_timeout;
+        const auto response_deadline = front.sent_at + response_timeout;
+
+        auto receive_deadline = requestDeadline();
+        if (!connection().responseAvailable())
+        {
+            const auto now = Clock::now();
+            if (now >= response_deadline)
+                throw Exception(
+                    ErrorKind::Connection,
+                    "The broker did not answer a produce request to {}[{}] in {} ms",
+                    tp.topic,
+                    tp.partition,
+                    response_timeout.count());
+
+            const auto wait = deadline.remainingClamped(
+                std::chrono::duration_cast<std::chrono::milliseconds>(response_deadline - now) + std::chrono::milliseconds{1});
+            auto & transport = connection().getTransport();
+            if (transport.getPollFD() >= 0)
+            {
+                if (!Net::waitAnyReadable({&transport}, Deadline::after(wait), &cluster.getWakeupSource()))
+                    return true;
+            }
+            else
+            {
+                /// A transport that cannot be polled: the receive itself waits. A timeout before
+                /// the first byte of the response leaves the connection intact.
+                receive_deadline = Deadline::after(wait);
+            }
+        }
+
         Protocol::ProduceResponse response;
         try
         {
-            response = connection().receiveResponse<Protocol::ProduceRequest>(pending.front().response, deadline);
+            response = connection().receiveResponse<Protocol::ProduceRequest>(front.response, receive_deadline);
         }
         catch (const Exception & e)
         {
-            if (!connection().isPoisoned())
-                throw; // resumable: connection and window intact
-            failAll(e);
+            if (e.getKind() == ErrorKind::Timeout && !connection().isPoisoned())
+                return false;
+            throw;
         }
-        const PendingBatch batch = pending.front();
-        pending.pop_front();
 
-        const Protocol::ProducePartitionResponse * p = nullptr;
+        Batch batch = std::move(front.batch);
+        in_flight.pop_front();
+
+        const Protocol::ProducePartitionResponse * partition_response = nullptr;
         for (const auto & topic : response.responses)
             if (topic.name == tp.topic)
                 for (const auto & part : topic.partition_responses)
                     if (part.index == tp.partition)
-                        p = &part;
-        if (!p)
+                        partition_response = &part;
+        if (!partition_response)
             Protocol::throwProtocol("Produce response misses the requested partition");
-        if (p->error_code != BrokerError::NONE)
+
+        const Int16 code = partition_response->error_code;
+        if (code == BrokerError::NONE)
         {
-            /// The connection stays clean (the response was fully consumed);
-            /// later batches remain drainable by subsequent calls.
-            throw Exception(BrokerCode{p->error_code}, "Produce to {}[{}] failed for a batch of {} records{}",
-                tp.topic,
-                tp.partition,
-                batch.record_count,
-                p->error_message ? ": " + p->error_message.value() : String{});
+            acks.push_back({partition_response->base_offset, partition_response->log_append_time_ms, batch.record_count});
+            return true;
         }
-        acks.push_back({p->base_offset, p->log_append_time_ms, batch.record_count});
+
+        Exception error(
+            BrokerCode{code},
+            "Produce to {}[{}] failed for a batch of {} records{}",
+            tp.topic,
+            tp.partition,
+            batch.record_count,
+            partition_response->error_message ? ": " + partition_response->error_message.value() : String{});
+
+        /// The connection stays clean (the response was fully consumed); the later batches
+        /// remain drainable.
+        if (!isBrokerErrorRetriable(code))
+            throw error;
+
+        last_error = error.message();
+        LOG_DEBUG(log, "{}; the batch is going to be sent again in {} ms", last_error, options.retry_backoff.count());
+        requeue(std::move(batch));
+        cluster.invalidateTopic(tp.topic);
+        retry_at = Clock::now() + options.retry_backoff;
+        reconnect = true;
+        return true;
     }
 
-    void drainAvailable(const Deadline & deadline)
+    void sendNext()
     {
-        while (!pending.empty() && connection().responseAvailable())
-            receiveOne(deadline);
+        /// The batch leaves the queue only when it is on the wire.
+        const auto & batch = unsent.front();
+
+        Protocol::ProduceRequest request;
+        request.acks = options.acks;
+        request.timeout_ms = static_cast<Int32>(brokerTimeout().count());
+        Protocol::ProducePartitionData partition;
+        partition.index = tp.partition;
+        partition.records = batch.blob;
+        request.topic_data = {{tp.topic, {partition}}};
+
+        if (options.acks == 0)
+        {
+            connection().callNoResponse(request, requestDeadline());
+            unsent.pop_front();
+            return;
+        }
+
+        const auto response = connection().sendRequest(request, requestDeadline());
+        in_flight.push_back({std::move(unsent.front()), response, Clock::now()});
+        unsent.pop_front();
+    }
+
+    /// One step of progress. Waits not longer than the deadline.
+    /// Returns false if it could neither do anything nor wait (see `receiveOne`).
+    bool step(const Deadline & deadline)
+    {
+        if (!lease)
+        {
+            if (Clock::now() < retry_at)
+                waitUntil(retry_at, deadline);
+            else
+                connect();
+            return true;
+        }
+
+        /// The acknowledgements that have already arrived cost nothing to collect.
+        if (!in_flight.empty() && connection().responseAvailable())
+            return receiveOne(deadline);
+
+        if (reconnect)
+        {
+            if (!in_flight.empty())
+                return receiveOne(deadline);
+            lease.reset();
+            reconnect = false;
+            return true;
+        }
+
+        if (!unsent.empty() && in_flight.size() < options.max_in_flight)
+        {
+            sendNext();
+            return true;
+        }
+        if (!in_flight.empty())
+            return receiveOne(deadline);
+        return true;
+    }
+
+    [[nodiscard]] bool isDone(bool until_acknowledged) const { return unsent.empty() && (!until_acknowledged || in_flight.empty()); }
+
+    void run(const Deadline & deadline, bool until_acknowledged)
+    {
+        while (!isDone(until_acknowledged))
+        {
+            checkLimits();
+            bool can_continue = true;
+            try
+            {
+                can_continue = step(deadline);
+            }
+            catch (const Exception & e)
+            {
+                if (handleFailure(e))
+                    throw;
+            }
+
+            if (isDone(until_acknowledged))
+                break;
+            if (!can_continue || deadline.expired())
+                throw Exception(
+                    ErrorKind::Timeout,
+                    "Producing to {}[{}] is not finished in time: {} batch(es) are not sent, {} are not acknowledged{}",
+                    tp.topic,
+                    tp.partition,
+                    unsent.size(),
+                    in_flight.size(),
+                    last_error.empty() ? String{} : " (the last error: " + last_error + ")");
+        }
     }
 
     /// Split records into wire batches under max_batch_bytes.
-    std::vector<std::pair<String, size_t>> buildBlobs(const std::vector<Record> & records) const
+    [[nodiscard]] std::vector<std::pair<String, size_t>> buildBlobs(const std::vector<Record> & records) const
     {
         const Int64 now_ms
             = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -171,62 +451,34 @@ struct PartitionProducer::Impl
         return blobs;
     }
 
-    void send(const std::vector<Record> & records, const Deadline & deadline)
+    void enqueue(const std::vector<Record> & records, Clock::time_point accepted_at)
     {
         if (records.empty())
             return;
-        const auto blobs = buildBlobs(records);
-        ensureLease(deadline);
-        if (options.compression == Compression::Zstd
-            && connection().negotiateVersion(
-                   Protocol::APIKey::Produce, Protocol::ProduceRequest::min_version, Protocol::ProduceRequest::max_version)
-                < Protocol::produce_zstd_min_version)
-            throw Exception(
-                ErrorKind::NotSupported, "The broker is too old for the zstd compression (it requires Produce v7, Kafka 2.1)");
-        for (const auto & [blob, record_count] : blobs)
-        {
-            /// Collect whatever acks already arrived, then respect the window.
-            drainAvailable(deadline);
-            while (pending.size() >= options.max_in_flight)
-                receiveOne(deadline);
-
-            Protocol::ProduceRequest request;
-            request.acks = options.acks;
-            request.timeout_ms
-                = static_cast<Int32>(std::max<Int64>(1'000, deadline.remainingClamped(std::chrono::milliseconds{30'000}).count()));
-            Protocol::ProducePartitionData partition;
-            partition.index = tp.partition;
-            partition.records = blob;
-            request.topic_data = {{tp.topic, {partition}}};
-
-            try
-            {
-                if (options.acks == 0)
-                    connection().callNoResponse(request, deadline);
-                else
-                    pending.push_back({connection().sendRequest(request, deadline), record_count});
-            }
-            catch (const Exception & e)
-            {
-                if (lease && !connection().isPoisoned() && e.getKind() != ErrorKind::Connection)
-                    throw;
-                failAll(e);
-            }
-        }
+        auto blobs = buildBlobs(records);
+        for (auto & [blob, record_count] : blobs)
+            unsent.push_back({next_sequence++, std::move(blob), record_count, accepted_at});
     }
 
     std::vector<Ack> flush(const Deadline & deadline)
     {
-        if (lease)
-            while (!pending.empty())
-                receiveOne(deadline);
+        run(deadline, /* until_acknowledged = */ true);
         return std::exchange(acks, {});
     }
 
     std::vector<Ack> poll()
     {
-        if (lease)
-            drainAvailable(Deadline::after(cluster.getConfig().request_timeout));
+        const auto no_wait = Deadline::after(std::chrono::milliseconds::zero());
+        try
+        {
+            while (lease && !in_flight.empty() && connection().responseAvailable())
+                receiveOne(no_wait);
+        }
+        catch (const Exception & e)
+        {
+            if (handleFailure(e))
+                throw;
+        }
         return std::exchange(acks, {});
     }
 };
@@ -247,9 +499,25 @@ PartitionProducer::PartitionProducer(Cluster & cluster, TopicPartition tp, Optio
 
 PartitionProducer::~PartitionProducer() = default;
 
+void PartitionProducer::enqueue(const std::vector<Record> & records)
+{
+    impl->enqueue(records, Impl::Clock::now());
+}
+
+void PartitionProducer::enqueue(const std::vector<Record> & records, std::chrono::steady_clock::time_point accepted_at)
+{
+    impl->enqueue(records, accepted_at);
+}
+
+void PartitionProducer::pump(std::chrono::milliseconds timeout)
+{
+    impl->run(Deadline::after(timeout), /* until_acknowledged = */ false);
+}
+
 void PartitionProducer::send(const std::vector<Record> & records, std::chrono::milliseconds timeout)
 {
-    impl->send(records, Deadline::after(timeout));
+    impl->enqueue(records, Impl::Clock::now());
+    impl->run(Deadline::after(timeout), /* until_acknowledged = */ false);
 }
 
 std::vector<PartitionProducer::Ack> PartitionProducer::poll()
@@ -264,7 +532,12 @@ std::vector<PartitionProducer::Ack> PartitionProducer::flush(std::chrono::millis
 
 size_t PartitionProducer::inFlight() const
 {
-    return impl->pending.size();
+    return impl->in_flight.size();
+}
+
+size_t PartitionProducer::queued() const
+{
+    return impl->unsent.size();
 }
 
 }

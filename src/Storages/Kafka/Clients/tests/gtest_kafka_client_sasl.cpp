@@ -9,6 +9,8 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 using DB::Kafka::Bytes;
 using DB::Kafka::createSASLMechanism;
@@ -47,6 +49,44 @@ TEST(KafkaClientSASL, OAuthBearerFirstMessageLayout)
     EXPECT_EQ(mechanism->firstMessage(), Bytes("n,,\x01" "auth=Bearer tok123" "\x01\x01"));
     /// An empty server response means success.
     EXPECT_EQ(mechanism->nextMessage({}), std::nullopt);
+}
+
+TEST(KafkaClientSASL, OAuthBearerSendsTheExtensions)
+{
+    SASLOAuthBearerConfig config;
+    config.token_provider = [] { return OAuthToken{.value = "tok123", .expiry = {}}; };
+    config.extensions = {{"logicalCluster", "lkc-1"}, {"identityPoolId", "pool 2"}};
+    auto mechanism = createSASLMechanism(SASLConfig{config}, "broker.test");
+    EXPECT_EQ(
+        mechanism->firstMessage(),
+        Bytes("n,,\x01" "auth=Bearer tok123" "\x01" "logicalCluster=lkc-1" "\x01" "identityPoolId=pool 2" "\x01\x01"));
+}
+
+TEST(KafkaClientSASL, OAuthBearerRejectsAnExtensionThatBreaksTheMessage)
+{
+    const std::vector<std::pair<String, String>> invalid_extensions = {
+        {"auth", "x"},
+        {"", "x"},
+        {"a=b", "x"},
+        {"key1", "x"},
+        {"key", "a\x01" "auth=Bearer other"},
+        {"key", "caf\xC3\xA9"},
+    };
+    for (const auto & extension : invalid_extensions)
+    {
+        SASLOAuthBearerConfig config;
+        config.token_provider = [] { return OAuthToken{.value = "tok123", .expiry = {}}; };
+        config.extensions = {extension};
+        try
+        {
+            createSASLMechanism(SASLConfig{config}, "broker.test");
+            FAIL() << "expected throw for the extension " << extension.first;
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Config);
+        }
+    }
 }
 
 TEST(KafkaClientSASL, OAuthBearerAnswersTheErrorChallengeWithADummyByte)

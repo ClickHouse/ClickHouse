@@ -25,7 +25,7 @@ public:
     virtual ~SASLMechanism() = default;
 
     /// Wire name sent in SASLHandshake ("PLAIN", "SCRAM-SHA-256", ...).
-    virtual const char * name() const = 0;
+    [[nodiscard]] virtual const char * name() const = 0;
 
     /// The initial client message (auth_bytes of the first SASLAuthenticate).
     virtual Bytes firstMessage() = 0;

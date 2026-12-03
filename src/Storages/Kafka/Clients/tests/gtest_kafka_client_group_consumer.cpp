@@ -230,7 +230,7 @@ public:
         };
     }
 
-    size_t connectionCount() const { return transports.size(); }
+    [[nodiscard]] size_t connectionCount() const { return transports.size(); }
 
     /// The answer to one request of the API: to the oldest one that still waits, or to the next one.
     template <typename Request>
@@ -295,7 +295,7 @@ public:
 
     /// All requests of the API, in the order of arrival.
     template <typename Request>
-    std::vector<Sent<Request>> sent() const
+    [[nodiscard]] std::vector<Sent<Request>> sent() const
     {
         std::vector<Sent<Request>> res;
         for (const auto & seen : requests)
@@ -316,7 +316,7 @@ public:
     }
 
     template <typename Request>
-    size_t count() const
+    [[nodiscard]] size_t count() const
     {
         size_t res = 0;
         for (const auto & seen : requests)
@@ -325,7 +325,7 @@ public:
     }
 
     /// The number of requests of all APIs, the handshakes aside.
-    size_t requestCount() const { return requests.size(); }
+    [[nodiscard]] size_t requestCount() const { return requests.size(); }
 
 private:
     struct Seen
@@ -471,7 +471,7 @@ private:
         }
     }
 
-    MetadataResponse metadata(const MetadataRequest & request) const
+    [[nodiscard]] MetadataResponse metadata(const MetadataRequest & request) const
     {
         MetadataResponse response;
         for (const Int32 node_id : {1, 2})
@@ -508,7 +508,7 @@ private:
         return response;
     }
 
-    FindCoordinatorResponse findCoordinator(const FindCoordinatorRequest & request) const
+    [[nodiscard]] FindCoordinatorResponse findCoordinator(const FindCoordinatorRequest & request) const
     {
         FindCoordinatorResponse response;
         for (const auto & key : request.coordinator_keys)
@@ -523,7 +523,7 @@ private:
         return response;
     }
 
-    OffsetFetchResponse offsetFetch(const OffsetFetchRequest & request) const
+    [[nodiscard]] OffsetFetchResponse offsetFetch(const OffsetFetchRequest & request) const
     {
         OffsetFetchResponse response;
         for (const auto & group : request.groups)
@@ -570,7 +570,7 @@ private:
         return response;
     }
 
-    ListOffsetsResponse listOffsets(const ListOffsetsRequest & request) const
+    [[nodiscard]] ListOffsetsResponse listOffsets(const ListOffsetsRequest & request) const
     {
         ListOffsetsResponse response;
         for (const auto & topic : request.topics)
@@ -668,6 +668,8 @@ struct Rig
     Strings events;
     /// What `Callbacks::on_error` got: the kind and the code of the broker (zero for the other kinds).
     Errors errors;
+    /// How many times `Callbacks::on_rebalance_failed` was called.
+    size_t failed_rebalances = 0;
     /// Called from `Callbacks::on_revoked`.
     std::function<void()> on_revoked;
     GroupConsumer consumer;
@@ -690,6 +692,7 @@ struct Rig
                 on_revoked();
         };
         callbacks.on_error = [this](const Exception & e) { errors.emplace_back(e.getKind(), e.getBrokerCode()); };
+        callbacks.on_rebalance_failed = [this] { ++failed_rebalances; };
         return callbacks;
     }
 
@@ -1689,6 +1692,7 @@ TEST(KafkaClientGroupConsumer, AJoinErrorThatGoesAwayIsReportedAndTheJoinIsRepea
 
     EXPECT_TRUE(rig.poll().empty());
     EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::COORDINATOR_NOT_AVAILABLE}}));
+    EXPECT_EQ(rig.failed_rebalances, 1);
     EXPECT_EQ(rig.consumer.getStatistics().state, "unjoined");
     EXPECT_EQ(rig.brokers.count<JoinGroupRequest>(), 1);
 
@@ -1727,7 +1731,9 @@ TEST(KafkaClientGroupConsumer, ARebalanceThatStartedDuringTheSyncIsJoinedAtOnce)
     EXPECT_EQ(rig.brokers.sent<SyncGroupRequest>().at(1).request.generation_id, 2);
     EXPECT_EQ(rig.consumer.getStatistics().generation_id, 2);
     EXPECT_EQ(rig.consumer.getStatistics().rebalances, 1);
-    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Broker, BrokerError::REBALANCE_IN_PROGRESS}}));
+    /// It is the usual course of a rebalance, not an error.
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.failed_rebalances, 0);
 }
 
 TEST(KafkaClientGroupConsumer, TheLeaderStartsARebalanceWhenThePartitionsOfTheTopicsChange)

@@ -8,12 +8,18 @@
 #include <Poco/Net/Utility.h>
 #include <Poco/Timespan.h>
 
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <tuple>
 
 #include <poll.h>
 
@@ -35,38 +41,135 @@ int keyPasswordCallback(char * buf, int size, int /*rwflag*/, void * userdata)
     return static_cast<int>(length);
 }
 
-/// Loads the client certificate and its passphrase-protected private key.
-/// This cannot go through Context::Params: Poco routes key passphrases to the
+struct BIODeleter
+{
+    void operator()(BIO * bio) const { BIO_free(bio); }
+};
+struct X509Deleter
+{
+    void operator()(X509 * certificate) const { X509_free(certificate); }
+};
+struct PrivateKeyDeleter
+{
+    void operator()(EVP_PKEY * key) const { EVP_PKEY_free(key); }
+};
+
+std::unique_ptr<BIO, BIODeleter> memoryBIO(const String & text)
+{
+    std::unique_ptr<BIO, BIODeleter> bio(BIO_new_mem_buf(text.data(), static_cast<int>(text.size())));
+    if (!bio)
+        throw Exception(ErrorKind::Config, "Cannot allocate a buffer for a PEM text: {}", Poco::Net::Utility::getLastError());
+    return bio;
+}
+
+/// Reading the certificates of a PEM text one by one ends with an error. It is the end of the
+/// text if the error is "no start line"; anything else is a broken certificate.
+void checkEndOfPEM(const char * what)
+{
+    const auto error = ERR_peek_last_error();
+    /// The error is unwrapped manually: OpenSSL declares `ERR_GET_LIB` and `ERR_GET_REASON`
+    /// with `ossl_unused`, and the compiler complains when they are used.
+    const bool is_end_of_text = (error & ERR_SYSTEM_FLAG) == 0 && ((error >> ERR_LIB_OFFSET) & ERR_LIB_MASK) == ERR_LIB_PEM
+        && (error & ERR_REASON_MASK) == PEM_R_NO_START_LINE;
+    if (is_end_of_text)
+    {
+        ERR_clear_error();
+        return;
+    }
+    throw Exception(ErrorKind::Config, "Cannot parse {}: {}", what, Poco::Net::Utility::getLastError());
+}
+
+/// Adds the certificates of a PEM text to the trusted ones.
+void addTrustedCertificates(SSL_CTX * ssl_context, const String & pem)
+{
+    const auto bio = memoryBIO(pem);
+    X509_STORE * store = SSL_CTX_get_cert_store(ssl_context);
+    size_t count = 0;
+    while (true)
+    {
+        const std::unique_ptr<X509, X509Deleter> certificate(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+        if (!certificate)
+            break;
+        if (X509_STORE_add_cert(store, certificate.get()) != 1)
+            throw Exception(ErrorKind::Config, "Cannot add a trusted TLS CA certificate: {}", Poco::Net::Utility::getLastError());
+        ++count;
+    }
+    checkEndOfPEM("the PEM text of the trusted TLS CA certificates");
+    if (count == 0)
+        throw Exception(ErrorKind::Config, "The PEM text of the trusted TLS CA certificates has no certificates");
+}
+
+/// Loads the client certificate and its private key, each from a file or from a PEM text, the key
+/// possibly protected with a passphrase.
+/// This cannot go through Context::Params: Poco reads only files and routes key passphrases to the
 /// process-global SSLManager event machinery, and this Poco fork has neither
 /// Poco::Crypto::EVPPKey nor Context::usePrivateKey/useCertificate, so the
 /// OpenSSL API is used directly on the context.
-void loadCertificateWithPassphrase(Poco::Net::Context & context, const TLSConfig & tls_config)
+void loadClientCertificate(Poco::Net::Context & context, const TLSConfig & tls_config)
 {
     SSL_CTX * ssl_context = context.sslContext();
 
     /// The certificate goes first so that OpenSSL checks the key against it
-    /// inside SSL_CTX_use_PrivateKey_file (X509_R_KEY_VALUES_MISMATCH).
-    if (!tls_config.certificate_location.empty()
-        && SSL_CTX_use_certificate_chain_file(ssl_context, tls_config.certificate_location.c_str()) != 1)
-        throw Exception(
-            ErrorKind::Config,
-            "Cannot load TLS certificate from '{}': {}",
-            tls_config.certificate_location,
-            Poco::Net::Utility::getLastError());
+    /// when the key is set (X509_R_KEY_VALUES_MISMATCH).
+    if (!tls_config.certificate_location.empty())
+    {
+        if (SSL_CTX_use_certificate_chain_file(ssl_context, tls_config.certificate_location.c_str()) != 1)
+            throw Exception(
+                ErrorKind::Config,
+                "Cannot load TLS certificate from '{}': {}",
+                tls_config.certificate_location,
+                Poco::Net::Utility::getLastError());
+    }
+    else if (!tls_config.certificate_pem.empty())
+    {
+        const auto bio = memoryBIO(tls_config.certificate_pem);
+        const std::unique_ptr<X509, X509Deleter> certificate(PEM_read_bio_X509_AUX(bio.get(), nullptr, nullptr, nullptr));
+        if (!certificate || SSL_CTX_use_certificate(ssl_context, certificate.get()) != 1)
+            throw Exception(ErrorKind::Config, "Cannot load TLS certificate from a PEM text: {}", Poco::Net::Utility::getLastError());
 
-    String password = tls_config.key_password;
-    SSL_CTX_set_default_passwd_cb(ssl_context, keyPasswordCallback);
-    SSL_CTX_set_default_passwd_cb_userdata(ssl_context, &password);
-    const int loaded = SSL_CTX_use_PrivateKey_file(ssl_context, tls_config.key_location.c_str(), SSL_FILETYPE_PEM);
-    /// The callback must not outlive `password` (the userdata points into this
-    /// frame); with a null userdata it fails closed if ever invoked again.
-    SSL_CTX_set_default_passwd_cb_userdata(ssl_context, nullptr);
-    if (loaded != 1)
-        throw Exception(
-            ErrorKind::Config,
-            "Cannot load TLS private key from '{}': {}",
-            tls_config.key_location,
-            Poco::Net::Utility::getLastError());
+        /// The certificates after the first one are its chain.
+        SSL_CTX_clear_chain_certs(ssl_context);
+        while (true)
+        {
+            std::unique_ptr<X509, X509Deleter> intermediate(PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr));
+            if (!intermediate)
+                break;
+            if (SSL_CTX_add0_chain_cert(ssl_context, intermediate.get()) != 1)
+                throw Exception(
+                    ErrorKind::Config,
+                    "Cannot load the chain of the TLS certificate from a PEM text: {}",
+                    Poco::Net::Utility::getLastError());
+            /// The context owns it now.
+            std::ignore = intermediate.release();
+        }
+        checkEndOfPEM("the chain of the TLS certificate");
+    }
+
+    if (!tls_config.key_location.empty())
+    {
+        String password = tls_config.key_password;
+        SSL_CTX_set_default_passwd_cb(ssl_context, keyPasswordCallback);
+        SSL_CTX_set_default_passwd_cb_userdata(ssl_context, password.empty() ? nullptr : &password);
+        const int loaded = SSL_CTX_use_PrivateKey_file(ssl_context, tls_config.key_location.c_str(), SSL_FILETYPE_PEM);
+        /// The callback must not outlive `password` (the userdata points into this
+        /// frame); with a null userdata it fails closed if ever invoked again.
+        SSL_CTX_set_default_passwd_cb_userdata(ssl_context, nullptr);
+        if (loaded != 1)
+            throw Exception(
+                ErrorKind::Config,
+                "Cannot load TLS private key from '{}': {}",
+                tls_config.key_location,
+                Poco::Net::Utility::getLastError());
+    }
+    else if (!tls_config.key_pem.empty())
+    {
+        const auto bio = memoryBIO(tls_config.key_pem);
+        String password = tls_config.key_password;
+        const std::unique_ptr<EVP_PKEY, PrivateKeyDeleter> key(
+            PEM_read_bio_PrivateKey(bio.get(), nullptr, keyPasswordCallback, password.empty() ? nullptr : &password));
+        if (!key || SSL_CTX_use_PrivateKey(ssl_context, key.get()) != 1)
+            throw Exception(ErrorKind::Config, "Cannot load TLS private key from a PEM text: {}", Poco::Net::Utility::getLastError());
+    }
 }
 
 }
@@ -79,16 +182,23 @@ TLSTransport::TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig
 
 Poco::Net::Context::Ptr TLSTransport::makeContext() const
 {
+    if (!tls_config.certificate_location.empty() && !tls_config.certificate_pem.empty())
+        throw Exception(ErrorKind::Config, "TLS certificate is set both as a file and as a PEM text");
+    if (!tls_config.key_location.empty() && !tls_config.key_pem.empty())
+        throw Exception(ErrorKind::Config, "TLS private key is set both as a file and as a PEM text");
+
     Poco::Net::Context::Params params;
     params.caLocation = tls_config.ca_location;
     /// Trust the system store only when no explicit CA bundle is configured.
-    params.loadDefaultCAs = tls_config.ca_location.empty();
+    params.loadDefaultCAs = tls_config.ca_location.empty() && tls_config.ca_pem.empty();
     params.verificationMode = tls_config.verify ? Poco::Net::Context::VERIFY_STRICT : Poco::Net::Context::VERIFY_NONE;
 
     const bool key_needs_passphrase = !tls_config.key_password.empty();
-    if (key_needs_passphrase && tls_config.key_location.empty())
-        throw Exception(ErrorKind::Config, "TLS key password is set, but the key location is empty");
-    if (!key_needs_passphrase)
+    if (key_needs_passphrase && tls_config.key_location.empty() && tls_config.key_pem.empty())
+        throw Exception(ErrorKind::Config, "TLS key password is set, but there is no private key");
+    /// Poco loads only files without a passphrase.
+    const bool load_directly = key_needs_passphrase || !tls_config.certificate_pem.empty() || !tls_config.key_pem.empty();
+    if (!load_directly)
     {
         params.certificateFile = tls_config.certificate_location;
         params.privateKeyFile = tls_config.key_location;
@@ -106,10 +216,13 @@ Poco::Net::Context::Ptr TLSTransport::makeContext() const
 
     /// Host-name verification on top of the chain verification (used by the
     /// explicit verifyPeerCertificate call after the handshake).
-    context->enableExtendedCertificateVerification(tls_config.verify);
+    context->enableExtendedCertificateVerification(tls_config.verify && tls_config.verify_hostname);
 
-    if (key_needs_passphrase)
-        loadCertificateWithPassphrase(*context, tls_config);
+    if (!tls_config.ca_pem.empty())
+        addTrustedCertificates(context->sslContext(), tls_config.ca_pem);
+
+    if (load_directly)
+        loadClientCertificate(*context, tls_config);
 
     return context;
 }
@@ -179,7 +292,7 @@ void TLSTransport::connect(const String & host, UInt16 port, const Deadline & de
         /// peer checks (SecureStreamSocket.h), so the host-name verification
         /// runs explicitly; the certificate chain itself was already verified
         /// during the handshake (VERIFY_STRICT).
-        if (tls_config.verify)
+        if (tls_config.verify && tls_config.verify_hostname)
         {
             try
             {

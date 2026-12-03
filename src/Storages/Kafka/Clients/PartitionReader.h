@@ -27,12 +27,12 @@ public:
     std::vector<Record> poll(std::chrono::milliseconds max_wait, size_t max_records = SIZE_MAX);
 
     /// Next offset the caller has not seen yet.
-    Int64 position() const { return pos; }
+    [[nodiscard]] Int64 position() const { return pos; }
     void seek(Int64 offset);
 
-    const TopicPartition & topicPartition() const { return tp; }
+    [[nodiscard]] const TopicPartition & topicPartition() const { return tp; }
     /// High watermark observed by the most recent fetch, -1 before the first.
-    Int64 highWatermark() const { return high_watermark; }
+    [[nodiscard]] Int64 highWatermark() const { return high_watermark; }
     /// Per-fetch partition byte budget (default 1 MiB).
     void setFetchMaxBytes(Int32 max_bytes) { fetch_max_bytes = max_bytes; }
 

@@ -6,8 +6,15 @@
 
 #include <base/types.h>
 
+#include <optional>
 #include <string_view>
 
+using DB::Kafka::Bytes;
+using DB::Kafka::choosePartition;
+using DB::Kafka::crc32;
+using DB::Kafka::fnv1a;
+using DB::Kafka::PartitionerType;
+using DB::Kafka::tryParsePartitionerType;
 using DB::Kafka::murmur2;
 using DB::Kafka::partitionForKey;
 using DB::Kafka::StickyPartitioner;
@@ -121,4 +128,83 @@ TEST(KafkaClientPartitioner, InvalidCountThrows)
     {
         EXPECT_EQ(e.getKind(), DB::Kafka::ErrorKind::Config);
     }
+}
+
+TEST(KafkaClientPartitioner, CRC32GoldenVectors)
+{
+    /// The check value of CRC-32/ISO-HDLC, the one of zlib and of librdkafka's `rd_crc32`.
+    EXPECT_EQ(crc32("123456789"), 0xcbf43926u);
+    EXPECT_EQ(crc32(""), 0u);
+    EXPECT_EQ(crc32("a"), 0xe8b7be43u);
+    EXPECT_EQ(crc32("The quick brown fox jumps over the lazy dog"), 0x414fa339u);
+}
+
+TEST(KafkaClientPartitioner, FNV1AGoldenVectors)
+{
+    /// The vectors of librdkafka's own unit test (`unittest_fnv1a`), which come from the Sarama client.
+    EXPECT_EQ(fnv1a("kafka"), 0xd33c4e1u);
+    EXPECT_EQ(fnv1a("giberish123456789"), 0x77a58295u);
+    EXPECT_EQ(fnv1a("1234"), 0x23bdd03u);
+    EXPECT_EQ(fnv1a("234"), 0x2dea3cd2u);
+    EXPECT_EQ(fnv1a("34"), 0x740fa83eu);
+    EXPECT_EQ(fnv1a("4"), 0x310ca263u);
+    EXPECT_EQ(fnv1a("PreAmbleWillBeRemoved,ThePrePartThatIs"), 0x65cbd69cu);
+    EXPECT_EQ(fnv1a("reAmbleWillBeRemoved,ThePrePartThatIs"), 0x6e49c79au);
+    EXPECT_EQ(fnv1a("eAmbleWillBeRemoved,ThePrePartThatIs"), 0x69eed356u);
+    EXPECT_EQ(fnv1a("AmbleWillBeRemoved,ThePrePartThatIs"), 0x6abcc023u);
+    EXPECT_EQ(fnv1a(""), 0x7ee3623bu);
+}
+
+TEST(KafkaClientPartitioner, PartitionerNames)
+{
+    EXPECT_EQ(tryParsePartitionerType("consistent_random"), PartitionerType::ConsistentRandom);
+    EXPECT_EQ(tryParsePartitionerType("consistent"), PartitionerType::Consistent);
+    EXPECT_EQ(tryParsePartitionerType("murmur2_random"), PartitionerType::Murmur2Random);
+    EXPECT_EQ(tryParsePartitionerType("murmur2"), PartitionerType::Murmur2);
+    EXPECT_EQ(tryParsePartitionerType("fnv1a_random"), PartitionerType::FNV1ARandom);
+    EXPECT_EQ(tryParsePartitionerType("fnv1a"), PartitionerType::FNV1A);
+    EXPECT_EQ(tryParsePartitionerType("random"), PartitionerType::Random);
+    EXPECT_FALSE(tryParsePartitionerType("round_robin").has_value());
+    EXPECT_FALSE(tryParsePartitionerType("").has_value());
+}
+
+TEST(KafkaClientPartitioner, ChoosePartition)
+{
+    constexpr Int32 count = 12;
+    const std::optional<Bytes> no_key;
+    const std::optional<Bytes> empty_key = Bytes{};
+    const std::optional<Bytes> key = Bytes{"kafka"};
+
+    /// A record without a key goes to the sticky partition for every partitioner except `random`.
+    for (const auto type :
+         {PartitionerType::ConsistentRandom,
+          PartitionerType::Consistent,
+          PartitionerType::Murmur2Random,
+          PartitionerType::Murmur2,
+          PartitionerType::FNV1ARandom,
+          PartitionerType::FNV1A})
+        EXPECT_FALSE(choosePartition(type, no_key, count).has_value());
+
+    /// An empty key is a key, except for the default partitioner of librdkafka.
+    EXPECT_FALSE(choosePartition(PartitionerType::ConsistentRandom, empty_key, count).has_value());
+    EXPECT_EQ(choosePartition(PartitionerType::Consistent, empty_key, count), 0);
+    EXPECT_EQ(choosePartition(PartitionerType::Murmur2, empty_key, count), partitionForKey("", count));
+    EXPECT_EQ(choosePartition(PartitionerType::FNV1A, empty_key, count), static_cast<Int32>(0x7ee3623bu % count));
+
+    EXPECT_EQ(choosePartition(PartitionerType::ConsistentRandom, key, count), static_cast<Int32>(crc32("kafka") % count));
+    EXPECT_EQ(choosePartition(PartitionerType::Consistent, key, count), static_cast<Int32>(crc32("kafka") % count));
+    EXPECT_EQ(choosePartition(PartitionerType::Murmur2Random, key, count), 4);
+    EXPECT_EQ(choosePartition(PartitionerType::Murmur2, key, count), 4);
+    EXPECT_EQ(choosePartition(PartitionerType::FNV1ARandom, key, count), static_cast<Int32>(0xd33c4e1u % count));
+    EXPECT_EQ(choosePartition(PartitionerType::FNV1A, key, count), static_cast<Int32>(0xd33c4e1u % count));
+
+    for (int i = 0; i < 100; ++i)
+    {
+        const auto partition = choosePartition(PartitionerType::Random, i % 2 ? key : no_key, count);
+        ASSERT_TRUE(partition.has_value());
+        EXPECT_GE(*partition, 0);
+        EXPECT_LT(*partition, count);
+    }
+
+    EXPECT_THROW(choosePartition(PartitionerType::Consistent, key, 0), DB::Kafka::Exception);
 }
