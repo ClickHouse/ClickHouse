@@ -254,13 +254,16 @@ public:
             addInsideTurn();
     }
 
-    /// The cap at the end `p1` of the segment `p0`, `p1`.
-    void addLineEndCap(const Point & p0, const Point & p1)
+    /// The cap at the end `p1` of a line. The last segment of the line is `p0_left`, `p1` for the side of the line that
+    /// arrives at the cap and `p0_right`, `p1` for the side that leaves it: these are different points if a vertex next to
+    /// the end is deleted as a shallow concavity on one side only. PostGIS makes the cap between the offsets of these
+    /// two segments (JTS makes it for the first of them, and the curve steps to the offset of the other one after the cap).
+    void addLineEndCap(const Point & p0_left, const Point & p0_right, const Point & p1)
     {
         OffsetSegment offset_left;
-        computeOffsetSegment(p0, p1, side_left, distance, offset_left);
+        computeOffsetSegment(p0_left, p1, side_left, distance, offset_left);
         OffsetSegment offset_right;
-        computeOffsetSegment(p0, p1, side_right, distance, offset_right);
+        computeOffsetSegment(p0_right, p1, side_right, distance, offset_right);
 
         switch (parameters.end_cap)
         {
@@ -279,12 +282,12 @@ public:
             }
             case BufferEndCap::Square:
             {
-                /// The direction of the segment. PostGIS takes it from the start of the segment to the point as far
-                /// beyond its end as the segment is long: twice the difference of the two points, but for the
-                /// rounding of the sums, which is in the last bits of the corners of the cap. (JTS takes
-                /// the difference of the two points.)
-                const Float64 dx = (2.0 * p1.x - p0.x) - p0.x;
-                const Float64 dy = (2.0 * p1.y - p0.y) - p0.y;
+                /// The direction of the cap. PostGIS takes it from the start of one segment to the point as far
+                /// beyond the end as the other segment is long: for one segment it is twice the difference of its
+                /// two points, but for the rounding of the sums, which is in the last bits of the corners of the cap.
+                /// (JTS takes the difference of the two points.)
+                const Float64 dx = (2.0 * p1.x - p0_right.x) - p0_left.x;
+                const Float64 dy = (2.0 * p1.y - p0_right.y) - p0_left.y;
                 const Float64 angle = std::atan2(dy, dx);
                 const Float64 side_offset_x = std::abs(distance) * cosSnap(angle);
                 const Float64 side_offset_y = std::abs(distance) * sinSnap(angle);
@@ -686,7 +689,7 @@ void CurveBuilder::lineCurve(PointsView input, Float64 distance, Vector<Point> &
     }
 
     SegmentGenerator generator(*this, positive_distance, out);
-    /// The tolerance has the sign of the distance, as in JTS.
+    /// The tolerance has the sign of the distance: it is negative for the right side of a buffer on a single side.
     const Float64 tolerance = distance * simplify_factor;
 
     if (parameters.is_single_sided)
@@ -694,9 +697,12 @@ void CurveBuilder::lineCurve(PointsView input, Float64 distance, Vector<Point> &
         const bool is_right_side = distance < 0.0;
         if (is_right_side)
         {
-            /// The line, and the offset on its right from the end to the start.
+            /// The line, and the offset on its right from the end to the start. The vertices that are deleted before
+            /// the offset is made are the shallow concavities of that side, the clockwise turns: the tolerance is negative,
+            /// as PostGIS has it. (JTS negates here the tolerance that is negative already, and so deletes
+            /// the counterclockwise turns, which are on the other side of the line.)
             generator.addSegments(input, true);
-            simplify(input, -tolerance, simplified_points);
+            simplify(input, tolerance, simplified_points);
             const size_t last = simplified_points.size() - 1;
             generator.initSideSegments(simplified_points[last], simplified_points[last - 1], side_left);
             generator.addFirstSegment();
@@ -720,6 +726,8 @@ void CurveBuilder::lineCurve(PointsView input, Float64 distance, Vector<Point> &
     }
 
     /// The left side from the start to the end, the cap, the right side from the end to the start, the cap.
+    /// The vertices that are deleted are other ones for each side, so the last segment of the line can differ.
+    Point left_before_end;
     {
         simplify(input, tolerance, simplified_points);
         const size_t last = simplified_points.size() - 1;
@@ -727,16 +735,18 @@ void CurveBuilder::lineCurve(PointsView input, Float64 distance, Vector<Point> &
         for (size_t i = 2; i <= last; ++i)
             generator.addNextSegment(simplified_points[i], true);
         generator.addLastSegment();
-        generator.addLineEndCap(simplified_points[last - 1], simplified_points[last]);
+        left_before_end = simplified_points[last - 1];
     }
     {
         simplify(input, -tolerance, simplified_points);
         const size_t last = simplified_points.size() - 1;
+        generator.addLineEndCap(left_before_end, simplified_points[last - 1], simplified_points[last]);
         generator.initSideSegments(simplified_points[last], simplified_points[last - 1], side_left);
         for (size_t i = last - 1; i > 0; --i)
             generator.addNextSegment(simplified_points[i - 1], true);
         generator.addLastSegment();
-        generator.addLineEndCap(simplified_points[1], simplified_points[0]);
+        /// The first two vertices of a line are never deleted, so the first segment is the same for both sides.
+        generator.addLineEndCap(simplified_points[1], simplified_points[1], simplified_points[0]);
     }
     generator.closeRing();
 }

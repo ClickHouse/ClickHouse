@@ -298,6 +298,21 @@ SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,1e-170 0,5 5)', 1, 'quad_segs=2 side=
 SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,1e-170 0,5 5)', 1, 'quad_segs=2'), 9);
 SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,1e-170 0)', 1), 9);
 
+-- A vertex that is nearer to the previous one than a hundredth of the distance, in a shallow concavity of the line, is skipped on that side of the line only (here on the right side of the first line and on the left side of the second one). The cap at the end of the line is made between the two sides, which arrive there along different segments.
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 'quad_segs=2 endcap=flat'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 'quad_segs=2 endcap=square'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 2), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', 1, 'quad_segs=2 endcap=flat'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', 1, 'quad_segs=2 endcap=square join=mitre'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 'quad_segs=2 side=right'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 'quad_segs=2 side=left'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', 1, 'quad_segs=2 side=right'), 9);
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', 1, 'quad_segs=2 side=left join=bevel'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', 1, 'quad_segs=2'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,10 0,10.004 0.003,10.5 -0.2)', -1, 'quad_segs=2'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', 1, 'quad_segs=2 join=mitre'), 9);
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(0 0,10 0,10.004 -0.003,10.5 0.2)', -1, 'quad_segs=2'), 9);
+
 -- The queries of ClickHouse only: the data types, the names, values of the geometry data types, rings that are not closed,
 -- arguments that are not constants, NULL, the differences from PostGIS, errors.
 
