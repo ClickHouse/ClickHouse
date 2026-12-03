@@ -87,6 +87,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "title": "ALTER TABLE ... MODIFY REFRESH fails on an APPEND refreshable materialized view",
+      "description": "Changing the schedule of an APPEND refreshable materialized view fails with NOT_IMPLEMENTED unless the statement repeats APPEND. Switching modes needs CREATE OR REPLACE.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -167,6 +178,17 @@ export const kbIndex = {
       "tags": []
     },
     {
+      "id": "materialized-views/group-by-modifiers-in-materialized-views",
+      "title": "Can I use CUBE, ROLLUP or GROUPING SETS in a materialized view?",
+      "description": "GROUP BY modifiers work in an incremental materialized view. Store a GROUPING column in the target table so that subtotal rows do not mix with real empty or zero keys.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Best Practices"
+      ]
+    },
+    {
       "id": "queries-sql/pivot",
       "title": "Can you PIVOT in ClickHouse?",
       "description": "ClickHouse doesn't have a PIVOT clause, but we can get close to this functionality using aggregate function combinators. Let's see how to do this using the UK housing prices dataset.",
@@ -207,6 +229,18 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Native Clients and Interfaces"
+      ]
+    },
+    {
+      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "title": "ClickPipes times out over AWS PrivateLink although the NLB targets are healthy",
+      "description": "A security group on the Network Load Balancer behind a VPC endpoint service can drop ClickPipes traffic while every AWS health check stays green. How to confirm and fix it.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Data Ingestion",
+        "Troubleshooting"
       ]
     },
     {
@@ -621,6 +655,29 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
+      "title": "How to add or remove IP access list entries of a ClickHouse Cloud service with the API",
+      "description": "Use the ClickHouse Cloud API to add addresses to and remove addresses from the IP access list of a service with one PATCH request, and to check the resulting list.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "title": "How to aggregate data into several time buckets with a single materialized view",
+      "description": "Use ARRAY JOIN in one materialized view to write 5-minute, hourly and daily aggregates into a single AggregatingMergeTree table, and check them against the source table.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Use Cases"
+      ]
+    },
+    {
       "id": "security/dynamic-row-policy-with-custom-settings",
       "title": "How to build a dynamic row policy with a custom setting",
       "description": "Filter a table per tenant with a single row policy: the policy reads a custom SQL_ setting with getSetting, and each query, session or user supplies the value.",
@@ -650,6 +707,18 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
+        "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "title": "How to check the CPU and memory allocated to and used by a ClickHouse Cloud service with SQL",
+      "description": "SQL queries on system tables that show the CPU and memory allocated to each replica of a ClickHouse Cloud service and how much of them the service uses over time.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -794,6 +863,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
+      "title": "How to create a user and role with full access to a single database in ClickHouse Cloud",
+      "description": "Create a role that holds every privilege you can grant on one database with GRANT CURRENT GRANTS, assign it to a user, and check what the user can and cannot do.",
+      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
+      "category": "Security & access control",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
       "title": "How to delete or correct rows in bulk with REPLACE PARTITION instead of a mutation",
       "description": "Remove or fix many rows of a partitioned MergeTree table without a mutation: rebuild the affected partitions in a staging table and swap them in with REPLACE PARTITION.",
@@ -879,6 +959,18 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
+      ]
+    },
+    {
+      "id": "cloud-services/cloud-service-size-history-from-system-tables",
+      "title": "How to get the history of the size of a ClickHouse Cloud service from system tables",
+      "description": "Query system.asynchronous_metric_log to see the number of replicas, the total CPU and the total memory of a ClickHouse Cloud service over time, and when they changed.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
+      "category": "Cloud",
+      "tags": [
+        "Managing Cloud",
+        "System Tables",
+        "Deployments and Scaling"
       ]
     },
     {
@@ -1015,6 +1107,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Best Practices",
         "Core Data Concepts"
+      ]
+    },
+    {
+      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
+      "title": "How to keep the latest row per group: materialized view versus projection",
+      "description": "Get the latest row for each key with LIMIT BY or argMax, then precompute it with an AggregatingMergeTree materialized view or with an aggregate projection.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Data Modelling",
+        "Performance and Optimizations"
       ]
     },
     {
@@ -1194,6 +1297,30 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "data-import-export/s3queue-rotate-credentials",
+      "title": "How to rotate the credentials of an S3Queue table without reprocessing files",
+      "description": "Replace the access key of an S3Queue table by creating a second table with the new credentials on the same keeper_path, exchanging the two tables and dropping the old one.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Security and Authentication",
+        "Managing Data"
+      ]
+    },
+    {
+      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
+      "title": "How to route malformed Kafka messages to a dead-letter topic with the Kafka table engine",
+      "description": "Use kafka_handle_error_mode = stream and two materialized views to insert well-formed Kafka messages into a table and send messages that fail to parse to a dead-letter topic.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources",
+        "Errors and Exceptions"
+      ]
+    },
+    {
       "id": "integrations/how-to-set-up-ch-on-docker-odbc-connect-mssql",
       "title": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
       "description": "How to set up ClickHouse on Docker with ODBC to connect to a Microsoft SQL Server (MSSQL) database",
@@ -1213,6 +1340,17 @@ export const kbIndex = {
         "Performance and Optimizations",
         "Settings",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/s3queue-store-file-name-and-path",
+      "title": "How to store the source file name and path when ingesting with S3Queue",
+      "description": "Keep the name and path of the source file for every row ingested through an S3Queue table by selecting the _path and _file virtual columns in the materialized view.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
+      "category": "Data import & export",
+      "tags": [
+        "Data Ingestion",
+        "Data Sources"
       ]
     },
     {
@@ -1248,6 +1386,17 @@ export const kbIndex = {
         "Troubleshooting",
         "Data Ingestion",
         "System Tables"
+      ]
+    },
+    {
+      "id": "data-import-export/json-array-of-objects-to-rows",
+      "title": "How to turn an array of objects in a JSON response into table rows",
+      "description": "Read a JSON document whose records are nested in an array of objects, such as a REST API response, and expand the array into one table row per object with ARRAY JOIN.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Data Ingestion"
       ]
     },
     {
@@ -1553,6 +1702,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
+      "title": "Resolving \"Previous mutation queries are not finished yet\" on ALTER",
+      "description": "An ALTER is rejected or fails because earlier mutations of the table are not finished. Find the mutation that is stuck in system.mutations and remove it with KILL MUTATION.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Managing Data",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
       "title": "Resolving \"Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop\"",
       "description": "Why ClickHouse refuses to drop or truncate a large MergeTree table or partition with error 359, and how to lift the limit for one query, for the server, or with a flag file.",
@@ -1716,6 +1877,18 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "integrations/tableau-cloud-ip-access-list",
+      "title": "Tableau Cloud cannot connect to ClickHouse Cloud: add the Tableau Cloud IP addresses to the IP access list",
+      "description": "A data source published to Tableau Cloud connects from the servers of Tableau Cloud, not from your computer. Add their IP addresses to the IP access list of your ClickHouse Cloud service.",
+      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
+      "category": "Integrations & client libraries",
+      "tags": [
+        "Managing Cloud",
+        "Security and Authentication",
+        "Troubleshooting"
+      ]
+    },
+    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1733,6 +1906,18 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
+      ]
+    },
+    {
+      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "title": "Troubleshooting \"Lost connection to MySQL server\" with the ClickHouse Cloud MySQL interface",
+      "description": "Four things to check when a MySQL client fails with ERROR 2013 \"Lost connection to MySQL server\" against ClickHouse Cloud: the interface switch, the user name, the IP access list and the password type.",
+      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
+      "category": "Troubleshooting & errors",
+      "tags": [
+        "Errors and Exceptions",
+        "Native Clients and Interfaces",
+        "Managing Cloud"
       ]
     },
     {
@@ -2074,6 +2259,29 @@ export const kbIndex = {
         "Troubleshooting",
         "Performance and Optimizations",
         "Data Ingestion"
+      ]
+    },
+    {
+      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
+      "title": "Why does inserting an ISO 8601 date and time string into a Date column fail?",
+      "description": "The date_time_input_format setting applies to DateTime and DateTime64 only. A Date column accepts YYYY-MM-DD, so a value such as 2018-06-08T01:02:03.000Z must be converted during the insert.",
+      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
+      "category": "Data import & export",
+      "tags": [
+        "Data Formats",
+        "Errors and Exceptions",
+        "Data Ingestion"
+      ]
+    },
+    {
+      "id": "materialized-views/materialized-view-join-inserts-default-values",
+      "title": "Why does my materialized view with a JOIN insert empty strings, zeros or 1970-01-01?",
+      "description": "A materialized view matches the columns of its SELECT to the target table by name. A JOIN column named like o.order_id matches nothing, so the target gets default values.",
+      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
+      "category": "Materialized views & projections",
+      "tags": [
+        "Troubleshooting",
+        "Errors and Exceptions"
       ]
     },
     {
