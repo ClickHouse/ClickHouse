@@ -90,7 +90,7 @@ void intervalBinaryPartition(UInt64 first, UInt64 last, F && callback)
     /// The current interval represents a whole range with fixed prefix.
     if ((first & mask) == 0 && (last & mask) == mask)
     {
-        chassert(((last - first + 1) & (last - first)) == 0); /// The interval length is one less than a power of two.
+        chassert(impl::toMask(last - first) == last - first); /// The interval length is one less than a power of two.
         callback(first, last);
         return;
     }
