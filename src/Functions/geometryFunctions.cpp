@@ -30,6 +30,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
@@ -594,6 +595,16 @@ GeometryResultColumn::GeometryResultColumn(std::optional<GeometryKind> kind)
             impl->discriminator_of_kind[static_cast<size_t>(geometry_variant_order[discriminator])] = static_cast<UInt8>(discriminator);
         }
     }
+}
+
+void GeometryFunctionDetail::checkIntegerArgumentIsInRange(const IColumn & column, size_t row)
+{
+    if (column.getDataType() == TypeIndex::UInt64)
+        throw Exception(
+            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "The value {} of an integer argument is too large: the maximum is {}",
+            column.getUInt(row),
+            std::numeric_limits<Int64>::max());
 }
 
 GeometryResultColumn::~GeometryResultColumn() = default;

@@ -235,6 +235,9 @@ struct IsOptional : std::false_type {};
 template <typename T>
 struct IsOptional<std::optional<T>> : std::true_type {};
 
+/// Throws `ARGUMENT_OUT_OF_BOUND` if the value of the row is a `UInt64` that is not in the range of `Int64`.
+void checkIntegerArgumentIsInRange(const IColumn & column, size_t row);
+
 /// What a parameter of a registered function is: an argument of the SQL function or the place for the result.
 template <typename T>
 struct Parameter;
@@ -291,7 +294,14 @@ struct Parameter<Int64>
     static constexpr bool is_argument = true;
     static constexpr bool is_result = false;
     static constexpr auto argument = GeometryFunctionArgument::Int64;
-    static Int64 get(GeometryFunctionRow & row, size_t position) { return row.columns[position]->getInt(row.row); }
+    static Int64 get(GeometryFunctionRow & row, size_t position)
+    {
+        const Int64 value = row.columns[position]->getInt(row.row);
+        /// The argument can be of any integer type, and a `UInt64` above the range of `Int64` is a negative number here.
+        if (value < 0)
+            checkIntegerArgumentIsInRange(*row.columns[position], row.row);
+        return value;
+    }
 };
 
 template <>
