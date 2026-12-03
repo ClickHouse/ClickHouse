@@ -77,6 +77,8 @@ SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT t.a AS x FROM (SELECT 
 SELECT t.a FROM (SELECT * FROM tab PREWHERE t.a > 2) ORDER BY ALL;
 
 SELECT 'another column with the name of the subcolumn';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a') AS x, `t.a` AS y FROM (SELECT t, t.b AS `t.a` FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a') AS x, `t.a` AS y FROM (SELECT t, id + 10 AS `t.a` FROM tab WHERE t.a < 3)) WHERE explain LIKE '% Output: %';
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.b AS `t.a` FROM tab) ORDER BY ALL;
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, id + 10 AS `t.a` FROM tab WHERE t.a < 3) ORDER BY ALL;
 

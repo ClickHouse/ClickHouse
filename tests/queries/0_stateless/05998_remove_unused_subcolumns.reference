@@ -85,6 +85,8 @@ Output: t
 3
 4
 another column with the name of the subcolumn
+Output: t.a, t.b
+Output: id, t.a
 0	0
 1	1
 2	2
