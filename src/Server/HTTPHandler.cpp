@@ -1121,16 +1121,30 @@ void HTTPHandler::processQuery(
                 /// table cannot fill the temporary disk, and a staged body is not larger than any of the limits.
                 /// The columns are the same as of the generated `INSERT` without a column list (not `EPHEMERAL` ones).
                 {
-                    StorageID table_id(path_info.database.empty() ? context->getCurrentDatabase() : path_info.database, path_info.table);
-                    /// The lookup of the table does not check if the user can see it, so the visibility is checked first:
-                    /// otherwise a user without grants would tell an existing table (`ACCESS_DENIED`) from a missing one
-                    /// (`UNKNOWN_TABLE`). Any grant on the table, including `INSERT` on some columns, makes it visible.
-                    context->checkAccess(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name);
-                    auto table = DatabaseCatalog::instance().getTable(table_id, context);
-                    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
-                    context->checkAccess(
-                        AccessType::INSERT, table_id.database_name, table_id.table_name,
-                        metadata_snapshot->getSampleBlockNonMaterialized().getNames());
+                    /// The same resolution as for the table of the generated `INSERT`: a temporary table of the session,
+                    /// or a table in the database from the path or in the current database.
+                    const StorageID table_id = context->resolveStorageID(StorageID{path_info.database, path_info.table});
+                    StoragePtr table;
+                    if (settings[Setting::http_put_create_table_with_inferred_schema_if_not_exists])
+                        table = DatabaseCatalog::instance().tryGetTable(table_id, context);
+
+                    if (!table && settings[Setting::http_put_create_table_with_inferred_schema_if_not_exists])
+                    {
+                        /// The table is created from the staged body before the `INSERT`, see
+                        /// `createTableForHTTPPathUploadIfNotExists`, which needs these rights.
+                        context->checkAccess(AccessType::CREATE_TABLE | AccessType::INSERT, table_id);
+                    }
+                    else
+                    {
+                        /// The lookup of the table does not check if the user can see it, so the visibility is checked first:
+                        /// otherwise a user without grants would tell an existing table (`ACCESS_DENIED`) from a missing one
+                        /// (`UNKNOWN_TABLE`). Any grant on the table, including `INSERT` on some columns, makes it visible.
+                        context->checkAccess(AccessType::SHOW_TABLES, table_id);
+                        if (!table)
+                            table = DatabaseCatalog::instance().getTable(table_id, context);
+                        auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+                        context->checkAccess(AccessType::INSERT, table_id, metadata_snapshot->getSampleBlockNonMaterialized().getNames());
+                    }
                 }
 
                 send_http_continue_before_reading_body();
