@@ -51,6 +51,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -6972,6 +6973,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// it can resolve to: the subcolumn `subcolumn` itself (also a dynamic path of `JSON`) and the subcolumns whose
             /// names start with `subcolumn.` (an element `x.y` of a `Tuple`, a typed path `x.y` of `JSON`), with their types.
             /// It is empty if the prefix column does not shadow anything of the column with the dotted name.
+            /// The names generated dynamically by the prefix type cannot be listed, and `subcolumn` may be a prefix of
+            /// such a name without being one itself: `key_127` is no key of a `Map(IPv4, ...)`, but `key_127.0.0.1` is.
+            /// So a prefix type with dynamic subcolumns that does not resolve `subcolumn` is assumed to shadow names under
+            /// it, except for a `Map`, whose dynamic subcolumns are only the keys, all named `key_...`.
             auto get_shadowing_subcolumns = [](const DataTypePtr & type, const String & subcolumn)
             {
                 std::vector<String> result;
@@ -6981,6 +6986,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 for (const auto & name : type->getSubcolumnNames())
                     if (name.starts_with(subcolumn_prefix))
                         result.push_back(name + " " + type->getSubcolumnType(name)->getName());
+                if (result.empty() && type->hasDynamicSubcolumns()
+                    && (!typeid_cast<const DataTypeMap *>(type.get()) || subcolumn.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)))
+                    result.push_back(subcolumn_prefix + " dynamic");
                 std::ranges::sort(result);
                 return result;
             };

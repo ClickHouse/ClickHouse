@@ -33,3 +33,26 @@ SELECT sum(`a.key_1.5`) FROM t_shadow_float_map SETTINGS optimize_use_projection
 ALTER TABLE t_shadow_float_map DROP PROJECTION p, DROP COLUMN `a.key_1`, DROP COLUMN a SETTINGS mutations_sync = 2;
 SELECT * FROM t_shadow_float_map ORDER BY id;
 DROP TABLE t_shadow_float_map;
+
+-- A column `a.key_127` next to a `Map(IPv4, ...)` column `a`: `127` is no key of `a`, but `127.0.0.1` is, so the name
+-- `a.key_127.0.0.1` is the key `127.0.0.1` of `a` unless `a.key_127` has an element `0.0.1`.
+CREATE TABLE t_shadow_ipv4_map (id UInt64, a Map(IPv4, UInt64), `a.key_127` String)
+ENGINE = MergeTree ORDER BY `a.key_127.0.0.1`
+SETTINGS share_nested_offsets = 0, index_granularity = 1;
+INSERT INTO t_shadow_ipv4_map VALUES (1, map(toIPv4('127.0.0.1'), 11), '(55)'), (2, map(toIPv4('127.0.0.1'), 22), '(44)');
+ALTER TABLE t_shadow_ipv4_map MODIFY COLUMN `a.key_127` Tuple(`0.0.1` UInt64) SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT count() FROM t_shadow_ipv4_map WHERE `a.key_127.0.0.1` = 11;
+SELECT countIf(`a.key_127.0.0.1` = 11) FROM t_shadow_ipv4_map;
+SELECT id, `a.key_127.0.0.1` FROM t_shadow_ipv4_map ORDER BY `a.key_127.0.0.1` SETTINGS optimize_read_in_order = 1;
+DROP TABLE t_shadow_ipv4_map;
+
+CREATE TABLE t_shadow_ipv4_map (id UInt64, a Map(IPv4, UInt64), `a.key_127` Tuple(`0.0.1` UInt64))
+ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 0;
+INSERT INTO t_shadow_ipv4_map VALUES (1, map(toIPv4('127.0.0.1'), 11), tuple(55)), (2, map(toIPv4('127.0.0.1'), 22), tuple(44));
+ALTER TABLE t_shadow_ipv4_map DROP COLUMN `a.key_127` SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- A name that cannot start a key of a `Map` is not shadowed by it.
+ALTER TABLE t_shadow_ipv4_map ADD COLUMN `a.other` UInt64;
+ALTER TABLE t_shadow_ipv4_map DROP COLUMN `a.other`;
+SELECT id, `a.key_127.0.0.1` FROM t_shadow_ipv4_map ORDER BY id;
+DROP TABLE t_shadow_ipv4_map;
