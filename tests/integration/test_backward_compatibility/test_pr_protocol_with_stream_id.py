@@ -171,10 +171,16 @@ def test_parallel_replicas_with_view(start_cluster):
         1,
         strict_unavailable=True,
     )
-    # With view-over-MergeTree disabled, the view is expanded into two separate
-    # sub-queries (one per underlying table), each with its own set of replicas.
+    # With view-over-MergeTree disabled, query-based parallel replicas expand the view into
+    # two separate sub-queries (one per underlying table), each with its own set of replicas.
+    # Plan-based parallel replicas do not use this setting: they ship the union as one plan
+    # fragment, so the replicas are counted once.
     # `parallel_replicas_local_plan` defaults to 1 — racy path, upper-bounded check.
-    run_and_check({"parallel_replicas_allow_view_over_mergetree": 0}, 4, 2)
+    plan_based = nodes[2].query("SELECT toUInt8(getSetting('parallel_replicas_plan_based'))", settings=settings).strip() == "1"
+    if plan_based:
+        run_and_check({"parallel_replicas_allow_view_over_mergetree": 0}, 2, 1)
+    else:
+        run_and_check({"parallel_replicas_allow_view_over_mergetree": 0}, 4, 2)
 
     for node in nodes:
         node.query("DROP VIEW IF EXISTS v")
