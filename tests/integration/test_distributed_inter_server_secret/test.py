@@ -246,7 +246,15 @@ def test_secure_distributed_read_through_definer_view():
             node.query("CREATE USER view_reader")
             node.query("CREATE USER view_owner HOST NONE")
             node.query("CREATE TABLE view_source (key Int32) ENGINE = Memory")
-            node.query("GRANT SELECT ON default.view_source TO view_owner")
+
+        n2.query("CREATE ROLE view_source_reader")
+        n2.query("GRANT SELECT ON default.view_source TO view_source_reader")
+        n2.query("GRANT view_source_reader TO view_owner")
+        n2.query("SET DEFAULT ROLE view_source_reader TO view_owner")
+        n2.query(
+            "CREATE ROW POLICY visible_key ON default.view_source "
+            "FOR SELECT USING key = 42 TO view_source_reader"
+        )
 
         n1.query(
             "CREATE TABLE view_dist AS view_source "
@@ -258,7 +266,7 @@ def test_secure_distributed_read_through_definer_view():
             "AS SELECT key FROM view_dist"
         )
         n1.query("GRANT SELECT ON default.definer_view TO view_reader")
-        n2.query("INSERT INTO view_source VALUES (42)")
+        n2.query("INSERT INTO view_source VALUES (41), (42)")
         reader_address = n1.query(
             "SELECT toString(address) FROM system.processes WHERE query_id = currentQueryID()"
         ).strip()
@@ -296,11 +304,11 @@ def test_secure_distributed_read_through_definer_view():
                 n1.query("DROP VIEW IF EXISTS rejected_view")
                 n1.query("DROP TABLE rejected_dist")
 
-        n2.query("REVOKE SELECT ON default.view_source FROM view_owner")
+        n2.query("REVOKE SELECT ON default.view_source FROM view_source_reader")
         assert "ACCESS_DENIED" in n1.query_and_get_error(
             "SELECT key FROM definer_view", user="view_reader", settings=settings
         )
-        n2.query("GRANT SELECT ON default.view_source TO view_owner")
+        n2.query("GRANT SELECT ON default.view_source TO view_source_reader")
         n2.query("ALTER USER view_reader HOST NONE")
         # The shard can close the connection before sending an authentication error.
         n1.query_and_get_error("SELECT key FROM definer_view", user="view_reader", settings=settings)
@@ -308,10 +316,12 @@ def test_secure_distributed_read_through_definer_view():
     finally:
         n1.query("DROP VIEW IF EXISTS definer_view")
         n1.query("DROP TABLE IF EXISTS view_dist")
+        n2.query("DROP ROW POLICY IF EXISTS visible_key ON default.view_source")
         for node in (n1, n2):
             node.query("DROP TABLE IF EXISTS view_source")
             node.query("DROP USER IF EXISTS view_reader")
             node.query("DROP USER IF EXISTS view_owner")
+        n2.query("DROP ROLE IF EXISTS view_source_reader")
 
 
 def test_secure_insert_async():
