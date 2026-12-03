@@ -398,6 +398,7 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "incompatible_alter", "0", zkutil::CreateMode::Persistent));
         /// The first block number is zero, as in `ReplicatedMergeTree`.
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "block_number", "-1", zkutil::CreateMode::Persistent));
+        ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "lost_part_count", "0", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "parts", "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "blocks", "", zkutil::CreateMode::Persistent));
         ops.emplace_back(zkutil::makeCreateRequest(fs::path(zookeeper_path) / "mutations", "", zkutil::CreateMode::Persistent));
@@ -824,6 +825,15 @@ void StorageSimpleReplicatedMergeTree::drop()
     is_replica_removed = true;
     if (zookeeper->exists(replica_path))
     {
+        /// The same message as in `ReplicatedMergeTree`. The node does not exist if the table is already removed from Keeper.
+        String lost_part_count_str;
+        if (zookeeper->tryGet(fs::path(zookeeper_path) / "lost_part_count", lost_part_count_str))
+        {
+            const UInt64 lost_part_count = parse<UInt64>(lost_part_count_str);
+            if (lost_part_count > 0)
+                LOG_INFO(log, "Dropping table with non-zero lost_part_count equal to {}", lost_part_count);
+        }
+
         LOG_INFO(log, "Removing the replica {} from Keeper", replica_path);
         zookeeper->tryRemoveRecursive(replica_path);
         removeTableFromKeeperIfNoReplicas(zookeeper, zookeeper_path, log.load());
@@ -1887,40 +1897,62 @@ bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
 bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
     const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version)
 {
-    /// The blocks are removed by the same transaction: while a block exists, an INSERT of the same data is skipped as a duplicate,
-    /// so the block must not outlive the part and the part must not be removed if the removal of the blocks fails.
-    Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(info, part_name), version));
+    const String lost_part_count_path = fs::path(zookeeper_path) / "lost_part_count";
 
-    if (!entry.block_ids.empty())
+    /// The lost parts are counted by the transactions that remove them, so every lost part is counted exactly once.
+    /// If another lost part is removed at the same time, the counter is read again.
+    constexpr size_t max_tries = 10;
+    for (size_t try_no = 0; try_no < max_tries; ++try_no)
     {
-        std::vector<String> paths;
-        for (const auto & block_id : entry.block_ids)
-            paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+        /// The node does not exist if the table is being removed from Keeper.
+        String lost_part_count_str;
+        Coordination::Stat lost_part_count_stat;
+        if (!zookeeper->tryGet(lost_part_count_path, lost_part_count_str, &lost_part_count_stat))
+            return false;
 
-        /// A block could be already removed by the cleanup of old blocks.
-        auto block_responses = zookeeper->tryGet(paths);
-        for (size_t i = 0; i < paths.size(); ++i)
-            if (block_responses[i].error == Coordination::Error::ZOK && block_responses[i].data == part_name)
-                ops.emplace_back(zkutil::makeRemoveRequest(paths[i], block_responses[i].stat.version));
+        /// The blocks are removed by the same transaction: while a block exists, an INSERT of the same data is skipped as a duplicate,
+        /// so the block must not outlive the part and the part must not be removed if the removal of the blocks fails.
+        Coordination::Requests ops;
+        ops.emplace_back(zkutil::makeSetRequest(lost_part_count_path, toString(parse<UInt64>(lost_part_count_str) + 1), lost_part_count_stat.version));
+        ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(info, part_name), version));
+
+        if (!entry.block_ids.empty())
+        {
+            std::vector<String> paths;
+            for (const auto & block_id : entry.block_ids)
+                paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+
+            /// A block could be already removed by the cleanup of old blocks.
+            auto block_responses = zookeeper->tryGet(paths);
+            for (size_t i = 0; i < paths.size(); ++i)
+                if (block_responses[i].error == Coordination::Error::ZOK && block_responses[i].data == part_name)
+                    ops.emplace_back(zkutil::makeRemoveRequest(paths[i], block_responses[i].stat.version));
+        }
+
+        Coordination::Responses responses;
+        auto code = zookeeper->tryMulti(ops, responses);
+
+        /// Another lost part was counted in the meantime.
+        if (code == Coordination::Error::ZBADVERSION && zkutil::getFailedOpIndex(code, responses) == 0)
+            continue;
+
+        /// The part or a block was changed in the meantime, it will be checked again.
+        if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
+            return false;
+
+        zkutil::KeeperMultiException::check(code, ops, responses);
+
+        std::lock_guard lock(state_mutex);
+        removeCommonPart(part_name);
+        auto it = missing_parts.find(part_name);
+        if (it != missing_parts.end() && !it->second.is_processing)
+            missing_parts.erase(it);
+
+        return true;
     }
 
-    Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
-
-    /// The part or a block was changed in the meantime, it will be checked again.
-    if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
-        return false;
-
-    zkutil::KeeperMultiException::check(code, ops, responses);
-
-    std::lock_guard lock(state_mutex);
-    removeCommonPart(part_name);
-    auto it = missing_parts.find(part_name);
-    if (it != missing_parts.end() && !it->second.is_processing)
-        missing_parts.erase(it);
-
-    return true;
+    /// The part is not removed, it will be checked again.
+    return false;
 }
 
 void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name)
@@ -3348,15 +3380,21 @@ void StorageSimpleReplicatedMergeTree::getStatus(ReplicatedStatus & res, bool wi
             const Strings all_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
 
             std::vector<String> paths;
+            paths.push_back(fs::path(zookeeper_path) / "lost_part_count");
             for (const auto & replica : all_replicas)
                 paths.push_back(fs::path(zookeeper_path) / "replicas" / replica / "is_active");
 
             auto get_result = zookeeper->tryGet(paths);
 
+            /// The parts that were removed from the common set of parts because no replica had them, see `removeLostInsertedPart`.
+            /// The node does not exist if the table is being removed from Keeper.
+            if (get_result[0].error == Coordination::Error::ZOK)
+                res.lost_part_count = parse<UInt64>(get_result[0].data);
+
             res.total_replicas = static_cast<UInt32>(all_replicas.size());
             for (size_t i = 0; i < all_replicas.size(); ++i)
             {
-                const bool is_replica_active = get_result[i].error != Coordination::Error::ZNONODE;
+                const bool is_replica_active = get_result[i + 1].error != Coordination::Error::ZNONODE;
                 res.active_replicas += static_cast<UInt32>(is_replica_active);
                 res.replica_is_active.emplace(all_replicas[i], is_replica_active);
             }

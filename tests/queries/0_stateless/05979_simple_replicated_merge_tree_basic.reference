@@ -29,6 +29,7 @@ block_number
 blocks
 columns
 incompatible_alter
+lost_part_count
 metadata
 mutations
 parts

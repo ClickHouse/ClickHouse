@@ -65,6 +65,9 @@ namespace DB
   *                                    of the table, as in a non-replicated `MergeTree` table. A block number is allocated by updating the node
   *                                    with a check of its version, in the same transaction that adds what the number is allocated for:
   *                                    the parts of an INSERT, a mutation or a marker of a removed range.
+  *  {table_path}/lost_part_count    - the number of the parts that were removed from the common set of parts because no replica had them.
+  *                                    It is incremented by the transaction that removes such a part, see `removeLostInsertedPart`.
+  *                                    It is shown in the `system.replicas` table.
   *  {table_path}/parts/{partition_id}/{part_name}
   *                                  - the common set of parts, see `SimpleReplicatedPartEntry`.
   *  {table_path}/blocks/{block_id}  - the identifiers of the recently inserted blocks for deduplication. The value is the name of the part.
@@ -623,7 +626,8 @@ private:
         const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const;
 
     /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
-    /// by one transaction. Returns false if the node of the part was changed in the meantime (`version` is its version).
+    /// and increments the `lost_part_count` node, by one transaction.
+    /// Returns false if the node of the part was changed in the meantime (`version` is its version).
     bool removeLostInsertedPart(
         const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);
 

@@ -4950,6 +4950,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 | `metadata`, `columns` | The structure of the table. The version of the `metadata` node is the version of the metadata. |
 | `incompatible_alter` | The version of the metadata of the last `ALTER` that has dropped or renamed a column, an index or a projection. An `INSERT` fails if such `ALTER` was done while the data was being written. Other `ALTER` queries do not affect running inserts. |
 | `block_number` | The last allocated block number, -1 if there were none. |
+| `lost_part_count` | The number of the data parts that were removed from the common set because no replica had them. It is shown in the `lost_part_count` column of the `system.replicas` table. |
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. |
@@ -5040,7 +5041,9 @@ so the names of the parts and the identifiers of the mutations are different fro
 so the number of parts in a partition that can be removed at once is limited by the maximum size of a request to ClickHouse Keeper.
 
 If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA 'replica' FROM ZKPATH '/path/to/table'`,
-otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that.
+otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that,
+and they are counted in the `lost_part_count` column of the `system.replicas` table. A part that was inserted by a replica and lost by it
+before another replica has fetched it (for example, if the server has failed before the data was written to the disk) is removed and counted in the same way.
 If the lost replica has assigned a merge of parts and no other replica has all source parts of this merge, the merge cannot be finished:
 remove its result part with `ALTER TABLE ... DROP PART`.
 

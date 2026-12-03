@@ -1,5 +1,4 @@
--- Tags: zookeeper, no-shared-merge-tree, no-simple-replicated-merge-tree
--- Tag no-simple-replicated-merge-tree: the test checks `lost_part_count`, and the lost parts are not counted
+-- Tags: zookeeper, no-shared-merge-tree
 -- Disable force_primary_key_reverse_order: tests ReplicatedMergeTree, output order depends on key direction
 SET force_primary_key_reverse_order = 0;
 
