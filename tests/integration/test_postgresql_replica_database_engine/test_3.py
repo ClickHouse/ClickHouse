@@ -4034,7 +4034,7 @@ def test_fresh_attach_table_refuses_snapshot_exported_before_publication(started
         sleep_time=1,
     )
     cursor.execute(
-        f"SELECT count() FROM pg_publication WHERE pubname = '{publication}'"
+        f"SELECT count(*) FROM pg_publication WHERE pubname = '{publication}'"
     )
     assert cursor.fetchone()[0] == 0
 
@@ -4600,6 +4600,7 @@ def test_attach_bootstraps_table_whose_schema_was_renamed_before_snapshot(starte
         materialized_database=mat_db,
         settings=[
             f"materialized_postgresql_tables_list = '{schema}.{good}, {schema}.{bad}'",
+            "materialized_postgresql_tables_list_with_schema = 1",
             "materialized_postgresql_backoff_min_ms = 100",
             "materialized_postgresql_backoff_max_ms = 100",
         ],
