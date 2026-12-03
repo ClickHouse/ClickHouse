@@ -87,7 +87,7 @@ Também compartilhamos comandos de backup / restauração que permitem exportar 
 <Warning>
   **Serviços que não podem exportar backups para o seu próprio bucket**
 
-  Backups para o seu próprio bucket não estão disponíveis para serviços criados com o tipo de região **compatível com a HIPAA** ou **Em conformidade com PCI** (serviços regulados), nem para serviços que usam [Criptografia Transparente de Dados (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  Backups para o seu próprio bucket não estão disponíveis para serviços criados com o tipo de conformidade **HIPAA** ou **PCI** (serviços regulados), nem para serviços que usam [Criptografia Transparente de Dados (TDE)](/pt-BR/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 
   Para serviços regulados, trata-se de um controle de segurança do ambiente regulado, e não de uma configuração: a opção **Set up external backup** fica desabilitada no console e o privilégio `BACKUP` não é concedido; portanto, também não é permitido usar `BACKUP ... TO` para um bucket externo. Backups gerenciados pelo ClickHouse, agendamentos de backups configuráveis e restaurações para um novo serviço na mesma região continuam disponíveis. Consulte [Integração inicial HIPAA](/pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding#backups) e [Integração inicial PCI](/pt-BR/products/cloud/guides/security/compliance/pci-onboarding#backups).
 </Warning>

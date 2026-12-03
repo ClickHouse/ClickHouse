@@ -7,42 +7,42 @@
       "versionId": "9821bf51f8d6a08690786bd667a140da0bdcacbe640c3e8135daa0f370d005b0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-03T00:23:56.337Z",
+          "updatedAt": "2026-12-03T00:43:27.422Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "fr": {
-          "updatedAt": "2026-12-03T00:23:57.015Z",
+          "updatedAt": "2026-12-03T00:43:27.943Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "zh": {
-          "updatedAt": "2026-12-03T00:23:56.833Z",
+          "updatedAt": "2026-12-03T00:43:27.802Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T00:23:56.640Z",
+          "updatedAt": "2026-12-03T00:43:27.659Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "ru": {
-          "updatedAt": "2026-12-03T00:23:56.738Z",
+          "updatedAt": "2026-12-03T00:43:27.732Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "ko": {
-          "updatedAt": "2026-12-03T00:23:56.545Z",
+          "updatedAt": "2026-12-03T00:43:27.587Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "ar": {
-          "updatedAt": "2026-12-03T00:23:56.929Z",
+          "updatedAt": "2026-12-03T00:43:27.872Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         },
         "ja": {
-          "updatedAt": "2026-12-03T00:23:56.442Z",
+          "updatedAt": "2026-12-03T00:43:27.509Z",
           "fileName": "docs.json",
           "postProcessHash": "8bb191e67bee1b619af8b91b282493d8386ce1bb67a3958f6724e4dc4ff87703"
         }
@@ -81821,47 +81821,47 @@
     },
     {
       "fileId": "38c124e4c1938ecf46e12f45ed0546188102b751259db71a95a5b09091dca0a6",
-      "versionId": "f08e59ff4cdcfdbd3e178a9d7e30220b65e7c38296ff751be1ed68c534e18ee6",
+      "versionId": "73f65c972cb6f4596645473e081490ddb9a519a398a9d5c7bbe5c9ff3696523c",
       "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:43:31.834Z",
+          "fileName": "pt-BR/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "57b9fd8ac24cb8df2b831c4e4ad45826548a7e6f159c2978f7f80a04c2d1dc29"
+        },
         "es": {
-          "updatedAt": "2026-12-02T22:33:58.126Z",
+          "updatedAt": "2026-12-03T00:43:31.835Z",
           "fileName": "es/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "b9e9709ceec130eb7f85a134cc5f11f2d17388e206e4dccc7fabf0bab24a7dbf"
+          "postProcessHash": "51bad5eca22ec08828dc67a6ba08f211c6b079abc6e849a45f968e253f39c03b"
         },
         "zh": {
-          "updatedAt": "2026-12-02T22:33:58.127Z",
+          "updatedAt": "2026-12-03T00:43:31.835Z",
           "fileName": "zh/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "e6bd696ac23ec68501cd8aa98cb3549ac4689115491ae8b4dc934d03026ccd17"
-        },
-        "ja": {
-          "updatedAt": "2026-12-02T22:33:58.128Z",
-          "fileName": "ja/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "23c3a6b838a10fb33429fe7cbcff15e3e45cb5e976c8826196329a6a9b51af02"
-        },
-        "ko": {
-          "updatedAt": "2026-12-02T22:33:58.128Z",
-          "fileName": "ko/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "94b283aaeec2a73dfbe663614906979967ce7027294906488f3e1b52c546b882"
+          "postProcessHash": "a6856961b0bd4fd1e57f84c36733d50b1f57f5d6182826d345ce434b9f1bc861"
         },
         "fr": {
-          "updatedAt": "2026-12-02T22:33:58.129Z",
+          "updatedAt": "2026-12-03T00:43:31.836Z",
           "fileName": "fr/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "fc49542bc60ee5e3dc96ff48bdb85495f9a3d2f2bf7cd9dbbf0f24bc8aaeaf19"
+          "postProcessHash": "bd3fdfc8e56c84a0057101d79e02914baeda33f7b93561d1143cb3836921f32f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:43:31.838Z",
+          "fileName": "ko/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "17a76e686f739c61dd1d2662157b849d9d3c312827012d40c8af09afd0232c7e"
         },
         "ar": {
-          "updatedAt": "2026-12-02T22:33:58.130Z",
+          "updatedAt": "2026-12-03T00:43:31.839Z",
           "fileName": "ar/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "d095ccf4182b313dc777b6a71cebcda5b30dbf56c45c44c8a0650b81c9b1196e"
+          "postProcessHash": "253c9127c8aa7ef6c1f5e2cf10a1e936380548aecd4d6b84ef62724d32aedcad"
         },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T22:33:58.131Z",
-          "fileName": "pt-BR/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "3f746828b1f2494d0a2bdb34ae8d3d80a93f8223a6440a00319aec76920d93bc"
+        "ja": {
+          "updatedAt": "2026-12-03T00:43:31.840Z",
+          "fileName": "ja/products/cloud/features/backups/overview.mdx",
+          "postProcessHash": "40ea452069e20c552d3bccc08947501f1e684b6ac46dd78ab2a2aa6771cd6f35"
         },
         "ru": {
-          "updatedAt": "2026-12-02T22:33:58.132Z",
+          "updatedAt": "2026-12-03T00:43:31.840Z",
           "fileName": "ru/products/cloud/features/backups/overview.mdx",
-          "postProcessHash": "02969e036a508cda46054cdae0eed93d08faaeaebe960bbca542546907fe7b37"
+          "postProcessHash": "e37746360d4019077709e495c194d151e88542fa4e50319e8d9750e49f1486d5"
         }
       },
       "fileName": "products/cloud/features/backups/overview.mdx"
@@ -97979,47 +97979,47 @@
     },
     {
       "fileId": "3061a882887be14f4964024615f1f48003af107438e3c7e4caebffcd6edc63f6",
-      "versionId": "7623124b9297db92a1bc484097c4d0dffce2e8fb67378f99dff52c44bccb3032",
+      "versionId": "5d7a97b80402777dd2c6967e959d25544b226d6b0cd53c09ac48b0eb3204b58c",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.056Z",
-          "fileName": "es/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "e2f3ae261a58599f2b3b5b1aef50f5a670681b9965585f0c8ba1312a6f629f8c"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
-          "fileName": "ja/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "bfa5b0b4182ea44e7fe5405acb79c2b44a7b16a1d2d6bd7b5cceb57195716d6f"
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:43:31.832Z",
+          "fileName": "pt-BR/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
+          "postProcessHash": "3b5f34a5316e97bc507d1f969f659343da3be9270388f43ac5bdc25118de65ff"
         },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
+          "updatedAt": "2026-12-03T00:43:31.833Z",
           "fileName": "ko/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "c30f10e538e1209a737682eb67f6e241e78942d7789f670ff93ca9f298d699a3"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
-          "fileName": "pt-BR/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "0a9aadfb4caef2a67919233b02412358c15ed828888af263ff2e587301540c40"
+          "postProcessHash": "030687c064a3fa7096d69c9fc85ee624edc28de19b82b9b71352ed603444c813"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
+          "updatedAt": "2026-12-03T00:43:31.834Z",
           "fileName": "ru/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "a4b5b1cc212f6332b83bb1e52d97b36412984c683bd650787cdb2cff1df07e2b"
+          "postProcessHash": "7ceab6665a4d223f0a313a52ee531e282659270328fc1c11395b3d408c6889ab"
         },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
-          "fileName": "zh/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "7363cfed301433cab93d4e9ff377a9644d7f6a4167699a84e2a9350cc7e9d6f3"
+        "ja": {
+          "updatedAt": "2026-12-03T00:43:31.835Z",
+          "fileName": "ja/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
+          "postProcessHash": "90ed4c4aecf51c9e043dfbfd0052ca25847af3f5b99a126d3f25702436762cb9"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T00:43:31.835Z",
+          "fileName": "es/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
+          "postProcessHash": "a5e62f57815e7262eb1c0d2d9730da8b338c434fa39a00a50ae00fb7ddc8d29a"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.057Z",
+          "updatedAt": "2026-12-03T00:43:31.836Z",
           "fileName": "ar/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "199ba68e42d040e5ae7d77d2052f97de425369469a22cfef16c4d7e1c9c91a1b"
+          "postProcessHash": "730957433b6eeb7035acc3c4d4c32d92e4e0373b3aab87250954d6fc59d8495b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-03T00:43:31.837Z",
+          "fileName": "zh/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
+          "postProcessHash": "d1ad3a15a8e7f075b28c2308aa69a04c545e3e2355226d7cc4395679305ddf39"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.058Z",
+          "updatedAt": "2026-12-03T00:43:31.837Z",
           "fileName": "fr/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx",
-          "postProcessHash": "e6f355a6f613ba6286e68760a7eba6ff03c2de052c12f90b697a18d7f004e869"
+          "postProcessHash": "83c5f6afaa6a7005871a249d52777578100d53ff8333e2dee7d15c6045d36d7f"
         }
       },
       "fileName": "products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account.mdx"
@@ -98783,94 +98783,94 @@
     },
     {
       "fileId": "f6ecab825f1b2d4bcebd51e82ab89ae2dc0706dd4f281a095cf42c7c0cf242fc",
-      "versionId": "1b7730890d0a0aaa199813f72ff3f6308f5ee9fb113b091a92475458b5e04680",
+      "versionId": "68ba33782ca31e90a50ddd4da000f4ffde85a990acd1d209c9228a130178d1a0",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.079Z",
-          "fileName": "es/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "1d4bc056720d6fd05190c7a57eec9c9bd078e385fb7c920fe66f89c8646ee49c"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:10.079Z",
-          "fileName": "ja/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "c906d93adaa0927fa03c2029ed319330d3dead2620b8bbdbfe8776abdb01924c"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.079Z",
-          "fileName": "ko/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "5fedfaa6cf4677f72a2b8304bbbd3ead9e02cc949a146374bec5bf45b6b027e3"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
-          "fileName": "pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "6716d05621b891a8504a924fdb4b50a6f806ed98d140693c955931f4ebf2c24d"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
-          "fileName": "ru/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "9b45bd6866252796ce29e4dd945de40bf20f910c5662f41b449d9e345eaf75aa"
-        },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
+          "updatedAt": "2026-12-03T00:43:31.836Z",
           "fileName": "zh/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "340e9fb64fd4caea4c983c643f423a71ded2600dd0ea0565abacae3efbfcdef5"
+          "postProcessHash": "0144978242f64599a5236ae296823fe0f709fd59c6ff0f7b72287f5806b5fece"
         },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
-          "fileName": "ar/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "8e5fb07fcb9eb58a64aea0b040ee8f2b91e41505120493a647d9990c6b56a2b1"
+        "es": {
+          "updatedAt": "2026-12-03T00:43:31.838Z",
+          "fileName": "es/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "9e9d5f0e7993616c8be2854738729f4ca3105329a1c58df2ffef1b1e8ce10f23"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
+          "updatedAt": "2026-12-03T00:43:31.838Z",
           "fileName": "fr/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "bd0733b1928d4387e252c521d829a796a988b21b244e5d2aea095ed16a43113b"
+          "postProcessHash": "c44a04e9f0d20165e60706c97191892ad656daa3baac65eacea0e79bdb13bc74"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:43:31.839Z",
+          "fileName": "pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "4dfc6bf79c41ca0778c306afd6c6b76ce31976915a0fa5a6cfc03d8ddf8e3351"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:43:31.841Z",
+          "fileName": "ja/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "b8946d31e99b24e6f3ab195fe09b511b67e5c81d9ddcb906a0b4815475009c9e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:43:31.842Z",
+          "fileName": "ko/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "c8adc674e2b4f3a386e288d418a9e7ce900cd604e43a8a0dd015bd871b1f82c1"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:43:31.842Z",
+          "fileName": "ru/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "271190df3ff3b4bff938e472a3b7e15c908e1bfa8bfa135738c1771a41a8dd37"
+        },
+        "ar": {
+          "updatedAt": "2026-12-03T00:43:31.842Z",
+          "fileName": "ar/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "e69a9f60e37d759beae51331625211fa4b619164cbbd386cb2f8e6dd1cffc10c"
         }
       },
       "fileName": "products/cloud/guides/security/compliance/hipaa-onboarding.mdx"
     },
     {
       "fileId": "a61c168569757652ab204e871a862e280b5768941ea0a705d7856bac99807adb",
-      "versionId": "229ce0e5ba9009bebe84f439e87df43af717d6bcc4f180638942557823c9fabd",
+      "versionId": "be2d95a5d09cf6d6528d64be03556ab579cd6b132e0f8eb30baa64411cfeb86e",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:10.080Z",
+          "updatedAt": "2026-12-03T00:43:31.839Z",
           "fileName": "es/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "b57525df5b3651ed20ebe8c7e4e0a3790355640154926854db015638cc1e1188"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
-          "fileName": "ja/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "78863aa6216d34394c958ba1e18cf88a71ca64e5b504131fd497864fb92ffc6b"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
-          "fileName": "ko/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "4596612ec9ab5783aad259501405c51d72c80386d932cbc9454e1c53058f61ca"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
-          "fileName": "pt-BR/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "ee14dc14205bb88de92d199bb71e69075759e7729465c4c621fe92dd9194ce76"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
-          "fileName": "ru/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "0b349addd869008da337dccab72ebec797751db76cd21da57cfc1b7f5f5f93ff"
+          "postProcessHash": "bd04a4a29cfca0e7a450860f6a801e7e64d98bed079c2530f8d48f43d7f1e834"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
+          "updatedAt": "2026-12-03T00:43:31.840Z",
           "fileName": "zh/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "8f5ed429b15c1598c703e7adc3e0b2892ffde688b5563c89260a1c7722e0d17c"
+          "postProcessHash": "345e8569f803cf1c769e131f9b9297f343db02f96b4dbb866240e03139541d65"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T00:43:31.841Z",
+          "fileName": "pt-BR/products/cloud/guides/security/compliance/pci-onboarding.mdx",
+          "postProcessHash": "9b7fcc8416837365a0245d6cf8bc635bcb3aac968dcfa9b874c41c771a8e7193"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
+          "updatedAt": "2026-12-03T00:43:31.841Z",
           "fileName": "ar/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "10ecd7bef0e57e33754b3a470978eb5545e6cac4f0a7a617ec23be17b038611e"
+          "postProcessHash": "4921e0f647bb93d52ee42e6ee3b8bcd8de341deac1362c6bebabbf3950f7a494"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T00:43:31.841Z",
+          "fileName": "ja/products/cloud/guides/security/compliance/pci-onboarding.mdx",
+          "postProcessHash": "60e390e25af65598773556e914312c7b2cfca192a0ad77142a52edc7df1d5599"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T00:43:31.843Z",
+          "fileName": "ko/products/cloud/guides/security/compliance/pci-onboarding.mdx",
+          "postProcessHash": "3ee5ef53a7ac0ce7ce6c66382aa2a139c8358f4df23d435dcb516b30338c6dd3"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.081Z",
+          "updatedAt": "2026-12-03T00:43:31.843Z",
           "fileName": "fr/products/cloud/guides/security/compliance/pci-onboarding.mdx",
-          "postProcessHash": "ee4fd47536892b520ede538cda44a945171a5c1056a5258d0a8e5efaaa83f53e"
+          "postProcessHash": "ca243bdb5db678e081978ff5d2f2f9929b2e5b6616605e776102bcb83a71d4f2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-03T00:43:31.844Z",
+          "fileName": "ru/products/cloud/guides/security/compliance/pci-onboarding.mdx",
+          "postProcessHash": "301cde9ecef317c1da1d161a8feb352e13d8cc04fcaadb1ba204082852e0ad04"
         }
       },
       "fileName": "products/cloud/guides/security/compliance/pci-onboarding.mdx"

@@ -86,7 +86,7 @@ ClickHouse Cloud 允许将备份导出到您自己的云服务提供商 (CSP) �
 <Warning>
   **无法将备份导出到自有存储桶的服务**
 
-  使用 **HIPAA 合规** 或 **符合 PCI 标准** 区域类型创建的服务 (受监管服务) ，以及使用 [透明数据加密 (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务，均不支持将备份导出到您自己的存储桶。
+  使用 **HIPAA** 或 **PCI** 合规类型创建的服务 (受监管服务) ，以及使用 [透明数据加密 (TDE)](/zh/products/cloud/guides/security/cmek#transparent-data-encryption-tde) 的服务，均不支持将备份导出到您自己的存储桶。
 
   对于受监管服务，这是受监管环境的一项安全管控措施，而非可调整的设置：控制台中的 **Set up 外部备份** 选项已禁用，且不会授予 `BACKUP` 特权，因此也无法通过 `BACKUP ... TO` 将备份写入外部存储桶。由 ClickHouse 管理的备份、可配置的备份计划，以及恢复到同一区域中新服务的功能仍然可用。请参阅 [HIPAA 引导指南](/zh/products/cloud/guides/security/compliance/hipaa-onboarding#backups) 和 [PCI 引导指南](/zh/products/cloud/guides/security/compliance/pci-onboarding#backups)。
 </Warning>

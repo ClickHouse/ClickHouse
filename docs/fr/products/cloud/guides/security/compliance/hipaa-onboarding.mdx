@@ -76,8 +76,9 @@ Cette page explique comment activer le déploiement de services conformes à la 
   </Step>
 
   <Step title="Déployer des services dans des régions conformes à la HIPAA" id="deploy-hipaa-services">
-    1. Sélectionnez **Nouveau service** dans le coin supérieur gauche de l&#39;écran d&#39;accueil de la console
-    2. Remplacez le **Type de région** par **Conforme à la HIPAA**
+    1. Sélectionnez **Nouveau service** dans le coin supérieur gauche de l&#39;écran d&#39;accueil de la console.
+    2. Sélectionnez un fournisseur de services cloud et une région prenant en charge HIPAA. Pour chaque région, la liste indique sous **Disponibilité de la conformité** les types de conformité pris en charge.
+    3. Sous **Conformité**, sélectionnez **HIPAA**.
 
     <br />
 
@@ -91,7 +92,7 @@ Cette page explique comment activer le déploiement de services conformes à la 
 
     <br />
 
-    3. Saisissez un nom pour le service et renseignez les autres informations
+    4. Saisissez un nom pour le service et renseignez les autres informations.
 
     Pour obtenir la liste complète des fournisseurs de services cloud et des services conformes à la HIPAA, consultez notre page [Supported cloud regions](/fr/products/cloud/reference/supported-regions).
   </Step>
@@ -103,19 +104,19 @@ Cette page explique comment activer le déploiement de services conformes à la 
 
 Nous recommandons vivement aux clients de déployer leurs services dans des environnements conformes lorsque cela est nécessaire. La migration de services depuis une région standard vers une région conforme à la HIPAA nécessite une restauration à partir d’une sauvegarde et peut entraîner une interruption de service.
 
-Si vous devez migrer des régions standard vers des régions conformes à la HIPAA, suivez ces étapes pour effectuer la migration en libre-service :
+Si vous devez migrer des régions standard vers des régions conformes à la HIPAA, suivez ces étapes pour effectuer la migration en libre-service :
 
 1. Sélectionnez le service à migrer.
-2. Cliquez sur **Backups** dans le panneau de gauche.
-3. Sélectionnez les trois points à gauche de la sauvegarde à restaurer.
-4. Sélectionnez le **Type de région** afin de restaurer la sauvegarde vers une région conforme à la HIPAA.
+2. Cliquez sur **Sauvegardes** dans le panneau de gauche.
+3. Cliquez sur **Restore** à côté de la sauvegarde à restaurer.
+4. Sous **Conformité**, sélectionnez **HIPAA** afin de restaurer la sauvegarde vers un service conforme à la HIPAA.
 5. Une fois la restauration terminée, exécutez quelques requêtes pour vérifier que les schémas et le nombre d’enregistrements correspondent aux attentes.
 6. Supprimez l’ancien service.
 
 <Info>
   **Restrictions**
 
-  Les services doivent rester chez le même fournisseur de cloud et dans la même région géographique. Ce processus migre le service vers l’environnement conforme chez le même fournisseur de cloud et dans la même région.
+  Les services doivent rester chez le même fournisseur de services cloud et dans la même région géographique. Ce processus migre le service vers l’environnement conforme chez le même fournisseur de services cloud et dans la même région.
 </Info>
 
 ## Sauvegardes pour les services conformes à la HIPAA {#backups}
