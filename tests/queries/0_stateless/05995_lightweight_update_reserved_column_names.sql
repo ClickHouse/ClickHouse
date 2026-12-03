@@ -1,3 +1,5 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- The full-definition ATTACH below repeats the ascending key the table was created with.
 -- Lightweight updates are not supported for a table with a column named like a virtual column that patch parts use.
 -- `UPDATE` is rejected; `DELETE` and `ALTER UPDATE` fall back to a mutation when the mode allows it.
 
@@ -15,6 +17,8 @@ DROP TABLE IF EXISTS t_lwu_reserved_5;
 DROP TABLE IF EXISTS t_lwu_reserved_6;
 DROP TABLE IF EXISTS t_lwu_reserved_7;
 DROP TABLE IF EXISTS t_lwu_reserved_8;
+DROP TABLE IF EXISTS t_lwu_reserved_9;
+DROP TABLE IF EXISTS t_lwu_reserved_10;
 
 CREATE TABLE t_lwu_reserved (_part UInt32, k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -123,6 +127,22 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 SELECT k, x FROM {CLICKHOUSE_DATABASE_1:Identifier}.t ORDER BY k;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
+-- Dropping or clearing such a column does not drop the column of the patch part.
+CREATE TABLE t_lwu_reserved_9 (k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1';
+CREATE TABLE t_lwu_reserved_10 (k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_lwu_reserved_9 VALUES (1, 100), (2, 200), (3, 300);
+INSERT INTO t_lwu_reserved_10 VALUES (1, 100), (2, 200), (3, 300);
+UPDATE t_lwu_reserved_9 SET x = 999 WHERE k = 2;
+UPDATE t_lwu_reserved_10 SET x = 999 WHERE k = 2;
+ALTER TABLE t_lwu_reserved_9 ADD COLUMN _part_offset UInt64;
+ALTER TABLE t_lwu_reserved_10 ADD COLUMN _part_data_version UInt64;
+ALTER TABLE t_lwu_reserved_9 DROP COLUMN _part_offset;
+ALTER TABLE t_lwu_reserved_10 CLEAR COLUMN _part_data_version;
+SELECT k, x FROM t_lwu_reserved_9 ORDER BY k;
+SELECT k, x FROM t_lwu_reserved_10 ORDER BY k;
+
 DROP TABLE t_lwu_reserved;
 DROP TABLE t_lwu_reserved_2;
 DROP TABLE t_lwu_reserved_3;
@@ -131,3 +151,5 @@ DROP TABLE t_lwu_reserved_5;
 DROP TABLE t_lwu_reserved_6;
 DROP TABLE t_lwu_reserved_7;
 DROP TABLE t_lwu_reserved_8;
+DROP TABLE t_lwu_reserved_9;
+DROP TABLE t_lwu_reserved_10;
