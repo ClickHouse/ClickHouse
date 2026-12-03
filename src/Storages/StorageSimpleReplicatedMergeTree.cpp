@@ -192,7 +192,7 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree");
     checkSettingsAreSupported(*getSettings());
 
-    initializeDirectoriesAndFormatVersion(relative_data_path_, LoadingStrictnessLevel::ATTACH <= mode, date_column_name);
+    initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
     /// The tasks are activated when the table starts and when the replica gets a session with Keeper.
     auto storage_id = getStorageID();
@@ -215,10 +215,10 @@ StorageSimpleReplicatedMergeTree::StorageSimpleReplicatedMergeTree(
         changes_in_keeper->metadata_watch = makeWatchCallback([](ChangesInKeeper & changes) { changes.metadata = true; });
     }
 
-    loadDataParts(LoadingStrictnessLevel::FORCE_RESTORE <= mode, std::nullopt);
+    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         /// The table is being created by a query: create it in Keeper right now, so the query fails if it is not possible.
         try
