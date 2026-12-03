@@ -1588,7 +1588,9 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'limit' of '$filter' must be a positive whole number or null");
                 return makeASTFunction("arraySlice", std::move(mapped), makeLiteral(Field(UInt64(1))), parseMongoAggregateExpression(limit));
             }
-            if (limit.IsBool() || limit.IsString() || limit.IsArray())
+            /// A string is an expression only when it is a field path or a variable, such as `"$a"`.
+            const bool is_literal_string = limit.IsString() && (limit.GetStringLength() == 0 || limit.GetString()[0] != '$');
+            if (limit.IsBool() || is_literal_string || limit.IsArray())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'limit' of '$filter' must be a positive whole number or null");
 
             /** A computed limit is checked when it is evaluated, and a `null` one is no limit, as

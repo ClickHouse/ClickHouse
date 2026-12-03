@@ -21,7 +21,7 @@ run() {
 }
 
 run_error() {
-    ${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --query "$1" 2>&1 | grep -o -m1 "must be a positive whole number or null"
+    ${CLICKHOUSE_CLIENT} --dialect mongo --enable_mongo_dialect 1 --query "$1" 2>&1 | grep -o -m1 "must be a positive whole number or null" | head -n1
 }
 
 echo '-- repeated limit'
