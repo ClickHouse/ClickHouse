@@ -325,6 +325,47 @@ TEST(ColumnString, FilterConsistentColumnStillWorks)
         ASSERT_EQ(filtered_str.getDataAt(i), std::string_view("abcd"));
 }
 
+/// Offsets [4, 2, 12] end at chars.size(), so only the scan for decreasing offsets catches them, and it
+/// runs in debug and sanitizer builds only. Keeping row 1 alone makes the helper compute its size as
+/// 2 - 4.
+#ifdef DEBUG_OR_SANITIZER_BUILD
+
+TEST(ColumnString, FilterDippingOffsetThrows)
+{
+    auto source = makeStringColumnWithDippingOffset();
+    IColumn::Filter filt{0, 1, 0};
+
+    try
+    {
+        source->filter(filt, /*result_size_hint=*/ -1);
+        FAIL() << "filter did not detect a dipping intermediate offset";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::INCORRECT_DATA);
+        ASSERT_NE(std::string::npos, std::string(e.message()).find("inconsistent with chars"));
+    }
+}
+
+TEST(ColumnString, FilterInPlaceDippingOffsetThrows)
+{
+    auto source = makeStringColumnWithDippingOffset();
+    IColumn::Filter filt{0, 1, 0};
+
+    try
+    {
+        source->filter(filt);
+        FAIL() << "in-place filter did not detect a dipping intermediate offset";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::INCORRECT_DATA);
+        ASSERT_NE(std::string::npos, std::string(e.message()).find("inconsistent with chars"));
+    }
+}
+
+#endif
+
 TEST(ColumnString, InsertManyFromRejectsSizeOverflow)
 {
     auto source = ColumnString::create();
