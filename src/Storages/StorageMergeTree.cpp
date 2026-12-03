@@ -2653,6 +2653,23 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
 
+        /// The entries of the map belong to the current leadership epoch: an acquisition increments the epoch
+        /// before its takeover reload (`loadMutations(true)`) runs, and the reload registers the entries under
+        /// this mutex. So a command that was admitted in an earlier epoch must not take an entry out of the map.
+        /// It would be an entry of the reload, possibly of another mutation, which a leader in between has
+        /// accepted under the same name, and the leadership check below would then reject the command without
+        /// putting the entry back (see `restoreKilledMutationEntry`), so the mutation would stay on the shared
+        /// storage while its leader does not know about it.
+        if (leader_election_ptr)
+        {
+            const UInt64 current_epoch = currentLeadershipEpoch();
+            if (current_epoch != admission_epoch)
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Leadership epoch changed ({} -> {}) after KILL MUTATION was admitted; rejecting it before "
+                    "the mutation {} is cancelled, because the mutation belongs to the new leadership epoch (leader_election)",
+                    admission_epoch, current_epoch, mutation_id);
+        }
+
         auto it = current_mutations_by_version.find(mutation_version);
         if (it != current_mutations_by_version.end())
         {
