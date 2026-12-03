@@ -194,7 +194,7 @@ void ASTIdentifier::setShortName(const String & new_name)
     semantic->table = table;
 }
 
-void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+static void updateHashOfName(SipHash & hash_state, const String & full_name, const std::vector<String> & name_parts)
 {
     hash_state.update(full_name.size());
     hash_state.update(full_name);
@@ -204,6 +204,11 @@ void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases
         hash_state.update(part.size());
         hash_state.update(part);
     }
+}
+
+void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+{
+    updateHashOfName(hash_state, full_name, name_parts);
     ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -523,7 +528,12 @@ void ASTTableIdentifier::resetTable(const String & database_name, const String &
 void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     hash_state.update(uuid);
-    ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
+    /// The parts as formatted: `db.ns.t` is written as ``db.`ns.t` ``.
+    if (name_parts.size() > 2)
+        updateHashOfName(hash_state, full_name, {name_parts[0], getTableName()});
+    else
+        updateHashOfName(hash_state, full_name, name_parts);
+    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
 void ASTTableIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
