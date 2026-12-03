@@ -1,13 +1,14 @@
 #pragma once
 
-#include <list>
 #include <mutex>
-#include <unordered_map>
 
 #include <base/UUID.h>
 
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/Logger_fwd.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <Parsers/IAST_fwd.h>
@@ -129,13 +130,13 @@ private:
 
     /// Notify subscribers about changes described by vector of events `tx`. Takes `notify_mutex` before unlocking
     /// `lock`, so transactions are delivered in the order they were computed.
-    void unlockAndNotify(std::unique_lock<std::recursive_mutex> & lock, const std::vector<Event> & tx);
+    void unlockAndNotify(std::unique_lock<std::recursive_mutex> & lock, const VectorWithMemoryTracking<Event> & tx);
 
     /// Return true iff own and inherited entities have a reference path from `source` to `target`
     [[nodiscard]] bool isIndirectlyReferenced(const WorkloadEntityKey & target, const WorkloadEntityKey & source) const;
 
     /// Returns an ordered vector of `entities` with an optional `change` applied
-    static std::vector<Event> orderEntities(const WorkloadEntities & entities, const std::optional<Event> & change = {});
+    static VectorWithMemoryTracking<Event> orderEntities(const WorkloadEntities & entities, const std::optional<Event> & change = {});
 
     /// Creates all workload entities accumulated from a backup (see restore()) in a proper order, in a single data restore task.
     /// throw_if_exists / replace_if_exists are derived from the create_workloads_and_resources restore setting.
@@ -157,7 +158,7 @@ private:
     struct Handlers
     {
         std::mutex mutex;
-        std::list<HandlerEntryPtr> list;
+        ListWithMemoryTracking<HandlerEntryPtr> list;
     };
     /// shared_ptr is here for safety because WorkloadEntityStorageBase can be destroyed before all subscriptions are removed.
     std::shared_ptr<Handlers> handlers;
@@ -173,12 +174,12 @@ private:
 
     // Workload entities collected from a backup before being restored together (see restore()).
     // Keyed by the restore operation's UUID so concurrent restores do not share or overwrite each other's accumulated entities.
-    std::unordered_map<UUID, WorkloadEntities> entities_to_restore;
+    UnorderedMapWithMemoryTracking<UUID, WorkloadEntities> entities_to_restore;
 
     // A single consistent snapshot of own_entities taken once per backup operation (keyed by the backup UUID),
     // so that system.workloads and system.resources -- backed up via two separate backup() calls on this shared
     // storage -- are captured from the same view (see backup()).
-    mutable std::unordered_map<UUID, WorkloadEntities> entities_to_backup;
+    mutable UnorderedMapWithMemoryTracking<UUID, WorkloadEntities> entities_to_backup;
 
     String master_thread_resource; /// visible resource for master threads
     String worker_thread_resource; /// visible resource for worker threads

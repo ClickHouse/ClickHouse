@@ -1,4 +1,3 @@
-#include <vector>
 #include <string>
 #include <iomanip>
 #include <iostream>
@@ -7,6 +6,7 @@
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Examples/clickhouse_examples.h>
 
 
@@ -24,7 +24,7 @@
 
 int mainEntryExampleSipHashPerf(int, char **)
 {
-    std::vector<std::string> data;
+    DB::VectorWithMemoryTracking<std::string> data;
     DB::ReadBufferFromFileDescriptor in(STDIN_FILENO);
 
     std::cerr << std::fixed << std::setprecision(3);

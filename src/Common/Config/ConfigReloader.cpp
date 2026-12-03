@@ -22,7 +22,7 @@ namespace ErrorCodes
 
 ConfigReloader::ConfigReloader(
         std::string_view config_path_,
-        const std::vector<std::string>& extra_paths_,
+        const VectorWithMemoryTracking<std::string>& extra_paths_,
         const std::string & preprocessed_dir_,
         std::unique_ptr<zkutil::ZooKeeperNodeCache> && zk_node_cache_,
         const Coordination::EventPtr & zk_changed_event_,

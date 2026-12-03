@@ -16,6 +16,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Examples/clickhouse_examples.h>
 
 
@@ -34,13 +35,13 @@ using SimpleThreadPool = ThreadPoolImpl<ThreadFromGlobalPoolSimple>;
 
 using Key = UInt64;
 using Value = UInt64;
-using Source = std::vector<Key>;
+using Source = DB::VectorWithMemoryTracking<Key>;
 
 template <typename Map>
 struct AggregateIndependent
 {
     template <typename Creator, typename Updater>
-    static void NO_INLINE execute(const Source & data, size_t num_threads, std::vector<std::unique_ptr<Map>> & results,
+    static void NO_INLINE execute(const Source & data, size_t num_threads, DB::VectorWithMemoryTracking<std::unique_ptr<Map>> & results,
                         Creator && creator, Updater && updater,
                         SimpleThreadPool & pool)
     {
@@ -78,7 +79,7 @@ template <typename Map>
 struct AggregateIndependentWithSequentialKeysOptimization
 {
     template <typename Creator, typename Updater>
-    static void NO_INLINE execute(const Source & data, size_t num_threads, std::vector<std::unique_ptr<Map>> & results,
+    static void NO_INLINE execute(const Source & data, size_t num_threads, DB::VectorWithMemoryTracking<std::unique_ptr<Map>> & results,
                         Creator && creator, Updater && updater,
                         SimpleThreadPool & pool)
     {
@@ -150,7 +151,7 @@ struct MergeSequentialTransposed    /// In practice not better than usual.
                         Merger && merger,
                         SimpleThreadPool &)
     {
-        std::vector<typename Map::iterator> iterators(num_maps);
+        DB::VectorWithMemoryTracking<typename Map::iterator> iterators(num_maps);
         for (size_t i = 1; i < num_maps; ++i)
             iterators[i] = source_maps[i]->begin();
 
@@ -186,7 +187,7 @@ struct MergeParallelForTwoLevelTable
         for (size_t bucket = 0; bucket < Map::NUM_BUCKETS; ++bucket)
             pool.scheduleOrThrowOnError([&, bucket, num_maps]
             {
-                std::vector<typename Map::Impl *> section(num_maps);
+                DB::VectorWithMemoryTracking<typename Map::Impl *> section(num_maps);
                 for (size_t i = 0; i < num_maps; ++i)
                     section[i] = &source_maps[i]->impls[bucket];
 
@@ -208,7 +209,7 @@ struct Work
                         Creator && creator, Updater && updater, Merger && merger,
                         SimpleThreadPool & pool)
     {
-        std::vector<std::unique_ptr<Map>> intermediate_results;
+        DB::VectorWithMemoryTracking<std::unique_ptr<Map>> intermediate_results;
 
         Stopwatch watch;
 
@@ -233,7 +234,7 @@ struct Work
 
         watch.restart();
 
-        std::vector<Map*> intermediate_results_ptrs(num_maps);
+        DB::VectorWithMemoryTracking<Map*> intermediate_results_ptrs(num_maps);
         for (size_t i = 0; i < num_maps; ++i)
             intermediate_results_ptrs[i] = intermediate_results[i].get();
 

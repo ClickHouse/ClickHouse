@@ -24,13 +24,13 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
-#include <vector>
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Examples/clickhouse_examples.h>
 
 using namespace DB;
@@ -229,10 +229,10 @@ int mainEntryExampleMemoryTrackerBenchmark(int argc, char ** argv)
                   opts.mode == Mode::FreeOnly   ? "free-only"  : "new-delete")
               << "\n";
 
-    std::vector<std::thread> workers;
+    VectorWithMemoryTracking<std::thread> workers;
     workers.reserve(opts.threads);
-    std::vector<Int64> ops_done(opts.threads, 0);
-    std::vector<UInt64> elapsed_ns(opts.threads, 0);
+    VectorWithMemoryTracking<Int64> ops_done(opts.threads, 0);
+    VectorWithMemoryTracking<UInt64> elapsed_ns(opts.threads, 0);
 
     std::atomic<bool> start{false};
 

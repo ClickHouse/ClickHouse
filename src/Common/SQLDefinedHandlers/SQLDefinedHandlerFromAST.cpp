@@ -18,7 +18,6 @@
 
 #include <algorithm>
 #include <string_view>
-#include <vector>
 
 #include <fmt/ranges.h>
 
@@ -57,7 +56,7 @@ SQLDefinedHandler::URLMatchType convertURLMatchType(ASTCreateHandlerQuery::URLMa
 /// Both wrappers must therefore be looked through, recursively, so that the method fences below follow the
 /// statements that really run instead of the wrapper kind. A bare `EXECUTE AS <user>` wraps nothing - it is the
 /// statement itself (and mutates the session, see `statementHasSideEffectsUnderReadonly`).
-void collectExecutedStatements(const IAST & query, std::vector<const IAST *> & result)
+void collectExecutedStatements(const IAST & query, VectorWithMemoryTracking<const IAST *> & result)
 {
     if (const auto * parallel_with = query.as<ASTParallelWithQuery>())
     {
@@ -78,9 +77,9 @@ void collectExecutedStatements(const IAST & query, std::vector<const IAST *> & r
     result.push_back(&query);
 }
 
-std::vector<const IAST *> getExecutedStatements(const IAST & query)
+VectorWithMemoryTracking<const IAST *> getExecutedStatements(const IAST & query)
 {
-    std::vector<const IAST *> result;
+    VectorWithMemoryTracking<const IAST *> result;
     collectExecutedStatements(query, result);
     return result;
 }
@@ -307,7 +306,7 @@ bool isMutatingHTTPMethod(const String & method)
 }
 
 
-void collectExecutedStatementsMutable(ASTPtr & query, std::vector<ASTPtr *> & result)
+void collectExecutedStatementsMutable(ASTPtr & query, VectorWithMemoryTracking<ASTPtr *> & result)
 {
     if (query->as<ASTParallelWithQuery>())
     {
@@ -328,9 +327,9 @@ void collectExecutedStatementsMutable(ASTPtr & query, std::vector<ASTPtr *> & re
 
 }
 
-std::vector<ASTPtr *> getExecutedStatements(ASTPtr & query)
+VectorWithMemoryTracking<ASTPtr *> getExecutedStatements(ASTPtr & query)
 {
-    std::vector<ASTPtr *> result;
+    VectorWithMemoryTracking<ASTPtr *> result;
     collectExecutedStatementsMutable(query, result);
     return result;
 }

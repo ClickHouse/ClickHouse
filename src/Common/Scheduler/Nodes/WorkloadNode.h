@@ -19,9 +19,10 @@
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/WorkloadSettings.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <unordered_map>
 
 
 namespace DB
@@ -297,7 +298,7 @@ protected:
     struct FairnessBranch
     {
         NodePtr root; /// FairPolicy node is used if multiple children with the same priority are attached
-        std::unordered_map<String, SelfPtr> children; // basename -> child
+        UnorderedMapWithMemoryTracking<String, SelfPtr> children; // basename -> child
 
         [[nodiscard]] bool empty() const { return children.empty(); }
 
@@ -368,7 +369,7 @@ protected:
     struct ChildrenBranch
     {
         NodePtr root; /// PriorityPolicy node is used if multiple children with different priority are attached
-        std::unordered_map<Priority::Value, FairnessBranch> branches; /// Branches for different priority values
+        UnorderedMapWithMemoryTracking<Priority::Value, FairnessBranch> branches; /// Branches for different priority values
 
         // Returns true iff there are no workload children attached
         [[nodiscard]] bool empty() const { return branches.empty(); }
@@ -737,7 +738,7 @@ public:
             throw Exception(ErrorCodes::INVALID_SCHEDULER_NODE, "Unable to link to workload '{}' that has children", this->basename);
     }
 
-    void addRawPointerNodes(std::vector<SchedulerNodePtr> & nodes) final
+    void addRawPointerNodes(VectorWithMemoryTracking<SchedulerNodePtr> & nodes) final
     {
         if constexpr (Traits::addRawPointerThrottler)
         {

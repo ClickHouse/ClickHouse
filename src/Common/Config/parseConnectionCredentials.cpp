@@ -16,7 +16,7 @@ ConnectionsCredentials parseConnectionsCredentials(const Poco::Util::AbstractCon
 
     std::string connection_or_host = connection_name.value_or(host);
 
-    std::vector<std::string> keys;
+    std::vector<std::string> keys; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled by `Poco::Util::AbstractConfiguration::keys`
     config.keys("connections_credentials", keys);
     bool connection_found = false;
     for (const auto & key : keys)

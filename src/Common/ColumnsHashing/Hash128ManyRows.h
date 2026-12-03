@@ -3,9 +3,9 @@
 #include <Columns/IColumn.h>
 #include <Common/ColumnsHashing/HashMethod.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
 
 
 namespace DB::ColumnsHashing
@@ -54,7 +54,7 @@ private:
     };
 
     /// Appends the parts of `column`. Returns false if `buildRange` cannot copy the bytes that `hash128` hashes for it.
-    static bool addParts(const IColumn & column, std::vector<Part> & parts);
+    static bool addParts(const IColumn & column, VectorWithMemoryTracking<Part> & parts);
     /// These set `keys[i]` to `build(row_at(i))` for `i` in [0, num_rows), for at most 256 rows.
     template <typename RowAt>
     void buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
@@ -63,7 +63,7 @@ private:
 
     ColumnRawPtrs key_columns;
     Layout layout = Layout::PerRow;
-    std::vector<Part> parts;
+    VectorWithMemoryTracking<Part> parts;
     /// The total size of the fixed-width parts.
     size_t fixed_size = 0;
     /// The rows that `buildFixedRows` and `buildRows` copy. The kernel reads up to 8 bytes before a row shorter than 8

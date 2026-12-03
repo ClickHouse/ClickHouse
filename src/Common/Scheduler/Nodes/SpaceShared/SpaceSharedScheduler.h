@@ -43,14 +43,13 @@ public:
     {
         if (scheduler.joinable())
         {
+            // `stop` is called from the destructor, and callbacks run in this thread, so they must not throw either
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             stop_flag.store(true, std::memory_order_relaxed);
             events.enqueue([]{}); // just to wake up thread
             scheduler.join();
             if (graceful)
             {
-                // Callbacks run in this thread, which must not throw either
-                LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
-
                 // Do the same cycle as schedulerThread() but never block or wait postponed events
                 while (true)
                 {

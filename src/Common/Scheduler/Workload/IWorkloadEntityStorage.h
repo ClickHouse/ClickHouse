@@ -3,9 +3,11 @@
 #include <base/types.h>
 #include <base/scope_guard.h>
 
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+
 #include <compare>
 #include <limits>
-#include <map>
 #include <string_view>
 
 #include <Interpreters/Context_fwd.h>
@@ -102,7 +104,7 @@ struct WorkloadEntityKey
 };
 
 /// Maps a workload entity into its CREATE query
-using WorkloadEntities = std::map<WorkloadEntityKey, ASTPtr>;
+using WorkloadEntities = MapWithMemoryTracking<WorkloadEntityKey, ASTPtr>;
 
 /// Reserved names of the implicit resources.
 inline constexpr std::string_view IMPLICIT_CPU_RESOURCE_NAME = "__server_cpu__";
@@ -193,7 +195,7 @@ public:
         String name;
         ASTPtr entity; /// new or changed entity, null if removed
     };
-    using OnChangedHandler = std::function<void(const std::vector<Event> &)>;
+    using OnChangedHandler = std::function<void(const VectorWithMemoryTracking<Event> &)>;
 
     /// Gets all visible entities, passes them through `handler` and subscribes for all later transactions.
     /// Destroying the returned guard stops further calls and, if `handler` is already running, waits for it to return.

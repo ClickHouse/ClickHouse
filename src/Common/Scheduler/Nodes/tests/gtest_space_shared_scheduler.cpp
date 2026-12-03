@@ -7,8 +7,10 @@
 #include <Common/Scheduler/Nodes/SpaceShared/FairAllocation.h>
 #include <Common/Scheduler/Nodes/SpaceShared/PrecedenceAllocation.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <barrier>
 #include <cstdlib>
@@ -640,7 +642,7 @@ TEST(SchedulerSpaceShared, ConcurrentReservations)
     std::barrier<> start_barrier(num_threads + 1);
     std::atomic<int> completed{0};
 
-    std::vector<std::thread> threads;
+    VectorWithMemoryTracking<std::thread> threads;
     for (int i = 0; i < num_threads; ++i)
     {
         threads.emplace_back([&, i]
@@ -1629,7 +1631,7 @@ TEST(SchedulerSpaceShared, ConcurrentSpillChurn)
     AllocationLimit * limit = r.addLimit("/", 1000000000); // huge hard limit: no kills, only spills
     FairAllocation * fair = r.addFair("/fair", limit);
     constexpr size_t num_queues = 4;
-    std::vector<AllocationQueue *> queues;
+    VectorWithMemoryTracking<AllocationQueue *> queues;
     for (size_t i = 0; i < num_queues; ++i)
         queues.push_back(r.addQueueUnder(fmt::format("/fair/q{}", i), fair));
     r.registerResource();
@@ -1640,7 +1642,7 @@ TEST(SchedulerSpaceShared, ConcurrentSpillChurn)
     std::atomic<size_t> total_spills{0};
     std::barrier<> start_barrier(num_threads + 1);
 
-    std::vector<std::thread> threads;
+    VectorWithMemoryTracking<std::thread> threads;
     for (size_t th = 0; th < num_threads; ++th)
     {
         threads.emplace_back([&, th]
@@ -1767,7 +1769,7 @@ TEST(SchedulerSpaceShared, ReclaimablePerfDescentByDepth)
         auto [limit, queue] = buildChain(r, depth);
         r.registerResource();
 
-        std::list<SpillableAllocation> allocs;
+        ListWithMemoryTracking<SpillableAllocation> allocs;
         allocs.emplace_back(queue, "a", 10000);
         allocs.back().reportReclaimable(5000);
         r.sync(); // ensure the reclaimable set is populated before measuring
@@ -1790,12 +1792,12 @@ TEST(SchedulerSpaceShared, ReclaimablePerfDescentByWidth)
         SpaceSharedResourceHolder r(t);
         AllocationLimit * limit = r.addLimit("/", 1000000000);
         FairAllocation * fair = r.addFair("/fair", limit);
-        std::vector<AllocationQueue *> queues;
+        VectorWithMemoryTracking<AllocationQueue *> queues;
         for (size_t i = 0; i < width; ++i)
             queues.push_back(r.addQueueUnder(fmt::format("/fair/q{}", i), fair));
         r.registerResource();
 
-        std::list<SpillableAllocation> allocs;
+        ListWithMemoryTracking<SpillableAllocation> allocs;
         for (size_t i = 0; i < width; ++i)
         {
             allocs.emplace_back(queues[i], fmt::format("a{}", i), 10000);
@@ -1820,7 +1822,7 @@ TEST(SchedulerSpaceShared, ReclaimablePerfDescentByAllocations)
         auto [limit, queue] = buildChain(r, 0);
         r.registerResource();
 
-        std::list<SpillableAllocation> allocs;
+        ListWithMemoryTracking<SpillableAllocation> allocs;
         for (size_t i = 0; i < count; ++i)
         {
             allocs.emplace_back(queue, fmt::format("a{}", i), 10000);

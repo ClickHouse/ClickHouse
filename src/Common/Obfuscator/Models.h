@@ -38,6 +38,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Common/DateLUT.h>
 #include <base/arithmeticOverflow.h>
@@ -813,8 +814,8 @@ private:
     UInt64 seed;
 
     /// The values of the type, sorted, and the image of each of them under the permutation.
-    std::vector<T> values;
-    std::vector<T> permuted_values;
+    VectorWithMemoryTracking<T> values;
+    VectorWithMemoryTracking<T> permuted_values;
 
     void updatePermutation()
     {
@@ -1010,7 +1011,7 @@ private:
 
     MarkovModelParameters params;
 
-    std::vector<CodePoint> code_points;
+    VectorWithMemoryTracking<CodePoint> code_points;
 
     /// Special code point to form context before beginning of string.
     static constexpr CodePoint BEGIN = -1;
@@ -1525,10 +1526,10 @@ public:
 class TupleModel : public IModel
 {
 private:
-    std::vector<ModelPtr> element_models;
+    VectorWithMemoryTracking<ModelPtr> element_models;
 
 public:
-    explicit TupleModel(std::vector<ModelPtr> element_models_) : element_models(std::move(element_models_)) {}
+    explicit TupleModel(VectorWithMemoryTracking<ModelPtr> element_models_) : element_models(std::move(element_models_)) {}
 
     void train(const IColumn & column) override
     {
@@ -1732,7 +1733,7 @@ public:
             const auto & elements = type->getElements();
             const auto & names = type->getElementNames();
 
-            std::vector<ModelPtr> element_models;
+            VectorWithMemoryTracking<ModelPtr> element_models;
             element_models.reserve(elements.size());
             for (size_t i = 0; i < elements.size(); ++i)
                 element_models.emplace_back(get(*elements[i], hash(seed, names[i]), markov_model_params));

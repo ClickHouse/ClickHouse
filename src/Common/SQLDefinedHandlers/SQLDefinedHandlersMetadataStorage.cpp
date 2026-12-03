@@ -60,11 +60,11 @@ public:
     virtual ~IStorage() = default;
 
     [[nodiscard]] virtual bool exists(const std::string & path) const = 0;
-    [[nodiscard]] virtual std::vector<std::string> list() const = 0;
+    [[nodiscard]] virtual std::vector<std::string> list() const = 0; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `zkutil::Strings` returned by `ZooKeeper::getChildren` in `ZooKeeperStorage`
     /// List children together with a version token of the whole set (the Keeper root-node data version
     /// for replicated storage; 0 for local). The version is fed back to `write` to make the cross-replica
     /// "read set -> check ambiguity -> persist" sequence atomic via optimistic concurrency.
-    virtual std::vector<std::string> list(Int32 & version) const { version = 0; return list(); }
+    virtual std::vector<std::string> list(Int32 & version) const { version = 0; return list(); } // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `zkutil::Strings` returned by `ZooKeeper::getChildren` in `ZooKeeperStorage`
     /// The current version token of the whole set, read without touching the background update watch.
     /// Used to check that the set did not change while the children were being read one by one.
     [[nodiscard]] virtual Int32 getVersion() const { return 0; }
@@ -105,12 +105,12 @@ public:
 
     [[nodiscard]] bool isReplicated() const override { return false; }
 
-    [[nodiscard]] std::vector<std::string> list() const override
+    [[nodiscard]] std::vector<std::string> list() const override // STYLE_CHECK_ALLOW_STD_CONTAINERS -- overrides `IStorage::list`
     {
         if (!fs::exists(root_path))
             return {};
 
-        std::vector<std::string> elements;
+        std::vector<std::string> elements; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `IStorage::list`
         for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             const auto & current_path = it->path();
@@ -180,7 +180,7 @@ private:
 
     void cleanup()
     {
-        std::vector<std::string> files_to_remove;
+        VectorWithMemoryTracking<std::string> files_to_remove;
         for (fs::directory_iterator it{root_path}; it != fs::directory_iterator{}; ++it)
         {
             if (it->path().extension() == ".tmp")
@@ -258,7 +258,7 @@ public:
         return stat.version != root_version;
     }
 
-    std::vector<std::string> list() const override
+    std::vector<std::string> list() const override // STYLE_CHECK_ALLOW_STD_CONTAINERS -- overrides `IStorage::list`
     {
         auto component_guard = Coordination::setCurrentComponent("SQLDefinedHandlersMetadataStorage::list");
         /// Set a data-watch on the root node and remember its version as the armed version. Every
@@ -289,7 +289,7 @@ public:
 
     Int32 getArmedVersion() const override { return armed_version.load(); }
 
-    std::vector<std::string> list(Int32 & version) const override
+    std::vector<std::string> list(Int32 & version) const override // STYLE_CHECK_ALLOW_STD_CONTAINERS -- overrides `IStorage::list`
     {
         auto component_guard = Coordination::setCurrentComponent("SQLDefinedHandlersMetadataStorage::list");
         /// Read the children and the root-node version in one snapshot, without touching the background
@@ -442,16 +442,16 @@ SQLDefinedHandlersMetadataStorage::SQLDefinedHandlersMetadataStorage(std::shared
 {
 }
 
-static std::vector<std::string> handlerNamesFromPaths(const std::vector<std::string> & paths)
+static VectorWithMemoryTracking<std::string> handlerNamesFromPaths(const std::vector<std::string> & paths) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `IStorage::list`
 {
-    std::vector<std::string> handlers;
+    VectorWithMemoryTracking<std::string> handlers;
     handlers.reserve(paths.size());
     for (const auto & path : paths)
         handlers.push_back(unescapeForFileName(fs::path(path).stem()));
     return handlers;
 }
 
-std::vector<std::string> SQLDefinedHandlersMetadataStorage::listHandlers() const
+VectorWithMemoryTracking<std::string> SQLDefinedHandlersMetadataStorage::listHandlers() const
 {
     /// Use the unversioned `list`, which for Keeper storage arms the background update watch. This is the
     /// path taken by the normal reload (`getAll`); the versioned overload below must not be routed here, or
@@ -459,7 +459,7 @@ std::vector<std::string> SQLDefinedHandlersMetadataStorage::listHandlers() const
     return handlerNamesFromPaths(storage->list());
 }
 
-std::vector<std::string> SQLDefinedHandlersMetadataStorage::listHandlers(Int32 & version) const
+VectorWithMemoryTracking<std::string> SQLDefinedHandlersMetadataStorage::listHandlers(Int32 & version) const
 {
     return handlerNamesFromPaths(storage->list(version));
 }
@@ -519,7 +519,7 @@ SQLDefinedHandlers SQLDefinedHandlersMetadataStorage::getAll(Int32 & version) co
         max_snapshot_read_attempts);
 }
 
-SQLDefinedHandlers SQLDefinedHandlersMetadataStorage::readHandlers(const std::vector<std::string> & handler_names) const
+SQLDefinedHandlers SQLDefinedHandlersMetadataStorage::readHandlers(const VectorWithMemoryTracking<std::string> & handler_names) const
 {
     SQLDefinedHandlers result;
     for (const auto & handler_name : handler_names)

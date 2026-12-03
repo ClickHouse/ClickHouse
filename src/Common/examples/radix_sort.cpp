@@ -6,6 +6,7 @@
 
 #include <Common/Stopwatch.h>
 #include <Common/randomSeed.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadHelpers.h>
 #include <Core/Defines.h>
 #include <pdqsort.h>
@@ -176,7 +177,7 @@ int mainEntryExampleRadixSort(int argc, char ** argv)
 
     std::cerr << std::fixed << std::setprecision(3);
 
-    std::vector<Key> data(n);
+    DB::VectorWithMemoryTracking<Key> data(n);
 
     {
         Stopwatch watch;

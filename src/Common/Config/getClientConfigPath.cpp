@@ -1,9 +1,8 @@
 #include <Common/Config/getClientConfigPath.h>
 
 #include <Common/Config/getConfigPath.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/XDGBaseDirectories.h>
-
-#include <vector>
 
 
 namespace DB
@@ -11,7 +10,7 @@ namespace DB
 
 std::optional<std::string> getClientConfigPath(const std::string & home_path)
 {
-    std::vector<std::string> names;
+    VectorWithMemoryTracking<std::string> names;
     names.emplace_back("./clickhouse-client");
 
     auto xdg_config_home = XDGBaseDirectories::getConfigurationHome();

@@ -3,14 +3,14 @@
 #include <Common/Scheduler/ITimeSharedNode.h>
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Common/Stopwatch.h>
 
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <unordered_map>
-#include <vector>
 
 
 namespace DB
@@ -261,7 +261,7 @@ private:
     /// Beginning of `items` vector is heap of active children: [0; `heap_size`).
     /// Next go inactive children in unsorted order.
     /// NOTE: we have to track vruntime of inactive children for max-min fairness.
-    std::vector<Item> items;
+    VectorWithMemoryTracking<Item> items;
     size_t heap_size = 0;
 
     /// Last request vruntime
@@ -270,7 +270,7 @@ private:
     UInt64 last_reset_ns = 0;
 
     /// All children with ownership
-    std::unordered_map<String, TimeSharedNodePtr> children; // basename -> child
+    UnorderedMapWithMemoryTracking<String, TimeSharedNodePtr> children; // basename -> child
 };
 
 }

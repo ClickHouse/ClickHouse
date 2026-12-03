@@ -113,7 +113,7 @@ void copyValues(UInt8 * __restrict dst, size_t row_size, const UInt8 * __restric
 
 }
 
-bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts)
+bool Hash128ManyRows::addParts(const IColumn & column, VectorWithMemoryTracking<Part> & parts)
 {
     /// `ColumnTuple::updateHashWithValue` hashes its elements one after another.
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))

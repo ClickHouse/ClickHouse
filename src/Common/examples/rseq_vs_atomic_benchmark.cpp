@@ -31,12 +31,12 @@
 #include <iostream>
 #include <limits>
 #include <thread>
-#include <vector>
 
 #include <sched.h>
 
 #include <Common/CacheLine.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Examples/clickhouse_examples.h>
 
@@ -156,8 +156,8 @@ ALWAYS_INLINE void rseqBump(Slot * slots, int slot_count)
 void runMode(Mode mode, const Options & opts, Slot * slots, int slot_count, double & ns_per_op_out, double & wall_s_out)
 {
     std::atomic<bool> start{false};
-    std::vector<std::thread> workers;
-    std::vector<UInt64> elapsed_ns(opts.threads, 0);
+    DB::VectorWithMemoryTracking<std::thread> workers;
+    DB::VectorWithMemoryTracking<UInt64> elapsed_ns(opts.threads, 0);
     workers.reserve(opts.threads);
 
     for (int t = 0; t < opts.threads; ++t)
@@ -238,7 +238,7 @@ int mainEntryExampleRSeqVsAtomicBenchmark(int argc, char ** argv)
         return 1;
     }
 
-    std::vector<Slot> slots(slot_count);
+    DB::VectorWithMemoryTracking<Slot> slots(slot_count);
 
     std::cout << "threads=" << opts.threads
               << " ops=" << opts.ops

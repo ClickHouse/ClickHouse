@@ -74,7 +74,7 @@ static Poco::AutoPtr<Poco::Util::XMLConfiguration> resolveDiskConfiguration(
     Poco::AutoPtr<Poco::XML::NamePool> name_pool(new Poco::XML::NamePool());
     Poco::XML::DOMParser dom_parser(name_pool);
 
-    std::vector<std::pair<std::string, std::string>> substitutions;
+    ConfigProcessor::Substitutions substitutions;
     zkutil::ZooKeeperNodeCache zk_node_cache([&]() { return context->getZooKeeper(); });
 
     ConfigProcessor::processIncludes(
