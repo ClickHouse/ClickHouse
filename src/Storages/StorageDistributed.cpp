@@ -609,7 +609,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -653,8 +653,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check if the table is already created to allow the server to start.
-    if (mode <= LoadingStrictnessLevel::CREATE)
+    /// Sanity check. Skip check for a stored definition to allow the server to start.
+    if (isFreshDefinition(mode))
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -807,51 +807,55 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
-    /// A shard that is this server reads `remote_database.remote_table` from here, whatever
-    /// `prefer_localhost_replica` says, so that table's types are the ones a shard sorts by. Nothing
-    /// is known about the tables behind remote-only shards, and a local table that merely shares
-    /// their name would be unrelated to them.
-    if (cluster->getLocalShardCount() == 0)
-        return;
-
-    /// An empty remote database means the shard's default database, which for this server is the
-    /// query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    const String & remote_database_name = remote_database.empty() ? local_context->getCurrentDatabase() : remote_database;
-    StorageID remote_table_id{remote_database_name, remote_table};
-    auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-    if (!remote_table_storage)
-        return;
+    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
+    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
+    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    NameOrderedSet remote_database_names;
+    if (cluster->getLocalShardCount() > 0)
+        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+    for (const auto & replicas : cluster->getShardsAddresses())
+        for (const auto & replica : replicas)
+            if (replica.is_this_server && !replica.default_database.empty())
+                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-    for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+    for (const auto & remote_database_name : remote_database_names)
     {
-        /// A column no key reads is converted above the shards' sort and reductions like any other
-        /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
-        /// there is none of this check's business. `std::nullopt` means the key columns are unknown
-        /// and every column has to be checked.
-        if (key_columns && !key_columns->contains(remote_column.name))
+        StorageID remote_table_id{remote_database_name, remote_table};
+        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
+        if (!remote_table_storage)
             continue;
 
-        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
-        if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-            throw Exception(
-                ErrorCodes::INCOMPATIBLE_COLUMNS,
-                "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                "cannot be processed. Declare the column with "
-                "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                "a Nullable of it",
-                backQuoteIfNeed(remote_column.name),
-                remote_column.type->getName(),
-                remote_table_id.getNameForLogs(),
-                declared_column->type->getName(),
-                getStorageID().getNameForLogs(),
-                remote_column.type->getName(),
-                declared_column->type->getName());
+        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
+        for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+        {
+            /// A column no key reads is converted above the shards' sort and reductions like any other
+            /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
+            /// there is none of this check's business. `std::nullopt` means the key columns are unknown
+            /// and every column has to be checked.
+            if (key_columns && !key_columns->contains(remote_column.name))
+                continue;
+
+            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
+            if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+                throw Exception(
+                    ErrorCodes::INCOMPATIBLE_COLUMNS,
+                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                    "cannot be processed. Declare the column with "
+                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                    "a Nullable of it",
+                    backQuoteIfNeed(remote_column.name),
+                    remote_column.type->getName(),
+                    remote_table_id.getNameForLogs(),
+                    declared_column->type->getName(),
+                    getStorageID().getNameForLogs(),
+                    remote_column.type->getName(),
+                    declared_column->type->getName());
+        }
     }
 }
 
@@ -1367,6 +1371,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
 {
     const auto & settings = local_context->getSettingsRef();
     auto new_query = boost::dynamic_pointer_cast<ASTInsertQuery>(query.clone());
+    /// Set when the source below is named by the configured database and table, not by the user.
+    bool source_table_name_is_generated = false;
 
     if (src_distributed.remote_table_function_ptr)
     {
@@ -1403,6 +1409,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         select_with_union_query->list_of_selects->children.push_back(new_select_query);
 
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
+        source_table_name_is_generated = true;
 
         new_query->setOrReplace(new_query->select, select_with_union_query);
     }
@@ -1457,6 +1464,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// Read the generated name as written, not also as a table path of the current database.
+    if (source_table_name_is_generated)
+        query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
@@ -2175,6 +2185,11 @@ ClusterPtr StorageDistributed::getCluster() const
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
 }
 
+ClusterPtr StorageDistributed::tryGetCluster() const
+{
+    return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
+}
+
 ClusterPtr StorageDistributed::getOptimizedCluster(
     ContextPtr local_context,
     const StorageSnapshotPtr & storage_snapshot,
@@ -2532,6 +2547,12 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// remote('addresses_expr', 'db', 'table', 'user' [, 'password'] [, sharding_key])
     /// remote('addresses_expr', table_function(), 'user' [, 'password'] [, sharding_key])
 
+    /// remote('addresses_expr', table_function(...)), remote(named_collection, database = table_function(...))
+    finder.maskUnknownTableFunction(1);
+    for (std::string_view key : {"database", "db"})
+        for (ssize_t i = finder.findNamedArgument(nullptr, key, 1); i >= 0; i = finder.findNamedArgument(nullptr, key, static_cast<size_t>(i) + 1))
+            finder.maskUnknownTableFunction(static_cast<size_t>(i), /*argument_is_named=*/ true);
+
     /// But we should check the number of arguments first because we don't need to do any replacements in case of
     /// remote('addresses_expr', db.table)
     if (finder.function->arguments->size() < 3)
@@ -2690,7 +2711,7 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     },
     SecretArgumentsSpec{},
     {
@@ -3050,7 +3071,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -3147,7 +3168,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+            isFreshDefinition(args.mode),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);

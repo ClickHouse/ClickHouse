@@ -4,7 +4,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 #include <lz4frame.h>
 #include <roaring/roaring.hh>
 #include <Columns/ColumnArray.h>
@@ -744,7 +744,7 @@ std::string_view extractDeletionVectorPayload(std::string_view blob)
     mem_buf.ignore(combined_length);
     UInt32 expected_crc = 0;
     readBinaryBigEndian(expected_crc, mem_buf);
-    const UInt32 actual_crc = static_cast<UInt32>(crc32_z(0L, reinterpret_cast<const unsigned char *>(crc_input), crc_input_size));
+    const UInt32 actual_crc = Deflate::crc32(0, crc_input, crc_input_size);
     if (expected_crc != actual_crc)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deletion vector CRC mismatch");
 
