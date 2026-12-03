@@ -39,24 +39,35 @@ def guest_env():
     return "\n".join(lines + [f"export PATH={shlex.quote(darwin_tart.GUEST_PATH)}"])
 
 
+PROBE = r"""
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+uptime; hostname; scutil --get HostName; scutil --dns | grep -E 'resolver|nameserver|search|domain|reach'
+ms() { python3 -c "import time,socket,http.server as h
+t=time.time(); $1; print(f'{time.time()-t:.2f}')"; }
+detail() {
+    echo "--- $1"; uptime
+    s=$(date +%s); dscacheutil -q host -a ip_address 127.0.0.1 | head -3; echo "dscacheutil: $(( $(date +%s) - s )) s"
+    s=$(date +%s); timeout 15 dig @192.168.64.1 -x 127.0.0.1 +tries=1 +time=5 | grep -E 'status|Query time'; echo "dig: $(( $(date +%s) - s )) s"
+    echo "gethostbyaddr: $(ms 'socket.gethostbyaddr("127.0.0.1")') s"
+    ifconfig -a | grep -E '^[a-z]|inet ' | head -20; netstat -rn -f inet | head -8; scutil --dns | grep -E 'nameserver|reach'
+    log show --last 90s --predicate 'process == "mDNSResponder"' --style compact 2>/dev/null | tail -40
+}
+detail "at start"
+slow=0; end=$((SECONDS + 600))
+while [ $SECONDS -lt $end ]; do
+    f=$(ms 'socket.getfqdn("127.0.0.1")'); b=$(ms 'h.HTTPServer(("127.0.0.1", 0), h.BaseHTTPRequestHandler)')
+    echo "$(date +%T) uptime_s=$(( $(date +%s) - $(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+).*/\1/') )) getfqdn=$f bind=$b"
+    if [ $slow = 0 ] && python3 -c "import sys; sys.exit(float('$f') < 1)"; then slow=1; detail "first slow sample"; fi
+    sleep 2
+done
+detail "at end"
+"""
+
+
 def main():
-    golden = darwin_tart.ensure_golden()
-    guest = darwin_tart.Tart.clone(golden, f"job-ft-{int(time.time())}")
+    guest = darwin_tart.Tart.clone(darwin_tart.ensure_golden(), f"job-ft-{int(time.time())}")
     guest.start()
-    guest.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {darwin_tart.GUEST_USER} {shlex.quote(str(REPO))}")
-    guest.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
-    darwin_tart.log("copying the checkout and job inputs into the VM")
-    guest.rsync(f"{REPO}/", str(REPO), excludes=["ci/tmp/run*", "ci/tmp/job.log"])
-    rc = guest.ssh(f"set -e\n{guest_env()}\ncd {shlex.quote(str(REPO))}\n./ci/jobs/scripts/fast_test_darwin.sh {shlex.join(sys.argv[1:])}\n", check=False)
-    darwin_tart.log(f"fast test in the VM exited with {rc}; copying ci/tmp back")
-    guest.rsync(f"{REPO}/ci/tmp/", f"{REPO}/ci/tmp", to_guest=False, excludes=["run*", "job.log", "clickhouse_test_group_pid.*", "var/lib/clickhouse"])
-    guest.rsync(f"{DIAGNOSTIC_REPORTS}/", f"{REPO}/ci/tmp/diagnostic_reports", to_guest=False, includes=["*.ips"], excludes=["*"])
-    name = Info().job_name
-    if Result.exist(name):
-        result = Result.from_fs(name)
-        sanitize(result)
-        result.dump()
-    return rc
+    return guest.ssh(PROBE, check=False)
 
 
 if __name__ == "__main__":

@@ -459,7 +459,6 @@ class JobConfigs:
         Job.ParamSet(
             parameter=f"{BuildTypes.ARM_DARWIN}, tart",
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
             command="python3 ./ci/jobs/tart_fast_test_job.py",
             timeout=3600,
         ),
