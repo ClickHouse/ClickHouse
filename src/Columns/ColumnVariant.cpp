@@ -91,7 +91,7 @@ void ColumnVariant::constructOffsetsFromDiscriminators()
     else if (getLocalDiscriminatorOfOneNoneEmptyVariantNoNulls())
     {
         offsets_data.resize(num_rows);
-        std::iota(offsets_data.begin(), offsets_data.end(), 0);
+        std::iota(offsets_data.begin(), offsets_data.end(), Offset{0});
     }
     /// Otherwise we should iterate through discriminators and
     /// remember current offset for each variant column.
