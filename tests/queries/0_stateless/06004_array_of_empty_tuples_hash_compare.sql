@@ -1,5 +1,5 @@
 -- An empty tuple holds no data, so an array can hold trillions of them in no memory.
--- Hashing and comparing such arrays must not visit every element.
+-- Hashing, comparing and sizing such arrays must not visit every element.
 
 -- The plan optimizer hashes the constant returned by the scalar subquery.
 WITH toUInt64(ignore(number)) AS z,
@@ -18,6 +18,13 @@ WITH toUInt64(ignore(number)) AS z,
      arrayFlatten((SELECT replicate(a, arrayWithConstant(65537 + z, tuple())))) AS c
 SELECT length(c), c[number] FROM numbers(1)
 SETTINGS joined_block_split_single_row = 1;
+
+-- byteSize sizes each row of the array directly.
+WITH toUInt64(ignore(number)) AS z,
+     arrayWithConstant(42007935 + z, tuple()) AS a,
+     arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b
+SELECT byteSize(b), byteSize(arrayWithConstant(3 + z, tuple())), byteSize(arrayWithConstant(3 + z, tuple(tuple())))
+FROM numbers(1);
 
 WITH toUInt64(ignore(number)) AS z,
      arrayWithConstant(42007935 + z, tuple()) AS a,
