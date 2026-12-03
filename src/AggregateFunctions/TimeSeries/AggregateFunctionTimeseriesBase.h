@@ -352,11 +352,12 @@ public:
         }
     }
 
-    /// A flat state that is destroyed after the merge gives its buffers away instead of having them copied.
+    /// A flat state that is destroyed after the merge gives its buffers away instead of having them copied. A function with
+    /// extra state (such as the `phi` of `timeSeriesQuantileToGrid`) merges it in its `mergeImpl`, so it takes the generic path.
     void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * src_places, size_t size, size_t offset,
         ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
-        if constexpr (flat_samples)
+        if constexpr (flat_samples && FunctionImpl::num_extra_arguments == 0)
         {
             size_t i = 0;
             try
@@ -566,8 +567,14 @@ protected:
 
         data(place)->samples.withSortedSamples([&](std::span<const typename Samples::Sample> samples)
         {
-            /// Each populated bucket holds at least one sample, so this bounds their number.
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(std::min(samples.size(), bucket_count)));
+            /// The two-stack queue is sized for the populated buckets, as for a state with a map of buckets: each of them
+            /// is one run of the sorted samples, and sparse samples can hold far more samples than buckets.
+            size_t num_populated_buckets = 0;
+            forEachSampleRun(samples, [&](size_t bucket_index, std::span<const typename Samples::Sample>)
+            {
+                num_populated_buckets += (bucket_index != NO_BUCKET);
+            });
+            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(num_populated_buckets));
 
             size_t grid_index = 0;
             /// The buckets that left the window of a grid point are removed once, before a bucket that enters it is added.
