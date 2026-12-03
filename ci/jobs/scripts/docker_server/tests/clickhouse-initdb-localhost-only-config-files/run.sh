@@ -3,6 +3,8 @@
 # have several `listen_host` and `interserver_listen_host` entries. The entrypoint replaces them from the command line,
 # where a `listen_host` replaces only the entry with the same key (`listen_host`, `listen_host[1]`, ...): the others
 # used to stay, and with `listen_reuse_port` they did not even fail to bind next to the replaced one.
+# The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`: the temporary server
+# has no listener for it. A protocol with its own `host` is checked in `clickhouse-initdb-protocol-in-config`.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -50,9 +52,10 @@ for _ in $(seq 1 120); do
 done
 docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null
 
-# The query runs for 30 seconds, so the temporary server is still the one serving here.
-# The native port is on `listen_host`, and the interserver port is on `interserver_listen_host`.
-for port in 9000 9009; do
+# The query runs for 45 seconds, so the temporary server is still the one serving here.
+# The native port is on `listen_host`, the interserver port is on `interserver_listen_host`, and the streaming
+# exchange port is on `streaming_exchange_listen_host`.
+for port in 9000 9009 19004; do
   if portOpen "$port" && initializing; then
     echo "the temporary server accepts remote connections on port $port during the initialization" >&2
     exit 1

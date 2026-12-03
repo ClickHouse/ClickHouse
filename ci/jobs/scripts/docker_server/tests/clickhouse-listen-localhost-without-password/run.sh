@@ -8,6 +8,12 @@
 # without a password again, after the user created from `CLICKHOUSE_PASSWORD`. A restarted container stays the same:
 # the file that the entrypoint wrote at the first start must not look like a user that somebody took care of.
 # A server with a password is the control: its ports are open.
+# The last two cases are servers whose users are not the ones that `CLICKHOUSE_PASSWORD` protects: the server
+# arguments select another configuration file with another users file, or the configuration has a second users file,
+# both with the `default` user of the image, without a password and open to any address. `entrypoint.sh` cannot check
+# the users there and keeps the server on the loopback interface; `clickhouse docker-init` applies the password to
+# the users file that the server loads, or refuses to start with several of them. Either way, another container
+# must not get access without a password.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -16,14 +22,39 @@ source "$dir/../lib.sh"
 image="$1"
 
 declare -A cids
+config="$(mktemp -d)"
+config_cid="$(docker create "$image")"
 cleanup() {
   local code=$? cid
   for cid in "${cids[@]}"; do
     [ "$code" -eq 0 ] || dumpServerLogs "$cid"
     docker rm -vf "$cid" > /dev/null
   done
+  docker rm -vf "$config_cid" > /dev/null
+  rm -rf "$config"
 }
 trap cleanup EXIT
+
+# The files of the image for the last two cases: its `config.xml` under another name, with the wildcard `listen_host`
+# entries of the image in the directory merged into it, and its `users.xml` as another users file.
+docker cp "$config_cid:/etc/clickhouse-server/config.xml" "$config/alternate.xml"
+docker cp "$config_cid:/etc/clickhouse-server/config.d/docker_related_config.xml" "$config/docker_related_config.xml"
+docker cp "$config_cid:/etc/clickhouse-server/users.xml" "$config/other-users.xml"
+cat > "$config/other-users-path.xml" <<'XML'
+<clickhouse>
+    <user_directories>
+        <users_xml>
+            <path>other-users.xml</path>
+        </users_xml>
+    </user_directories>
+</clickhouse>
+XML
+cat > "$config/second-users-file.xml" <<'XML'
+<clickhouse>
+    <users_config>other-users.xml</users_config>
+</clickhouse>
+XML
+chmod -R a+rX "$config"
 
 cids[none]="$(docker run -d --name "$(cname)" "$image")"
 cids[user]="$(docker run -d -e CLICKHOUSE_USER=listen_test_user --name "$(cname)" "$image")"
@@ -32,6 +63,20 @@ cids[mounted]="$(docker run -d -v "$dir/profile.xml":/etc/clickhouse-server/user
 # `users.xml` is merged after `default-user.xml`, the file of the entrypoint.
 cids[overridden]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password -v "$dir/empty-password.xml":/etc/clickhouse-server/users.d/users.xml:ro --name "$(cname)" "$image")"
 cids[password]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image")"
+cids[alternate]="$(
+  docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
+    -v "$config/alternate.xml":/etc/clickhouse-server/alternate.xml:ro \
+    -v "$config/docker_related_config.xml":/etc/clickhouse-server/alternate.d/docker_related_config.xml:ro \
+    -v "$config/other-users-path.xml":/etc/clickhouse-server/alternate.d/other-users-path.xml:ro \
+    -v "$config/other-users.xml":/etc/clickhouse-server/other-users.xml:ro \
+    --name "$(cname)" "$image" -- --config-file=/etc/clickhouse-server/alternate.xml
+)"
+cids[several]="$(
+  docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
+    -v "$config/second-users-file.xml":/etc/clickhouse-server/config.d/second-users-file.xml:ro \
+    -v "$config/other-users.xml":/etc/clickhouse-server/other-users.xml:ro \
+    --name "$(cname)" "$image"
+)"
 
 declare -A users=([none]=default [user]=listen_test_user [access]=default [mounted]=default [overridden]=default [password]=default)
 declare -A passwords=([password]=listen_test_password)
@@ -89,6 +134,39 @@ checkPorts password open
 
 # The mounted file is still in effect.
 [ "$(localQuery mounted "SELECT value FROM system.settings WHERE name = 'readonly'")" = 1 ]
+
+running() {
+  [ "$(docker inspect -f '{{.State.Running}}' "${cids[$1]}")" = true ]
+}
+
+# The password is in effect or not, depending on the entrypoint.
+localQueryWithAnyPassword() {
+  docker exec "${cids[$1]}" clickhouse-client --password listen_test_password --query 'SELECT 1' > /dev/null 2>&1 \
+    || docker exec "${cids[$1]}" clickhouse-client --password '' --query 'SELECT 1' > /dev/null 2>&1
+}
+
+remoteQueryWithoutPassword() {
+  timeout 60 docker run --rm --link "${cids[$1]}":clickhouse "$image" \
+    clickhouse-client --host clickhouse --password '' --connect_timeout 2 --query 'SELECT 1' > /dev/null 2>&1
+}
+
+for name in alternate several; do
+  # Until the server answers, or the container stops: the entrypoint may refuse the configuration.
+  for _ in $(seq 1 "$((CLICKHOUSE_TEST_TRIES * CLICKHOUSE_TEST_SLEEP))"); do
+    if ! running "$name" || localQueryWithAnyPassword "$name"; then
+      break
+    fi
+    sleep 1
+  done
+  if running "$name"; then
+    # The server is up: otherwise the check below would pass for a server that is not ready yet.
+    localQueryWithAnyPassword "$name"
+    if remoteQueryWithoutPassword "$name"; then
+      echo "$name: the server accepts connections from another container without a password" >&2
+      exit 1
+    fi
+  fi
+done
 
 for name in none password; do
   docker restart "${cids[$name]}" > /dev/null

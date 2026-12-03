@@ -1,8 +1,7 @@
 #!/bin/bash
 # Verify that the temporary server of the initialization accepts only local connections on a protocol with its own
-# `host` defined in a mounted configuration file, not in the server arguments: `clickhouse docker-init` reads the
-# protocols from the configuration as the server loads it. `entrypoint.sh` of the Ubuntu image does not do that,
-# so the test runs only on the `FROM scratch` image.
+# `host` defined in a mounted configuration file, not in the server arguments: the entrypoint reads the protocols
+# from the configuration files and gives each of them a loopback address as its host for the temporary server.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"

@@ -11,7 +11,7 @@ source "$dir/../lib.sh"
 
 image="$1"
 name="$(cname)"
-protocol_dir="$dir/../clickhouse-scratch-initdb-protocol-in-config"
+protocol_dir="$dir/../clickhouse-initdb-protocol-in-config"
 
 # The alternate file is the image's own `config.xml`; the protocol is merged into it from `alternate.d`,
 # which the default `config.xml` does not read.

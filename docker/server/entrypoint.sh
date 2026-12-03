@@ -227,16 +227,44 @@ EOT
     # The server accepts connections from other hosts only if `default` has a password after the setup above, with the
     # mounted files merged, or does not exist. It is checked in the configuration as the server reads it, not assumed
     # from the environment: a mounted file can define `default` again, after the user written above.
-    # The server arguments can select another users file (`-- --user_directories.users_xml.path=...`), and this script
-    # does not read the configuration with them: the users checked here are then not the ones of the server.
-    local ARG
+    # The server arguments can select another configuration file (`-- --config-file=...`) or other users files
+    # (`-- --user_directories.users_xml.path=...`, `-- --users_config=...`), and this script does not read the
+    # configuration with them: the users checked here are then not the ones of the server.
+    # The server takes a property from an argument with any number of leading dashes, and its value from the same
+    # argument after `=` or from the next one.
+    local ARG ARG_KEY
     for ARG in "$@"; do
-        if [[ "$ARG" == --user_directories* ]]; then
-            echo "$0: the server arguments change user_directories, so the users of the server cannot be checked:" \
-                "the server listens only on localhost. Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+        ARG_KEY="${ARG#"${ARG%%[!-]*}"}"
+        ARG_KEY="${ARG_KEY%%=*}"
+        if [[ "$ARG" == -* ]] && [[ "$ARG_KEY" == config-file || "$ARG_KEY" == users_config || "$ARG_KEY" == user_directories* ]]; then
+            echo "$0: the server arguments select the configuration file or the users files ($ARG_KEY)," \
+                "so the users of the server cannot be checked: the server listens only on localhost." \
+                "Select them with the CLICKHOUSE_CONFIG environment variable and in the configuration files instead," \
+                "or set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
             return
         fi
     done
+    # Only the users file of the `users_xml` storage is checked below, the one where the user is written above.
+    # The server loads the users of every users file: the one of `users_config` and the ones of the other storages of
+    # this type in `user_directories`. A user `default` without a password there is not seen here.
+    local OTHER_USERS_CONFIG USERS_STORAGES USERS_STORAGE USERS_FILES=0
+    OTHER_USERS_CONFIG=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key='users_config' --try)
+    if [ -n "$OTHER_USERS_CONFIG" ] && [ "$OTHER_USERS_CONFIG" != "$USERS_XML" ]; then
+        USERS_FILES=1
+    fi
+    USERS_STORAGES=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key='user_directories' --subkeys)
+    readarray -t USERS_STORAGES <<< "$USERS_STORAGES"
+    for USERS_STORAGE in "${USERS_STORAGES[@]}"; do
+        # A repeated storage is listed with its index: `users_xml[1]`.
+        case "${USERS_STORAGE%%\[*}" in
+            users_xml | users.xml | users_config ) USERS_FILES=$((USERS_FILES + 1)) ;;
+        esac
+    done
+    if [ "$USERS_FILES" != "1" ]; then
+        echo "$0: the configuration has several users files, and only the one of user_directories.users_xml is checked:" \
+            "the server listens only on localhost. Set CLICKHOUSE_SKIP_USER_SETUP=1 if your configuration protects the users"
+        return
+    fi
     check_default_user_password
     if [ "$CLICKHOUSE_DEFAULT_HAS_NO_PASSWORD" == "1" ] && [ -n "$CLICKHOUSE_PASSWORD" ]; then
         echo "$0: user 'default' has no password, although CLICKHOUSE_PASSWORD is set: the configuration overrides" \
@@ -294,6 +322,20 @@ function init_clickhouse_db() {
                 # The loop ends at a failure to read the configuration as well. With `--try`, a missing key is not an error,
                 # so this stops the script (`set -e`) instead of starting a server with entries that are not replaced.
                 clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key="${LISTEN_NAME}[$LISTEN_INDEX]" --try > /dev/null
+            done
+            # The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
+            # no listener for it during the initialization (port 0 disables it).
+            LISTEN_ARGS+=("--distributed_query.streaming_exchange_port=0")
+            # A protocol with its own `host` does not use `listen_host`, e.g. `<protocols><bootstrap><host>0.0.0.0</host>...`
+            # in a mounted configuration file: every protocol gets `127.0.0.1` as its host. A protocol without a port opens
+            # no listener, so the host does not affect it. A failure to read the configuration stops the script (`set -e`).
+            local PROTOCOLS PROTOCOL
+            PROTOCOLS=$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key='protocols' --subkeys)
+            readarray -t PROTOCOLS <<< "$PROTOCOLS"
+            for PROTOCOL in "${PROTOCOLS[@]}"; do
+                if [ -n "$PROTOCOL" ]; then
+                    LISTEN_ARGS+=("--protocols.${PROTOCOL}.host=127.0.0.1")
+                fi
             done
             clickhouse su "${USER}:${GROUP}" clickhouse-server --config-file="$CLICKHOUSE_CONFIG" -- "${LISTEN_ARGS[@]}" &
             pid="$!"

@@ -115,7 +115,8 @@ static DB::ConfigurationPtr get_configuration(const std::string & config_path, b
 }
 
 
-static std::vector<std::string> extractFromConfig(const std::string & config_path, const std::string & key, bool process_zk_includes, bool ignore_errors, bool get_users)
+static std::vector<std::string> extractFromConfig(
+    const std::string & config_path, const std::string & key, bool process_zk_includes, bool ignore_errors, bool get_users, bool list_subkeys)
 {
     DB::ConfigurationPtr configuration = get_configuration(config_path, process_zk_includes, !ignore_errors);
 
@@ -130,6 +131,16 @@ static std::vector<std::string> extractFromConfig(const std::string & config_pat
         if (fs::path(users_config_path).is_relative() && fs::exists(fs::path(config_dir) / users_config_path))
             users_config_path = fs::path(config_dir) / users_config_path;
         configuration = get_configuration(users_config_path, process_zk_includes, !ignore_errors);
+    }
+
+    /// The names of the elements directly under the key, e.g. the names of the protocols for `protocols`.
+    /// A repeated element is listed with its index, as it is addressed: `name`, `name[1]`, ...
+    /// Nothing is printed for a key that is missing or has no elements under it.
+    if (list_subkeys)
+    {
+        Poco::Util::AbstractConfiguration::Keys subkeys;
+        configuration->keys(key, subkeys);
+        return subkeys;
     }
 
     /// Check if a key has globs.
@@ -150,6 +161,7 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
     bool process_zk_includes = false;
     bool ignore_errors = false;
     bool get_users = false;
+    bool list_subkeys = false;
     std::string log_level;
     std::string config_path;
     std::string key;
@@ -164,6 +176,7 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
          "if there are from_zk elements in config, connect to ZooKeeper and process them")
         ("try", po::bool_switch(&ignore_errors), "Do not warn about missing keys, missing users configurations or non existing file from include_from tag")
         ("users", po::bool_switch(&get_users), "Return values from users.xml config")
+        ("subkeys", po::bool_switch(&list_subkeys), "print the names of the elements directly under the key instead of its value")
         ("log-level", po::value<std::string>(&log_level)->default_value("error"), "log level")
         ("config-file,c", po::value<std::string>(&config_path)->required(), "path to config file")
         ("key,k", po::value<std::string>(&key)->required(), "key to get value for");
@@ -190,7 +203,7 @@ int mainEntryClickHouseExtractFromConfig(int argc, char ** argv)
         po::notify(options);
 
         setupLogging(log_level);
-        for (const auto & value : extractFromConfig(config_path, key, process_zk_includes, ignore_errors, get_users))
+        for (const auto & value : extractFromConfig(config_path, key, process_zk_includes, ignore_errors, get_users, list_subkeys))
             std::cout << value << std::endl;
     }
     catch (...)
