@@ -1,0 +1,42 @@
+--- no grants
+t_dict AS dict_1
+ACCESS_DENIED
+0
+t_join AS join_1
+ACCESS_DENIED
+0
+t_in AS in_1
+ACCESS_DENIED
+0
+t_dict AS dict_2 ON CLUSTER test_shard_localhost
+ACCESS_DENIED
+0
+t_plain AS plain_1
+1
+--- with grants
+t_dict AS dict_3
+1
+t_join AS join_3
+1
+t_in AS in_3
+1
+t_dict AS dict_4 ON CLUSTER test_shard_localhost
+1
+t_unqualified AS unqualified_1
+ACCESS_DENIED
+0
+t_join AS join_4
+ACCESS_DENIED
+0
+1	secret
+1	secret
+--- missing dictionary
+t_dict AS dict_5
+1
+--- edited backup
+1
+THERE_IS_NO_DEFAULT_VALUE
+0
+1
+UNKNOWN_FUNCTION
+0

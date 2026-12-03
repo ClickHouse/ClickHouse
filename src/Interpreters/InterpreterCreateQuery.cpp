@@ -5,10 +5,13 @@
 #include <unordered_set>
 
 #include <Access/AccessControl.h>
+#include <Access/Common/RowPolicyDefs.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
+#include <Core/QualifiedTableName.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
@@ -18,6 +21,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Common/Exception.h>
+#include <Common/quoteString.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/PoolId.h>
@@ -51,7 +55,9 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 
@@ -76,6 +82,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -119,8 +126,12 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -223,6 +234,8 @@ namespace ErrorCodes
     extern const int THERE_IS_NO_COLUMN;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int FAULT_INJECTED;
+    extern const int THERE_IS_NO_DEFAULT_VALUE;
+    extern const int UNKNOWN_FUNCTION;
 }
 
 namespace fs = std::filesystem;
@@ -1113,6 +1126,158 @@ void throwIfEngineIsUnknownAndNotGranted(
                     engine_name, StorageFactory::instance().getHintsMessage(engine_name));
 }
 
+}
+
+namespace
+{
+
+/// The position of the argument that names a dictionary, for a function that reads one.
+std::optional<size_t> getPositionOfDictionaryName(const String & function_name)
+{
+    if (functionIsDictGet(function_name) || function_name == "predictXGBoost")
+        return 0;
+    if (function_name == "assignCentroid")
+        return 1;
+    return {};
+}
+
+/// A table is read in full when a default is computed, so a row policy of the user would not be applied.
+void checkAccessForTableInExpression(const String & database, const String & table, const ContextPtr & context)
+{
+    /// A name that has no database is resolved where the expression is computed, so it needs the right for every database.
+    if (database.empty())
+    {
+        context->checkAccess(AccessType::SELECT);
+        return;
+    }
+
+    context->checkAccess(AccessType::SELECT, database, table);
+    const auto row_policy_filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read table {}.{} in the default expression of a column, because a row policy is applied on it",
+            backQuoteIfNeed(database), backQuoteIfNeed(table));
+}
+
+/// Only a string literal with a database names the same object wherever the expression is computed.
+void checkAccessForNameInExpression(AccessType access_type, const ASTs & arguments, size_t position, const ContextPtr & context)
+{
+    if (position >= arguments.size())
+        return;
+
+    const auto * literal = arguments[position]->as<ASTLiteral>();
+    if (!literal)
+    {
+        context->checkAccess(access_type);
+        return;
+    }
+
+    /// A value of another type or an empty string names no object.
+    if (literal->value.getType() != Field::Types::String || literal->value.safeGet<String>().empty())
+        return;
+
+    const auto & name = literal->value.safeGet<String>();
+    const auto qualified_name = QualifiedTableName::tryParseFromString(name);
+    const bool has_database = qualified_name && !qualified_name->database.empty();
+
+    if (access_type == AccessType::dictGet)
+    {
+        /// A dictionary from the configuration has no database, and its name is the same for every database.
+        const auto & loader = context->getExternalDictionariesLoader();
+        const auto dictionary = loader.resolveDictionary(name, context);
+        if (has_database || (!dictionary.key.empty() && dictionary.id.database_name.empty()))
+            (void)loader.resolveDictionaryCheckingAccess(name, context);
+        else
+            context->checkAccess(access_type);
+    }
+    else
+        checkAccessForTableInExpression(has_database ? qualified_name->database : String{}, has_database ? qualified_name->table : name, context);
+}
+
+/// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
+void checkAccessForExpression(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
+        throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Select query is not allowed in columns DEFAULT expression");
+
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name != "lambda")
+    {
+        const auto & function_factory = FunctionFactory::instance();
+        if (function_factory.has(function->name))
+        {
+            FunctionOverloadResolverPtr resolver;
+            try
+            {
+                resolver = function_factory.tryGet(function->name, context);
+            }
+            catch (const Exception &) /// NOLINT(bugprone-empty-catch)
+            {
+                /// The creator checks no privileges. It throws for a function that the settings of the session disable.
+            }
+
+            if (resolver)
+                resolver->checkAccessOnBuild();
+
+            const String function_name = function_factory.getCanonicalNameIfAny(function_factory.getAliasToOrName(function->name));
+            const ASTs no_arguments;
+            const ASTs & arguments = function->arguments ? function->arguments->children : no_arguments;
+
+            if (const auto position = getPositionOfDictionaryName(function_name))
+                checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, context);
+            else if (functionIsJoinGet(function_name))
+                checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, context);
+            else if (functionIsInOrGlobalInOperator(function_name) && arguments.size() > 1)
+            {
+                /// `x IN table`. The name of the table can be an `ASTTableIdentifier`, which `as` does not match.
+                if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
+                {
+                    const auto & parts = identifier->name_parts;
+                    checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), context);
+                }
+            }
+        }
+        else if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function->name)
+            && !WindowFunctionFactory::instance().isWindowFunctionName(function->name)
+            && !UserDefinedExecutableFunctionFactory::has(function->name, context)
+            && !UserDefinedSQLFunctionFactory::instance().has(function->name))
+        {
+            /// A function created later under this name would be computed without the user.
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION,
+                "Cannot check the rights for function {}, because it does not exist", backQuoteIfNeed(function->name));
+        }
+    }
+
+    for (const auto & child : ast->children)
+        checkAccessForExpression(child, context);
+}
+
+}
+
+void InterpreterCreateQuery::checkAccessForColumnDefaults(const ASTCreateQuery & create, const ContextPtr & context_)
+{
+    if (!create.columns_list || !create.columns_list->columns)
+        return;
+
+    for (const auto & child : create.columns_list->columns->children)
+    {
+        const auto * column = child->as<ASTColumnDeclaration>();
+        if (!column || !column->getDefaultExpression())
+            continue;
+
+        try
+        {
+            /// The table is created with the functions defined in SQL replaced by their definitions.
+            ASTPtr default_expression = column->getDefaultExpression()->clone();
+            if (!UserDefinedSQLFunctionFactory::instance().empty())
+                UserDefinedSQLFunctionVisitor::visit(default_expression, context_);
+            checkAccessForExpression(default_expression, context_);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage("While checking the default expression of column {}", backQuoteIfNeed(column->name));
+            throw;
+        }
+    }
 }
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
