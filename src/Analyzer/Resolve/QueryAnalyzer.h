@@ -29,6 +29,7 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class FunctionNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -292,8 +293,24 @@ private:
     ProjectionNames resolveLambda(const QueryTreeNodePtr & lambda_node,
         const QueryTreeNodePtr & lambda_node_to_resolve,
         const QueryTreeNodes & lambda_arguments,
+        IdentifierResolveScope & scope);
+
+    struct ArgumentsAsWritten;
+
+    static std::shared_ptr<ArgumentsAsWritten> keepArgumentsAsWritten(const FunctionNode & function_node);
+
+    void setExpressionArgumentResolver(
+        IdentifierResolveScope & lambda_scope,
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation,
+        const std::shared_ptr<ArgumentsAsWritten> & arguments_as_written,
         IdentifierResolveScope & scope,
-        ExpressionArgumentResolver resolve_argument_before_aggregation = {});
+        bool allow_niladic_functions);
+
+    static void replaceArgumentsWithResolvedBeforeAggregation(
+        FunctionNode & function_node, const ExpressionArgumentResolver & resolve_argument_before_aggregation);
+
+    std::optional<ProjectionNames> tryResolveLogicalFunctionWithEarlyShortCircuit(
+        QueryTreeNodePtr & node, const String & function_name, IdentifierResolveScope & scope, bool allow_niladic_functions);
 
     QueryTreeNodePtr tryResolveExpressionArgumentBeforeAggregation(
         const IdentifierLookup & identifier_lookup, IdentifierResolveScope & lambda_scope, const IdentifierResolveScope & scope_of_use);
@@ -307,7 +324,7 @@ private:
         QueryTreeNodePtr & function_node,
         IdentifierResolveScope & scope,
         bool allow_niladic_functions = true,
-        ExpressionArgumentResolver resolve_argument_before_aggregation = {});
+        const ExpressionArgumentResolver * resolve_argument_before_aggregation = nullptr);
 
     ProjectionNames resolveExpressionNode(
         QueryTreeNodePtr & node,

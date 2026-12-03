@@ -653,7 +653,9 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
 
 IdentifierResolveScope & QueryAnalyzer::createIdentifierResolveScope(const QueryTreeNodePtr & scope_node, IdentifierResolveScope * parent_scope)
 {
-    auto [it, _] = node_to_scope_map.emplace(scope_node, IdentifierResolveScope{scope_node, parent_scope});
+    /// The scope is constructed in the map. A temporary scope would be on the stack, and it is large: if this function
+    /// is inlined into `resolveExpressionNode`, the temporary takes the stack at every level of nesting of the expression.
+    auto [it, _] = node_to_scope_map.try_emplace(scope_node, scope_node, parent_scope);
     return it->second;
 }
 
@@ -3267,8 +3269,8 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
     {
         auto lambda_expression_to_resolve = expression_node->clone();
         auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
-        auto projection_names = resolveLambda(
-            expression_node, lambda_expression_to_resolve, {node}, lambda_scope, std::move(resolve_node_before_aggregation));
+        lambda_scope.resolve_expression_argument_before_aggregation = std::move(resolve_node_before_aggregation);
+        auto projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
 
         node = lambda_expression_to_resolve->as<LambdaNode &>().getExpression();
         return projection_names;
@@ -3281,8 +3283,11 @@ ProjectionNames QueryAnalyzer::resolveColumnTransformer(
 
         /// As `resolveExpressionNode` does for the expression it resolves.
         scope.pushExpressionNode(function_to_resolve);
-        auto projection_names
-            = resolveFunction(function_to_resolve, scope, true /*allow_niladic_functions*/, std::move(resolve_node_before_aggregation));
+        auto projection_names = resolveFunction(
+            function_to_resolve,
+            scope,
+            true /*allow_niladic_functions*/,
+            resolve_node_before_aggregation ? &resolve_node_before_aggregation : nullptr);
         scope.popExpressionNode();
 
         node = std::move(function_to_resolve);
@@ -4182,9 +4187,12 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
 ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_node,
     const QueryTreeNodePtr & lambda_node_to_resolve,
     const QueryTreeNodes & lambda_arguments,
-    IdentifierResolveScope & scope,
-    ExpressionArgumentResolver resolve_argument_before_aggregation)
+    IdentifierResolveScope & scope)
 {
+    /// The caller sets it for the scope of the lambda. It is used only while the body is resolved,
+    /// and what it refers to can live no longer than that.
+    SCOPE_EXIT({ scope.resolve_expression_argument_before_aggregation = {}; });
+
     auto & lambda_to_resolve = lambda_node_to_resolve->as<LambdaNode &>();
     const auto & lambda_argument_names = lambda_to_resolve.getArguments().getNames();
     size_t lambda_arguments_nodes_size = lambda_argument_names.size();
@@ -4241,10 +4249,6 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
 
         scope.expression_argument_name_to_node.emplace(lambda_argument_name, lambda_arguments[i]);
     }
-
-    /// It is used only while the body is resolved, and what it refers to can live no longer than that.
-    scope.resolve_expression_argument_before_aggregation = std::move(resolve_argument_before_aggregation);
-    SCOPE_EXIT({ scope.resolve_expression_argument_before_aggregation = {}; });
 
     /// Lambda body expression is resolved as standard query expression node.
     auto result_projection_names = resolveExpressionNode(lambda_to_resolve.getExpression(), scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
