@@ -12,6 +12,7 @@ geogs	Array(Geometry)
 5	MultiPolygon	MULTIPOLYGON(((0 0,4 0,4 4,0 4,0 0)),((5 5,9 5,9 9,5 9,5 5)))	1	2	1	1
 7	Point	POINT(180 90)	1	2	1	1
 8	Point	POINT(-180 -90)	1	2	1	1
+6	1	2	1	1
 9	1	1	0
 geography_arrow_plain
 id	Nullable(Int32)					
@@ -27,6 +28,7 @@ geogs	Array(Geometry)
 5	MultiPolygon	MULTIPOLYGON(((0 0,4 0,4 4,0 4,0 0)),((5 5,9 5,9 9,5 9,5 5)))	1	2	1	1
 7	Point	POINT(180 90)	1	2	1	1
 8	Point	POINT(-180 -90)	1	2	1	1
+6	1	2	1	1
 9	1	1	0
 geography_arrow_null_file
 9	1	0
@@ -50,6 +52,7 @@ geography_arrow_null_file
 10	\N	\N	0
 11	\N	\N	0
 12	\N	\N	0
+6	1	2	1	1
 geography_arrow_crs
 id	Nullable(Int32)					
 geog	Geometry					

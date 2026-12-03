@@ -47,6 +47,9 @@ do
     -- and the array holds the same value followed by a null.
     SELECT id, variantType(geog), wkt(geog), wkt(geog) = wkt(readWKT(source)), length(geogs), wkt(geogs[1]) = wkt(geog), geogs[2] IS NULL
     FROM icebergLocal('$WORK/$table') WHERE source NOT LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
+    -- The collection itself: the array also holds it followed by a null.
+    SELECT id, geog IS NOT NULL, length(geogs), geogs[1] = geog, geogs[2] IS NULL
+    FROM icebergLocal('$WORK/$table') WHERE source LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
     SELECT id, geog IS NULL, source IS NULL, length(geogs) FROM icebergLocal('$WORK/$table') WHERE geog IS NULL ORDER BY id;
     "
 done
@@ -59,6 +62,8 @@ SELECT id FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE geog IS NUL
 SELECT count() FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE geog IS NOT NULL;
 SELECT id, wkt(geog), wkt(geogs[1]), length(geogs) FROM icebergLocal('$WORK/geography_arrow_null_file')
 WHERE source IS NULL OR source NOT LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
+SELECT id, geog IS NOT NULL, length(geogs), geogs[1] = geog, geogs[2] IS NULL
+FROM icebergLocal('$WORK/geography_arrow_null_file') WHERE source LIKE 'GEOMETRYCOLLECTION%' ORDER BY id;
 "
 
 # Presto rejects these two tables, because it supports only the WGS84 CRS and spherical edges.
