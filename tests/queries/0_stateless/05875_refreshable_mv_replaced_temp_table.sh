@@ -25,7 +25,7 @@ refresh_with_replaced_temp_table() {
 for engine in "Atomic" "Replicated('/test/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/rdb', 's1', 'r1')"
 do
     # A `Replicated` database accepts such a view only with a replicated target.
-    [ "$engine" = "Atomic" ] && table_engine="MergeTree" || table_engine="ReplicatedMergeTree"
+    if [ "$engine" = "Atomic" ]; then table_engine=MergeTree; else table_engine=ReplicatedMergeTree; fi
     db="${CLICKHOUSE_DATABASE}_db"
     echo "${engine%%(*}"
     $CLICKHOUSE_CLIENT -q "
