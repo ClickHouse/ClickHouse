@@ -184,7 +184,11 @@ public:
     /// is used only for Parquet and ORC files (see `ManifestFileIterator::processRow`), which are matched by field ids
     /// when they have them. A file without field ids is then read by the names of the table's schema, which is how the
     /// Iceberg reference reader reads such an ORC file when the table has no name mapping: a field that the file has under
-    /// another name is NULL.
+    /// another name is read as a column that the file does not have (NULL, or the default value of a required field).
+    /// The statistics and the partition values of the manifest are kept by field ids, so such a file is not skipped by
+    /// them (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    /// Only a format version 1 table can have the legacy `schema` alone, and compaction and mutations, which rewrite data
+    /// files, work on later versions, so they never read a data file with the schema that this scope gives.
     struct LegacySchemaScope
     {
         Int32 schema_id = 0;
@@ -199,6 +203,12 @@ public:
         bool needs_name_mapping = false;
 
         [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
+
+        /// A name mapping that names every field as the schema does tells that a data file without field ids has the
+        /// fields under the names of the schema: matching it by those names is matching it through the mapping, as the
+        /// Iceberg reference reader does. Without a mapping only the record of the commits tells it, which cannot tell
+        /// a rename that was committed together with a snapshot.
+        [[nodiscard]] bool namesAreConfirmedByMapping() const { return of_any_snapshot; }
     };
     using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
 

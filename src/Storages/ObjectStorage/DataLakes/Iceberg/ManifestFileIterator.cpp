@@ -840,7 +840,8 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     /// every data file (it does not use the schema of a manifest): by field ids if the file has them. Parquet and ORC files
     /// are; a file without field ids is matched by the names of the schema, which is what the reference reader does with
     /// an ORC file of a table without a name mapping. An Avro file is matched by names even if it has field ids.
-    if (legacy_schema_scope && !schema_id_opt.has_value())
+    const bool read_with_legacy_schema = legacy_schema_scope && !schema_id_opt.has_value();
+    if (read_with_legacy_schema)
     {
         const String file_format = Poco::toUpper(parsed_entry->file_format);
         if (file_format != "PARQUET" && file_format != "ORC")
@@ -894,6 +895,7 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
 
     auto entry = std::make_shared<ProcessedManifestFileEntry>(
         parsed_entry, common_partition_specification, resolved_sequence_number, resolved_schema_id);
+    entry->matched_by_unconfirmed_names = read_with_legacy_schema && !legacy_schema_scope->namesAreConfirmedByMapping();
 
     /// Decode the partition values once, against the schema of the manifest that wrote them, so that
     /// pruning, identity-column projection, delete matching, compaction and `system.iceberg_files` all

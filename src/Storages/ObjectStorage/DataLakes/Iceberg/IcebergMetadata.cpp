@@ -1585,6 +1585,11 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
 
         for (const auto & file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
+            /// The sort order is kept by field ids, and the file may be matched by names that are not known to be the names
+            /// of those fields in it.
+            if (file->matched_by_unconfirmed_names)
+                return false;
+
             for (Int32 source_id : mismatched_null_order_source_ids)
             {
                 auto info = file->parsed_entry->columns_infos.find(source_id);
@@ -1796,7 +1801,9 @@ IcebergMetadata::estimateRead(
     const ActionsDAG * pruning_filter = settings[Setting::use_iceberg_partition_pruning] ? filter : nullptr;
 
     std::unique_ptr<ManifestListPruner> manifest_list_pruner;
-    if (pruning_filter && data_snapshot->partition_specs && settings[Setting::use_iceberg_manifest_list_partition_pruning])
+    /// As in `IcebergIterator`: a manifest is not skipped when its data files may be matched by unconfirmed names.
+    if (pruning_filter && data_snapshot->partition_specs && settings[Setting::use_iceberg_manifest_list_partition_pruning]
+        && !(data_snapshot->legacy_schema_scope && !data_snapshot->legacy_schema_scope->namesAreConfirmedByMapping()))
         manifest_list_pruner = std::make_unique<ManifestListPruner>(
             *persistent_components.schema_processor,
             table_state_snapshot->schema_id,

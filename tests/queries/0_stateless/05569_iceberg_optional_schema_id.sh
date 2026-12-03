@@ -25,12 +25,26 @@ local_query()
     $CLICKHOUSE_LOCAL --session_timezone UTC --query "$1" < /dev/null
 }
 
+# Prints whether the query skips data files by the partition values or the statistics of their manifest entries.
+local_query_skips_files()
+{
+    local pruned_files
+    pruned_files=$($CLICKHOUSE_LOCAL --session_timezone UTC --print-profile-events --query "$1 FORMAT Null" < /dev/null 2>&1 \
+        | grep -c -E 'Iceberg(Partition|MinMaxIndex)PrunedFiles')
+    if [[ "$pruned_files" -gt 0 ]]; then
+        echo 'skips data files'
+    else
+        echo 'reads every data file'
+    fi
+}
+
 # The legacy table as is, including partition pruning and time travel to its snapshot without `schema-id`.
 echo '--- legacy'
 local_query "DESCRIBE icebergLocal('$T')"
 local_query "SELECT * FROM icebergLocal('$T') ORDER BY id"
 local_query "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$T')"
 local_query "SELECT action, count() FROM icebergLocal('$T') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
+local_query_skips_files "SELECT count() FROM icebergLocal('$T') WHERE event_time >= '2020-01-01 10:00:00'"
 local_query "SELECT count() FROM icebergLocal('$T') SETTINGS iceberg_snapshot_id = 8270633197658268308"
 local_query "SELECT count() FROM icebergLocal('$T') SETTINGS iceberg_timestamp_ms = 1598853488440"
 local_query "
@@ -104,6 +118,8 @@ done
 # Otherwise the manifest is refused instead of reading a renamed column as NULL or as another column.
 # The metadata cannot tell a rename that was committed together with a snapshot, so the legacy `schema` is used only for Parquet
 # and ORC files, which are matched by field ids when they have them. An Avro file is matched by names even when it has field ids.
+# The partition values and the statistics of a manifest are kept by field ids, so the data files that are read with the legacy
+# `schema` are skipped by them only if a name mapping tells that the fields have the names of the schema in the files.
 
 # Prints the result of the query, or the name of the error with the reason why the legacy `schema` is not used.
 local_query_or_refusal()
@@ -189,6 +205,7 @@ json.dump(metadata, open(path, 'w'))
     local_query_or_refusal "SELECT count(), countIf(id > 10), countIf(action != 'click') FROM icebergLocal('$TMP_DIR/no_schema')"
     if [[ "$mode" == snapshot_present || "$mode" == snapshot_missing_with_mapping || "$mode" == existing_entry_with_mapping ]]; then
         local_query "SELECT action, count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00' GROUP BY action ORDER BY action"
+        local_query_skips_files "SELECT count() FROM icebergLocal('$TMP_DIR/no_schema') WHERE event_time >= '2020-01-01 10:00:00'"
         local_query "
             CREATE TABLE t_no_schema ENGINE = IcebergLocal('$TMP_DIR/no_schema');
             SELECT groupUniqArray(schema_id) FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_no_schema';
@@ -248,7 +265,8 @@ done
 # does not use the schema of a manifest: by field ids when the file has them, as the Parquet files of `iceberg_partitioned`
 # do, and by the names of the table's schema otherwise. So the renamed column of the ORC files of `legacy_v1_orc` is NULL,
 # which is also what the Iceberg specification tells for a field id that a data file does not have when the table has no
-# name mapping.
+# name mapping. The statistics and the partition values of the manifest are kept by field ids, so they still describe the
+# old column: the files are not skipped by them, and a filter on the renamed column gives the same with and without pruning.
 for table in "$T" "$CUR_DIR/data_iceberg/legacy_v1_orc"; do
     echo "--- legacy, manifest without schema, renamed with a snapshot, $(basename "$table")"
     rm -rf "$TMP_DIR/renamed_with_snapshot"
@@ -278,6 +296,14 @@ json.dump(metadata, open(sys.argv[1] + '/metadata/v%d.metadata.json' % (version 
 open(sys.argv[1] + '/metadata/version-hint.text', 'w').write(str(version + 1))
 " "$TMP_DIR/renamed_with_snapshot"
     local_query_or_refusal "SELECT row_id, user, action FROM icebergLocal('$TMP_DIR/renamed_with_snapshot') ORDER BY row_id, user LIMIT 3"
+    for pruning in 1 0; do
+        for filter in "row_id IS NULL" "row_id IS NULL AND action = 'click'" "row_id >= 2"; do
+            echo -n "$filter, pruning $pruning: "
+            local_query_or_refusal "
+                SELECT count() FROM icebergLocal('$TMP_DIR/renamed_with_snapshot') WHERE $filter
+                SETTINGS use_iceberg_partition_pruning = $pruning"
+        done
+    done
 done
 
 # Format version 2 snapshots whose `schema-id` is absent or null: the data files keep the schema of their manifest, and time travel
