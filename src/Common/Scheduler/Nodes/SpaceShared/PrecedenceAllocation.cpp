@@ -123,9 +123,10 @@ void PrecedenceAllocation::approveDecrease()
     SCHED_DBG("{} -- approveDecrease(child={}, id={}, size={})",
         getPath(), approved_child.basename, decrease->allocation.id, decrease->size);
     apply(*decrease);
-    chassert(approved_child.isRunning());
+    // An uncounted removal (a zero-size allocation that never grew) leaves the child's running allocations as they are
+    chassert(approved_child.isRunning() || !decrease->counted);
     // Check if we are removing the last running allocation of the child
-    if (decrease->removing_allocation && approved_child.allocations == 1)
+    if (decrease->removing_allocation && decrease->counted && approved_child.allocations == 1)
         running_children.erase(running_children.iterator_to(approved_child));
     decrease = nullptr;
     approved_child.approveDecrease();
@@ -136,9 +137,7 @@ void PrecedenceAllocation::propagateUpdate(ISpaceSharedNode & from_child, Update
 {
     SCHED_DBG("{} -- propagateUpdate(from_child={}, update={})", getPath(), from_child.basename, update.toString());
     apply(update);
-    // On attach, or when a zero-size admission takes a child from zero to one running allocation (which changes
-    // no bytes and no increase/decrease pointer), refresh its running-child membership.
-    if (update.attached || update.admissions)
+    if (update.attached)
     {
         if (!from_child.isRunning() && from_child.allocations > 0)
             running_children.insert(from_child);

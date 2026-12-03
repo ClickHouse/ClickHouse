@@ -14,7 +14,6 @@ namespace DB
 class ISpaceSharedNode;
 class IAllocationQueue;
 class AllocationQueue;
-class AllocationLimit;
 
 /// Represents a resource allocation that could change its size during its lifetime.
 /// Both increase and decrease of size are done through interaction with IAllocationQueue.
@@ -57,6 +56,7 @@ private:
     friend class AllocationQueue;
 
     ResourceCost allocated = 0; /// Currently allocated.
+    bool admitted = false; /// True once `apply(IncreaseRequest)` has incremented `allocations` in the hierarchy for this allocation.
     ResourceCost reclaiming = 0; /// Bytes requested for spilling but not yet settled, including requests not yet executing.
     /// Last absolute estimate, including outstanding requests; retained even when larger than `allocated`.
     ResourceCost reclaimable = 0;
@@ -66,13 +66,11 @@ private:
 
     /// Hooks required for integration with AllocationQueue.
     boost::intrusive::list_member_hook<> pending_hook;
-    boost::intrusive::list_member_hook<> admitting_hook;
     boost::intrusive::set_member_hook<> running_hook;
     boost::intrusive::set_member_hook<> increasing_hook;
     boost::intrusive::list_member_hook<> decreasing_hook;
     boost::intrusive::list_member_hook<> removing_hook;
     using PendingHook    = boost::intrusive::member_hook<ResourceAllocation, boost::intrusive::list_member_hook<>, &ResourceAllocation::pending_hook>;
-    using AdmittingHook  = boost::intrusive::member_hook<ResourceAllocation, boost::intrusive::list_member_hook<>, &ResourceAllocation::admitting_hook>;
     using RunningHook    = boost::intrusive::member_hook<ResourceAllocation, boost::intrusive::set_member_hook<>, &ResourceAllocation::running_hook>;
     using IncreasingHook = boost::intrusive::member_hook<ResourceAllocation, boost::intrusive::set_member_hook<>, &ResourceAllocation::increasing_hook>;
     using DecreasingHook = boost::intrusive::member_hook<ResourceAllocation, boost::intrusive::list_member_hook<>, &ResourceAllocation::decreasing_hook>;
@@ -81,7 +79,7 @@ private:
     /// Keys for intrusive sets
     /// NOTE: Can only be accessed under queue.mutex as it is used in ordering, allocation.mutex is not needed.
     size_t unique_id = 0; /// Unique id for tie breaking in ordering.
-    ResourceCost fair_key = 0; /// Currently allocated plus pending increase minus outstanding spill requests (the fair-share component of the ordering key).
+    ResourceCost fair_key = 0; /// Currently allocated plus pending increase minus outstanding spill requests.
 
     /// One ordering by (`eviction_score`, `fair_key`, `unique_id`): the next increase is the first of
     /// `increasing_allocations`, the eviction and spill victims are the last of `running_allocations`.
@@ -92,7 +90,6 @@ private:
     /// Intrusive data structures for managing allocations
     /// We use intrusive structures to avoid allocations during scheduling (we might be under memory pressure)
     using PendingList    = boost::intrusive::list<ResourceAllocation, PendingHook>;
-    using AdmittingList  = boost::intrusive::list<ResourceAllocation, AdmittingHook>;
     using RunningSet     = boost::intrusive::set<ResourceAllocation, RunningHook, boost::intrusive::compare<ByKey>>;
     using IncreasingSet  = boost::intrusive::set<ResourceAllocation, IncreasingHook, boost::intrusive::compare<ByKey>>;
     using DecreasingList = boost::intrusive::list<ResourceAllocation, DecreasingHook>;

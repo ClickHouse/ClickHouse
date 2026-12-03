@@ -73,14 +73,10 @@ void AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
         if (&allocation == &*pending_allocations.begin() && increasing_allocations.empty()) // Only if it should be processed next
             scheduleActivation();
     }
-    else // Zero-cost allocations are not blocked - they are admitted on the scheduler thread
+    else // Zero-cost allocations are not blocked - enqueue into running allocations directly
     {
-        // Never violates a limit. `processActivation` promotes it into `running_allocations` and counts it in the
-        // hierarchy: the counters are scheduler-thread-only.
         allocation.fair_key = 0;
-        admitting_allocations.push_back(allocation);
-        if (&allocation == &*admitting_allocations.begin())
-            scheduleActivation();
+        running_allocations.insert(allocation);
     }
 }
 
@@ -92,18 +88,14 @@ void AllocationQueue::increaseAllocation(ResourceAllocation & allocation, Resour
     ensureUsable();
 
     chassert(!allocation.increasing_hook.is_linked());
-    // Running, or admitted at zero size and not yet promoted by `processActivation`.
-    chassert(allocation.running_hook.is_linked() || allocation.admitting_hook.is_linked());
 
     updateFairKey(allocation, allocation.allocated + increase_size - allocation.reclaiming);
 
-    // Only the first grow of a `Pending` allocation is not `Regular`, see `insertAllocation`.
-    allocation.increase.prepare(increase_size, IncreaseRequest::Kind::Regular);
-
-    // Published together with the admission by `processActivation`.
-    if (allocation.admitting_hook.is_linked())
-        return;
-
+    // Enqueue increase request. `Kind::Initial` is the first increase that admits the allocation
+    // into the hierarchy (it makes `apply(IncreaseRequest)` increment `allocations`). Use the
+    // sticky `admitted` flag — not `allocated == 0` — because an allocation that has been admitted
+    // and then shrunk back to zero must not be re-admitted on a later grow.
+    allocation.increase.prepare(increase_size, allocation.admitted ? IncreaseRequest::Kind::Regular : IncreaseRequest::Kind::Initial);
     increasing_allocations.insert(allocation);
     if (&allocation == &*increasing_allocations.begin())
         scheduleActivation();
@@ -128,16 +120,12 @@ void AllocationQueue::updateFairKey(ResourceAllocation & allocation, ResourceCos
 {
     if (allocation.fair_key == new_key)
         return;
-    // An admitting allocation is inserted with this key when `processActivation` promotes it.
-    bool is_running = allocation.running_hook.is_linked();
-    if (is_running)
-        running_allocations.erase(running_allocations.iterator_to(allocation));
+    running_allocations.erase(running_allocations.iterator_to(allocation));
     bool is_increasing = allocation.increasing_hook.is_linked();
     if (is_increasing)
         increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
     allocation.fair_key = new_key;
-    if (is_running)
-        running_allocations.insert(allocation);
+    running_allocations.insert(allocation);
     if (is_increasing)
         increasing_allocations.insert(allocation);
 }
@@ -233,11 +221,11 @@ void AllocationQueue::removeAllocation(ResourceAllocation & allocation)
         return; // Queue has been purged — `allocationFailed` has already notified the owner.
     // If the allocation has been failed by a concurrent path (e.g. `updateMinMaxAllocated` or
     // `updateQueueLimit` rejected it after the owner's destructor checked `fail_reason` but
-    // before this call), it is no longer in `pending_allocations`, `admitting_allocations` or
-    // `running_allocations`. Adding it to `removing_allocations` in this state would leave
-    // `removing_hook` linked when the owner reaches `~ResourceAllocation`, with `processActivation`
-    // later dereferencing a freed object.
-    if (!allocation.pending_hook.is_linked() && !allocation.running_hook.is_linked() && !allocation.admitting_hook.is_linked())
+    // before this call), it is no longer in `pending_allocations` or `running_allocations`.
+    // Adding it to `removing_allocations` in this state would leave `removing_hook` linked when
+    // the owner reaches `~ResourceAllocation`, with `processActivation` later dereferencing a
+    // freed object.
+    if (!allocation.pending_hook.is_linked() && !allocation.running_hook.is_linked())
         return;
     ResourceCost previous_available = getAvailableReclaimable(allocation);
     allocation.reclaimable = 0;
@@ -269,20 +257,6 @@ void AllocationQueue::purgeQueue()
         allocation.allocationFailed(reason);
     }
 
-    // Fail allocations still awaiting zero-size admission (never counted in the hierarchy)
-    while (!admitting_allocations.empty())
-    {
-        ResourceAllocation & allocation = admitting_allocations.front();
-        admitting_allocations.pop_front();
-        if (allocation.increasing_hook.is_linked())
-            increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
-        if (allocation.removing_hook.is_linked())
-            removing_allocations.erase(removing_allocations.iterator_to(allocation));
-        allocation.reclaimable = 0;
-        allocation.reclaiming = 0;
-        allocation.allocationFailed(reason);
-    }
-
     while (!running_allocations.empty())
     {
         ResourceAllocation & allocation = *running_allocations.begin();
@@ -300,7 +274,6 @@ void AllocationQueue::purgeQueue()
     }
 
     chassert(pending_allocations.empty());
-    chassert(admitting_allocations.empty());
     chassert(running_allocations.empty());
     chassert(increasing_allocations.empty());
     chassert(decreasing_allocations.empty());
@@ -375,24 +348,24 @@ void AllocationQueue::approveIncrease(IncreaseRequest & request) // TSA_REQUIRES
     SCHED_DBG("{} -- approveIncrease(id={}, size={}, allocated={})", getPath(), allocation.id, request.size, allocated);
     if (allocation.increase.kind == IncreaseRequest::Kind::Pending)
     {
-        // A pending allocation becomes running for the first time: move it into `running_allocations`.
-        // `apply(request)` below counts it (Kind::Pending) in this queue and every ancestor.
         pending_allocations.erase(pending_allocations.iterator_to(allocation));
         pending_allocations_size -= allocation.increase.size;
         allocation.fair_key = request.size;
         running_allocations.insert(allocation);
     }
     else
-    {
-        // Regular grow of an already-running allocation (it is already a member of `running_allocations`,
-        // re-keyed in `increaseAllocation`). It was counted at admission, so `apply` does not recount it.
         increasing_allocations.erase(increasing_allocations.iterator_to(allocation));
-    }
     apply(request);
     ResourceCost previous_available = getAvailableReclaimable(allocation);
     allocation.allocated += request.size;
     if (applyReclaimable(allocation, previous_available))
         scheduleActivation();
+    // `apply` above incremented `allocations` for `Kind::Pending`/`Kind::Initial`. Mark the
+    // allocation as admitted so its eventual removal propagates a matching `removing_allocation`
+    // decrease (instead of underflowing `allocations` in the hierarchy).
+    if (allocation.increase.kind == IncreaseRequest::Kind::Pending
+        || allocation.increase.kind == IncreaseRequest::Kind::Initial)
+        allocation.admitted = true;
 
     // Notify allocation
     allocation.increaseApproved(request);
@@ -501,24 +474,6 @@ void AllocationQueue::processActivation()
     {
         std::lock_guard lock(mutex);
 
-        // Promote admitting allocations first, so everything published below sees them running and counted.
-        // `apply` and `propagate` count them in the hierarchy, together with any grow they requested.
-        size_t admitted_count = 0;
-        while (!admitting_allocations.empty())
-        {
-            ResourceAllocation & allocation = admitting_allocations.front();
-            admitting_allocations.pop_front();
-            chassert(allocation.allocated == 0);
-            chassert(!allocation.pending_hook.is_linked());
-            chassert(!allocation.running_hook.is_linked());
-            chassert(!allocation.increasing_hook.is_linked());
-            running_allocations.insert(allocation);
-            if (allocation.increase.size > 0) // A grow requested before admission, see `increaseAllocation`
-                increasing_allocations.insert(allocation);
-            ++admitted_count;
-        }
-        update.setAdmissions(admitted_count);
-
         // Remove allocation if necessary
         while (!removing_allocations.empty())
         {
@@ -548,7 +503,10 @@ void AllocationQueue::processActivation()
                 // allocation.allocated reflects the true state).
                 // If there is already a pending decrease, update it in-place: parent's pointer chain
                 // references the same allocation.decrease object and reads values at approveDecrease time.
-                allocation.decrease.prepare(allocation.allocated, /*removing_allocation=*/ true);
+                // A never-admitted allocation (zero size, its first `Initial` increase never approved) is not counted
+                // in `allocations`. Its removal still travels up, so a limit that selected it as a victim sees it go.
+                chassert(allocation.admitted || allocation.allocated == 0);
+                allocation.decrease.prepare(allocation.allocated, /*removing_allocation=*/ true, /*counted=*/ allocation.admitted);
                 if (!allocation.decreasing_hook.is_linked())
                     decreasing_allocations.push_back(allocation);
             }
