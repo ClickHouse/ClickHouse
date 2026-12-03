@@ -154,6 +154,10 @@ def create_kafka_pipeline(
     extra_settings="",
     dst_columns="key UInt64, value String",
     mv_select="key, value",
+    kafka_format="JSONEachRow",
+    block_size=BLOCK_SIZE,
+    poll_size=POLL_SIZE,
+    reschedule_ms=200,
 ):
     instance.query(f"""
         CREATE TABLE test.dst ({dst_columns}) ENGINE = MergeTree ORDER BY key;
@@ -163,11 +167,11 @@ def create_kafka_pipeline(
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',
-                     kafka_format = 'JSONEachRow',
-                     kafka_max_block_size = {BLOCK_SIZE},
-                     kafka_poll_max_batch_size = {POLL_SIZE},
+                     kafka_format = '{kafka_format}',
+                     kafka_max_block_size = {block_size},
+                     kafka_poll_max_batch_size = {poll_size},
                      kafka_flush_interval_ms = 60000,
-                     kafka_consumer_reschedule_ms = 200{extra_settings};
+                     kafka_consumer_reschedule_ms = {reschedule_ms}{extra_settings};
 
         CREATE MATERIALIZED VIEW test.mv TO test.dst AS SELECT {mv_select} FROM test.kafka;
         """)
@@ -513,7 +517,8 @@ def test_memory_error_is_not_a_bad_message(kafka_cluster, mode):
     do not rethrow. A memory limit reaches the same callback but is a state of the server, not a
     property of the message: reported that way it would replace a well-formed message with an error
     record, commit its offset and never let the size adapt. Both non-default modes are covered
-    because the guard sits ahead of all of them.
+    because the guard sits ahead of all of them. It holds until both sizes are down to 1, so the
+    failed cycles are spaced out for the pin to be released long before that.
     """
     instance.rotate_logs()
     topic_name = f"kafka_mem_{mode}_{k.random_string(6)}"
@@ -533,6 +538,7 @@ def test_memory_error_is_not_a_bad_message(kafka_cluster, mode):
             if streams_error
             else "key UInt64, value String",
             mv_select="key, value, _error AS error" if streams_error else "key, value",
+            reschedule_ms=2000,
         )
 
         assert wait_for_reductions(1) >= 1
@@ -567,6 +573,73 @@ def test_memory_error_is_not_a_bad_message(kafka_cluster, mode):
                 == 0
             )
         assert reductions_event() - reductions_before >= 1
+
+
+def row_binary_message(key, value, declared_size=None):
+    """One `(key UInt64, value String)` row in `RowBinary`. `declared_size` replaces the length
+    prefix of `value`; the reader allocates that much before it reads the string."""
+    size = len(value) if declared_size is None else declared_size
+    prefix = bytearray()
+    while True:
+        byte, size = size & 0x7F, size >> 7
+        prefix.append(byte | (0x80 if size else 0))
+        if not size:
+            break
+    return key.to_bytes(8, "little") + bytes(prefix) + value
+
+
+@pytest.mark.parametrize("mode", ["stream", "dead_letter_queue"])
+def test_message_unreadable_alone_is_a_bad_message(kafka_cluster, mode):
+    """Once both sizes are down to 1 a smaller batch cannot help, so a memory error goes to the
+    configured mode like any other error of the message, and a message that cannot be read even
+    on its own does not stop the table. This one declares a 15 GiB string, under the hard limit of
+    16 GiB once `format_binary_max_string_size` is disabled, and the limit leaves 4 GiB."""
+    topic_name = f"kafka_mem_unreadable_{mode}_{k.random_string(6)}"
+    reductions_before = reductions_event()
+    failed_before = messages_failed_event()
+    streams_error = mode == "stream"
+    good = 8
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        messages = [row_binary_message(i, b"v") for i in range(1, good + 1)]
+        messages.append(row_binary_message(0, b"", declared_size=15 * 1024**3))
+        messages += [row_binary_message(i, b"v") for i in range(good + 1, 2 * good + 1)]
+        k.kafka_produce(kafka_cluster, topic_name, messages)
+        set_server_memory_limit(settled_memory_usage() + 4 * 1024**3)
+        create_kafka_pipeline(
+            topic_name,
+            extra_settings=f",\n                     kafka_handle_error_mode = '{mode}'"
+            ",\n                     format_binary_max_string_size = 0",
+            dst_columns="key UInt64, value String, error String"
+            if streams_error
+            else "key UInt64, value String",
+            mv_select="key, value, _error AS error" if streams_error else "key, value",
+            kafka_format="RowBinary",
+            block_size=4,
+            poll_size=2,
+        )
+
+        delivered = instance.query_with_retry(
+            "SELECT count() FROM test.dst WHERE value = 'v'",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda res: int(res.strip() or 0) == 2 * good,
+        )
+        assert int(delivered.strip()) == 2 * good
+
+        if streams_error:
+            errors = instance.query("SELECT error FROM test.dst WHERE error != ''")
+        else:
+            instance.query("SYSTEM FLUSH LOGS")
+            errors = instance.query(
+                "SELECT error FROM system.dead_letter_queue"
+                f" WHERE table = 'kafka' AND kafka_topic_name = '{topic_name}'"
+            )
+        errors = errors.strip().splitlines()
+        assert len(errors) == 1 and "memory limit exceeded" in errors[0], errors
+        assert messages_failed_event() - failed_before == 1
+        # (4, 2) to (2, 1) to (1, 1), and no further.
+        assert reductions_event() - reductions_before == 2
 
 
 def test_concurrent_failures_reduce_one_step_at_a_time(kafka_cluster):

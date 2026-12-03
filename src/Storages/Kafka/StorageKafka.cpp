@@ -733,6 +733,8 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     const size_t used_level = reduction_level.load();
     const size_t block_size = halveTimes(getMaxBlockSize(), used_level);
     const size_t poll_batch_size = halveTimes(getPollMaxBatchSize(), used_level);
+    /// At one message per cycle a smaller batch cannot help, so `kafka_handle_error_mode` takes a memory error.
+    const bool can_reduce = block_size > 1 || poll_batch_size > 1;
 
     if (used_level)
         LOG_DEBUG(
@@ -775,7 +777,8 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
             block_size,
             false,
             cycle_epoch,
-            poll_batch_size);
+            poll_batch_size,
+            /* rethrow_memory_limit = */ can_reduce);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 
@@ -814,7 +817,6 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
             /// With `kafka_commit_every_batch` the offsets of a partially consumed block are already
             /// committed and are not rewound here, so the messages that did not make it into the views
             /// are lost rather than retried and a smaller batch would not help.
-            const bool can_reduce = block_size > 1 || poll_batch_size > 1;
             if (!StorageKafkaUtils::isMemoryLimitError(e.code()) || intermediate_commit || !can_reduce)
                 throw;
 

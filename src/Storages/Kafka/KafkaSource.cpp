@@ -49,7 +49,8 @@ KafkaSource::KafkaSource(
     size_t max_block_size_,
     bool commit_in_suffix_,
     std::optional<UInt64> cancel_epoch_,
-    size_t poll_batch_size_)
+    size_t poll_batch_size_,
+    bool rethrow_memory_limit_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -58,6 +59,7 @@ KafkaSource::KafkaSource(
     , log(log_)
     , max_block_size(max_block_size_)
     , poll_batch_size(poll_batch_size_)
+    , rethrow_memory_limit(rethrow_memory_limit_)
     , commit_in_suffix(commit_in_suffix_)
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
@@ -126,8 +128,8 @@ Chunk KafkaSource::generateImpl()
         /// A memory limit is a state of the server, not a property of the message, so reporting it
         /// as a bad message would drop a well-formed one. Rethrowing is only safe while nothing is
         /// committed: `kafka_commit_every_batch` commits the earlier polls of this block already.
-        const bool memory_limit_of_the_server
-            = StorageKafkaUtils::isMemoryLimitError(e.code()) && !consumer->commitsBetweenPolls();
+        const bool memory_limit_of_the_server = rethrow_memory_limit
+            && StorageKafkaUtils::isMemoryLimitError(e.code()) && !consumer->commitsBetweenPolls();
 
         if (!memory_limit_of_the_server)
             ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
