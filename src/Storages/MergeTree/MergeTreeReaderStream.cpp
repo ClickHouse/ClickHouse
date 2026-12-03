@@ -406,9 +406,9 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
         size_t range_index = 0;
         while (range_index < file_ranges.size())
         {
-            const size_t stretch = file_ranges[range_index].first >> stretch_bits;
-            const size_t stretch_end = (stretch + 1) << stretch_bits;
-            auto & shard = shards[(file->file + stretch) % shards.size()];
+            const size_t segment = file_ranges[range_index].first >> segment_bits;
+            const size_t segment_end = (segment + 1) << segment_bits;
+            auto & shard = shards[(file->file + segment) % shards.size()];
             /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
             bool over_limit = false;
             {
@@ -417,12 +417,12 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
                 while (range_index < file_ranges.size())
                 {
                     auto & range = file_ranges[range_index];
-                    if ((range.first >> stretch_bits) != stretch)
+                    if ((range.first >> segment_bits) != segment)
                         break;
                     const UInt64 begin = range.first;
-                    const UInt64 end = std::min<UInt64>(range.second, stretch_end);
+                    const UInt64 end = std::min<UInt64>(range.second, segment_end);
                     chassert(begin <= end);
-                    /// The rest of a range past the stretch goes to the shard of the next one.
+                    /// The rest of a range past the segment goes to the shard of the next one.
                     const bool split = end < range.second;
                     /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
                     /// began. That range is extended in place while it is among the appended ones, which are in no
