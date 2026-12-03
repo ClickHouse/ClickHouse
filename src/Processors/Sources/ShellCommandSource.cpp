@@ -162,18 +162,12 @@ namespace
                     }
                 }
 
-                auto thread_group = CurrentThread::getGroup();
-
                 /// From here on requests reach the worker.
                 sending_started = true;
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back([thread_group, pending_task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back(attachedJob(ThreadName::SEND_TO_SHELL_CMD, [task = std::move(send_data_task), this]
                     {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
-
-                        /// Destroy the pipeline and its writer on the sending thread.
-                        auto task = std::move(pending_task);
                         try
                         {
                             task.execute(/*close_input=*/ !is_pooled);
@@ -183,7 +177,7 @@ namespace
                             std::lock_guard lock(send_data_lock);
                             exception_during_send_data = std::current_exception();
                         }
-                    });
+                    }));
                 }
                 size_t max_block_size = configuration.max_block_size;
 
