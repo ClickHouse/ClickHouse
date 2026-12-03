@@ -56,8 +56,6 @@ public:
         auto nested_storage = get_nested();
         nested_storage->startup();
         {
-            /// Renamed under the same lock as `renameInMemory` below, so that a concurrent `RENAME` either sees
-            /// the new storage or is seen by it.
             std::lock_guard resolved_lock{resolved_nested_mutex};
             nested_storage->renameInMemory(getStorageID());
             nested = nested_storage;
@@ -346,7 +344,8 @@ public:
         return storage->beginWrite(query, metadata_snapshot, context, async_insert);
     }
 
-    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`, see `nestedIfResolved`.
+    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`,
+    /// which `getNestedImpl` holds while the table function looks up tables.
     void renameInMemory(const StorageID & new_table_id) override
     {
         std::lock_guard lock{resolved_nested_mutex};
@@ -411,8 +410,7 @@ private:
 
     /// Serializes resolving the table function and the operations on the nested storage.
     mutable std::recursive_mutex nested_mutex;
-    /// Guards `nested` for readers that must not wait for the resolution. `nested` is written while holding
-    /// both mutexes. Nothing that may take `nested_mutex` or a database mutex is called while holding it.
+    /// `nested` is written holding both mutexes and read holding either.
     mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
