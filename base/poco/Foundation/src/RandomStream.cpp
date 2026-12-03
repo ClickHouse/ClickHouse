@@ -23,6 +23,12 @@
 #else
 #include <sys/random.h>
 #endif
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#include <sanitizer/msan_interface.h>
+#define POCO_RANDOM_STREAM_MSAN 1
+#endif
+#endif
 
 
 namespace Poco {
@@ -53,6 +59,10 @@ int RandomBuf::readFromDevice(char* buffer, std::streamsize length)
 				continue;
 			throw SystemException("Cannot get random bytes with getrandom: " + Error::getMessage(errno), errno);
 		}
+#if defined(POCO_RANDOM_STREAM_MSAN)
+		/// MemorySanitizer does not know that a direct system call writes the buffer.
+		__msan_unpoison(buffer + n, static_cast<std::size_t>(res));
+#endif
 		n += static_cast<std::size_t>(res);
 #else
 		/// `getentropy` returns at most 256 bytes at once.

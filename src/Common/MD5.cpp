@@ -1,5 +1,7 @@
 #include <Common/MD5.h>
 
+#include <base/defines.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -40,7 +42,8 @@ UInt32 loadLittleEndian(const UInt8 * p)
 
 }
 
-void MD5Hasher::transform(const UInt8 * block)
+/// MD5 is defined in terms of addition modulo 2^32, so the overflow of `UInt32` is intended.
+NO_SANITIZE_UNSIGNED_OVERFLOW void MD5Hasher::transform(const UInt8 * block)
 {
     UInt32 words[16] = {};
     for (size_t i = 0; i < 16; ++i)
