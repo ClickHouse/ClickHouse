@@ -1,0 +1,18 @@
+123456	123456
+123456	123456
+807719220	2751966114064927405
+807719220	2751966114064927405
+123456	123456
+123456	123456
+807719220	2751966114064927405
+807719220	2751966114064927405
+807719220	2751966114064927405
+807719220	2751966114064927405
+7308464937543919488
+7308464937543919488
+A read of one range decodes a few blocks of marks	1	[]
+A repeated read decodes nothing	1	[]
+Every block is decoded once	1	[]
+Marks decoded on demand take less memory than all marks	1	[]
+Completely decoded marks take the same memory as uncompressed marks	1	[]
+A compressed file larger than the bit-packed marks is not kept	1	[]

@@ -16,13 +16,16 @@ using MarksPtr = MarkCache::MappedPtr;
 class Threadpool;
 
 /// Class that helps to get marks by indexes.
-/// Thread safe. Decoded blocks are private to this getter.
+/// Always thread safe.
 /// Marks can be shared between several threads
 /// that read columns from the same file.
 class MergeTreeMarksGetter
 {
 public:
-    MergeTreeMarksGetter(MarkCache::MappedPtr marks_, size_t num_columns_in_mark_);
+    /// `mark_cache_` and `cache_key_` tell where `marks_` are cached, if they are. They are needed only for marks
+    /// that are decoded on demand: such marks grow while they are read, and the cache has to know their size.
+    MergeTreeMarksGetter(
+        MarkCache::MappedPtr marks_, size_t num_columns_in_mark_, MarkCache * mark_cache_ = nullptr, MarkCache::Key cache_key_ = {});
 
     [[nodiscard]] MarkInCompressedFile getMark(size_t row_index, size_t column_index) const;
     [[nodiscard]] size_t getNumColumns() const { return num_columns_in_mark; }
@@ -30,7 +33,12 @@ public:
 private:
     const MarkCache::MappedPtr marks;
     const size_t num_columns_in_mark;
-    std::unique_ptr<MarksInCompressedFile::Reader> reader;
+    MarkCache * const mark_cache;
+    const MarkCache::Key cache_key;
+    const bool decoded_on_demand;
+
+    /// Tells the cache that `marks` have grown, or replaces them in the cache with the bit-packed marks.
+    void updateCache() const;
 };
 
 using MergeTreeMarksGetterPtr = std::unique_ptr<const MergeTreeMarksGetter>;
@@ -73,6 +81,7 @@ private:
     MarkCache::MappedPtr marks;
 
     MarkCache::Key getCacheKey() const;
+    MergeTreeMarksGetterPtr makeGetter() const;
     MarkCache::MappedPtr loadMarksSync();
     std::future<MarkCache::MappedPtr> loadMarksAsync();
     MarkCache::MappedPtr loadMarksImpl();

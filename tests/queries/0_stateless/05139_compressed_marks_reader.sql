@@ -1,8 +1,8 @@
 -- Tags: no-random-merge-tree-settings
 -- Keep marks split across blocks while exercising codecs, layouts, and concurrent readers.
--- A compressed marks file is retained and decoded on demand only if it takes less memory than the bit-packed marks.
--- With `ZSTD` marks in 16 KiB blocks this holds for the marks of the `LowCardinality`, `Array` and `Nullable` columns,
--- while the `LZ4` and `NONE` marks with tiny blocks are too large and are decoded into the bit-packed form.
+-- A compressed marks file with several blocks is decoded on demand, block by block, unless it takes more than 4 bytes per mark.
+-- This is the case for the `ZSTD` marks in 16 KiB blocks, where marks cross the boundaries of blocks,
+-- while the `LZ4` and `NONE` marks with tiny blocks are too large, so all of them are decoded when they are loaded.
 CREATE TABLE marks_reader_wide (k UInt32, v UInt64, lc LowCardinality(String), arr Array(UInt64), n Nullable(Int64))
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 16, marks_compress_block_size = 16384,

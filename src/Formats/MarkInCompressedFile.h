@@ -33,19 +33,24 @@ struct MarkInCompressedFile
 /**
  * In-memory representation of an array of marks.
  *
- * Compressed files can be retained with an immutable block index, while each
- * `Reader` keeps a bounded set of decoded blocks. Plain marks use a bit-packed
- * representation that allows random access in O(1) time.
+ * There are two representations.
  *
- * A retained compressed file is cheap to load, but every `Reader` decodes the blocks it touches again.
- * So it is kept only while it pays off: it is not created at all if the bit-packed representation is
- * estimated to take less memory, and it is converted to the bit-packed representation once its readers
- * have decoded as many bytes as decoding the whole file takes (see `tryConvertToPacked`).
- *
- * Typical memory usage of the bit-packed representation:
+ * The bit-packed one holds all marks and allows random access in O(1) time.
+ * Typical memory usage:
  *  * ~3 bytes/mark for integer columns
  *  * ~5 bytes/mark for string columns
  *  * ~0.3 bytes/mark for trivial marks in auxiliary dict files of LowCardinality columns
+ *
+ * The other one is a compressed marks file that is decoded on demand (see `createFromCompressedFile`).
+ * Loading it does not decode anything, so a cold read of a few ranges decodes only the compressed blocks
+ * with the marks it needs, instead of all marks of the file. Every block is decoded at most once: its marks
+ * are bit-packed and kept in the object, which is shared through the mark cache, so reading the same marks
+ * again costs the same as with the bit-packed representation. The object grows while its blocks are decoded.
+ * As soon as it takes more memory than the bit-packed marks of the whole file would take (their size is estimated
+ * from the marks that are already decoded), the rest of the file is decoded, and the object is to be replaced
+ * with the bit-packed representation (see `getPacked`).
+ * So no compressed block is decoded twice, and while the object is decoded on demand, it takes no more memory
+ * than the bit-packed representation would, up to the marks of one compressed block.
  */
 class MarksInCompressedFile
 {
@@ -97,47 +102,39 @@ private:
 public:
     using PlainArray = PODArray<MarkInCompressedFile>;
 
-    /// Reader-local decompressed blocks. The shared mark-cache entry stays immutable.
-    class Reader
-    {
-    public:
-        ~Reader();
-
-    private:
-        friend MarksInCompressedFile;
-        struct Impl;
-        explicit Reader(std::shared_ptr<const CompressedFile> file);
-        MarkInCompressedFile get(size_t idx);
-        std::unique_ptr<Impl> impl;
-    };
-
     /// Create from a complete plain marks array.
     static std::shared_ptr<MarksInCompressedFile> create(const PlainArray & marks);
 
-    /// Index and checksum the compressed blocks without decoding all marks.
-    /// If the bit-packed representation is estimated (by decoding a few samples of marks) to take
-    /// less memory than the compressed file with its block index, decodes all marks and returns
-    /// the bit-packed representation instead, so the choice never makes a cache entry larger.
+    /// Create from the content of a compressed marks file with `num_rows` rows of `num_columns` marks each
+    /// (and the granularity after them, if `adaptive`).
+    /// Indexes and checksums the compressed blocks, but does not decode them: the result decodes them on demand.
+    /// A file with a single compressed block has nothing to save, so its marks are decoded at once,
+    /// and the result is the bit-packed representation.
     static std::shared_ptr<MarksInCompressedFile> createFromCompressedFile(
         PODArray<char, 4096, JemallocCacheAllocator> && content, size_t num_rows,
         size_t num_columns, bool adaptive, const String & file_name);
 
-    [[nodiscard]] std::unique_ptr<Reader> createReader() const;
-    [[nodiscard]] MarkInCompressedFile get(size_t idx, Reader * reader = nullptr) const;
+    /// Thread safe. For a compressed file that is decoded on demand, decodes the compressed blocks
+    /// with the mark, unless they are already decoded.
+    [[nodiscard]] MarkInCompressedFile get(size_t idx) const;
 
-    /// True if this is a retained compressed file whose readers have already decoded, in total, at least as
-    /// many bytes as the whole file decompresses to. From this point on, decoding on demand costs more than
-    /// decoding everything once, so the entry should be replaced with the bit-packed representation.
-    [[nodiscard]] bool shouldConvertToPacked() const;
+    /// The methods below are for the owner of a mark cache entry with a compressed file that is decoded on demand.
+    /// Decoding a block makes the object larger, and at some point the object should be replaced with the bit-packed
+    /// representation, while the mark cache charges an entry by its memory usage at the time it was set.
+    /// So after a call of `get`, the owner should check `takeCacheUpdate`, and if it returns true, either replace
+    /// the cache entry with `getPacked`, if it is not nullptr, or make the cache weigh the entry again.
 
-    /// Decodes all marks of a retained compressed file into the bit-packed representation.
-    /// Returns nullptr if this is not a compressed file or if another thread has already claimed the conversion,
-    /// so concurrent readers of a shared cache entry don't repeat the work.
-    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> tryConvertToPacked() const;
+    [[nodiscard]] bool isDecodedOnDemand() const { return compressed_file != nullptr; }
 
-    /// Releases the claim taken by a successful `tryConvertToPacked` when the converted marks could not be
-    /// published to the cache, so that a later reader of the same cache entry retries the conversion.
-    void releaseConversionClaim() const;
+    /// Returns true if `approximateMemoryUsage` or `getPacked` has changed since the last call that returned true.
+    [[nodiscard]] bool takeCacheUpdate() const;
+
+    /// Makes a later call of `takeCacheUpdate` return true again, for a caller that got true but failed to update the cache.
+    void requestCacheUpdate() const;
+
+    /// The bit-packed marks of the whole file. It is nullptr while decoding on demand takes less memory than them.
+    /// Once it is not nullptr, `get` takes the marks from it.
+    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> getPacked() const;
 
     [[nodiscard]] size_t approximateMemoryUsage() const;
 
@@ -192,11 +189,12 @@ private:
     size_t num_marks;
     PODArray<BlockInfo, 4096, JemallocCacheAllocator> blocks;
     PODArray<UInt64, 4096, JemallocCacheAllocator> packed;
-    std::shared_ptr<const CompressedFile> compressed_file;
+    /// If it is set, this is a compressed file that is decoded on demand, and `blocks` and `packed` are empty.
+    /// It synchronizes its changes itself.
+    std::shared_ptr<CompressedFile> compressed_file;
 
-    [[nodiscard]] std::shared_ptr<MarksInCompressedFile> convertToPacked() const;
-    /// Estimates `approximateMemoryUsage` of the bit-packed representation from a few samples of marks.
-    [[nodiscard]] size_t estimatePackedMemoryUsage() const;
+    /// The memory taken by `blocks` and `packed` if nothing more is allocated for them than they hold.
+    [[nodiscard]] size_t packedBytes() const;
 
     // Mark idx -> {block info, bit offset in `packed`}.
     [[nodiscard]] std::tuple<const BlockInfo *, size_t> lookUpMark(size_t idx) const;

@@ -53,8 +53,13 @@ namespace FailPoints
     extern const char merge_tree_marks_load_sync_sleep[];
 }
 
-MergeTreeMarksGetter::MergeTreeMarksGetter(MarkCache::MappedPtr marks_, size_t num_columns_in_mark_)
-    : marks(std::move(marks_)), num_columns_in_mark(num_columns_in_mark_)
+MergeTreeMarksGetter::MergeTreeMarksGetter(
+    MarkCache::MappedPtr marks_, size_t num_columns_in_mark_, MarkCache * mark_cache_, MarkCache::Key cache_key_)
+    : marks(std::move(marks_))
+    , num_columns_in_mark(num_columns_in_mark_)
+    , mark_cache(mark_cache_)
+    , cache_key(cache_key_)
+    , decoded_on_demand(marks && marks->isDecodedOnDemand())
 {
     if (!marks)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Null marks passed to MergeTreeMarksGetter");
@@ -67,7 +72,9 @@ MergeTreeMarksGetter::MergeTreeMarksGetter(MarkCache::MappedPtr marks_, size_t n
             "Number of marks {} is not divisible by number of columns in mark {}",
             marks->getNumberOfMarks(), num_columns_in_mark);
 
-    reader = marks->createReader();
+    /// An update that another getter of these marks failed to make.
+    if (decoded_on_demand && marks->takeCacheUpdate())
+        updateCache();
 }
 
 MarkInCompressedFile MergeTreeMarksGetter::getMark(size_t row_index, size_t column_index) const
@@ -76,7 +83,34 @@ MarkInCompressedFile MergeTreeMarksGetter::getMark(size_t row_index, size_t colu
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Column index {} is out of range [0, {})", column_index, num_columns_in_mark);
 
-    return marks->get(row_index * num_columns_in_mark + column_index, reader.get());
+    auto mark = marks->get(row_index * num_columns_in_mark + column_index);
+
+    /// Getting the mark has decoded a block of a compressed marks file.
+    if (decoded_on_demand && marks->takeCacheUpdate()) [[unlikely]]
+        updateCache();
+
+    return mark;
+}
+
+void MergeTreeMarksGetter::updateCache() const
+{
+    if (!mark_cache)
+        return;
+
+    try
+    {
+        /// Both do nothing if the cache does not hold these marks, for example, if it has evicted them.
+        if (auto packed_marks = marks->getPacked())
+            mark_cache->replaceIfMatches(cache_key, marks, packed_marks);
+        else
+            mark_cache->updateIfMatches(cache_key, [&](const MarkCache::MappedPtr & resident) { return resident == marks; });
+    }
+    catch (...)
+    {
+        /// Let another call make the update.
+        marks->requestCacheUpdate();
+        throw;
+    }
 }
 
 MergeTreeMarksLoader::MergeTreeMarksLoader(
@@ -127,7 +161,7 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
     std::lock_guard lock(load_mutex);
 
     if (marks)
-        return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark);
+        return makeGetter();
 
     Stopwatch watch(CLOCK_MONOTONIC);
 
@@ -141,32 +175,16 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
         marks = loadMarksSync();
     }
 
-    /// The readers of a compressed marks file decode its blocks again in every query. Once they have decoded
-    /// as much as the whole file, replace the cache entry with the bit-packed representation, so that further
-    /// queries don't decode anything. This bounds the total cost of decoding on demand by twice the cost of
-    /// decoding all marks during loading, while cold reads of a few ranges still decode only what they need.
-    if (mark_cache && save_marks_in_cache && marks->shouldConvertToPacked())
-    {
-        /// Memory for marks must not be accounted as memory usage for query, because they are stored in shared cache.
-        ServerOwnedMemoryScope temporarily_disable_memory_tracker;
-        if (auto packed_marks = marks->tryConvertToPacked())
-        {
-            try
-            {
-                mark_cache->replaceIfMatches(getCacheKey(), marks, packed_marks);
-            }
-            catch (...)
-            {
-                /// The resident compressed entry stays in the cache: let a later reader retry the conversion.
-                marks->releaseConversionClaim();
-                throw;
-            }
-            marks = std::move(packed_marks);
-        }
-    }
-
     watch.stop();
     ProfileEvents::increment(ProfileEvents::WaitMarksLoadMicroseconds, watch.elapsedMicroseconds());
+    return makeGetter();
+}
+
+MergeTreeMarksGetterPtr MergeTreeMarksLoader::makeGetter() const
+{
+    /// The marks can be in the cache also if this loader does not save marks there: it takes them from the cache if they are there.
+    if (mark_cache && marks->isDecodedOnDemand())
+        return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark, mark_cache, getCacheKey());
     return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark);
 }
 
@@ -212,12 +230,11 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
             file_size,
             expected_uncompressed_size);
 
-    /// The mark cache charges a lazily decoded marks file by its compressed size, while the
-    /// bit-packed representation takes about 3 bytes per mark for integer columns and 5 bytes
-    /// per mark for string columns. A compressed file larger than that is never worth retaining
-    /// (for example, with the `NONE` or `LZ4` codecs), so decode and bit-pack all its marks while reading it.
-    /// This is only a cheap upper bound that avoids buffering such files:
-    /// `createFromCompressedFile` makes the precise choice between the two representations.
+    /// A compressed marks file can be kept in memory as it is, with its blocks decoded on demand, see `MarksInCompressedFile`.
+    /// It stays in memory until it would take more than the bit-packed marks, which take about 3 bytes per mark
+    /// for integer columns and 5 bytes per mark for string columns. A compressed file larger than that
+    /// (for example, with the `NONE` or `LZ4` codecs) would be decoded as a whole by the first read,
+    /// so decode and bit-pack all its marks while reading it, without keeping it in memory.
     static constexpr size_t max_retained_compressed_bytes_per_mark = 4;
     bool retain_compressed_file = index_granularity_info.mark_type.compressed
         && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
