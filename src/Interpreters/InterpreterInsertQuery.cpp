@@ -240,16 +240,22 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 }
 
 bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
-    const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_)
+    const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_, bool check_insert_grant)
 {
     /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
     if (query.table_function || !query.table_id)
         return false;
 
-    /// Any grant on the table implies `SHOW_TABLES` on it. Without it, the access check of the insert
-    /// itself denies the query first, and the storage check is done after it.
+    /// Any grant on the table implies `SHOW_TABLES` on it. A user without any grant on the table cannot
+    /// insert into it, so the query is denied here, on the table itself: neither the storage check (which
+    /// may name the target of an `Alias` table) nor the column expansion (whose errors may name the columns)
+    /// is reached.
     if (!context_->getAccess()->isGranted(AccessType::SHOW_TABLES, query.table_id.getDatabaseName(), query.table_id.getTableName()))
+    {
+        if (check_insert_grant)
+            context_->checkAccess(AccessType::INSERT, query.table_id);
         return false;
+    }
 
     table->checkInsertIsAllowed(context_);
     return true;
@@ -1657,7 +1663,8 @@ BlockIO InterpreterInsertQuery::execute()
     /// has to be repeated here. It is done before the columns are expanded: the column list of an
     /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
     /// transformer) would otherwise show it to a user without access to the target.
-    bool storage_insert_access_checked = checkStorageInsertAccessBeforeColumnExpansion(query, table, context);
+    bool storage_insert_access_checked
+        = checkStorageInsertAccessBeforeColumnExpansion(query, table, context, !skip_target_insert_access_check);
 
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing

@@ -59,8 +59,11 @@ public:
 
     /// Calls `IStorage::checkInsertIsAllowed` before the columns of the insert are expanded by `getSampleBlock`,
     /// if the user can see the table, so that the check does not name what the storage guards (e.g. the target
-    /// of an `Alias` table) to a user without any access to the table. Returns whether the check was done.
-    static bool checkStorageInsertAccessBeforeColumnExpansion(const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_);
+    /// of an `Alias` table) to a user without any access to the table. If the user has no grant on the table at all
+    /// and `check_insert_grant` is set, throws `ACCESS_DENIED` for the table instead. Returns whether the storage
+    /// check was done.
+    static bool checkStorageInsertAccessBeforeColumnExpansion(
+        const ASTInsertQuery & query, const StoragePtr & table, ContextPtr context_, bool check_insert_grant);
 
     [[nodiscard]] bool supportsTransactions() const override { return true; }
 
