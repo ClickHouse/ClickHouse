@@ -1,3 +1,4 @@
+#include <array>
 #include <memory>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 
@@ -25,10 +26,13 @@
 
 #include <boost/algorithm/string.hpp>
 #include <filesystem>
+#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/IPartitionStrategy.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <IO/S3/URI.h>
+#include <IO/Archives/ArchiveUtils.h>
+#include <Common/re2.h>
 
 namespace DB
 {
@@ -38,7 +42,9 @@ namespace Setting
     extern const SettingsBool s3_create_new_file_on_insert;
     extern const SettingsBool s3_ignore_file_doesnt_exist;
     extern const SettingsUInt64 s3_list_object_keys_size;
+    extern const SettingsUInt64 s3_list_object_parallelism;
     extern const SettingsBool s3_skip_empty_files;
+    extern const SettingsBool s3_skip_hidden_files;
     extern const SettingsBool s3_truncate_on_insert;
     extern const SettingsBool s3_throw_on_zero_files_match;
     extern const SettingsBool s3_validate_request_settings;
@@ -54,8 +60,8 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString access_key_id;
     extern const S3AuthSettingsUInt64 expiration_window_seconds;
     extern const S3AuthSettingsBool no_sign_request;
-    extern const S3AuthSettingsString secret_access_key;
-    extern const S3AuthSettingsString session_token;
+    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsSecretString session_token;
     extern const S3AuthSettingsBool use_environment_credentials;
 
     extern const S3AuthSettingsString role_arn;
@@ -66,13 +72,16 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString metadata_service;
     extern const S3AuthSettingsString request_token_path;
     extern const S3AuthSettingsString google_adc_client_id;
-    extern const S3AuthSettingsString google_adc_client_secret;
-    extern const S3AuthSettingsString google_adc_refresh_token;
+    extern const S3AuthSettingsSecretString google_adc_client_secret;
+    extern const S3AuthSettingsSecretString google_adc_refresh_token;
+    extern const S3AuthSettingsSecretString google_service_account_key;
 }
 
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsString storage_class_name;
+    extern const S3RequestSettingsString upload_checksum_algorithm;
+    extern const S3RequestSettingsString delete_checksum_algorithm;
 }
 
 namespace ErrorCodes
@@ -82,12 +91,12 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-static const std::unordered_set<std::string_view> required_configuration_keys =
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> required_configuration_keys =
 {
     "url",
 };
 
-static const std::unordered_set<std::string_view> optional_configuration_keys =
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> optional_configuration_keys =
 {
     "format",
     "compression",
@@ -111,6 +120,7 @@ static const std::unordered_set<std::string_view> optional_configuration_keys =
     "storage_class_name",
     "storage_class", /// Interchangeable alias for `storage_class_name`, see issue #68551
     "upload_checksum_algorithm",
+    "delete_checksum_algorithm",
     "use_idempotency_id",
     /// Private configuration options
     "role_arn", /// for extra_credentials
@@ -123,6 +133,7 @@ static const std::unordered_set<std::string_view> optional_configuration_keys =
     "google_adc_client_id", /// For GCP (explicit Application Default Credentials triple)
     "google_adc_client_secret", /// For GCP
     "google_adc_refresh_token", /// For GCP
+    "google_service_account_key", /// For GCP (a service account JSON key, an alternative to the ADC triple)
 };
 
 String StorageS3Configuration::getDataSourceDescription() const
@@ -132,7 +143,7 @@ String StorageS3Configuration::getDataSourceDescription() const
 
 String StorageS3Configuration::getDataSourceDescriptionForNamespace(const String & object_namespace) const
 {
-    return std::filesystem::path(url.uri.getHost() + std::to_string(url.uri.getPort())) / object_namespace;
+    return std::filesystem::path(url.uri.getHost() + ":" + std::to_string(url.uri.getPort())) / object_namespace;
 }
 
 std::string StorageS3Configuration::getPathInArchive() const
@@ -168,6 +179,8 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
         .list_object_keys_size = settings[Setting::s3_list_object_keys_size],
         .throw_on_zero_files_match = settings[Setting::s3_throw_on_zero_files_match],
         .ignore_non_existent_file = settings[Setting::s3_ignore_file_doesnt_exist],
+        .list_object_parallelism = settings[Setting::s3_list_object_parallelism],
+        .skip_hidden_files = settings[Setting::s3_skip_hidden_files],
     };
 }
 
@@ -204,6 +217,75 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
 }
 
+S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Settings & settings, String & endpoint_settings_url) const
+{
+    const bool allow_archive_path_syntax = settings[Setting::allow_archive_path_syntax];
+    const bool keep_presigned_query_parameters = !settings[Setting::compatibility_s3_presigned_url_query_in_path];
+
+    if (!recognize_gcs_virtual_hosted_urls)
+    {
+        S3::URI uri(url_str, allow_archive_path_syntax, keep_presigned_query_parameters, settings[Setting::s3_uri_style]);
+        endpoint_settings_url = uri.uri.toString();
+        return uri;
+    }
+
+    /// The native GCS backend: `https://<bucket>.storage.googleapis.com/<key>` is rewritten to the equivalent
+    /// path-style URL of the default GCS endpoint before parsing, so that the bucket is taken from the host (it may
+    /// contain dots) and the key from the whole path. The native client always talks to `storage.googleapis.com`.
+    /// The scheme, the host and the port are compared as `Poco::URI` normalizes them (the scheme and the host are
+    /// case-insensitive), because `S3::URI` and `isDefaultGCSEndpoint` later see the normalized form: a spelling
+    /// such as `HTTPS://bucket-a.STORAGE.GOOGLEAPIS.COM` that was not recognized here would be parsed as path-style
+    /// and address another bucket at the default endpoint. A non-default scheme or port is not the default
+    /// endpoint and is parsed as is. Only the origin is parsed here: the path is kept verbatim for `S3::URI`.
+    /// The check applies to the URL after `url_scheme_mappers`, which `S3::URI` applies too: a mapper such as
+    /// `gs` -> `https://{bucket}.storage.googleapis.com` produces the virtual-hosted form as well.
+    const String mapped_url = S3::URI::applySchemeMapper(url_str);
+    if (const size_t scheme_end = mapped_url.find("://"); scheme_end != String::npos)
+    {
+        const size_t path_begin = std::min(mapped_url.find_first_of("/?#", scheme_end + 3), mapped_url.size());
+        const Poco::URI origin(mapped_url.substr(0, path_begin));
+
+        String host = Poco::toLower(origin.getHost());
+        if (host.ends_with('.'))
+            host.pop_back();
+
+        static constexpr std::string_view default_host_suffix = ".storage.googleapis.com";
+        const auto port = origin.getPort();
+        if (Poco::toLower(origin.getScheme()) == "https" && (port == 0 || port == 443)
+            && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
+        {
+            if (!origin.getUserInfo().empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
+
+            const String bucket = host.substr(0, host.size() - default_host_suffix.size());
+            S3::URI uri(
+                fmt::format("https://storage.googleapis.com/{}{}", bucket, std::string_view(mapped_url).substr(path_begin)),
+                allow_archive_path_syntax,
+                keep_presigned_query_parameters,
+                S3UriStyle::PATH,
+                /* validate_bucket_name */ false);
+            S3::URI::validateGCSBucket(uri.bucket, uri.uri);
+
+            /// The `<s3>` endpoint sections are matched by URL prefix against the URL as the user wrote it, as on
+            /// the S3-compatibility path: a section for `https://<bucket>.storage.googleapis.com/` must keep
+            /// applying, and one for the canonical endpoint must not take its place.
+            const String original_url = allow_archive_path_syntax ? getURIAndArchivePattern(mapped_url).first : mapped_url;
+            endpoint_settings_url = Poco::URI(original_url).toString();
+            return uri;
+        }
+    }
+
+    S3::URI uri(
+        url_str, allow_archive_path_syntax, keep_presigned_query_parameters, settings[Setting::s3_uri_style], /* validate_bucket_name */ false);
+    S3::URI::validateGCSBucket(uri.bucket, uri.uri);
+    endpoint_settings_url = uri.uri.toString();
+    return uri;
+}
+
+/// Request settings which the storage definition (arguments or named collection) takes over the `<s3>` config,
+/// see `StorageS3Configuration::getExplicitRequestSettings`.
+static constexpr std::array explicit_request_setting_names = {"upload_checksum_algorithm", "delete_checksum_algorithm"};
+
 void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
@@ -223,18 +305,11 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     }
 
     auto filename = collection.getOrDefault<String>("filename", "");
+    String endpoint_settings_url;
     if (!filename.empty())
-        url = S3::URI(
-            std::filesystem::path(collection_url) / filename,
-            settings[Setting::allow_archive_path_syntax],
-            /*keep_presigned_query_parameters*/ !settings[Setting::compatibility_s3_presigned_url_query_in_path],
-            /*uri_style*/ settings[Setting::s3_uri_style]);
+        url = parseURI((std::filesystem::path(collection_url) / filename).string(), settings, endpoint_settings_url);
     else
-        url = S3::URI(
-            collection_url,
-            settings[Setting::allow_archive_path_syntax],
-            /*keep_presigned_query_parameters*/ !settings[Setting::compatibility_s3_presigned_url_query_in_path],
-            /*uri_style*/ settings[Setting::s3_uri_style]);
+        url = parseURI(collection_url, settings, endpoint_settings_url);
 
     const auto & config = context->getConfigRef();
 
@@ -242,7 +317,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     s3_settings->loadFromConfigForObjectStorage(
         config, "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
 
-    if (auto endpoint_settings = context->getStorageS3Settings().getSettings(url.uri.toString(), context->getUserName()))
+    if (auto endpoint_settings = context->getStorageS3Settings().getSettings(endpoint_settings_url, context->getUserName()))
     {
         s3_settings->auth_settings.updateIfChanged(endpoint_settings->auth_settings);
         s3_settings->request_settings.updateIfChanged(endpoint_settings->request_settings);
@@ -257,7 +332,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
         s3_settings->auth_settings.clearServerManagedRequestAuth();
 
     s3_settings->auth_settings[S3AuthSetting::access_key_id] = collection.getOrDefault<String>("access_key_id", "");
-    s3_settings->auth_settings[S3AuthSetting::secret_access_key] = collection.getOrDefault<String>("secret_access_key", "");
+    s3_settings->auth_settings[S3AuthSetting::secret_access_key] = collection.getOrDefault<SecretString>("secret_access_key");
     /// Default to 0 so a URL-only collection reads anonymously instead of using the server's identity; a
     /// collection can still opt in with `use_environment_credentials = 1`.
     s3_settings->auth_settings[S3AuthSetting::use_environment_credentials]
@@ -265,7 +340,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     s3_settings->auth_settings[S3AuthSetting::no_sign_request] = collection.getOrDefault<bool>("no_sign_request", false);
     s3_settings->auth_settings[S3AuthSetting::expiration_window_seconds]
         = collection.getOrDefault<UInt64>("expiration_window_seconds", S3::DEFAULT_EXPIRATION_WINDOW_SECONDS);
-    s3_settings->auth_settings[S3AuthSetting::session_token] = collection.getOrDefault<String>("session_token", "");
+    s3_settings->auth_settings[S3AuthSetting::session_token] = collection.getOrDefault<SecretString>("session_token");
 
     if (collection.has("partition_strategy"))
     {
@@ -326,16 +401,30 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     s3_settings->auth_settings[S3AuthSetting::service_account] = collection.getOrDefault<String>("service_account", "");
     s3_settings->auth_settings[S3AuthSetting::metadata_service] = collection.getOrDefault<String>("metadata_service", "");
     s3_settings->auth_settings[S3AuthSetting::request_token_path] = collection.getOrDefault<String>("request_token_path", "");
-    /// An explicit Google ADC triple is a user-supplied credential, so `gcp_oauth` with it is allowed.
+    /// An explicit Google ADC triple or service account key is a user-supplied credential, so `gcp_oauth` with it is allowed.
     s3_settings->auth_settings[S3AuthSetting::google_adc_client_id] = collection.getOrDefault<String>("google_adc_client_id", "");
-    s3_settings->auth_settings[S3AuthSetting::google_adc_client_secret] = collection.getOrDefault<String>("google_adc_client_secret", "");
-    s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token] = collection.getOrDefault<String>("google_adc_refresh_token", "");
+    s3_settings->auth_settings[S3AuthSetting::google_adc_client_secret] = collection.getOrDefault<SecretString>("google_adc_client_secret");
+    s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token] = collection.getOrDefault<SecretString>("google_adc_refresh_token");
+    s3_settings->auth_settings[S3AuthSetting::google_service_account_key] = collection.getOrDefault<SecretString>("google_service_account_key");
+    /// The Google credential of a collection (or of the query's key-value arguments) is explicit; the one merged from
+    /// the server config above has just been replaced by it.
+    s3_settings->auth_settings.google_credentials_explicit
+        = !s3_settings->auth_settings[S3AuthSetting::google_service_account_key].value.empty()
+        || !s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token].value.empty();
 
     format = collection.getOrDefault<String>("format", format);
     compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
     structure = collection.getOrDefault<String>("structure", "auto");
 
     s3_settings->request_settings = S3::S3RequestSettings(collection, settings, /* validate_settings */ true);
+
+    /// The collection already includes query overrides. The storage refreshes its settings from the `<s3>` config,
+    /// which must not replace what the collection set.
+    for (const auto * name : explicit_request_setting_names)
+    {
+        if (collection.has(name))
+            explicit_request_settings[name] = collection.get<String>(name);
+    }
 
     s3_capabilities = std::make_unique<S3Capabilities>(getCapabilitiesFromConfig(config, "s3"));
 }
@@ -424,7 +513,7 @@ void S3StorageParsedArguments::fromDisk(const DiskPtr & disk, ASTs & args, Conte
 
     ParseFromDiskResult parsing_result = parseFromDisk(args, with_structure, context, disk->getPath());
     {
-        String path = s3_object_storage.getURI().uri_str;
+        String path(s3_object_storage.getURI().uri_str);
         fs::path root = path;
         fs::path suffix = parsing_result.path_suffix;
         url = S3::URI(String(root / suffix));
@@ -729,11 +818,8 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         url_str = std::move(resolved_url);
     }
 
-    url = S3::URI(
-        url_str,
-        context->getSettingsRef()[Setting::allow_archive_path_syntax],
-        /*keep_presigned_query_parameters*/ !context->getSettingsRef()[Setting::compatibility_s3_presigned_url_query_in_path],
-        /*uri_style*/ context->getSettingsRef()[Setting::s3_uri_style]);
+    String endpoint_settings_url;
+    url = parseURI(url_str, context->getSettingsRef(), endpoint_settings_url);
 
     s3_settings = std::make_unique<S3Settings>();
     s3_settings->loadFromConfigForObjectStorage(
@@ -752,7 +838,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     const String user_role_session_name = s3_settings->auth_settings[S3AuthSetting::role_session_name];
     const String user_external_id = s3_settings->auth_settings[S3AuthSetting::external_id];
 
-    if (auto endpoint_settings = context->getStorageS3Settings().getSettings(url.uri.toString(), context->getUserName()))
+    if (auto endpoint_settings = context->getStorageS3Settings().getSettings(endpoint_settings_url, context->getUserName()))
     {
         s3_settings->auth_settings.updateIfChanged(endpoint_settings->auth_settings);
         s3_settings->request_settings.updateIfChanged(endpoint_settings->request_settings);
@@ -883,6 +969,18 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     if (storage_class_name.has_value())
     {
         s3_settings->request_settings[S3RequestSetting::storage_class_name] = storage_class_name.value();
+    }
+
+    /// Explicit arguments take priority over the `<s3>` config, both here and when the storage refreshes its settings
+    /// (see `StorageS3Configuration::getExplicitRequestSettings`).
+    /// Writes re-apply the `s3_*` session settings on top, so `s3_upload_checksum_algorithm` still wins for uploads.
+    for (const auto * name : explicit_request_setting_names)
+    {
+        if (auto value = getFromPositionOrKeyValue<String>(name, args, {}, key_value_args); value.has_value())
+        {
+            s3_settings->request_settings.setByName(name, value.value());
+            explicit_request_settings[name] = value.value();
+        }
     }
 
     if (extra_credentials)
@@ -1178,6 +1276,7 @@ void StorageS3Configuration::initializeFromParsedArguments(S3StorageParsedArgume
     StorageObjectStorageConfiguration::initializeFromParsedArguments(parsed_arguments);
     url = std::move(parsed_arguments.url);
     s3_settings = std::move(parsed_arguments.s3_settings);
+    explicit_request_settings = std::move(parsed_arguments.explicit_request_settings);
     s3_capabilities = std::move(parsed_arguments.s3_capabilities);
     headers_from_ast = std::move(parsed_arguments.headers_from_ast);
 }
@@ -1186,11 +1285,15 @@ void StorageS3Configuration::initializeFromParsedArguments(S3StorageParsedArgume
 void StorageS3Configuration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
     S3StorageParsedArguments parsed_arguments;
+    parsed_arguments.recognize_gcs_virtual_hosted_urls = recognize_gcs_virtual_hosted_urls;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});
+    /// An explicit Google credential is pinned like a key pair, so that the server's `<s3>` and endpoint auth settings are
+    /// not merged over it when the client is rebuilt.
     static_configuration = !s3_settings->auth_settings[S3AuthSetting::access_key_id].value.empty()
-        || s3_settings->auth_settings[S3AuthSetting::no_sign_request].changed;
+        || s3_settings->auth_settings[S3AuthSetting::no_sign_request].changed
+        || s3_settings->auth_settings.google_credentials_explicit;
 }
 
 void StorageS3Configuration::fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure)
@@ -1212,10 +1315,18 @@ void StorageS3Configuration::fromDisk(const String & disk_name, ASTs & args, Con
 void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_structure)
 {
     S3StorageParsedArguments parsed_arguments;
+    parsed_arguments.recognize_gcs_virtual_hosted_urls = recognize_gcs_virtual_hosted_urls;
     parsed_arguments.fromAST(args, context, with_structure);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});
     chassert(s3_settings != nullptr);
+    /// The Google credential of a BigLake catalog replaces any Google credential merged from the server `<s3>` and
+    /// endpoint config: keeping an inherited one would leave two credential types, which the client refuses.
+    if (!biglake_adc_client_id.empty() || !biglake_service_account_key.empty())
+    {
+        s3_settings->auth_settings.clearServerManagedGcpOAuth();
+        s3_settings->auth_settings.google_credentials_explicit = true;
+    }
     if (!biglake_adc_client_id.empty())
     {
         s3_settings->auth_settings[S3AuthSetting::http_client] = "gcp_oauth";
@@ -1223,8 +1334,17 @@ void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_
         s3_settings->auth_settings[S3AuthSetting::google_adc_client_secret] = biglake_adc_client_secret;
         s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token] = biglake_adc_refresh_token;
     }
+    else if (!biglake_service_account_key.empty())
+    {
+        s3_settings->auth_settings[S3AuthSetting::http_client] = "gcp_oauth";
+        s3_settings->auth_settings[S3AuthSetting::google_service_account_key] = biglake_service_account_key;
+    }
+    /// An explicit Google credential is pinned like a key pair, so that the server's `<s3>` and endpoint auth settings are
+    /// not merged over it when the client is rebuilt. One inherited from the server config is not pinned: it follows
+    /// the server config, e.g. a rotated key.
     static_configuration = !s3_settings->auth_settings[S3AuthSetting::access_key_id].value.empty()
-        || s3_settings->auth_settings[S3AuthSetting::no_sign_request].changed;
+        || s3_settings->auth_settings[S3AuthSetting::no_sign_request].changed
+        || s3_settings->auth_settings.google_credentials_explicit;
 }
 
 void StorageS3Configuration::addStructureAndFormatToArgsIfNeeded(
