@@ -22,6 +22,7 @@ AggregateFunction(sum, UInt64)	19900	AggregateFunction(quantileExact(0.9), UInt6
 (19900,19900)	(19900,19900)	(200,200)	(4950,4950)	(4950,5000)	Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64))
 \N	(0,0)	Nullable(Tuple(UInt64, UInt64))	Nullable(Tuple(UInt64, UInt64))	Tuple(UInt64, UInt64)
 (39800,39800)	(400,400)
+(45,45)	(45,45)
 (8,8)	(8,8)
 4950	4950	0	0	0	0
 The names of the functions are rewritten as with the -Merge combinator

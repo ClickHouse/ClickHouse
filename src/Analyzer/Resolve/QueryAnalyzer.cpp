@@ -1370,10 +1370,13 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
             if (!result_aggregate_function_name.ends_with(suffix))
                 continue;
 
-            size_t nested_name_size = result_aggregate_function_name.size() - suffix.size();
-            auto properties = AggregateFunctionFactory::instance().tryGetProperties(result_aggregate_function_name.substr(0, nested_name_size), action);
+            /// The properties of the function without -Distinct. They depend on the arguments for the function `merge`:
+            /// `mergeDistinct(state)` is rewritten as `uniqMergeDistinct(state)` for a state of `uniq`.
+            String name_without_distinct = result_aggregate_function_name;
+            name_without_distinct.erase(result_aggregate_function_name.size() - suffix.size(), strlen("Distinct"));
+            auto properties = AggregateFunctionFactory::instance().tryGetProperties(name_without_distinct, action, argument_types);
             if (properties && properties->ignores_identical_values)
-                result_aggregate_function_name.erase(nested_name_size, strlen("Distinct"));
+                result_aggregate_function_name = std::move(name_without_distinct);
             break;
         }
     }

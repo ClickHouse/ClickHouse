@@ -340,9 +340,11 @@ String AggregateFunctionFactory::getCanonicalName(const String & name_param, Nul
 namespace
 {
 
-/// The states can be passed to an aggregate function inside the containers that the combinators unwrap (-Array, -ForEach, -Map).
-bool containsAggregateFunctionState(const DataTypePtr & type)
+/// The states can be passed to an aggregate function inside the containers that the combinators unwrap
+/// (-Array, -ForEach, -Map, -Tuple), and a tuple can be `Nullable`.
+bool containsAggregateFunctionState(const DataTypePtr & type_param)
 {
+    DataTypePtr type = removeNullable(type_param);
     if (typeid_cast<const DataTypeAggregateFunction *>(type.get()))
         return true;
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))

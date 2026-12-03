@@ -57,6 +57,10 @@ SELECT mergeIf(s, k = 1), mergeIf(u, k > 100) FROM states;
 SELECT toTypeName(mergeState(s)), finalizeAggregation(mergeState(s)), toTypeName(mergeState(q)), finalizeAggregation(mergeState(q)) FROM states;
 SELECT mergeOrNull(s), mergeOrDefault(s), toTypeName(mergeOrNull(s)) FROM states WHERE k > 100;
 SELECT mergeArray([s, s]), mergeForEach([s, s]) FROM states;
+-- A redundant -Distinct is removed as for the function with the -Merge combinator: for the states of `uniq`, but not of `sum`.
+SELECT mergeDistinct(u), uniqMergeDistinct(u), mergeDistinct(s), sumMergeDistinct(s), mergeDistinctIf(u, k = 1), uniqMergeDistinctIf(u, k = 1) FROM states SETTINGS optimize_redundant_distinct_in_aggregate_functions = 1;
+SELECT mergeDistinct(u), uniqMergeDistinct(u), mergeDistinct(s), sumMergeDistinct(s), mergeDistinctIf(u, k = 1), uniqMergeDistinctIf(u, k = 1) FROM states SETTINGS optimize_redundant_distinct_in_aggregate_functions = 0;
+SELECT arraySort(groupUniqArray(extract(explain, 'function_name: (\\w+)'))) FROM (EXPLAIN QUERY TREE SELECT mergeDistinct(u), mergeDistinct(s), mergeDistinctIf(u, k = 1) FROM states SETTINGS optimize_redundant_distinct_in_aggregate_functions = 1) WHERE explain LIKE '%function_name%';
 -- Every element of the tuple has its own function.
 SELECT mergeTuple((s, c, u)), toTypeName(mergeTuple((s, c, u))), mergeTuple((s, c)) = (sumMerge(s), countMerge(c)) FROM states;
 

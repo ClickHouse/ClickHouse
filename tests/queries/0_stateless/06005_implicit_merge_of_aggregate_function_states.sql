@@ -86,6 +86,7 @@ SELECT uniqMap(map(k, u)), uniqDistinct(u), sumArrayIf([s, s], k = 1), toTypeNam
 SELECT sumTuple((s, s)), sumMergeTuple((s, s)), countTuple((c, c)), sumTupleIf((s, s), k = 1), sumIfTuple((s, s), (k = 1, k = 2)), toTypeName(sumStateTuple((s, s))) FROM states;
 SELECT sumTuple((s, s)), countTuple((c, c)), toTypeName(sumTuple((s, s))), toTypeName(sumMergeTuple((s, s))), toTypeName(countTuple((c, c))) FROM states WHERE k > 100 SETTINGS aggregate_functions_null_for_empty = 1;
 SELECT sumTuple((s, s)), countTuple((c, c)) FROM remote('127.0.0.{1,2}', currentDatabase(), states);
+SELECT sumTuple(t), sumMergeTuple(t) FROM (SELECT CAST((sumState(number), sumState(number)), 'Nullable(Tuple(AggregateFunction(sum, UInt64), AggregateFunction(sum, UInt64)))') AS t FROM numbers(10)) SETTINGS allow_experimental_nullable_tuple_type = 1;
 -- The nested functions share the name, so the states are ordinary values if only some of the elements are states of the function.
 SELECT countTuple((c, k)), countTuple((c, s)) FROM states;
 SELECT sumTuple((s, k)) FROM states; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

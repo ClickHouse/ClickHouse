@@ -14,6 +14,9 @@ Combinators
 AggregateFunction(sum, UInt64)	19900	AggregateFunction(quantilesExact(0.5, 0.9), UInt64)	[100,180]
 \N	0	Nullable(UInt64)
 39800	[19900,19900]
+7	7	19900	19900	7	7
+7	7	19900	19900	7	7
+['equals','merge','mergeDistinct','mergeIf']
 (19900,200,7)	Tuple(UInt64, UInt64, UInt64)	1
 Window
 0	4900
