@@ -180,7 +180,7 @@ endif()
 set(RUSTFLAGS ${RUSTFLAGS_CPU} ${RUSTFLAGS_ADD})
 
 # Otherwise /usr/bin/ld will not be able to link our openssl build (built with lld) to openssl rust wrapper (built ld)
-if (LINKER_NAME MATCHES "lld")
+if (LINKER_IS_LLD)
     list(APPEND RUSTFLAGS "-C" "link-arg=-fuse-ld=lld")
 endif()
 
