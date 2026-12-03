@@ -93,6 +93,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool execute_exists_as_scalar_subquery;
@@ -1668,7 +1669,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     return tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
                 return nullptr;
             };
-            node = rewriteEinsumLambda(*function_node_ptr, is_scoped_function, get_called_lambda);
+            node = rewriteEinsumLambda(
+                *function_node_ptr, is_scoped_function, get_called_lambda,
+                scope.context->getSettingsRef()[Setting::max_expanded_ast_elements]);
             return resolveFunction(node, scope, allow_niladic_functions);
         }
     }

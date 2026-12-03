@@ -406,6 +406,18 @@ struct BoundNames
     std::unordered_set<const IQueryTreeNode *> lambdas_with_scalar_parameters;
     /// The called functions that are being expanded now, to stop at a recursion.
     std::unordered_set<String> expanded_functions;
+    /// The expressions of the called functions are expanded at every call, so a function that calls another one twice,
+    /// and so on, makes the number of visited nodes grow exponentially with the size of the query. It is limited
+    /// by `max_expanded_ast_elements`, like the size of the query tree after the expansion in the analyzer.
+    size_t visited_nodes = 0;
+    size_t max_visited_nodes = 0;
+
+    void visitNode()
+    {
+        if (++visited_nodes > max_visited_nodes)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Query tree is too big. Maximum: {}", max_visited_nodes);
+    }
 
     void bindScalarParameter(const String & name)
     {
@@ -486,6 +498,7 @@ void collectFreeNames(
     const IQueryTreeNode & node, BoundNames & bound, std::unordered_set<String> & names, const ScopedFunctionLookup & get_called_lambda)
 {
     checkStackSize();
+    bound.visitNode();
 
     /// The alias does not bind its name inside its own expression: `i` in `(i + 1) AS i` is a name from outside.
     bool is_bound_alias = bound.aliased_nodes.contains(&node);
@@ -606,13 +619,15 @@ String findFreeNameInCalledFunction(
     const String & called_name,
     const std::function<bool(const String &)> & is_skipped,
     const std::function<bool(const String &)> & is_wanted,
-    const ScopedFunctionLookup & get_called_lambda)
+    const ScopedFunctionLookup & get_called_lambda,
+    size_t max_expanded_nodes)
 {
     auto called_lambda = get_called_lambda(called_name);
     if (!called_lambda)
         return {};
 
     BoundNames bound;
+    bound.max_visited_nodes = max_expanded_nodes;
     bound.expanded_functions.insert(called_name);
     std::unordered_set<String> free_names;
     collectFreeNames(*called_lambda, bound, free_names, get_called_lambda);
@@ -631,14 +646,16 @@ String findLocalNameInCalledFunction(
     const String & called_name,
     const AliasScope & scope,
     const std::unordered_set<String> & inner_parameters,
-    const ScopedFunctionLookup & get_called_lambda)
+    const ScopedFunctionLookup & get_called_lambda,
+    size_t max_expanded_nodes)
 {
     return findFreeNameInCalledFunction(
         called_name,
         /// A parameter of a lambda function inside the element is computed together with the element.
         [&](const String & name) { return inner_parameters.contains(name); },
         [&](const String & name) { return isLocalName(name, scope) || isIndexName(name, scope); },
-        get_called_lambda);
+        get_called_lambda,
+        max_expanded_nodes);
 }
 
 /** A name in the expression that is bound inside the lambda function of einsum (see `isLocalName`), or an empty string.
@@ -650,7 +667,8 @@ String findLocalName(
     const AliasScope & scope,
     std::unordered_set<String> & inner_parameters,
     const ScopedFunctionLookup & is_scoped_function,
-    const ScopedFunctionLookup & get_called_lambda)
+    const ScopedFunctionLookup & get_called_lambda,
+    size_t max_expanded_nodes)
 {
     checkStackSize();
 
@@ -662,7 +680,7 @@ String findLocalName(
         {
             if (resolveFunctionName(name, scope, is_scoped_function).is_local)
                 return name;
-            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda); !res.empty())
+            if (String res = findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, max_expanded_nodes); !res.empty())
                 return res;
         }
     }
@@ -676,7 +694,7 @@ String findLocalName(
             return name;
         /// A function passed to a higher-order function by its name, like `g` in `arrayMap(g, arr)`.
         if (identifier->getIdentifier().isShort())
-            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda);
+            return findLocalNameInCalledFunction(name, scope, inner_parameters, get_called_lambda, max_expanded_nodes);
         return {};
     }
 
@@ -686,7 +704,7 @@ String findLocalName(
         for (const auto & name : lambda->getArguments().getNames())
             if (inner_parameters.insert(name).second)
                 added.push_back(name);
-        String res = findLocalName(*lambda->getExpression(), scope, inner_parameters, is_scoped_function, get_called_lambda);
+        String res = findLocalName(*lambda->getExpression(), scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes);
         for (const auto & name : added)
             inner_parameters.erase(name);
         return res;
@@ -696,7 +714,7 @@ String findLocalName(
     {
         if (!child)
             continue;
-        if (String res = findLocalName(*child, scope, inner_parameters, is_scoped_function, get_called_lambda); !res.empty())
+        if (String res = findLocalName(*child, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !res.empty())
             return res;
     }
     return {};
@@ -706,9 +724,12 @@ class EinsumLambdaRewriter
 {
 public:
     EinsumLambdaRewriter(
-        const LambdaNode & lambda_, const ScopedFunctionLookup & is_scoped_function_, const ScopedFunctionLookup & get_called_lambda_)
+        const LambdaNode & lambda_,
+        const ScopedFunctionLookup & is_scoped_function_,
+        const ScopedFunctionLookup & get_called_lambda_,
+        size_t max_expanded_nodes_)
         : lambda(lambda_), indices(lambda.getArguments().getNames()), is_scoped_function(is_scoped_function_)
-        , get_called_lambda(get_called_lambda_)
+        , get_called_lambda(get_called_lambda_), max_expanded_nodes(max_expanded_nodes_)
     {
         if (indices.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lambda function of einsum must have at least one index as an argument");
@@ -839,6 +860,7 @@ private:
     const ScopedFunctionLookup & is_scoped_function;
     /// The lambda function that is called by the name: bound in the query or a SQL user defined function.
     const ScopedFunctionLookup & get_called_lambda;
+    const size_t max_expanded_nodes;
 
     std::vector<TensorElement> elements;
     /// The arrays of the elements, before the subscripts that are not indices are applied.
@@ -904,7 +926,8 @@ private:
             called_name,
             [](const String &) { return false; },
             [&](const String & free_name) { return isIndexName(free_name, scope); },
-            get_called_lambda);
+            get_called_lambda,
+            max_expanded_nodes);
         if (!index.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The function '{}' called in einsum depends on the index '{}', but an index of einsum can be used only as an array subscript "
@@ -989,11 +1012,11 @@ private:
                 /// of the nested lambda functions, like `a` in `arrayMap(a -> a[i], arrays)`, and on the aliases inside
                 /// the lambda function: in the arguments of einsum, these names would refer to something else.
                 std::unordered_set<String> inner_parameters;
-                if (String name = findLocalName(*array, scope, inner_parameters, is_scoped_function, get_called_lambda); !name.empty())
+                if (String name = findLocalName(*array, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !name.empty())
                     throwLocalNameInsideTensorElement(name, *node);
                 for (const auto & subscript : subscripts)
                     if (!getIndex(*subscript))
-                        if (String name = findLocalName(*subscript, scope, inner_parameters, is_scoped_function, get_called_lambda); !name.empty())
+                        if (String name = findLocalName(*subscript, scope, inner_parameters, is_scoped_function, get_called_lambda, max_expanded_nodes); !name.empty())
                             throwLocalNameInsideTensorElement(name, *node);
 
                 /// The alias of the element, like in `(a[i] AS v) + v`, is the alias of its value now.
@@ -1253,13 +1276,16 @@ private:
 }
 
 QueryTreeNodePtr rewriteEinsumLambda(
-    const FunctionNode & function_node, const ScopedFunctionLookup & is_scoped_function, const ScopedFunctionLookup & get_called_lambda)
+    const FunctionNode & function_node,
+    const ScopedFunctionLookup & is_scoped_function,
+    const ScopedFunctionLookup & get_called_lambda,
+    size_t max_expanded_nodes)
 {
     const auto & arguments = function_node.getArguments().getNodes();
     const auto & lambda = arguments.at(0)->as<const LambdaNode &>();
 
     QueryTreeNodes extra_arguments(arguments.begin() + 1, arguments.end());
-    auto res = EinsumLambdaRewriter(lambda, is_scoped_function, get_called_lambda).rewrite(extra_arguments);
+    auto res = EinsumLambdaRewriter(lambda, is_scoped_function, get_called_lambda, max_expanded_nodes).rewrite(extra_arguments);
     res->setAlias(function_node.getAlias());
     res->setOriginalAST(function_node.getOriginalAST());
     return res;

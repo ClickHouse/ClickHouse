@@ -29,9 +29,14 @@ namespace DB
   * `get_called_lambda` returns the lambda function that a call of the name refers to: like `is_scoped_function`,
   * or a SQL user defined function. The names in such lambda functions are not used for the generated parameters,
   * because their expressions are resolved where they are called.
+  * `max_expanded_nodes` limits the number of nodes visited in the expansion of the called functions
+  * (see `max_expanded_ast_elements`).
   */
 using ScopedFunctionLookup = std::function<QueryTreeNodePtr(const String &)>;
 QueryTreeNodePtr rewriteEinsumLambda(
-    const FunctionNode & function_node, const ScopedFunctionLookup & is_scoped_function, const ScopedFunctionLookup & get_called_lambda);
+    const FunctionNode & function_node,
+    const ScopedFunctionLookup & is_scoped_function,
+    const ScopedFunctionLookup & get_called_lambda,
+    size_t max_expanded_nodes);
 
 }
