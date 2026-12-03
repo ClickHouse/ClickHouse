@@ -6,6 +6,8 @@
 #include <Common/ThreadStatus.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <Columns/ColumnConst.h>
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
@@ -18,6 +20,7 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <fmt/format.h>
 #include <algorithm>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -116,6 +119,140 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
         dag.addInput(column.name, column.type);
 
     return changed || !to_consume.empty();
+}
+
+namespace
+{
+
+/// the input and the name of its subcolumn, if the node is getSubcolumn(input, 'name')
+std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.function_base->getName() != "getSubcolumn")
+        return {};
+
+    const auto * input = node.children.at(0)->getWithoutAlias();
+    const auto & name = node.children.at(1)->column;
+    if (input->type != ActionsDAG::ActionType::INPUT || !name)
+        return {};
+
+    return std::pair{input, String(name->getDataAt(0))};
+}
+
+/// not if the header has a second column of the name, or a column with the name of a subcolumn
+bool canReplaceWithSubcolumns(const Block & header, const String & name, const NameOrderedSet & subcolumns)
+{
+    return std::ranges::count(header, name, &ColumnWithTypeAndName::name) == 1
+        && std::ranges::none_of(subcolumns, [&](const auto & subcolumn) { return header.has(Nested::concatenateName(name, subcolumn)); });
+}
+
+}
+
+IQueryPlanStep::ColumnsToSubcolumns
+IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed)
+{
+    const auto input_names = dag.getInputs() | std::views::transform(&ActionsDAG::Node::result_name) | std::ranges::to<NameSet>();
+    const auto passes_by = [&](const String & name) { return !input_names.contains(name) && input_header.has(name); };
+
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
+
+    for (const auto * output : dag.getOutputs())
+    {
+        const auto it = needed.find(output->result_name);
+        if (it != needed.end() && !passes_by(it->first))
+            subcolumns[output->getWithoutAlias()].insert_range(it->second);
+        else
+            needed_whole.insert(output->getWithoutAlias());
+    }
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::ALIAS)
+            continue;
+
+        if (const auto subcolumn = tryGetSubcolumnOfInput(node))
+            subcolumns[subcolumn->first].insert(subcolumn->second);
+        else
+            needed_whole.insert_range(node.children | std::views::transform(&ActionsDAG::Node::getWithoutAlias));
+    }
+
+    ColumnsToSubcolumns result;
+    for (const auto & [name, names] : needed)
+        if (passes_by(name))
+            result.emplace(name, names);
+
+    for (const auto & [node, names] : subcolumns)
+        if (node->type == ActionsDAG::ActionType::INPUT && !needed_whole.contains(node))
+            result.emplace(node->result_name, names);
+
+    std::erase_if(result, [&](const auto & column) { return !canReplaceWithSubcolumns(input_header, column.first, column.second); });
+    return result;
+}
+
+IQueryPlanStep::ColumnsToSubcolumns
+IQueryPlanStep::readSubcolumnsOfInputs(ActionsDAG & dag, const ColumnsToSubcolumns & needed, const ColumnsToSubcolumns & replaced)
+{
+    if (replaced.empty())
+        return {};
+
+    /// a column that passes by the expression is replaced in its output as it is in its input
+    auto result = replaced;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
+    MapWithMemoryTracking<std::pair<const ActionsDAG::Node *, String>, const ActionsDAG::Node *> subcolumn_inputs;
+    for (const auto * input : ActionsDAG::NodeRawConstPtrs(dag.getInputs()))
+    {
+        const auto it = replaced.find(input->result_name);
+        if (it == replaced.end())
+        {
+            inputs.insert(input);
+            continue;
+        }
+
+        result.erase(it->first);
+        for (const auto & subcolumn : it->second)
+        {
+            const auto & subcolumn_input = dag.addInput(
+                Nested::concatenateName(input->result_name, subcolumn), input->result_type->getSubcolumnType(subcolumn));
+            subcolumn_inputs.emplace(std::pair{input, subcolumn}, &subcolumn_input);
+            inputs.insert(&subcolumn_input);
+        }
+    }
+
+    for (const auto & node : dag.getNodes())
+        if (const auto subcolumn = tryGetSubcolumnOfInput(node))
+            if (const auto it = subcolumn_inputs.find(*subcolumn); it != subcolumn_inputs.end())
+                dag.replaceWithAlias(&node, *it->second);
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto * output : dag.getOutputs())
+    {
+        const auto * source = output->getWithoutAlias();
+        if (source->type != ActionsDAG::ActionType::INPUT || inputs.contains(source))
+        {
+            outputs.push_back(output);
+            continue;
+        }
+
+        /// getSubcolumnsNeededOfInputs asked for the input, so the output is one of the needed
+        const auto & subcolumns = result.emplace(output->result_name, needed.at(output->result_name)).first->second;
+        for (const auto & subcolumn : subcolumns)
+        {
+            const auto & input = *subcolumn_inputs.at({source, subcolumn});
+            auto name = Nested::concatenateName(output->result_name, subcolumn);
+            outputs.push_back(name == input.result_name ? &input : &dag.addAlias(input, std::move(name)));
+        }
+    }
+
+    dag.getOutputs() = std::move(outputs);
+    dag.removeUnusedActions(inputs);
+    return result;
+}
+
+IQueryPlanStep::ColumnsToSubcolumns IQueryPlanStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & /*needed*/, const VectorWithMemoryTracking<ColumnsToSubcolumns> & replaced)
+{
+    return replaced.empty() ? ColumnsToSubcolumns{} : replaced.front();
 }
 
 IQueryPlanStep::RemoveUnusedColumnsResult
