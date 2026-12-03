@@ -420,7 +420,10 @@ String anchorRegexpToMatchWholeString(std::string_view regexp)
             if (pos + 1 < regexp.size() && regexp[pos + 1] == '^')
                 ++pos;
             if (pos + 1 < regexp.size() && regexp[pos + 1] == ']')
+            {
                 ++pos;
+                can_start_range = true;
+            }
         }
         else if (c == '(')
         {

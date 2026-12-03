@@ -43,6 +43,17 @@
 0
 0
 0
+-- A literal `]` right after `[` or `[^` can start a range
+0
+0
+1
+1
+1
+0
+0
+1
+1
+0
 -- Empty haystack and empty pattern
 1
 0

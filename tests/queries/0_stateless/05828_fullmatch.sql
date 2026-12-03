@@ -58,6 +58,18 @@ SELECT fullMatch('1x', '[\\d-[:digit:](]|x');
 SELECT fullMatch('ax', '[\\pL-[:digit:](]|x');
 SELECT fullMatch('αx', '[\\p{Greek}-[:digit:](]|x');
 
+SELECT '-- A literal `]` right after `[` or `[^` can start a range';
+SELECT fullMatch('zzx', '[]-a-[:digit:](]|x');
+SELECT fullMatch('zzx', materialize('[]-a-[:digit:](]|x'));
+SELECT fullMatch('x', '[]-a-[:digit:](]|x');
+SELECT fullMatch('_', '[]-a-[:digit:](]|x');
+SELECT fullMatch('-', '[]-a-[:digit:](]|x');
+SELECT fullMatch('zzx', '[^]-a-[:digit:](]|x');
+SELECT fullMatch('zzx', materialize('[^]-a-[:digit:](]|x'));
+SELECT fullMatch('x', '[^]-a-[:digit:](]|x');
+SELECT fullMatch('b', '[^]-a-[:digit:](]|x');
+SELECT fullMatch('_', '[^]-a-[:digit:](]|x');
+
 SELECT '-- Empty haystack and empty pattern';
 SELECT fullMatch('', '');
 SELECT fullMatch('a', '');
