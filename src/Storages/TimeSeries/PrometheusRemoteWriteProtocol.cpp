@@ -7,7 +7,6 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
-#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 #include <Core/DecimalFunctions.h>
@@ -32,11 +31,6 @@
 
 #include <chrono>
 
-
-namespace ProfileEvents
-{
-    extern const Event PrometheusRemoteWriteDroppedExemplars;
-}
 
 namespace DB
 {
@@ -244,14 +238,10 @@ Block makeBlock(
     return block;
 }
 
-/// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
-void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutablePtr & context, std::function<void()> on_accepted)
+void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutablePtr & context)
 {
     if (!block.rows())
-    {
-        on_accepted();
         return;
-    }
 
     auto insert_query = make_intrusive<ASTInsertQuery>();
     insert_query->table_id = storage.getStorageID();
@@ -273,7 +263,7 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     {
         if (async_insert)
         {
-            auto result = queue->pushQueryWithBlock(ast, std::move(block), context, /*queued_data_tracker=*/ nullptr, std::move(on_accepted));
+            auto result = queue->pushQueryWithBlock(ast, std::move(block), context);
             if (result.status != AsynchronousInsertQueue::PushResult::OK)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected result of pushing a block to the asynchronous insert queue");
 
@@ -299,7 +289,6 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
             executor.start();
             executor.push(std::move(block));
             executor.finish();
-            on_accepted();
         }
     }
     catch (...)
@@ -340,25 +329,14 @@ void PrometheusRemoteWriteProtocol::write(
 
     auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
-    auto block = makeBlock(time_series, metrics_metadata, *metadata, samples_column_name);
-
-    size_t num_exemplars = 0;
-    for (const auto & element : time_series)
-        num_exemplars += element.exemplars_size();
-
-    insertBlock(std::move(block), *time_series_storage, getContext(), [num_exemplars]
-    {
-        if (num_exemplars)
-            ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
-    });
+    insertBlock(makeBlock(time_series, metrics_metadata, *metadata, samples_column_name), *time_series_storage, getContext());
 
     LOG_TRACE(
         log,
-        "{}: {} time series and {} metrics metadata written, {} exemplars dropped",
+        "{}: {} time series and {} metrics metadata written",
         storage_id.getNameForLogs(),
         time_series.size(),
-        metrics_metadata.size(),
-        num_exemplars);
+        metrics_metadata.size());
 }
 
 }

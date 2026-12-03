@@ -7,7 +7,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTLiteral.h>
-#include <Backups/SettingsFieldOptionalBool.h>
 #include <Backups/SettingsFieldOptionalUUID.h>
 
 #include <algorithm>
@@ -56,7 +55,6 @@ namespace ErrorCodes
     M(Bool, allow_checksums_from_remote_paths) \
     M(BackupDataFileNameGeneratorType, data_file_name_generator) \
     M(Bool, backup_data_from_refreshable_materialized_view_targets) \
-    M(OptionalBool, backup_named_collections) \
     LIST_OF_CLOUD_BACKUP_SETTINGS(M) \
     M(Bool, internal) \
     M(Bool, experimental_lightweight_snapshot) \
@@ -66,9 +64,8 @@ namespace ErrorCodes
 
 namespace
 {
-    /// `s3_storage_class_name` is an alias of the `s3_storage_class` field: the disk configuration and the S3 request
-    /// settings use the former, the BACKUP command the latter, and both spellings are accepted in both places (issue
-    /// #68551). Either sets the field, and a reset of either drops a change written as the other.
+    /// `s3_storage_class_name` is an alias of the `s3_storage_class` field, so a reset of either drops a
+    /// change written as the other.
     std::string_view canonicalBackupSettingName(std::string_view name)
     {
         if (name == "s3_storage_class_name")
@@ -100,28 +97,32 @@ BackupSettings BackupSettings::fromBackupQuery(const ASTBackupQuery & query)
         const auto & settings = resolveBackupSettings(query).changes;
         for (const auto & setting : settings)
         {
-            const std::string_view name = canonicalBackupSettingName(setting.name);
-            if (name == "compression_level")
+            if (setting.name == "compression_level")
                 res.compression_level = static_cast<int>(SettingFieldInt64{setting.value}.value);
-            else if (name == "data_file_name_prefix_length")
+            else if (setting.name == "data_file_name_prefix_length")
                 res.data_file_name_prefix_length = setting.value.safeGet<UInt64>();
+            /// `s3_storage_class_name` is an alias for `s3_storage_class`: the disk configuration uses the
+            /// former (the canonical request setting name) while the BACKUP command uses the latter. Accept
+            /// both spellings in both places so they are interchangeable. See issue #68551.
+            else if (setting.name == "s3_storage_class_name")
+                res.s3_storage_class = SettingFieldString{setting.value}.value;
             /// Handled before the macro below so that naming the setting is recorded even when the
             /// value given equals the default one.
-            else if (name == "fsync_backup_files")
+            else if (setting.name == "fsync_backup_files")
             {
                 res.fsync_backup_files = SettingFieldBool{setting.value}.value;
                 res.fsync_backup_files_specified = true;
             }
             else
 #define GET_BACKUP_SETTINGS_FROM_QUERY(TYPE, NAME) \
-            if (name == #NAME) \
+            if (setting.name == #NAME) \
                 res.NAME = SettingField##TYPE{setting.value}.value; \
             else
 
             LIST_OF_BACKUP_SETTINGS(GET_BACKUP_SETTINGS_FROM_QUERY)
             /// else
             {
-                /// (if `name` is not the name of a field of BackupSettings)
+                /// (if setting.name is not the name of a field of BackupSettings)
                 res.core_settings.emplace_back(setting);
             }
         }
@@ -151,6 +152,26 @@ BackupSettings BackupSettings::fromBackupQuery(const ASTBackupQuery & query)
     return res;
 }
 
+bool BackupSettings::isAsync(const ASTBackupQuery & query)
+{
+    /// Runs before `fromBackupQuery` and must agree with it: a reset wins, else the last change, converted
+    /// as the field converts it.
+    if (query.settings)
+    {
+        const auto & settings = query.settings->as<const ASTSetQuery &>();
+        if (std::ranges::find(settings.default_settings, "async") == settings.default_settings.end())
+        {
+            auto it = std::find_if(
+                settings.changes.rbegin(),
+                settings.changes.rend(),
+                [](const SettingChange & change) { return change.name == "async"; });
+            if (it != settings.changes.rend())
+                return SettingFieldBool{it->value}.value;
+        }
+    }
+    return false; /// `async` is false by default.
+}
+
 CoreSettingsFromQuery BackupSettings::extractCoreSettingsFromQuery(const ASTBackupQuery & query)
 {
     return extractCoreSettings(query, BACKUP_SPECIFIC_SETTING_NAMES, canonicalBackupSettingName);
@@ -158,14 +179,15 @@ CoreSettingsFromQuery BackupSettings::extractCoreSettingsFromQuery(const ASTBack
 
 void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
 {
-    SettingsChanges changes;
+    auto query_settings = make_intrusive<ASTSetQuery>();
+    query_settings->is_standalone = false;
 
     /// Copy the fields of the BackupSettings to the query.
     static const BackupSettings default_settings;
 
 #define COPY_BACKUP_SETTINGS_TO_QUERY(TYPE, NAME) \
     if ((NAME) != default_settings.NAME) \
-        changes.emplace_back(#NAME, static_cast<Field>(SettingField##TYPE{NAME})); \
+        query_settings->changes.emplace_back(#NAME, static_cast<Field>(SettingField##TYPE{NAME})); \
 
     LIST_OF_BACKUP_SETTINGS(COPY_BACKUP_SETTINGS_TO_QUERY)
 
@@ -173,15 +195,28 @@ void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
     /// share of the backup without fsync, so an explicitly requested value is sent even when the
     /// loop above omitted it for equalling the default. An unnamed one stays omitted.
     if (fsync_backup_files_specified && fsync_backup_files == default_settings.fsync_backup_files)
-        changes.emplace_back("fsync_backup_files", static_cast<Field>(SettingFieldBool{fsync_backup_files}));
+        query_settings->changes.emplace_back(
+            "fsync_backup_files", static_cast<Field>(SettingFieldBool{fsync_backup_files}));
 
     /// Only the `checksum` generator uses it, and not sending it otherwise keeps hosts that do not know this setting working.
     if (data_file_name_generator == BackupDataFileNameGeneratorType::Checksum && data_file_name_prefix_length)
-        changes.emplace_back("data_file_name_prefix_length", Field(static_cast<UInt64>(*data_file_name_prefix_length)));
+        query_settings->changes.emplace_back("data_file_name_prefix_length", Field(static_cast<UInt64>(*data_file_name_prefix_length)));
 
-    /// Read from the incoming clause before it is replaced.
-    const auto core_default_names = extractCoreSettingsFromQuery(query).default_names;
-    query.settings = makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names);
+    /// Copy the core settings to the query too.
+    query_settings->changes.insert(query_settings->changes.end(), core_settings.begin(), core_settings.end());
+
+    /// Other hosts re-parse this clause as text, and older parsers reject `name = DEFAULT` after a comma, so no reset is sent.
+    ///
+    /// Nor is a core reset sent as its default: that marks it changed on the receiver, where e.g. `BackupWriterS3` then overrides `<s3>`.
+    /// The DDL settings packet already omits it, so only its overrides are dropped.
+    ///
+    /// A backup-specific reset is not sent: the rebuild carries resolved state, and resolving it again would lose `backup_uuid`.
+    eraseOverridesOfResetSettings(query_settings->changes, extractCoreSettingsFromQuery(query).default_names);
+
+    if (query_settings->changes.empty())
+        query_settings = nullptr;
+
+    query.settings = query_settings;
 
     auto base_backup_name = base_backup_info ? base_backup_info->toAST() : nullptr;
     if (base_backup_name)
