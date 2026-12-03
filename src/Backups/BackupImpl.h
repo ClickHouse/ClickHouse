@@ -24,7 +24,8 @@ class IBackupWriter;
 class SeekableReadBuffer;
 class IArchiveReader;
 class IArchiveWriter;
-class TemporaryFileOnDisk;
+class TemporaryDataRawFile;
+class TemporaryDataOnDiskScope;
 #if CLICKHOUSE_CLOUD && USE_SSL
 class BackupEncryptionSidecar;
 #endif
@@ -183,7 +184,8 @@ private:
     {
         UInt64 size = 0; /// Of the pack object, set when the pack indexes are loaded.
         std::mutex mutex;
-        std::unique_ptr<TemporaryFileOnDisk> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
+        std::unique_ptr<TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
+        bool failed TSA_GUARDED_BY(mutex) = false; /// The download failed: the pack's members are read from the backup.
     };
 
     /// Pack objects of a packed backup. Empty for other layouts.
@@ -193,9 +195,16 @@ private:
         UnorderedMapWithMemoryTracking<String, MemberLocation> member_locations;
         /// Number of pack objects: from the manifest on read, counted as they are written on write.
         size_t count = 0;
-        /// By pack id; empty unless restoring a packed backup from object storage to a local temporary volume. Sized once
-        /// at open and never resized, so a slot's address stays valid without `mutex`; each slot locks itself.
-        mutable VectorWithMemoryTracking<PackDownload> downloads;
+    };
+
+    /// Not guarded by `mutex`: set up at open, before the backup is shared, and never resized after, so a slot is
+    /// reached without `mutex` and locks itself.
+    struct PackDownloads
+    {
+        /// The query's temporary data, where the downloads are kept so that its limits apply. Null if nothing is downloaded.
+        std::shared_ptr<TemporaryDataOnDiskScope> temporary_data;
+        /// By pack id; empty unless restoring a packed backup from object storage with downloads on.
+        mutable VectorWithMemoryTracking<PackDownload> slots;
     };
 
     /// Reads each pack's front index (packs_0000 .. packs_{packs.count-1}), checks that every member fits in its pack,
@@ -204,9 +213,11 @@ private:
     /// Fails closed unless the pack indexes and the manifest agree on which data files are packed and on each
     /// member's size.
     void checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<String> & declared_packed_files) const TSA_REQUIRES(mutex);
-    /// `pack_download` is the member's pack slot in `packs.downloads`, or null to read the member from the backup directly.
+    /// `pack_download` is the member's pack slot in `pack_downloads.slots`, or null to read the member from the backup directly.
     std::unique_ptr<ReadBufferFromFileBase> readPackedMember(const MemberLocation & member, PackDownload * pack_download) const;
-    std::unique_ptr<TemporaryFileOnDisk> downloadPack(const String & pack_object, UInt64 pack_object_size) const;
+    /// Null if the download fails; rethrows only cancellation (`QUERY_WAS_CANCELLED*`, `ABORTED`) and logical errors.
+    std::unique_ptr<TemporaryDataRawFile> downloadPack(const String & pack_object, PackDownload & pack_download) const
+        TSA_REQUIRES(pack_download.mutex);
 
     /// How the backup's objects are laid out, set at construction. Packed is set only on write, from the setting;
     /// a read finds packed members via `packs.member_locations`.
@@ -247,6 +258,7 @@ private:
     /// and checksums of its files, sorted and without duplicates. Without empty files.
     std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
     Packs packs TSA_GUARDED_BY(mutex);
+    PackDownloads pack_downloads;
     /// object_key -> file name, only used by lightweight snapshot
     std::unordered_map<String, String> file_object_keys TSA_GUARDED_BY(mutex);
     std::unordered_map<String, BackupFileInfo> lightweight_snapshot_file_infos TSA_GUARDED_BY(mutex);

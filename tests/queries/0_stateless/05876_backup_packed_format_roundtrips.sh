@@ -85,4 +85,27 @@ for dest in "Disk('backups', '${name}_5disk')" "File('${name}_5file')"; do
         WHERE q.type = 'QueryFinish' AND q.current_database = currentDatabase() AND q.query_id = '$qid'"
 done
 
+# Case 6: a Disk() backup on object storage downloads its packs whole on restore, as an S3() one does.
+roundtrip "object-storage disk" "Disk('disk_s3_plain_rewritable_03517', '${name}_6')" "$small_create" \
+    "$small_insert" \
+    "SETTINGS backup_use_packed_format=1"
+${CLICKHOUSE_CLIENT} -m --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'object-storage disk downloads packs', ProfileEvents['BackupPackDownloads'] > 0
+    FROM system.query_log
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND query_kind = 'Restore' AND query LIKE '%${name}_6%'"
+
+# Case 7: a pack over the query's temporary data limit is not downloaded; its members are read from the backup instead.
+before=$(checksum t)
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
+${CLICKHOUSE_CLIENT} --query_id "${name}_7" --max_temporary_data_on_disk_size_for_query 1 \
+    --query "RESTORE TABLE t FROM Disk('disk_s3_plain_rewritable_03517', '${name}_6')" | grep -o RESTORED
+after=$(checksum t)
+if [ "$before" = "$after" ]; then echo "over the limit identical"; else echo "over the limit MISMATCH $before != $after"; fi
+${CLICKHOUSE_CLIENT} -m --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'over the limit downloads packs', ProfileEvents['BackupPackDownloads']
+    FROM system.query_log
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = '${name}_7'"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t"

@@ -634,6 +634,58 @@ void TemporaryDataOnDiskScope::deltaAllocAndCheck(ssize_t compressed_delta, ssiz
         spilled_bytes.fetch_add(compressed_delta, std::memory_order_relaxed);
 }
 
+TemporaryDataRawFile::TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space)
+    : parent(std::move(parent_))
+    , size(size_)
+{
+    /// Throws before it changes anything, so only a failure to create the file needs the charge undone.
+    parent->deltaAllocAndCheck(static_cast<ssize_t>(size), static_cast<ssize_t>(size));
+    try
+    {
+        file_holder = parent->file_provider(parent->getSettings(), getTemporaryFileReserveSize(size, min_free_disk_space));
+    }
+    catch (...)
+    {
+        parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+        throw;
+    }
+}
+
+TemporaryDataRawFile::~TemporaryDataRawFile()
+{
+    file_holder.reset();
+    parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+}
+
+std::unique_ptr<WriteBuffer> TemporaryDataRawFile::write()
+{
+    if (write_called)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary file {} is already written", file_holder->describeFilePath());
+    write_called = true;
+    return file_holder->write();
+}
+
+void TemporaryDataRawFile::finishWriting(std::unique_ptr<WriteBuffer> write_buffer)
+{
+    const size_t written = write_buffer->count();
+    if (written > size)
+    {
+        write_buffer->cancel();
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary file {} got {} bytes, more than the {} bytes accounted for it",
+            file_holder->describeFilePath(), written, size);
+    }
+
+    write_buffer->finalize();
+    file_holder->releaseWriteBuffer(std::move(write_buffer));
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, written);
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, written);
+}
+
+std::unique_ptr<SeekableReadBuffer> TemporaryDataRawFile::read(size_t buffer_size) const
+{
+    return file_holder->read(buffer_size);
+}
+
 void TemporaryAppendSpaceCheck::beforeAppend(const TemporaryDataBuffer & buffer, size_t reserve_size)
 {
     const auto & disk = buffer.getDisk();

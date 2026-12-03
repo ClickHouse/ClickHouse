@@ -123,6 +123,7 @@ public:
     size_t getSpilledBytes() const { return spilled_bytes.load(std::memory_order_relaxed); }
 protected:
     friend class TemporaryDataBuffer;
+    friend class TemporaryDataRawFile;
 
     void deltaAllocAndCheck(ssize_t compressed_delta, ssize_t uncompressed_delta);
 
@@ -272,6 +273,28 @@ private:
     TemporaryDataMetrics metrics;
 
     bool reported_spilled_to_disk = false;
+};
+
+/// A temporary file of raw bytes in a scope, unlike `TemporaryDataBuffer`, which writes compressed blocks that can only be
+/// read as a stream. It is accounted in the scope by the size declared at creation; the caller writes at most that much.
+class TemporaryDataRawFile : boost::noncopyable
+{
+public:
+    /// Throws if `size` would exceed a limit of the scope or the free space, keeping `min_free_disk_space` bytes free.
+    TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space);
+    ~TemporaryDataRawFile();
+
+    /// Called once.
+    std::unique_ptr<WriteBuffer> write();
+    /// Finalizes the buffer returned by `write`; the file can be read after that.
+    void finishWriting(std::unique_ptr<WriteBuffer> write_buffer);
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size) const;
+
+private:
+    const TemporaryDataOnDiskScopePtr parent;
+    const size_t size;
+    std::unique_ptr<TemporaryFileHolder> file_holder;
+    bool write_called = false;
 };
 
 /// Checks free space for the appends to existing temporary files, as the creation of a file checks its

@@ -103,8 +103,8 @@ TEST(BackupPackingAssignment, ChecksumNameCollapsesSameChecksumDifferentBase)
     EXPECT_FALSE(r["A"].data_file_name.empty());
 }
 
-/// The member must come from the smallest-file_name entry of the (size, checksum) class, which restore keys
-/// on: another entry's base_size would store the wrong [base_size, size) suffix.
+/// A data file shared by several entries is packed once, with the base_size `prepare` gave all of them: a member
+/// written with another base_size would store the wrong [base_size, size) suffix.
 TEST(BackupPacking, PackMemberUsesReadRepresentativeBaseSize)
 {
     /// Add order puts non-representative "z_dup" (base_size 30) before representative "a_rep" (base_size 0).
@@ -116,13 +116,10 @@ TEST(BackupPacking, PackMemberUsesReadRepresentativeBaseSize)
     coordination.addFileInfos(std::move(infos), "");
     BackupFileInfos resolved = coordination.getFileInfos("");
 
-    /// Representative = smallest file_name of the class => "a_rep" (base_size 0).
     auto member_indices_by_pack_id = selectPackMembers(resolved);
     ASSERT_EQ(member_indices_by_pack_id.size(), 1u);
     const auto & member_indices = member_indices_by_pack_id[0];
     ASSERT_EQ(member_indices.size(), 1u);
-    const BackupFileInfo & member = resolved[member_indices[0]];
-    EXPECT_EQ(member.file_name, "a_rep");
-    EXPECT_EQ(member.base_size, 0u);
+    EXPECT_EQ(resolved[member_indices[0]].base_size, 0u);
 }
 

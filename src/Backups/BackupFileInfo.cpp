@@ -311,18 +311,15 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
 
 VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> selectPackMembers(const BackupFileInfos & file_infos)
 {
-    /// `file_infos` is in insertion order, but data_file_index indexes file_infos_for_all_hosts, sorted by file_name,
-    /// so the entry whose bytes are stored is the smallest file_name sharing its data_file_index. A later duplicate
-    /// can still replace the pick, so it is final only after this scan; the second pass buckets the picks by pack_id.
+    /// Any entry of a data file can be its member: `prepare` gives every duplicate its representative's base_size,
+    /// so all of them write the same suffix. The second pass buckets the picks by pack_id.
     MapWithMemoryTracking<size_t, size_t> member_index_by_data_file_index;
     for (size_t i = 0; i != file_infos.size(); ++i)
     {
         const auto & info = file_infos[i];
         if (info.pack_id < 0)
             continue;
-        auto [it, inserted] = member_index_by_data_file_index.try_emplace(info.data_file_index, i);
-        if (!inserted && info.file_name < file_infos[it->second].file_name)
-            it->second = i;
+        member_index_by_data_file_index.try_emplace(info.data_file_index, i);
     }
 
     VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> member_indices_by_pack_id;

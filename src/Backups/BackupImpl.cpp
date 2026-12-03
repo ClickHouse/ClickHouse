@@ -6,9 +6,8 @@
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
-#include <Disks/IVolume.h>
-#include <Disks/TemporaryFileOnDisk.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/PackedFilesIO.h>
 #include <fmt/format.h>
@@ -18,11 +17,10 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
-#include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/ServerSettings.h>
+#include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <IO/Archives/IArchiveReader.h>
 #include <IO/Archives/IArchiveWriter.h>
@@ -30,6 +28,7 @@
 #include <IO/Archives/createArchiveReader.h>
 #include <IO/Archives/createArchiveWriter.h>
 #include <IO/ConcatReadBufferFromFile.h>
+#include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/StdStreamFromReadBuffer.h>
@@ -66,10 +65,9 @@ namespace ProfileEvents
 namespace DB
 {
 
-namespace ServerSetting
+namespace Setting
 {
-    extern const ServerSettingsString temporary_data_in_cache;
-    extern const ServerSettingsString tmp_policy;
+    extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
 }
 
 namespace FailPoints
@@ -101,7 +99,9 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
-    extern const int NOT_ENOUGH_SPACE;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+    extern const int ABORTED;
 }
 
 namespace fs = std::filesystem;
@@ -229,20 +229,6 @@ namespace
         write_file(info.data_file_name);
         for (const auto & data_file_copy : info.data_file_copies)
             write_file(data_file_copy);
-    }
-
-    /// Whether the temporary volume is local and cleaned of `tmp*` files at startup. Under `temporary_data_in_cache` it is
-    /// the filesystem cache's directory, which the cache neither cleans nor accounts; `tmp_policy` takes precedence over
-    /// it, as in `Server::main`.
-    bool isTemporaryVolumeLocal(const ContextPtr & context)
-    {
-        const auto volume = context->getGlobalTemporaryVolume();
-        if (!volume)
-            return false;
-        const auto & server_settings = context->getServerSettings();
-        if (server_settings[ServerSetting::tmp_policy].value.empty() && !server_settings[ServerSetting::temporary_data_in_cache].value.empty())
-            return false;
-        return std::ranges::none_of(volume->getDisks(), [](const DiskPtr & disk) { return disk->isRemote(); });
     }
 }
 
@@ -1100,11 +1086,16 @@ void BackupImpl::readBackupMetadata()
 
     if (reads_data)
     {
-        const bool download_whole_packs = params.download_packs
-            && (backup_info.backup_engine_name == "S3" || backup_info.backup_engine_name == "AzureBlobStorage")
-            && isTemporaryVolumeLocal(params.context);
-        if (download_whole_packs)
-            packs.downloads = VectorWithMemoryTracking<PackDownload>(packs.count);
+        pack_downloads.temporary_data = (params.download_packs && reader->isRemote()) ? params.context->getTempDataOnDisk() : nullptr;
+        if (pack_downloads.temporary_data)
+            pack_downloads.slots = VectorWithMemoryTracking<PackDownload>(packs.count);
+        else if (packs.count && reader->isRemote())
+            LOG_INFO(
+                log,
+                "Backup {}: {} packs are read with one request per packed file, not downloaded: {}",
+                backup_name_for_logging,
+                packs.count,
+                params.download_packs ? "there is no temporary data" : "downloading is off for this reader");
         loadPackIndexes();
         checkPacksMatchManifest(declared_packed_files);
     }
@@ -1545,8 +1536,8 @@ void BackupImpl::loadPackIndexes()
                 quoteString(pack_object));
 
         const UInt64 pack_object_size = reader->getFileSize(pack_object);
-        if (!packs.downloads.empty())
-            packs.downloads[pack_id].size = pack_object_size;
+        if (!pack_downloads.slots.empty())
+            pack_downloads.slots[pack_id].size = pack_object_size;
         /// One entry per pack, sized as the whole object.
         ++num_entries;
         size_of_entries += pack_object_size;
@@ -1630,39 +1621,57 @@ void BackupImpl::checkPacksMatchManifest(const UnorderedSetWithMemoryTracking<St
 std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const MemberLocation & member, PackDownload * pack_download) const
 {
     const String pack_object = getBackupPackObjectName(member.pack_id);
-    if (!pack_download)
-        return PackedFilesReader::viewMember(reader->readFileForPackedMember(pack_object), pack_object, member.offset, member.size);
 
     /// On object storage a request costs more than its bytes: the first reader downloads the whole pack under its mutex
-    /// (concurrent readers wait), and every member is read from the temporary file. A failed download leaves no file, so
-    /// the next reader retries.
-    const TemporaryFileOnDisk * file = nullptr;
+    /// (concurrent readers wait), and every member is read from the temporary file. A failed download is not retried.
+    const TemporaryDataRawFile * file = nullptr;
+    if (pack_download)
     {
         std::lock_guard pack_lock{pack_download->mutex};
-        if (!pack_download->file)
-            pack_download->file = downloadPack(pack_object, pack_download->size);
+        if (!pack_download->file && !pack_download->failed)
+        {
+            pack_download->file = downloadPack(pack_object, *pack_download);
+            pack_download->failed = !pack_download->file;
+        }
         file = pack_download->file.get();
     }
 
-    /// Settings as in `IBackupReader::readFileForPackedMember`.
-    auto settings = PackedFilesReader::disableDirectIOAndMmap(params.read_settings);
-    auto in = file->getDisk()->readFile(file->getRelativePath(), settings, member.size);
+    if (!file)
+        return PackedFilesReader::viewMember(reader->readFileForPackedMember(pack_object), pack_object, member.offset, member.size);
+
+    /// The decorator does not forward `viewMember`'s bound; without it a remote temporary file gets an open-ended read.
+    auto raw = file->read(member.size);
+    raw->setReadUntilPosition(member.offset + member.size);
+    auto in = std::make_unique<ReadBufferFromFileDecorator>(std::move(raw), pack_object);
     return PackedFilesReader::viewMember(std::move(in), pack_object, member.offset, member.size);
 }
 
-std::unique_ptr<TemporaryFileOnDisk> BackupImpl::downloadPack(const String & pack_object, UInt64 pack_object_size) const
+std::unique_ptr<TemporaryDataRawFile> BackupImpl::downloadPack(const String & pack_object, PackDownload & pack_download) const
 {
-    auto reservation = params.context->getGlobalTemporaryVolume()->reserve(pack_object_size);
-    if (!reservation)
-        throw Exception(ErrorCodes::NOT_ENOUGH_SPACE, "Backup {}: Not enough space on the temporary disk to download pack {} of {}",
-            backup_name_for_logging, quoteString(pack_object), ReadableSize(pack_object_size));
-
-    /// At the root of the temporary disk with the default prefix, so the server removes it at startup if it dies
-    /// before this backup is destroyed.
-    auto file = std::make_unique<TemporaryFileOnDisk>(reservation->getDisk());
-    reader->copyFileToDisk(pack_object, pack_object_size, /* encrypted_in_backup= */ false, file->getDisk(), file->getRelativePath(), WriteMode::Rewrite);
-    ProfileEvents::increment(ProfileEvents::BackupPackDownloads);
-    return file;
+    try
+    {
+        /// A raw file, not a `TemporaryDataBuffer`: that one writes compressed blocks readable only as a stream, while
+        /// `viewMember` reads a member at its offset in the pack.
+        const size_t min_free_disk_space = params.context->getSettingsRef()[Setting::min_free_disk_space_for_temporary_data];
+        auto file = std::make_unique<TemporaryDataRawFile>(pack_downloads.temporary_data, pack_download.size, min_free_disk_space);
+        auto out = file->write();
+        copyData(*reader->readFile(pack_object), *out, pack_download.size);
+        file->finishWriting(std::move(out));
+        ProfileEvents::increment(ProfileEvents::BackupPackDownloads);
+        return file;
+    }
+    catch (...)
+    {
+        /// The download is an optimization: on any failure (a temporary data limit, no space, a write error) the members
+        /// are read from the backup. A failed backup read fails there again, so nothing is hidden.
+        const int code = getCurrentExceptionCode();
+        if (code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
+            || code == ErrorCodes::ABORTED || code == ErrorCodes::LOGICAL_ERROR)
+            throw;
+        LOG_INFO(log, "Backup {}: Pack {} is read with one request per packed file, not downloaded: {}",
+            backup_name_for_logging, quoteString(pack_object), getCurrentExceptionMessage(/* with_stacktrace= */ false));
+        return nullptr;
+    }
 }
 
 std::unique_ptr<ReadBufferFromFileBase>
@@ -1704,8 +1713,8 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
         if (auto pit = packs.member_locations.find(info.data_file_name); pit != packs.member_locations.end())
         {
             packed_location = pit->second;
-            if (!packs.downloads.empty())
-                pack_download = &packs.downloads[pit->second.pack_id];
+            if (!pack_downloads.slots.empty())
+                pack_download = &pack_downloads.slots[pit->second.pack_id];
         }
     }
 
@@ -2126,9 +2135,8 @@ void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
     if (!lock_file_before_first_file_checked.exchange(true))
         checkLockFile(true);
 
-    /// Each member streams its physical suffix [base_size, size), like own-object writes. Members are the
-    /// representatives selectPackMembers chose, the entries restore keys on, so base_size matches what restore
-    /// reconstructs the (size, checksum) class with.
+    /// Each member streams its physical suffix [base_size, size), like own-object writes. Every entry of a data file
+    /// has the same base_size after `prepare`, so whichever one selectPackMembers chose writes the same bytes.
     VectorWithMemoryTracking<PackedArchiveWriter::Member> member_sizes;
     member_sizes.reserve(members.size());
     UInt64 total_logical_size = 0;

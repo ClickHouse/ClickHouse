@@ -35,6 +35,9 @@ public:
     /// and mmap here: O_DIRECT floors seek positions to its alignment, which the view can't track.
     virtual std::unique_ptr<ReadBufferFromFileBase> readFileForPackedMember(const String & file_name) { return readFile(file_name); }
 
+    /// Whether the backup is on remote storage, where every read is a request. Restore then downloads pack objects whole.
+    [[nodiscard]] virtual bool isRemote() const { return false; }
+
     /// The function copyFileToDisk() can be much faster than reading the file with readFile() and then writing it to some disk.
     /// (especially for S3 where it can use CopyObject to copy objects inside S3 instead of downloading and uploading them).
     /// Parameters:

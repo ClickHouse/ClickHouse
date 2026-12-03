@@ -48,6 +48,11 @@ std::unique_ptr<ReadBufferFromFileBase> BackupReaderDisk::readFileForPackedMembe
     return disk->readFile(root_path / file_name, PackedFilesReader::disableDirectIOAndMmap(read_settings));
 }
 
+bool BackupReaderDisk::isRemote() const
+{
+    return disk->isRemote();
+}
+
 void BackupReaderDisk::copyFileToDisk(const String & path_in_backup, size_t file_size, bool encrypted_in_backup,
                                       DiskPtr destination_disk, const String & destination_path, WriteMode write_mode)
 {
