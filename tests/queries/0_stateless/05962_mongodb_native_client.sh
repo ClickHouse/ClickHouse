@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-openssl-fips
 # no-fasttest: the MongoDB table function and dictionary source are not built in the Fast test build
+# no-openssl-fips: SCRAM-SHA-1 hashes the password with MD5, which OpenSSL FIPS does not provide
 
 # The MongoDB client of ClickHouse against a fake MongoDB deployment, see helpers/fake_mongodb_server.py:
 # the handshake, the authentication, the conversion of every type of a document, cursors with several batches,
@@ -128,6 +129,9 @@ $CLICKHOUSE_CLIENT -q "
     SELECT dictGet('d_flat', 'value', toUInt64(3)), dictGet('d_flat', 'number', toUInt64(4)), dictGet('d_flat', 'value', toUInt64(100));
     SELECT dictGet('d_direct', 'value', toUInt64(2));
     SELECT dictGet('d_complex', 'value', ('k1', toInt64(10)));
+    SELECT dictHas('d_direct', toUInt64(2)), dictHas('d_direct', toUInt64(100)), dictGetOrNull('d_direct', 'value', toUInt64(100));
+    SELECT dictGet('d_direct', 'value', number) FROM numbers(1, 3) ORDER BY number SETTINGS max_threads = 1;
+    SELECT dictHas('d_complex', ('k1', toInt64(10))), dictHas('d_complex', ('k1', toInt64(20)));
 "
 show_log standalone '"find"'
 
