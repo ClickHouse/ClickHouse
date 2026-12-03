@@ -379,6 +379,12 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// An `Alias` forwards the lock to its target, so the command controls every table of its chain,
+            /// loaded or not, and requires the right on each of them.
+            if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+                for (const auto & [database_name, table_name] : alias->getTargetChain())
+                    access->checkAccess(required_access_type, database_name, table_name);
+
             if (start)
             {
                 manager->remove(table, action_type);

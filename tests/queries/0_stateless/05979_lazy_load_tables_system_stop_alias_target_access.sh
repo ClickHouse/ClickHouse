@@ -3,7 +3,8 @@
 # no-replicated-database: the database engine is replaced, which drops the `lazy_load_tables` setting.
 
 # `SYSTEM STOP MERGES` on an `Alias` loads the deferred target of the alias to take the lock from it. A user with
-# the right on the alias but not on its target must get `ACCESS_DENIED` before the target is loaded.
+# the right on the alias but not on its target must get `ACCESS_DENIED` before the target is loaded, and also
+# when the target is already loaded.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -39,3 +40,8 @@ $CLICKHOUSE_CLIENT -q "GRANT SYSTEM MERGES ON \`$DB\`.t TO \`$USER\`"
 $CLICKHOUSE_CLIENT --user "$USER" -q "SYSTEM STOP MERGES \`$DB\`.a"
 $CLICKHOUSE_CLIENT -q "SELECT name, is_loaded FROM system.tables WHERE database = '$DB' AND name = 't'"
 $CLICKHOUSE_CLIENT --user "$USER" -q "SYSTEM START MERGES \`$DB\`.a"
+
+echo "loaded target without the right on it"
+$CLICKHOUSE_CLIENT -q "REVOKE SYSTEM MERGES ON \`$DB\`.t FROM \`$USER\`"
+$CLICKHOUSE_CLIENT --user "$USER" -q "SYSTEM STOP MERGES \`$DB\`.a" 2>&1 | grep -o -m1 'ACCESS_DENIED'
+$CLICKHOUSE_CLIENT --user "$USER" -q "SYSTEM START MERGES \`$DB\`.a" 2>&1 | grep -o -m1 'ACCESS_DENIED'

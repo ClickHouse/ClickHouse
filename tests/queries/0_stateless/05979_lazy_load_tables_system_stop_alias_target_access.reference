@@ -3,3 +3,6 @@ ACCESS_DENIED
 t	0
 with the right on the target
 t	1
+loaded target without the right on it
+ACCESS_DENIED
+ACCESS_DENIED
