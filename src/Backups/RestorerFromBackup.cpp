@@ -396,6 +396,25 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
     {
         std::lock_guard lock{mutex};
+        /// A host of `RESTORE ... ON CLUSTER` checks and creates the objects with the rights on the named collections of their
+        /// definitions, which its initiator checked on the same definitions. Added before the checks below, which use them
+        /// (`DatabaseBackup::parseAndAuthorizeLocator`).
+        if (context->isReplayWithNamedCollectionRights())
+        {
+            NamedCollectionsOfQuery collections;
+            for (const auto & [database_name, database_info] : database_infos)
+            {
+                if (database_info.create_database_query)
+                    collections.merge(getNamedCollectionsOfDefinition(database_info.create_database_query->as<const ASTCreateQuery &>()));
+            }
+            for (const auto & [table_name, table_info] : table_infos)
+            {
+                if (table_info.create_table_query)
+                    collections.merge(getNamedCollectionsOfDefinition(table_info.create_table_query->as<const ASTCreateQuery &>()));
+            }
+            context->addReplayNamedCollectionRights(collections.getRights());
+        }
+
         for (const auto & [database_name, database_info] : database_infos)
         {
             if (database_info.is_predefined_database)
@@ -637,24 +656,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             }
 
             required_access.emplace_back(flags, table_name.database, table_name.table);
-        }
-
-        /// A host of `RESTORE ... ON CLUSTER` creates the objects with the rights on the named collections of their definitions,
-        /// which its initiator checked on the same definitions.
-        if (context->isReplayWithNamedCollectionRights())
-        {
-            NamedCollectionsOfQuery collections;
-            for (const auto & [database_name, database_info] : database_infos)
-            {
-                if (database_info.create_database_query)
-                    collections.merge(getNamedCollectionsOfDefinition(database_info.create_database_query->as<const ASTCreateQuery &>()));
-            }
-            for (const auto & [table_name, table_info] : table_infos)
-            {
-                if (table_info.create_table_query)
-                    collections.merge(getNamedCollectionsOfDefinition(table_info.create_table_query->as<const ASTCreateQuery &>()));
-            }
-            context->addReplayNamedCollectionRights(collections.getRights());
         }
 
         required_access_rights = AccessRights{required_access};

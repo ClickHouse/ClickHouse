@@ -76,7 +76,9 @@ void collectArguments(const ASTs & arguments, size_t position, NamedCollectionsO
         result.overridden.insert(*name);
 }
 
-/// Every call of a table function, also as an argument of another one (`remote(..., fuzzJSON(collection))`).
+void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result, bool table_function_argument = false);
+
+/// A call of a table function. Its arguments may be table functions too (`remote(..., fuzzJSON(collection))`).
 void collectTableFunction(const ASTFunction & function, NamedCollectionsOfQuery & result)
 {
     if (!function.arguments)
@@ -84,6 +86,8 @@ void collectTableFunction(const ASTFunction & function, NamedCollectionsOfQuery 
     const auto properties = TableFunctionFactory::instance().tryGetProperties(function.name);
     if (properties && properties->named_collection_argument)
         collectArguments(function.arguments->children, *properties->named_collection_argument, result);
+    for (const auto & argument : function.arguments->children)
+        collectQuery(argument, result, /*table_function_argument=*/ true);
 }
 
 void collectBackupDestination(const ASTFunction * destination, NamedCollectionsOfQuery & result)
@@ -91,8 +95,6 @@ void collectBackupDestination(const ASTFunction * destination, NamedCollectionsO
     if (destination)
         result.merge(getNamedCollectionsOfBackupDestination(BackupInfo::fromAST(*destination)));
 }
-
-void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result);
 
 void collectStorage(const ASTStorage & storage, bool is_database, bool external_engine_replaced_to_null, NamedCollectionsOfQuery & result)
 {
@@ -129,7 +131,10 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
         }
         /// The table functions in the arguments: `Remote('host', fuzzJSON(collection))`.
         for (const auto & argument : arguments)
-            collectQuery(argument, result);
+            collectQuery(argument, result, /*table_function_argument=*/ true);
+        /// `Backup(database_name, locator)` reads its backup, see `DatabaseBackup::parseAndAuthorizeLocator`.
+        if (is_database && engine->name == "Backup" && arguments.size() == 2)
+            collectBackupDestination(arguments[1]->as<ASTFunction>(), result);
     }
 
     if (!storage.settings)
@@ -174,8 +179,10 @@ void collectDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRest
         collectQuery(create.select->ptr(), result);
 }
 
-/// Walks the whole query: disk functions and table functions can be anywhere in it, settings values included.
-void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result)
+/// Walks the whole query: disk functions and table functions can be anywhere in it, settings values included. A table
+/// function is a call the parser marks as one, or a direct argument of a table function or an engine whose name is a
+/// table function: a scalar function of the same name elsewhere (a UDF `url`) is not one.
+void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result, bool table_function_argument)
 {
     checkStackSize();
 
@@ -209,9 +216,12 @@ void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result)
     {
         collectDiskFunction(ast->as<ASTFunction &>(), result);
     }
-    else if (const auto * function = ast->as<ASTFunction>())
+    else if (const auto * function = ast->as<ASTFunction>();
+             function && (function->getKind() == ASTFunction::Kind::TABLE_FUNCTION
+                          || (table_function_argument && TableFunctionFactory::instance().isTableFunctionName(function->name))))
     {
         collectTableFunction(*function, result);
+        return;
     }
 
     for (const auto & child : ast->children)
