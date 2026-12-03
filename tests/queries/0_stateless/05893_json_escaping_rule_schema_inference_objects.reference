@@ -20,3 +20,12 @@ Template
 [1,'x']	(1,'x')	Array(Dynamic)	Nullable(Tuple(Nullable(Int64), Nullable(String)))
 (1,'x')	(1)	Nullable(Tuple(Nullable(Int64), Nullable(String)))	Nullable(Tuple(k Nullable(Int64)))
 (1,'x')	[1,'x']	Nullable(Tuple(Nullable(Int64), Nullable(String)))	Array(Dynamic)
+CustomSeparatedWithNames union
+(1,NULL)	Nullable(Tuple(k Nullable(Int64), j Nullable(String)))
+(NULL,'a')	Nullable(Tuple(k Nullable(Int64), j Nullable(String)))
+1	Nullable(Float64)
+1.5	Nullable(Float64)
+(1,NULL)	Nullable(Tuple(k Nullable(Int64), j Nullable(String)))
+(NULL,'a')	Nullable(Tuple(k Nullable(Int64), j Nullable(String)))
+1	Nullable(Float64)
+1.5	Nullable(Float64)
