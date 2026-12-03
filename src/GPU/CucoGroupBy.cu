@@ -762,16 +762,17 @@ private:
 
     __host__ BatchState & stateOf(cuda::stream_ref batch_stream)
     {
-        auto & state = streams[batch_stream.get()];
-        if (!state)
-        {
-            /// Pinned memory is freed with the table: `cudaFreeHost` waits for the whole device.
-            unsigned long long * pinned = nullptr;
-            checkCuda(cudaMallocHost(&pinned, sizeof(unsigned long long)), "Cannot allocate pinned memory for a `GROUP BY`");
-            host_counts.push_back(pinned);
-            state = std::make_unique<BatchState>(batch_stream, pinned);
-        }
-        return *state;
+        if (auto it = streams.find(batch_stream.get()); it != streams.end())
+            return *it->second;
+
+        /// Pinned memory is freed with the table: `cudaFreeHost` waits for the whole device.
+        host_counts.reserve(host_counts.size() + 1);
+        unsigned long long * pinned = nullptr;
+        checkCuda(cudaMallocHost(&pinned, sizeof(unsigned long long)), "Cannot allocate pinned memory for a `GROUP BY`");
+        host_counts.push_back(pinned);
+        /// Into `streams` only once made, since the destructor waits for each state there.
+        auto state = std::make_unique<BatchState>(batch_stream, pinned);
+        return *streams.emplace(batch_stream.get(), std::move(state)).first->second;
     }
 
     __host__ void launch(BatchState & state, cuda::stream_ref batch_stream, const uint32_t * indices = nullptr, size_t rows = 0)
