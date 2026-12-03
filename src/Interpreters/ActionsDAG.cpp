@@ -3244,7 +3244,7 @@ ColumnsWithTypeAndName prepareFunctionArguments(const ActionsDAG::NodeRawConstPt
 std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::createActionsForConjunction(
     NodeRawConstPtrs conjunction,
     const ColumnsWithTypeAndName & all_inputs,
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> * cloned_nodes_mapping)
+    std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping)
 {
     if (conjunction.empty())
         return {};
@@ -3438,8 +3438,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const Names & right_stream_available_columns_to_push_down,
     const Block & right_stream_header,
     const Names & equivalent_columns_to_push_down,
-    const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
-    const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
+    const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
+    const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
     const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
     bool filter_is_always_false)
 {
@@ -3556,8 +3556,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     NodeRawConstPtrs rejected_conjunctions(rejected_conjunctions_set.begin(), rejected_conjunctions_set.end());
 
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> left_stream_cloned_nodes_mapping;
-    UnorderedMapWithMemoryTracking<const Node *, const Node *> right_stream_cloned_nodes_mapping;
+    std::unordered_map<const Node *, const Node *> left_stream_cloned_nodes_mapping;
+    std::unordered_map<const Node *, const Node *> right_stream_cloned_nodes_mapping;
     auto left_stream_filter_to_push_down = createActionsForConjunction(
         left_stream_allowed_conjunctions, left_stream_header.getColumnsWithTypeAndName(), &left_stream_cloned_nodes_mapping);
     auto right_stream_filter_to_push_down = createActionsForConjunction(
@@ -3567,8 +3567,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         const ActionsDAG & filter,
         size_t filter_pos,
         const Block & stream_header,
-        const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & columns_to_replace,
-        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping)
+        const std::unordered_map<std::string, ColumnWithTypeAndName> & columns_to_replace,
+        const std::unordered_map<const Node *, const Node *> & cloned_nodes_mapping)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
 

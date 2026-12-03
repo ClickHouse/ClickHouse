@@ -462,10 +462,19 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
             && node.type != ActionsDAG::ActionType::ALIAS)
             return false;
 
-        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, changes_between_evaluations))
+        /// A lambda keeps its body in an inner DAG that this loop does not see, so a key with a lambda is declined.
+        if (WhichDataType(node.result_type).isFunction())
             return false;
     }
     return true;
+}
+
+/// An alias has the value of its child.
+static const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node;
 }
 
 /// A JOIN key that is an expression, such as `toDate(l.ts)`, is not an input of the filter above the JOIN:
@@ -474,7 +483,7 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
 static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoinKeyExpressionsInFilter(
     const ActionsDAG & filter_dag,
     const JoinStepLogical & join_step,
-    const VectorWithMemoryTracking<JoinActionRefPair> & equivalent_expressions,
+    const std::vector<JoinActionRefPair> & equivalent_expressions,
     const NameSet & key_names)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> key_nodes;
@@ -520,17 +529,28 @@ static UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> findJoin
 
     auto reads_passed_through_inputs = [&](const ActionsDAG::Node * filter_node)
     {
-        return visitReachableNodes({filter_node}, [&](const ActionsDAG::Node * node)
+        std::unordered_set<const ActionsDAG::Node *> visited{filter_node};
+        ActionsDAG::NodeRawConstPtrs stack{filter_node};
+        while (!stack.empty())
         {
-            if (node->type != ActionsDAG::ActionType::INPUT)
-                return VisitResult::Continue;
+            const auto * node = stack.back();
+            stack.pop_back();
 
-            auto input_it = passed_through_inputs.find(node->result_name);
-            auto match_it = matches.find(node);
-            bool is_passed_through = input_it != passed_through_inputs.end() && input_it->second
-                && match_it != matches.end() && match_it->second.node == input_it->second;
-            return is_passed_through ? VisitResult::Continue : VisitResult::Stop;
-        });
+            if (node->type == ActionsDAG::ActionType::INPUT)
+            {
+                auto input_it = passed_through_inputs.find(node->result_name);
+                auto match_it = matches.find(node);
+                bool is_passed_through = input_it != passed_through_inputs.end() && input_it->second
+                    && match_it != matches.end() && match_it->second.node == input_it->second;
+                if (!is_passed_through)
+                    return false;
+            }
+
+            for (const auto * child : node->children)
+                if (visited.insert(child).second)
+                    stack.push_back(child);
+        }
+        return true;
     };
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> result;
@@ -823,6 +843,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     };
     std::vector<CrossTypeReplacement> cross_type_replacements_for_left_stream;
     std::vector<CrossTypeReplacement> cross_type_replacements_for_right_stream;
+    NameSet cross_type_equivalent_columns;
 
     if (logical_join
         && (!left_stream_filter_push_down_input_columns_available
@@ -857,6 +878,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             if (!canComputeJoinKeyTwice(source))
                 return;
 
+            cross_type_equivalent_columns.insert(replaced_name);
 
             /// The side that already has the supertype is not cast by the JOIN either.
             if (source.getType()->equals(*supertype))
