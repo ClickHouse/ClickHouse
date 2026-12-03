@@ -1096,6 +1096,13 @@ String contentHashForDedupToken(const Block & block)
 }
 
 
+bool TimeSeriesSink::targetUsesPerBlockPipeline(ViewTarget::Kind kind) const
+{
+    auto storage = time_series_storage.getTargetTable(kind, getContext());
+    return castStorage<MergeTreeData>(storage, DeferredTable::Load) != nullptr
+        || InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(storage);
+}
+
 bool TimeSeriesSink::blockFitsInsertLimits(const Block & block) const
 {
     const auto & settings = getContext()->getSettingsRef();
@@ -1133,7 +1140,7 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         fmt::format("{}:{}:{}", getContext()->getCurrentQueryId(), kind, ++target_pipeline_sequence));
 
     const auto user_token = getContext()->getSettingsRef().get("insert_deduplication_token").safeGet<String>();
-    if (!user_token.empty())
+    if (block && !user_token.empty())
     {
         pipeline->context->setSetting("insert_deduplication_token", Field(fmt::format("{}_{}", user_token, input_block_index)));
     }
@@ -1400,6 +1407,8 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
 
     tags_pipeline_header = tags_header;
     tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
+    if (!targetUsesPerBlockPipeline(ViewTarget::Tags))
+        persistent_tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_pipeline_header);
 
     /// The time ranges table (if any) receives the time range of every time series with samples.
     /// The types of `min_time` and `max_time` are the timestamp type of the input chunk, the same way as for
@@ -1411,6 +1420,8 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MinTime});
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MaxTime});
         time_ranges_pipeline_header = time_ranges_header;
+        if (!targetUsesPerBlockPipeline(ViewTarget::TimeRanges))
+            persistent_time_ranges_pipeline = createTargetPipeline(ViewTarget::TimeRanges, time_ranges_pipeline_header);
     }
 
     /// Build source header for samples block.
@@ -1457,6 +1468,10 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
             recent_samples_bucket_step = Decimal64(0);
     }
     samples_pipeline_header = std::move(samples_header);
+    if (!targetUsesPerBlockPipeline(ViewTarget::Samples))
+        persistent_samples_pipeline = createTargetPipeline(ViewTarget::Samples, samples_pipeline_header);
+    if (time_series_storage.hasTarget(ViewTarget::RecentSamples) && !targetUsesPerBlockPipeline(ViewTarget::RecentSamples))
+        persistent_recent_samples_pipeline = createTargetPipeline(ViewTarget::RecentSamples, samples_pipeline_header);
 }
 
 
@@ -1644,8 +1659,11 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// then commit tags and time ranges before pushing samples.
     TimeSeriesDeduplicationCache::PendingRows pending_tags;
     if (tags_deduplication_cache)
+    {
+        auto & target_pending_tags = persistent_tags_pipeline ? pending_persistent_tags : pending_tags;
         tags_block = tags_deduplication_cache->filterOutWrittenRows(
-            tags_block, /* key_column_index = */ tags_block.getPositionByName(TimeSeriesColumnNames::ID), pending_tags);
+            tags_block, /* key_column_index = */ tags_block.getPositionByName(TimeSeriesColumnNames::ID), target_pending_tags);
+    }
 
     std::optional<Block> time_ranges_block;
     if (!time_ranges_pipeline_header.empty() && total_samples)
@@ -1663,15 +1681,22 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     }
 
     const bool has_tags = tags_block.rows() > 0;
-    const bool overlap_time_ranges = time_ranges_block
-        && (!has_tags || (blockFitsInsertLimits(tags_block) && targetCanDelayCommit(ViewTarget::TimeRanges, *time_ranges_block)));
+    const bool overlap_time_ranges = time_ranges_block && !persistent_time_ranges_pipeline
+        && (!has_tags || (!persistent_tags_pipeline && blockFitsInsertLimits(tags_block) && targetCanDelayCommit(ViewTarget::TimeRanges, *time_ranges_block)));
 
     std::unique_ptr<TargetPipeline> tags;
     if (has_tags)
     {
-        tags = createTargetPipeline(
-            ViewTarget::Tags, tags_pipeline_header, /* use_async_executor= */ overlap_time_ranges || total_samples > 0, /* delay_commit= */ false, &tags_block);
-        tags->push(std::move(tags_block));
+        if (persistent_tags_pipeline)
+        {
+            persistent_tags_pipeline->push(std::move(tags_block));
+        }
+        else
+        {
+            tags = createTargetPipeline(
+                ViewTarget::Tags, tags_pipeline_header, /* use_async_executor= */ overlap_time_ranges || total_samples > 0, /* delay_commit= */ false, &tags_block);
+            tags->push(std::move(tags_block));
+        }
     }
 
     std::unique_ptr<TargetPipeline> time_ranges;
@@ -1706,10 +1731,17 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     }
     else if (time_ranges_block)
     {
-        time_ranges = createTargetPipeline(
-            ViewTarget::TimeRanges, time_ranges_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*time_ranges_block);
-        time_ranges->push(std::move(*time_ranges_block));
-        time_ranges->finish();
+        if (persistent_time_ranges_pipeline)
+        {
+            persistent_time_ranges_pipeline->push(std::move(*time_ranges_block));
+        }
+        else
+        {
+            time_ranges = createTargetPipeline(
+                ViewTarget::TimeRanges, time_ranges_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*time_ranges_block);
+            time_ranges->push(std::move(*time_ranges_block));
+            time_ranges->finish();
+        }
     }
 
     /// Step 4. Write this block's samples before `consume` returns, so a dependent view does not see a failed block.
@@ -1720,15 +1752,16 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
 
 void TimeSeriesSink::writeSamplesAndRecent(Block samples_block, std::optional<Block> recent_samples_block)
 {
-    const bool overlap_recent = blockFitsInsertLimits(samples_block)
+    const bool overlap_recent = !persistent_samples_pipeline
+        && !persistent_recent_samples_pipeline
+        && blockFitsInsertLimits(samples_block)
         && recent_samples_block
         && targetCanDelayCommit(ViewTarget::RecentSamples, *recent_samples_block);
 
-    auto samples = createTargetPipeline(
-        ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ overlap_recent, /* delay_commit= */ false, &samples_block);
-
     if (overlap_recent)
     {
+        auto samples = createTargetPipeline(
+            ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ true, /* delay_commit= */ false, &samples_block);
         samples->push(samples_block);
         auto recent = createTargetPipeline(
             ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ true, /* delay_commit= */ true, &*recent_samples_block);
@@ -1736,18 +1769,34 @@ void TimeSeriesSink::writeSamplesAndRecent(Block samples_block, std::optional<Bl
         /// Samples commit first. If this throws, `recent` is destroyed without `finish` and does not commit.
         samples->finish();
         recent->finish();
+        return;
+    }
+
+    if (persistent_samples_pipeline)
+    {
+        persistent_samples_pipeline->push(std::move(samples_block));
     }
     else
     {
+        auto samples = createTargetPipeline(
+            ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &samples_block);
         samples->push(std::move(samples_block));
         samples->finish();
-        if (recent_samples_block)
-        {
-            auto recent = createTargetPipeline(
-                ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*recent_samples_block);
-            recent->push(std::move(*recent_samples_block));
-            recent->finish();
-        }
+    }
+
+    if (!recent_samples_block)
+        return;
+
+    if (persistent_recent_samples_pipeline)
+    {
+        persistent_recent_samples_pipeline->push(std::move(*recent_samples_block));
+    }
+    else
+    {
+        auto recent = createTargetPipeline(
+            ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*recent_samples_block);
+        recent->push(std::move(*recent_samples_block));
+        recent->finish();
     }
 }
 
@@ -1819,6 +1868,18 @@ void TimeSeriesSink::consumeMetricFamilies(const Block & block)
 
 void TimeSeriesSink::onFinish()
 {
+    if (persistent_tags_pipeline)
+    {
+        persistent_tags_pipeline->finish();
+        if (tags_deduplication_cache && !pending_persistent_tags.empty())
+            tags_deduplication_cache->markRowsAsWritten(std::move(pending_persistent_tags));
+    }
+    if (persistent_time_ranges_pipeline)
+        persistent_time_ranges_pipeline->finish();
+    if (persistent_samples_pipeline)
+        persistent_samples_pipeline->finish();
+    if (persistent_recent_samples_pipeline)
+        persistent_recent_samples_pipeline->finish();
     if (metric_families_pipeline)
     {
         metric_families_pipeline->finish();

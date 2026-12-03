@@ -71,6 +71,7 @@ private:
     void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
+    bool targetUsesPerBlockPipeline(ViewTarget::Kind kind) const;
     bool blockFitsInsertLimits(const Block & block) const;
     bool targetCanDelayCommit(ViewTarget::Kind kind, const Block & block) const;
     /// `delay_commit` keeps pushed blocks uncommitted until `finish`.
@@ -144,6 +145,10 @@ private:
     DataTypePtr histograms_array_type;
     UInt64 native_histogram_bucket_limit = 0;
 
+    std::unique_ptr<TargetPipeline> persistent_tags_pipeline;
+    std::unique_ptr<TargetPipeline> persistent_time_ranges_pipeline;
+    std::unique_ptr<TargetPipeline> persistent_samples_pipeline;
+    std::unique_ptr<TargetPipeline> persistent_recent_samples_pipeline;
     std::unique_ptr<TargetPipeline> metric_families_pipeline;
 
     size_t target_pipeline_sequence = 0;
@@ -154,7 +159,8 @@ private:
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache;
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache;
 
-    /// Rows of the "metric families" table which this insert is going to write, marked as written when the insert is finished.
+    /// Rows of persistent "tags" and "metric families" pipelines marked as written when the insert finishes.
+    TimeSeriesDeduplicationCache::PendingRows pending_persistent_tags;
     TimeSeriesDeduplicationCache::PendingRows pending_metric_families;
 };
 

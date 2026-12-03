@@ -12,14 +12,17 @@ set -euo pipefail
 
 ${CLICKHOUSE_CLIENT} --multiquery <<'EOF'
 SET allow_experimental_time_series_table = 1;
-DROP TABLE IF EXISTS ts_speed;
+DROP TABLE IF EXISTS ts_speed SYNC;
+CREATE TABLE ts_speed ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000;
+EOF
 
-CREATE TABLE ts_speed UUID '05297000-0000-4000-8000-000000000001' ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000;
+uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_speed'")
 
-ALTER TABLE `.inner_id.tags.05297000-0000-4000-8000-000000000001` ADD CONSTRAINT slow CHECK sleepEachRow(0.4) = 0;
-ALTER TABLE `.inner_id.timeranges.05297000-0000-4000-8000-000000000001` ADD CONSTRAINT slow CHECK sleepEachRow(0.4) = 0;
-ALTER TABLE `.inner_id.samples.05297000-0000-4000-8000-000000000001` ADD CONSTRAINT slow CHECK sleepEachRow(1.2) = 0;
-ALTER TABLE `.inner_id.recentsamples.05297000-0000-4000-8000-000000000001` ADD CONSTRAINT slow CHECK sleepEachRow(1.2) = 0;
+${CLICKHOUSE_CLIENT} --multiquery <<EOF
+ALTER TABLE \`.inner_id.tags.${uuid}\` ADD CONSTRAINT slow CHECK sleepEachRow(0.4) = 0;
+ALTER TABLE \`.inner_id.timeranges.${uuid}\` ADD CONSTRAINT slow CHECK sleepEachRow(0.4) = 0;
+ALTER TABLE \`.inner_id.samples.${uuid}\` ADD CONSTRAINT slow CHECK sleepEachRow(1.2) = 0;
+ALTER TABLE \`.inner_id.recentsamples.${uuid}\` ADD CONSTRAINT slow CHECK sleepEachRow(1.2) = 0;
 EOF
 
 insert_with_comment()
@@ -45,11 +48,11 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 serial=$(${CLICKHOUSE_CLIENT} --query "SELECT max(query_duration_ms) FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = 'ts_flush_serial' AND type = 'QueryFinish' AND query LIKE '%INSERT INTO ts_speed%'")
 parallel=$(${CLICKHOUSE_CLIENT} --query "SELECT max(query_duration_ms) FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = 'ts_flush_parallel' AND type = 'QueryFinish' AND query LIKE '%INSERT INTO ts_speed%'")
 
-${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.tags.05297000-0000-4000-8000-000000000001\`"
-${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.samples.05297000-0000-4000-8000-000000000001\`"
-${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.recentsamples.05297000-0000-4000-8000-000000000001\`"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.tags.${uuid}\`"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.samples.${uuid}\`"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM \`.inner_id.recentsamples.${uuid}\`"
 
-${CLICKHOUSE_CLIENT} --query "DROP TABLE ts_speed"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ts_speed SYNC"
 
 if [[ -z "${serial}" || "${serial}" -lt 2800 ]]; then
     echo "Serial insert took ${serial:-missing} ms" >&2
