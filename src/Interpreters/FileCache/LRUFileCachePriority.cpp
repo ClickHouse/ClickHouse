@@ -365,7 +365,6 @@ LRUFileCachePriority::iterateImpl(
     /// would hold the priority lock for the whole walk.
     constexpr size_t max_locked_key_entries_to_skip = 1000;
     size_t skipped_locked_key_entries = 0;
-    auto first_skipped_locked_key_entry = queue.end();
 
     for (size_t iterated_elements = 0; iterated_elements < max_elements_to_iterate; ++iterated_elements)
     {
@@ -451,12 +450,9 @@ LRUFileCachePriority::iterateImpl(
             ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionSkippedLockedKeyFileSegments);
             stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::NonReleasable);
 
-            if (skipped_locked_key_entries++ == 0)
-                first_skipped_locked_key_entry = it;
-
-            /// The next walk resumes from the first skipped entry, whose key is likely unlocked by then.
-            if (skipped_locked_key_entries > max_locked_key_entries_to_skip)
-                return first_skipped_locked_key_entry;
+            /// The next walk resumes from here, so that repeated walks get past a key which stays locked.
+            if (++skipped_locked_key_entries > max_locked_key_entries_to_skip)
+                return it;
 
             ++it;
             continue;
