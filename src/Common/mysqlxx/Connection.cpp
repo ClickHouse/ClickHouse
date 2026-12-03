@@ -52,12 +52,10 @@ Connection::Connection(
     unsigned timeout,
     unsigned rw_timeout,
     bool enable_local_infile,
-    bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
+    bool opt_reconnect)
     : Connection()
 {
-    connect(db, server, user, password, port, socket, ssl_ca, ssl_cert, ssl_key, timeout, rw_timeout, enable_local_infile, opt_reconnect, enable_compression, ssl_key_passphrase);
+    connect(db, server, user, password, port, socket, ssl_ca, ssl_cert, ssl_key, timeout, rw_timeout, enable_local_infile, opt_reconnect);
 }
 
 Connection::Connection(const std::string & config_name)
@@ -84,9 +82,7 @@ void Connection::connect(const char* db,
     unsigned timeout,
     unsigned rw_timeout,
     bool enable_local_infile,
-    bool opt_reconnect,
-    bool enable_compression,
-    const char * ssl_key_passphrase)
+    bool opt_reconnect)
 {
     if (is_connected)
         disconnect();
@@ -114,22 +110,22 @@ void Connection::connect(const char* db,
     if (mysql_options(driver.get(), MYSQL_OPT_RECONNECT, reinterpret_cast<const char *>(&opt_reconnect)))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
-    /// Enable classic MySQL protocol compression if requested.
-    if (enable_compression && mysql_options(driver.get(), MYSQL_OPT_COMPRESS, nullptr))
+    /// Generated queries escape string literals with backslashes, so `NO_BACKSLASH_ESCAPES` must be off: with it, a quote
+    /// escaped as `\'` ends the literal. The library runs this command on every connect, including automatic reconnects.
+    if (mysql_options(driver.get(), MYSQL_INIT_COMMAND,
+            "SET sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))"))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
     /// Specifies particular ssl key and certificate if it needs
     if (mysql_ssl_set(driver.get(), ifNotEmpty(ssl_key), ifNotEmpty(ssl_cert), ifNotEmpty(ssl_ca), nullptr, nullptr))
         throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
 
-    /// mariadb-connector-c hands this to OpenSSL when the private key is encrypted
-    /// (`BEGIN ENCRYPTED PRIVATE KEY`). Without it the client library cannot load such a key.
-    if (ifNotEmpty(ssl_key_passphrase))
+    /// With a CA the server certificate is verified anyway. This also makes the library refuse a server that does not
+    /// offer TLS before it sends the credentials, instead of going on without TLS.
+    if (ifNotEmpty(ssl_ca))
     {
-        if (!ifNotEmpty(ssl_key))
-            throw ConnectionFailed("ssl_key_passphrase is set but no client key was given", 0);
-
-        if (mysql_options(driver.get(), MARIADB_OPT_TLS_PASSPHRASE, ssl_key_passphrase))
+        my_bool verify_server_cert = 1;
+        if (mysql_options(driver.get(), MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify_server_cert))
             throw ConnectionFailed(errorMessage(driver.get()), mysql_errno(driver.get()));
     }
 

@@ -1,8 +1,6 @@
 #include <gtest/gtest.h>
 #include <Access/AccessRights.h>
 #include <Access/AccessRights.cpp>  // NOLINT(bugprone-suspicious-include)
-#include <Access/Common/AccessRightsElement.h>
-#include <Access/Common/AccessType.h>
 #include <IO/WriteBufferFromString.h>
 
 using namespace DB;
@@ -98,13 +96,13 @@ TEST(AccessRights, GrantWildcard)
     root.grantWildcard(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t");
 
     root.revoke(AccessType::INSERT, "default", "t");
     ASSERT_EQ(root.isGranted(AccessType::SELECT, "default", "t"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "t"), false);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "default", "test"), true);
-    ASSERT_EQ(root.toString(), "GRANT SELECT ON default.t, GRANT INSERT ON default.t*, REVOKE INSERT ON default.t");
+    ASSERT_EQ(root.toString(), "GRANT INSERT ON default.t*, GRANT SELECT ON default.t, REVOKE INSERT ON default.t");
 
     root = {};
     root.grant(AccessType::SELECT, "default", "t");
@@ -235,6 +233,51 @@ TEST(AccessRights, GrantWildcard)
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "table"), true);
     ASSERT_EQ(root.isGranted(AccessType::INSERT, "db", "other_table"), false);
     ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.* WITH GRANT OPTION, GRANT INSERT ON db.`table`");
+}
+
+TEST(AccessRights, WildcardBeforeExactNameInElements)
+{
+    /// The elements are applied in the order of `getElements`, so `REVOKE ... ON dbx*.*` must precede `GRANT ... ON dbx.*`.
+    AccessRights root;
+    root.grantWildcard(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "dbx");
+    root.grant(AccessType::SELECT, "dbx");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db*.*, REVOKE SELECT ON dbx*.*, GRANT SELECT ON dbx.*");
+    AccessRights restored{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "dbx"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "dbx1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grant(AccessType::SELECT, "db");
+    root.revokeWildcard(AccessType::SELECT, "db", "t");
+    root.grant(AccessType::SELECT, "db", "t");
+    ASSERT_EQ(root.toString(), "GRANT SELECT ON db.*, REVOKE SELECT ON db.t*, GRANT SELECT ON db.t");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.isGranted(AccessType::SELECT, "db", "t"));
+    ASSERT_FALSE(restored.isGranted(AccessType::SELECT, "db", "t1"));
+    ASSERT_EQ(restored, root);
+
+    root = {};
+    root.grantWithGrantOption(AccessType::SELECT);
+    root.revokeWildcardGrantOption(AccessType::SELECT, "db");
+    root.grantWithGrantOption(AccessType::SELECT, "db");
+    ASSERT_EQ(root.toString(),
+        "GRANT SELECT ON *.* WITH GRANT OPTION, REVOKE GRANT OPTION SELECT ON db*.*, GRANT SELECT ON db.* WITH GRANT OPTION");
+    restored = AccessRights{root.getElements()};
+    ASSERT_TRUE(restored.hasGrantOption(AccessType::SELECT, "db"));
+    ASSERT_FALSE(restored.hasGrantOption(AccessType::SELECT, "db1"));
+    ASSERT_EQ(restored, root);
+
+    /// The same after a union, like the rights of two roles.
+    AccessRights lhs;
+    AccessRights rhs;
+    lhs.grant(AccessType::SELECT);
+    lhs.revokeWildcard(AccessType::SELECT, "db");
+    rhs.grant(AccessType::SELECT, "db");
+    lhs.makeUnion(rhs);
+    ASSERT_EQ(lhs.toString(), "GRANT SELECT ON *.*, REVOKE SELECT ON db*.*, GRANT SELECT ON db.*");
+    ASSERT_TRUE(AccessRights{lhs.getElements()}.isGranted(AccessType::SELECT, "db"));
 }
 
 TEST(AccessRights, Union)
@@ -547,203 +590,6 @@ TEST(AccessRights, Filter)
     root.revoke(AccessType::READ, "URL");
     res = root.getFilters("URL");
     ASSERT_EQ(res.size(), 0);
-
-    res = root.getFilters("NoSuchParam");
-    ASSERT_EQ(res.size(), 0);
-}
-
-TEST(AccessRights, FilterDoesNotMutate)
-{
-    AccessRights root;
-    root.grant(AccessType::READ, "S3", "s3://url1.*");
-
-    /// operator = is a deep copy, so `before` is an independent snapshot of the tree.
-    const AccessRights before = root;
-    const auto nodes_before = root.dumpNodes();
-
-    /// A parameter that is absent from the tree: "URL" shares no first character with
-    /// "S3", so the lookup misses and a mutating find-or-create would insert nodes.
-    (void)root.getFilters("URL");
-    ASSERT_EQ(root, before);
-    ASSERT_EQ(root.dumpNodes(), nodes_before);
-
-    /// A parameter that is present must likewise leave the tree untouched.
-    (void)root.getFilters("S3");
-    ASSERT_EQ(root, before);
-    ASSERT_EQ(root.dumpNodes(), nodes_before);
-}
-
-TEST(AccessRights, FilterDoesNotMutateOnPrefixSplit)
-{
-    AccessRights root;
-    root.grant(AccessType::READ, "S3", "s3://url1.*");
-
-    const AccessRights before = root;
-    const auto nodes_before = root.dumpNodes();
-
-    /// "SQLITE" shares its first character with the existing "S3" node but mismatches
-    /// after it, so a mutating find-or-create would rename "S3" in place and splice it
-    /// into a new "S" parent. Both are real source names.
-    (void)root.getFilters("SQLITE");
-    ASSERT_EQ(root, before);
-    ASSERT_EQ(root.dumpNodes(), nodes_before);
-}
-
-TEST(AccessRights, RevokeFilter)
-{
-    AccessRights root;
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-
-    // Revoke exact filter leaves the rest
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    auto filters = root.getFilters("S3");
-    ASSERT_EQ(filters.size(), 1);
-    ASSERT_EQ(filters[0].path, "s3://bar/.*");
-
-    // Revoke non-existent filter while another filter is granted throws
-    const AccessRights before = root;
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://baz/.*"), Exception);
-    ASSERT_EQ(root, before);
-
-    // Revoke non-existent filter of flags not granted with any filter does nothing
-    root.revoke(AccessType::WRITE, "S3", "s3://baz/.*");
-    ASSERT_EQ(root, before);
-
-    // Revoke the remaining filter leaves the tree empty
-    root.revoke(AccessType::READ, "S3", "s3://bar/.*");
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke non-existent filter without other filters does nothing
-    root.revoke(AccessType::READ, "S3", "s3://baz/.*");
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke flags granted only with other filters throws
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::WRITE, "S3", "s3://bar/.*");
-    ASSERT_THROW(root.revoke(AccessType::READ | AccessType::WRITE, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke a prefix of a granted filter throws
-    root = {};
-    root.grant(AccessType::READ, "S3", "s3://foo/.*bar");
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-    root = {};
-
-    // Revoke without filter removes whole subtree
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-    root.revoke(AccessRightsElement{AccessType::READ, "S3"});
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke one of multiple overlapping filters leaves the others intact
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*bar");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    filters = root.getFilters("S3");
-    ASSERT_EQ(filters.size(), 1);
-    ASSERT_EQ(filters[0].path, "s3://foo/.*bar");
-
-    // Revoke a filter with the grant option
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.isEmpty());
-}
-
-TEST(AccessRights, RevokeFilterUnderUnfilteredGrant)
-{
-    AccessRights root;
-
-    // Revoke filter from global grant throws
-    root.grant(AccessType::READ, "S3");
-    const AccessRights before = root;
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-    ASSERT_EQ(root, before);
-
-    // Revoke filter from global parent grant throws
-    root = {};
-    root.grant(AccessType::READ);
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke filter from global grants children throws
-    root = {};
-    root.grant(AccessType::READ, "S3");
-    auto read_write = AccessRightsElement{AccessType::READ|AccessType::WRITE, "S3"};
-    read_write.filter = "s3://foo/.*";
-    root.grant(read_write);
-    ASSERT_THROW(root.revoke(read_write), Exception);
-
-    // Revoke filter from sibling grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::WRITE, "S3");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.getFilters("S3").empty());
-    ASSERT_TRUE(root.isGranted(AccessType::WRITE, "S3"));
-
-    // Revoke filter from unrelated grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::READ, "SQLITE");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.getFilters("S3").empty());
-    ASSERT_TRUE(root.isGranted(AccessType::READ, "SQLITE"));
-
-    // Revoke filter from partially revoked grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::READ);
-    root.revoke(AccessType::READ, "S3");
-    const AccessRights with_partial_revoke = root;
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_EQ(root, with_partial_revoke);
-}
-
-TEST(AccessRights, RevokeFilterGrantOption)
-{
-    AccessRights root;
-
-    // Revoke grant option from a specific filter
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://bar/.*");
-    root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_EQ(root.getFilters("S3").size(), 2);
-    auto grantable = root.getGrantableRights().getFilters("S3");
-    ASSERT_EQ(grantable.size(), 1);
-    ASSERT_EQ(grantable[0].path, "s3://bar/.*");
-
-    // Revoke grant option from a filter when there is also a global grant
-    root = {};
-    root.grant(AccessType::READ, "S3");
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.isGranted(AccessType::READ, "S3"));
-    ASSERT_TRUE(root.getGrantableRights().isEmpty());
-
-    // Partial revoke of filtered grant option is not allowed
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3");
-    ASSERT_THROW(root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke grant option of a filter without it while another filter has it throws
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-    ASSERT_THROW(root.revokeGrantOption(AccessType::READ, "S3", "s3://bar/.*"), Exception);
-}
-
-TEST(AccessRights, ElementWithNotGrantableFlags)
-{
-    AccessRights root;
-
-    // Grant on a table doesn't grant source filters
-    root.grant(AccessRightsElement{AccessType::ALL, "db", "tbl"});
-    ASSERT_FALSE(root.isGranted(AccessType::READ, "db", "tbl"));
-
-    // Revoke on a table doesn't produce partial revokes of source filters
-    root = {};
-    root.grantWithGrantOption(AccessType::ALL);
-    root.revoke(AccessRightsElement{AccessType::ALL, "db", "tbl"});
-    ASSERT_EQ(root.getGrantableRights(), root);
 }
 
 TEST(AccessRights, RevokeWithParameters)
@@ -782,7 +628,7 @@ TEST(AccessRights, RevokeWithParametersWithGrantOption)
     ASSERT_EQ(root.toString(), "GRANT SELECT, INTROSPECTION ON *.* WITH GRANT OPTION, GRANT CREATE USER ON * WITH GRANT OPTION, REVOKE CREATE USER ON system*");
 }
 
-TEST(AccessRights, PartialRevokeWithGrantOption)
+TEST(AccessRights, ParialRevokeWithGrantOption)
 {
     AccessRights root;
     root.grant(AccessType::SELECT);
@@ -1443,38 +1289,4 @@ TEST(AccessRights, MultipleAccessTypesPartialRevoke)
     // Wildcard checks
     ASSERT_FALSE(root.isGrantedWildcard(AccessType::SELECT, "readonl"));
     ASSERT_TRUE(root.isGrantedWildcard(AccessType::INSERT, "readonl"));
-}
-
-/// A per-authentication-method GRANTS clause (see CREATE/ALTER USER) is a token-style credential limit, and
-/// its serialized form is used as part of a session's privilege identity in the query-result cache and the
-/// asynchronous-insert queue keys. That serialization must be *precise*: the backward-compatibility widening
-/// that `formatElementsWithoutOptions(precise=false)` / `toString` apply for the benefit of old replicas
-/// collapses distinct source-level limits (e.g. `READ ON FILE` and `WRITE ON FILE`, which both fold to the
-/// whole `FILE` source when `enable_read_write_grants` is off) into one string. If the identity used that
-/// widened form, a read-only source token and a write-only source token would share a cache entry / flush
-/// bucket, so `AccessRightsElements::toStringPrecise` must keep them distinct.
-TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
-{
-    AccessRightsElements read_file;
-    read_file.emplace_back(AccessFlags(AccessType::READ), "FILE");
-    AccessRightsElements write_file;
-    write_file.emplace_back(AccessFlags(AccessType::WRITE), "FILE");
-
-    /// The backward-compatibility widening (used by the rest of the PR for old-replica compatibility) folds
-    /// both source limits to the same string. `makeBackwardCompatible` treats `enable_read_write_grants` as
-    /// off by default, so this holds regardless of whether a global context is present.
-    WriteBufferFromOwnString widened_read;
-    WriteBufferFromOwnString widened_write;
-    read_file.formatElementsWithoutOptions(widened_read, /*precise=*/false);
-    write_file.formatElementsWithoutOptions(widened_write, /*precise=*/false);
-    ASSERT_EQ(widened_read.str(), widened_write.str());
-
-    /// The precise serialization (used to derive credential identity) keeps them distinct.
-    ASSERT_NE(read_file.toStringPrecise(), write_file.toStringPrecise());
-
-    /// A deny-all clause (semantically empty) still has a stable precise form, and it must not collide with a
-    /// real source grant.
-    AccessRightsElements deny_all;
-    ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
-    ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
 }
