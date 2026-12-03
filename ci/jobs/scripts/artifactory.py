@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import copy2, rmtree
 from typing import Optional
 
+from ci.jobs.scripts.buildx import APT_MIRROR_REGION, in_region_apt_mirror
 from ci.praktika.utils import MetaClasses, Shell
 from ci.jobs.scripts.create_release import (
     PackageDownloader,
@@ -190,16 +191,17 @@ class DebianArtifactory:
         Shell.check(f"lsof +D {R2MountPoint.MOUNT_POINT}", verbose=True)
 
     def _install_rotating_apt_mirrors(self, script):
-        for region in ("us-east-1.ec2.", ""):
+        mirror = in_region_apt_mirror(APT_MIRROR_REGION)
+        for in_region in (True, False):
             repoint = (
-                f"sed -i -e 's|//archive.ubuntu.com|//{region}archive.ubuntu.com|' "
-                f"-e 's|//security.ubuntu.com|//{region}archive.ubuntu.com|' "
-                f"-e 's|//ports.ubuntu.com|//{region}ports.ubuntu.com|' "
+                f"sed -i -e 's|http://archive.ubuntu.com|{mirror['apt_archive']}|' "
+                f"-e 's|http://security.ubuntu.com|{mirror['apt_security_archive']}|' "
+                f"-e 's|http://ports.ubuntu.com|{mirror['apt_ports_archive']}|' "
                 "/etc/apt/sources.list.d/ubuntu.sources; "
             )
             cmd = (
                 "docker run --rm ubuntu:latest bash -c "
-                f'"{repoint if region else ""}apt update -y; apt install -y curl gnupg ca-certificates; {script}"'
+                f'"{repoint if in_region else ""}apt update -y; apt install -y curl gnupg ca-certificates; {script}"'
             )
             print("Running test command:")
             print(f"  {cmd}")
