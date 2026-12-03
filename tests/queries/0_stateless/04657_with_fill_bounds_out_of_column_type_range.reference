@@ -108,6 +108,23 @@ NaN and infinity in a float fill column stay accepted
 6
 nan
 1e300
+0	-1	0
+0	0	inf
+1	-1	0
+1	0	0
+0	-1	0
+0	0	-inf
+1	-1	0
+1	0	0
+0	-1	0	0
+0	-1	1	0
+0	0	0	inf
+0	0	1	0
+1	-1	0	0
+1	-1	1	0
+1	0	0	0
+1	0	1	0
+11
 the runtime check covers a trailing fill column as well
 162	254
 a fixed-length INTERVAL step over DateTime64 saturates at the boundary of the storage type

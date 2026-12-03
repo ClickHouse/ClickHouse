@@ -270,6 +270,11 @@ SELECT b FROM (SELECT 0. AS b UNION ALL SELECT nan UNION ALL SELECT 5.) ORDER BY
 -- A staleness border the step arithmetic fails to advance (1e300 + 1 == 1e300 in the float precision) simply
 -- generates nothing, as on any stagnated border, instead of rejecting the query.
 SELECT x FROM (SELECT 1e300 AS x) ORDER BY x WITH FILL STALENESS 1;
+-- An infinite STALENESS border of a later key generates nothing, like a NaN one, instead of filling towards it forever.
+SELECT * FROM values('a Int64, b Int64, c Float64', (0, 0, inf), (1, 0, 0)) ORDER BY a WITH FILL, b WITH FILL FROM -1, c WITH FILL STALENESS 1;
+SELECT * FROM values('a Int64, b Int64, c Float64', (0, 0, -inf), (1, 0, 0)) ORDER BY a WITH FILL, b WITH FILL FROM -1, c DESC WITH FILL STALENESS -1;
+SELECT * FROM values('a Int64, b Int64, x Int64, c Float64', (0, 0, 0, inf), (1, 0, 0, 0)) ORDER BY a WITH FILL, b WITH FILL FROM -1, x WITH FILL FROM 0 TO 2, c WITH FILL STALENESS 1;
+SELECT count() FROM (SELECT c FROM values('c Float64', (1.7e308), (1.75e308)) ORDER BY c WITH FILL STEP 1e306 STALENESS 1e308);
 -- A NaN literal TO is rejected up front.
 SELECT b FROM (SELECT 5. AS b) ORDER BY b WITH FILL TO nan STEP 1; -- { serverError INVALID_WITH_FILL_EXPRESSION }
 
