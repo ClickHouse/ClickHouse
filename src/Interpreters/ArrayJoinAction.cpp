@@ -2,8 +2,10 @@
 #include <optional>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNothing.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnNothing.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -117,6 +119,49 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
     }
 }
 
+Block ArrayJoinAction::transformHeader(const Block & header, const NameSet & columns, const NameSet & only_sizes_columns)
+{
+    ColumnsWithTypeAndName sample;
+    NameSet columns_with_elements;
+    for (const auto & column : header)
+        if (!only_sizes_columns.contains(column.name))
+            sample.push_back(column);
+    for (const auto & name : columns)
+        if (!only_sizes_columns.contains(name))
+            columns_with_elements.insert(name);
+
+    prepare(columns_with_elements, sample);
+    Block res{std::move(sample)};
+    res.setColumns(res.mutateColumns());
+    return res;
+}
+
+/// An array of `Nothing` that has the sizes of the column, so that the code for arrays works for it.
+/// For LEFT ARRAY JOIN an empty array has one element.
+static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
+{
+    auto full_column = column.column->convertToFullIfWrapped();
+    const auto * sizes = typeid_cast<const ColumnUInt64 *>(full_column.get());
+    const auto * array = sizes ? nullptr : getArrayJoinColumnRawPtr(full_column);
+    if (!sizes && !array)
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array or map argument, or the sizes of an array");
+
+    auto offsets_column = ColumnArray::ColumnOffsets::create(full_column->size());
+    auto & offsets = offsets_column->getData();
+    UInt64 total = 0;
+    for (size_t row = 0; row < offsets.size(); ++row)
+    {
+        UInt64 size = sizes ? sizes->getData()[row] : array->getOffsets()[row] - array->getOffsets()[static_cast<ssize_t>(row) - 1];
+        total += is_left ? std::max<UInt64>(size, 1) : size;
+        offsets[row] = total;
+    }
+
+    return {
+        ColumnArray::create(ColumnNothing::create(total), std::move(offsets_column)),
+        std::make_shared<DataTypeArray>(std::make_shared<DataTypeNothing>()),
+        column.name};
+}
+
 ArrayJoinResultIteratorPtr ArrayJoinAction::execute(Block block)
 {
     if (columns.empty())
@@ -165,6 +210,12 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     const auto & function_array_resize = array_join->function_array_resize;
     const auto & function_builder = array_join->function_builder;
 
+    for (const auto & name : array_join->only_sizes_columns)
+    {
+        auto & column = block.getByName(name);
+        column = getArrayOfSizes(column, is_left);
+    }
+
     any_array_map_ptr = block.getByName(*columns.begin()).column->convertToFullColumnIfConst();
     initAnyArray();
 
@@ -205,6 +256,12 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         for (const auto & name : columns)
         {
             const auto & src_col = block.getByName(name);
+            /// it has no empty arrays already
+            if (array_join->only_sizes_columns.contains(name))
+            {
+                non_empty_array_columns[name] = src_col.column;
+                continue;
+            }
             /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
             ColumnWithTypeAndName array_col{getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
             ColumnsWithTypeAndName tmp_block{array_col};
@@ -314,6 +371,9 @@ Block ArrayJoinResultIterator::next()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
+            if (array_join->only_sizes_columns.contains(current.name))
+                continue;
+
             current.column = array.getDataPtr();
             current.type = type->getNestedType();
         }
@@ -329,6 +389,7 @@ Block ArrayJoinResultIterator::next()
         res.insert(std::move(current));
     }
 
+    last_rows = cut_any_array->getOffsets().back();
     current_row = next_row;
     return res;
 }

@@ -38,21 +38,22 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-ArrayJoinStep::ArrayJoinStep(const SharedHeader & input_header_, ArrayJoin array_join_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_)
+ArrayJoinStep::ArrayJoinStep(const SharedHeader & input_header_, ArrayJoin array_join_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_, NameSet only_sizes_columns_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(ArrayJoinTransform::transformHeader(*input_header_, array_join_.columns)),
+        std::make_shared<const Block>(ArrayJoinTransform::transformHeader(*input_header_, array_join_.columns, only_sizes_columns_)),
         getTraits())
     , array_join(std::move(array_join_))
     , is_unaligned(is_unaligned_)
     , max_block_size(max_block_size_)
     , enable_lazy_columns_replication(enable_lazy_columns_replication_)
+    , only_sizes_columns(std::move(only_sizes_columns_))
 {
 }
 
 void ArrayJoinStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(ArrayJoinTransform::transformHeader(*input_headers.front(), array_join.columns));
+    output_header = std::make_shared<const Block>(ArrayJoinTransform::transformHeader(*input_headers.front(), array_join.columns, only_sizes_columns));
 }
 
 std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
@@ -95,25 +96,66 @@ bool ArrayJoinStep::canRemoveUnusedColumns() const
     });
 }
 
+VectorWithMemoryTracking<size_t> ArrayJoinStep::getInputPositionsOfOutputs() const
+{
+    const auto & header = *input_headers.front();
+    VectorWithMemoryTracking<size_t> positions;
+    for (size_t position = 0; position < header.columns(); ++position)
+        if (!only_sizes_columns.contains(header.getByPosition(position).name))
+            positions.push_back(position);
+    return positions;
+}
+
 IQueryPlanStep::UnneededInputPositions ArrayJoinStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
-    auto unneeded = unneeded_output_positions;
-    for (const auto & name : getReadColumns())
-        std::erase(unneeded, input_headers.front()->getPositionByName(name));
+    const auto & header = *input_headers.front();
+    const auto input_positions = getInputPositionsOfOutputs();
+    const auto read_columns = getReadColumns();
+
+    VectorWithMemoryTracking<size_t> unneeded;
+    for (size_t output_position : unneeded_output_positions)
+    {
+        size_t input_position = input_positions.at(output_position);
+        if (!read_columns.contains(header.getByPosition(input_position).name))
+            unneeded.push_back(input_position);
+    }
     return {std::move(unneeded)};
 }
 
 IQueryPlanStep::RemoveUnusedColumnsResult
-ArrayJoinStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
+ArrayJoinStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {
     const auto & pruned = inputs.at(0);
+    const auto & header = *input_headers.front();
+    const auto input_positions = getInputPositionsOfOutputs();
+
+    /// nothing reads the elements of these arrays
+    NameSet new_only_sizes_columns;
+    if (!is_unaligned && !element_filter)
+    {
+        for (size_t output_position : unneeded_output_positions)
+        {
+            const auto & name = header.getByPosition(input_positions.at(output_position)).name;
+            if (std::ranges::contains(array_join.columns, name))
+                new_only_sizes_columns.insert(name);
+        }
+    }
 
     RemoveUnusedColumnsResult result;
-    result.dropped_output_positions = pruned.dropped_positions;
-    result.step_changed = !blocksHaveEqualStructure(*input_headers.front(), *pruned.header);
+    for (size_t output_position = 0; output_position < input_positions.size(); ++output_position)
+    {
+        size_t input_position = input_positions[output_position];
+        if (std::ranges::binary_search(pruned.dropped_positions, input_position)
+            || new_only_sizes_columns.contains(header.getByPosition(input_position).name))
+            result.dropped_output_positions.push_back(output_position);
+    }
+    result.step_changed = !new_only_sizes_columns.empty() || !blocksHaveEqualStructure(header, *pruned.header);
 
     if (result.step_changed)
+    {
+        only_sizes_columns.merge(new_only_sizes_columns);
         updateInputHeader(pruned.header, 0);
+    }
 
     return result;
 }
@@ -128,6 +170,7 @@ void ArrayJoinStep::setElementFilter(ActionsDAG filter_dag, String filter_column
 void ArrayJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     auto array_join_actions = std::make_shared<ArrayJoinAction>(array_join.columns, array_join.is_left, is_unaligned, max_block_size, enable_lazy_columns_replication);
+    array_join_actions->only_sizes_columns = only_sizes_columns;
     if (element_filter)
     {
         array_join_actions->element_filter = std::make_shared<ExpressionActions>(element_filter->clone(), settings.getActionsSettings());
@@ -138,6 +181,7 @@ void ArrayJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bui
     auto totals_actions = element_filter
         ? std::make_shared<ArrayJoinAction>(array_join.columns, array_join.is_left, is_unaligned, max_block_size, enable_lazy_columns_replication)
         : array_join_actions;
+    totals_actions->only_sizes_columns = only_sizes_columns;
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
@@ -159,6 +203,8 @@ void ArrayJoinStep::describeActions(FormatSettings & settings) const
 
 
         settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(column, settings.pretty_names) : column);
+        if (only_sizes_columns.contains(column))
+            settings.out << " (only sizes)";
     }
     settings.out << '\n';
 
@@ -185,6 +231,15 @@ void ArrayJoinStep::describeActions(JSONBuilder::JSONMap & map) const
         columns_array->add(column);
 
     map.add("Columns", std::move(columns_array));
+
+    if (!only_sizes_columns.empty())
+    {
+        auto only_sizes_array = std::make_unique<JSONBuilder::JSONArray>();
+        for (const auto & column : array_join.columns)
+            if (only_sizes_columns.contains(column))
+                only_sizes_array->add(column);
+        map.add("Only Sizes Columns", std::move(only_sizes_array));
+    }
 
     if (element_filter)
     {
@@ -221,6 +276,8 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
         flags |= 8;
     if (serialize_filter && remove_element_filter_column)
         flags |= 16;
+    if (!only_sizes_columns.empty())
+        flags |= 32;
 
     writeIntBinary(flags, ctx.out);
 
@@ -238,6 +295,10 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
         else
             writeStringBinary(column, ctx.out);
     }
+
+    if (!only_sizes_columns.empty())
+        for (const auto & column : array_join.columns)
+            writeIntBinary(static_cast<UInt8>(only_sizes_columns.contains(column)), ctx.out);
 
     if (serialize_filter)
     {
@@ -264,6 +325,7 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     bool enable_lazy_columns_replication = bool(flags & 4);
     bool has_element_filter = bool(flags & 8);
     bool remove_element_filter_column = bool(flags & 16);
+    bool has_only_sizes_columns = bool(flags & 32);
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
@@ -275,12 +337,25 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     for (auto & column : array_join.columns)
         readStringBinary(column, ctx.in);
 
+    NameSet only_sizes_columns;
+    if (has_only_sizes_columns)
+    {
+        for (const auto & column : array_join.columns)
+        {
+            UInt8 only_sizes = 0;
+            readIntBinary(only_sizes, ctx.in);
+            if (only_sizes)
+                only_sizes_columns.insert(column);
+        }
+    }
+
     auto step = std::make_unique<ArrayJoinStep>(
         ctx.input_headers.front(),
         std::move(array_join),
         is_unaligned,
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        enable_lazy_columns_replication);
+        enable_lazy_columns_replication,
+        std::move(only_sizes_columns));
 
     if (has_element_filter)
     {

@@ -1,0 +1,31 @@
+-- ARRAY JOIN
+4
+arr.size0
+-- arrayJoin
+4
+arr.size0
+-- LEFT ARRAY JOIN
+5
+arr.size0
+-- other columns are replicated
+1	a
+1	a
+1	a
+3	c
+8	['a','b','c']
+arr.size0
+-- with a filter on another column
+3
+arr.size0
+-- an element is used: the array is read
+10
+arr
+-- the array is also used as a whole: the array is read
+22
+arr
+-- FINAL: the array is read
+4
+arr
+-- small blocks
+4	6
+5	8
