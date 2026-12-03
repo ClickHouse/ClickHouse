@@ -268,8 +268,6 @@ endif ()
 
 add_contrib (xxHash-cmake xxHash)
 
-add_contrib (libbcrypt-cmake libbcrypt)
-
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
