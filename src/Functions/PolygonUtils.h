@@ -252,6 +252,8 @@ private:
     VectorWithMemoryTracking<CoordinateType> x_bounds;
     VectorWithMemoryTracking<CoordinateType> y_bounds;
 
+    Box bounding_box;
+
     bool has_empty_bound = false;
 
     void buildGrid();
@@ -261,6 +263,11 @@ private:
 
     template <typename T>
     [[nodiscard]] T getCellIndex(T row, T col) const { return row * grid_size + col; }
+
+    ALWAYS_INLINE bool cellContains(const Cell & cell, CoordinateType x, CoordinateType y) const;
+
+    /// `contains` for a point outside the bounds of the cell (row, col). Out of line, so that `contains` has no loops.
+    NO_INLINE bool containsNearCell(CoordinateType x, CoordinateType y, size_t row, size_t col) const;
 
     /// Complex case. Will check intersection directly.
     inline void addComplexPolygonCell(size_t index, const Box & box);
@@ -353,6 +360,7 @@ void PointInPolygonWithGrid<CoordinateType>::calcGridAttributes(
     }
     x_bounds[grid_size] = max_corner.x;
     y_bounds[grid_size] = max_corner.y;
+    bounding_box = box;
 }
 
 template <typename CoordinateType>
@@ -467,31 +475,46 @@ bool PointInPolygonWithGrid<CoordinateType>::contains(CoordinateType x, Coordina
     if (has_empty_bound)
         return false;
 
+    /// Also false for NaN and infinities.
+    if (!(x >= bounding_box.min_corner.x && x <= bounding_box.max_corner.x
+        && y >= bounding_box.min_corner.y && y <= bounding_box.max_corner.y))
+        return false;
+
+    /// It is in [0, grid_size] here; converting through int is one instruction, unlike a conversion to size_t.
+    const size_t last = grid_size - 1;
+    size_t row = std::min<size_t>(static_cast<size_t>(static_cast<int>((y + y_shift) * y_scale)), last);
+    size_t col = std::min<size_t>(static_cast<size_t>(static_cast<int>((x + x_shift) * x_scale)), last);
+
     /// Raw pointers: the hardened operator[] would add a bounds check to every access on this hot path.
     const CoordinateType * xb = x_bounds.data();
     const CoordinateType * yb = y_bounds.data();
+
+    /// The scaled coordinate can round across a cell boundary, and the half-open bounds miss the top and right sides of the box.
+    if (unlikely(!((y >= yb[row]) & (y < yb[row + 1]) & (x >= xb[col]) & (x < xb[col + 1]))))
+        return containsNearCell(x, y, row, col);
+
+    return cellContains(cells[getCellIndex(row, col)], x, y);
+}
+
+template <typename CoordinateType>
+bool PointInPolygonWithGrid<CoordinateType>::containsNearCell(CoordinateType x, CoordinateType y, size_t row, size_t col) const
+{
     const size_t last = grid_size - 1;
-
-    /// Also false for NaN and infinities: the bounds are finite.
-    if (!(x >= xb[0] && x <= xb[last + 1] && y >= yb[0] && y <= yb[last + 1]))
-        return false;
-
-    /// The scaled coordinate can round across a cell boundary: move to the cell whose bounds hold the point.
-    /// It is in [0, grid_size] here; converting through int is one instruction, unlike a conversion to size_t.
-    size_t row = std::min<size_t>(static_cast<size_t>(static_cast<int>((y + y_shift) * y_scale)), last);
-    size_t col = std::min<size_t>(static_cast<size_t>(static_cast<int>((x + x_shift) * x_scale)), last);
-    while (y < yb[row])
+    while (y < y_bounds[row])
         --row;
-    while (y >= yb[row + 1] && row < last)
+    while (y >= y_bounds[row + 1] && row < last)
         ++row;
-    while (x < xb[col])
+    while (x < x_bounds[col])
         --col;
-    while (x >= xb[col + 1] && col < last)
+    while (x >= x_bounds[col + 1] && col < last)
         ++col;
 
-    size_t index = getCellIndex(row, col);
-    const auto & cell = cells[index];
+    return cellContains(cells[getCellIndex(row, col)], x, y);
+}
 
+template <typename CoordinateType>
+bool PointInPolygonWithGrid<CoordinateType>::cellContains(const Cell & cell, CoordinateType x, CoordinateType y) const
+{
     switch (cell.type)
     {
         case CellType::inner:
