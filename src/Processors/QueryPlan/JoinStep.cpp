@@ -213,6 +213,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 join,
                 join_algorithm_header,
                 max_block_size,
+                /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
                 &processors);
         }
