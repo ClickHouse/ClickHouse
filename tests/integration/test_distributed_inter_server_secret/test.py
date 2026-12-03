@@ -256,16 +256,17 @@ def test_secure_distributed_read_through_definer_view():
             "FOR SELECT USING key = 42 TO view_source_reader"
         )
 
-        n1.query(
-            "CREATE TABLE view_dist AS view_source "
-            "ENGINE = Distributed(view_tls, default, view_source)"
-        )
-        n1.query("GRANT SELECT ON default.view_dist TO view_owner")
-        n1.query(
-            "CREATE VIEW definer_view DEFINER = view_owner SQL SECURITY DEFINER "
-            "AS SELECT key FROM view_dist"
-        )
-        n1.query("GRANT SELECT ON default.definer_view TO view_reader")
+        for node in (n1, n2):
+            node.query(
+                "CREATE TABLE view_dist AS view_source "
+                "ENGINE = Distributed(view_tls, default, view_source)"
+            )
+            node.query("GRANT SELECT ON default.view_dist TO view_owner")
+            node.query(
+                "CREATE VIEW definer_view DEFINER = view_owner SQL SECURITY DEFINER "
+                "AS SELECT key FROM view_dist"
+            )
+            node.query("GRANT SELECT ON default.definer_view TO view_reader")
         n2.query("INSERT INTO view_source VALUES (41), (42)")
         reader_address = n1.query(
             "SELECT toString(address) FROM system.processes WHERE query_id = currentQueryID()"
@@ -283,6 +284,13 @@ def test_secure_distributed_read_through_definer_view():
         assert "ACCESS_DENIED" in n2.query_and_get_error(
             "SELECT key FROM view_source", user="view_reader"
         )
+
+        # The first hop is an ordinary interserver query. Its proof does not cover
+        # the original address, so the receiving node cannot delegate a view read.
+        n1.query("CREATE TABLE via_view (key Int32) ENGINE = Distributed(view_tls, default, definer_view)")
+        n1.query("GRANT SELECT ON default.via_view TO view_reader")
+        error = n1.query_and_get_error("SELECT key FROM via_view", user="view_reader", settings=settings)
+        assert "A delegated view read requires the authenticated caller and original address" in error
 
         for destination in ("secure", "view_tls_wrong_name"):
             n1.query(
@@ -314,10 +322,11 @@ def test_secure_distributed_read_through_definer_view():
         n1.query_and_get_error("SELECT key FROM definer_view", user="view_reader", settings=settings)
         assert n2.contains_in_log("user: view_reader: Authentication failed: .*IP_ADDRESS_NOT_ALLOWED")
     finally:
-        n1.query("DROP VIEW IF EXISTS definer_view")
-        n1.query("DROP TABLE IF EXISTS view_dist")
+        n1.query("DROP TABLE IF EXISTS via_view")
         n2.query("DROP ROW POLICY IF EXISTS visible_key ON default.view_source")
         for node in (n1, n2):
+            node.query("DROP VIEW IF EXISTS definer_view")
+            node.query("DROP TABLE IF EXISTS view_dist")
             node.query("DROP TABLE IF EXISTS view_source")
             node.query("DROP USER IF EXISTS view_reader")
             node.query("DROP USER IF EXISTS view_owner")

@@ -165,6 +165,8 @@ public:
     /// Keep this server-local flag when entering a view on the receiving shard.
     bool has_unverified_interserver_address = false;
 
+    void checkViewDefinerCaller() const;
+
     String getInterserverQueryHash(const Poco::Net::StreamSocket & socket, std::string_view secret, std::string_view salt, UInt64 nonce, std::string_view query,
         std::string_view query_id, std::string_view external_roles, UInt64 protocol_revision) const;
 

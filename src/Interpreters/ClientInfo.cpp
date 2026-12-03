@@ -230,6 +230,15 @@ String ClientInfo::getLastForwardedForHost() const
 }
 
 
+void ClientInfo::checkViewDefinerCaller() const
+{
+    /// Session authentication supplies current_address. A client can submit a secondary
+    /// query, so its initial_address alone cannot authorize a delegated read.
+    if (has_unverified_interserver_address || initial_user.empty() || current_user.empty()
+        || !initial_address || !current_address || initial_address->host() != current_address->host())
+        throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "A delegated view read requires the authenticated caller and original address");
+}
+
 #if USE_SSL
 String ClientInfo::getInterserverQueryHash(const Poco::Net::StreamSocket & socket, std::string_view secret, std::string_view salt, UInt64 nonce, std::string_view query,
     std::string_view query_id, std::string_view external_roles, UInt64 protocol_revision) const

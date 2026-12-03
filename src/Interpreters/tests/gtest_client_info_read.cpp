@@ -497,3 +497,16 @@ TEST(ClientInfoVersionFromConnection, NoConnectionVersionIsNoop)
     EXPECT_EQ(info.client_version_patch, 0u);
     EXPECT_EQ(info.client_tcp_protocol_version, 0u);
 }
+
+TEST(ClientInfoViewDefiner, RequiresAuthenticatedCallerAddress)
+{
+    ClientInfo info;
+    info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+    info.current_user = info.initial_user = "view_reader";
+    info.current_address.emplace("192.0.2.1", 9000);
+    info.initial_address.emplace("192.0.2.1", 0);
+    EXPECT_NO_THROW(info.checkViewDefinerCaller());
+
+    info.initial_address.emplace("192.0.2.2", 0);
+    EXPECT_THROW(info.checkViewDefinerCaller(), Exception);
+}
