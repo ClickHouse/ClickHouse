@@ -372,7 +372,7 @@ NameSet AlterConversions::getColumnsInvalidatingIndexes() const
 
 bool AlterConversions::isColumnDropped(const std::string & name, bool share_nested_offsets) const
 {
-    /// A column nested under such a name is still a column of the table.
+    /// Exact names only: a Nested column under such a name is a column of the table.
     if (is_patch_part && isPatchPartSystemColumn(name))
         return false;
 

@@ -521,7 +521,7 @@ void addPatchPartsColumns(
 
         result.patch_columns[i] = storage_snapshot->getColumnsByNames(options, patch_columns_to_read_names);
 
-        /// A table column may hide a system column of the patch part; the patch part's own column is read.
+        /// A table column may hide a system column of the patch part.
         for (auto & column : result.patch_columns[i])
             if (isPatchPartSystemColumn(column.name))
                 column = patch_part_columns.getPhysical(column.name);
