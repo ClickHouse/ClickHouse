@@ -7,4 +7,4 @@ with NAMED COLLECTION
 remote, local: [42]
 remote, on cluster: [42]
 invoker view, local: [42]
-invoker view, on cluster: [42]
+invoker view, on cluster: the grant NAMED COLLECTION ON nc

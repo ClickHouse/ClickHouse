@@ -5,8 +5,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # A table function that reads a named collection in the `SELECT` of `CREATE TABLE ... AS SELECT` requires the grant
-# `NAMED COLLECTION` on it, also with `ON CLUSTER`, where the hosts run the `SELECT`. So does a view with
-# `SQL SECURITY INVOKER` that reads it, as its query runs with the access of its reader.
+# `NAMED COLLECTION` on it, also with `ON CLUSTER`, where the hosts run the `SELECT`. A view with `SQL SECURITY INVOKER`
+# that reads it runs its query with the access of its reader: the hosts of `ON CLUSTER` have the rights on the named
+# collections that the query itself names, so they refuse a collection read through a view.
 
 db="${CLICKHOUSE_DATABASE}_atomic"
 nc="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"

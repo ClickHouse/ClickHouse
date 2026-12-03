@@ -1,4 +1,5 @@
 
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Core/ServerSettings.h>
@@ -607,8 +608,8 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
     try
     {
         auto query_context = task.makeQueryContext(context, zookeeper);
-        /// The query runs without the user, so it may read only the collections its initiator required the grant on.
-        query_context->setNamedCollectionsAuthorizedByInitiator(getNamedCollectionsOfQuery(task.query, query_context));
+        /// Without the user, the query has the rights on named collections that its initiator required, see `executeDDLQueryOnCluster`.
+        query_context->setReplayNamedCollectionRights(getNamedCollectionsOfQuery(task.query).getRights());
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])

@@ -205,9 +205,8 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
 
-    /// The hosts may read only these collections, see `DDLWorker::processTask`.
-    for (const auto & collection_name : getNamedCollectionsOfQuery(query_ptr, context))
-        access_to_check.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
+    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
+    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
 
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);

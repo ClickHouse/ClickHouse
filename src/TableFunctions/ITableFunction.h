@@ -259,7 +259,7 @@ struct TableFunctionProperties
       */
     bool allow_readonly = false;
     /// The position among the arguments of the name of a named collection, if the function takes one as an identifier.
-    /// A replay of `ON CLUSTER` may read only the collections named this way, see `getNamedCollectionsOfQuery`.
+    /// The hosts of a replay may use the collection named this way, see `getNamedCollectionsOfQuery`.
     std::optional<size_t> named_collection_argument = std::nullopt;
 };
 

@@ -11,5 +11,5 @@ create or replace, on cluster: 1
 identifier, on cluster: 1
 a disk defined by another table: 1
 a name from another key
-on cluster: the grant `NAMED COLLECTION` on
-create or replace, on cluster: the grant `NAMED COLLECTION` on
+on cluster: the grant NAMED COLLECTION ON nc
+create or replace, on cluster: the grant NAMED COLLECTION ON nc

@@ -687,6 +687,7 @@ void registerStorageMySQL(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::MYSQL,
         .named_collection_argument = true,
+        .named_collection_overrides_in_settings = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
     },
     Documentation{

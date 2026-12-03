@@ -21,5 +21,5 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE TABLE $db.t (x UInt32) ENGINE = MergeTree ORDER BY x;"
 
 ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $db.t ON CLUSTER test_shard_localhost ADD INDEX idx x TYPE disk GRANULARITY 1" 2>&1 \
-    | grep -o -m1 '([A-Z_]*)'
+    | grep -o '([A-Z_]*)' | head -1
 ${CLICKHOUSE_CLIENT} -q "SELECT 1"

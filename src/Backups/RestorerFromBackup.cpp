@@ -378,6 +378,14 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     AccessRightsElements required_access;
     AccessRights required_access_rights;
 
+    /// The hosts of `RESTORE ... ON CLUSTER` create the objects without the user, with only the rights on named collections
+    /// derived from their definitions, which they cannot verify: so their initiator requires them. A local `RESTORE` creates
+    /// them with the user's context, which checks the overrides of the stored keys exactly.
+    auto named_collection_rights = [&](const NamedCollectionsOfQuery & collections)
+    {
+        return mode == Mode::CHECK_ACCESS_ONLY ? collections.getRights() : collections.getUseRights();
+    };
+
     /// Whether the hosts that create the objects replace them by `Null` ones. Only a value in the query reaches the hosts of
     /// `ON CLUSTER`: a host may drop a session value.
     auto replaced_to_null = [&](const auto & setting, std::string_view setting_name)
@@ -428,8 +436,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                     if (!skipped)
                     {
-                        for (const auto & collection_name : getNamedCollectionsOfDefinition(create, context))
-                            required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
+                        required_access.append_range(named_collection_rights(getNamedCollectionsOfDefinition(create)));
                     }
                 }
             }
@@ -555,8 +562,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
                         && !(properties && properties->allow_readonly);
                 }
-                for (const auto & collection_name : getNamedCollectionsOfDefinition(create, context, replaced))
-                    required_access.emplace_back(AccessType::NAMED_COLLECTION, collection_name);
+                required_access.append_range(named_collection_rights(getNamedCollectionsOfDefinition(create, replaced)));
             }
 
             if (is_temporary)
@@ -631,6 +637,24 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             }
 
             required_access.emplace_back(flags, table_name.database, table_name.table);
+        }
+
+        /// A host of `RESTORE ... ON CLUSTER` creates the objects with the rights on the named collections of their definitions,
+        /// which its initiator checked on the same definitions.
+        if (context->isReplayWithNamedCollectionRights())
+        {
+            NamedCollectionsOfQuery collections;
+            for (const auto & [database_name, database_info] : database_infos)
+            {
+                if (database_info.create_database_query)
+                    collections.merge(getNamedCollectionsOfDefinition(database_info.create_database_query->as<const ASTCreateQuery &>()));
+            }
+            for (const auto & [table_name, table_info] : table_infos)
+            {
+                if (table_info.create_table_query)
+                    collections.merge(getNamedCollectionsOfDefinition(table_info.create_table_query->as<const ASTCreateQuery &>()));
+            }
+            context->addReplayNamedCollectionRights(collections.getRights());
         }
 
         required_access_rights = AccessRights{required_access};
@@ -914,8 +938,6 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
         /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
         /// (the restore process is working in the background).
         create_query_context->setProgressCallback(nullptr);
-        create_query_context->addNamedCollectionsAuthorizedByInitiator(
-            getNamedCollectionsOfDefinition(create_database_query->as<const ASTCreateQuery &>(), create_query_context));
 
 #if CLICKHOUSE_CLOUD
         if (shared_catalog && SharedDatabaseCatalog::instance().shouldRestoreDatabase(create_database_query))
@@ -1299,8 +1321,6 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         /// protocol handler (e.g. HTTPHandler) for the "RESTORE ASYNC" query which could have already finished
         /// (the restore process is working in the background).
         create_query_context->setProgressCallback(nullptr);
-        create_query_context->addNamedCollectionsAuthorizedByInitiator(
-            getNamedCollectionsOfDefinition(create_table_query->as<const ASTCreateQuery &>(), create_query_context));
 
         /// Execute CREATE TABLE query (we call IDatabase::createTableRestoredFromBackup() to allow the database to do some
         /// database-specific things).

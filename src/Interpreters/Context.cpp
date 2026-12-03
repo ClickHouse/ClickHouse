@@ -2561,6 +2561,30 @@ void Context::setAuthenticationGrantsWithLock(const std::shared_ptr<const Access
     need_recalculate_access = true;
 }
 
+void Context::setReplayNamedCollectionRights(AccessRightsElements rights)
+{
+    std::lock_guard lock(mutex);
+    replay_named_collection_rights = std::make_shared<const AccessRightsElements>(std::move(rights));
+    need_recalculate_access = true;
+}
+
+void Context::addReplayNamedCollectionRights(const AccessRightsElements & rights)
+{
+    std::lock_guard lock(mutex);
+    if (!replay_named_collection_rights || rights.empty())
+        return;
+    auto merged = std::make_shared<AccessRightsElements>(*replay_named_collection_rights);
+    merged->insert(merged->end(), rights.begin(), rights.end());
+    replay_named_collection_rights = std::move(merged);
+    need_recalculate_access = true;
+}
+
+bool Context::isReplayWithNamedCollectionRights() const
+{
+    SharedLockGuard lock(mutex);
+    return replay_named_collection_rights != nullptr;
+}
+
 void Context::setAuthenticationGrants(const std::shared_ptr<const AccessRightsElements> & authentication_grants_)
 {
     std::lock_guard lock(mutex);
@@ -2723,7 +2747,8 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
-            user_id, full_access, /* use_default_roles= */ false, current_roles, external_roles, authentication_grants, *settings, current_database, client_info, initial_user_id};
+            user_id, full_access, /* use_default_roles= */ false, current_roles, external_roles, authentication_grants, *settings, current_database, client_info, initial_user_id,
+            replay_named_collection_rights};
     };
 
     /// Check if the current access rights are still valid, otherwise get parameters for recalculating access rights.

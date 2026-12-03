@@ -1,13 +1,44 @@
 #pragma once
 
 #include <Core/Names.h>
-#include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 
 namespace DB
 {
 
 class ASTCreateQuery;
+class AccessRightsElements;
+
+/// The named collections that a query names, derived from its text only, so that the initiator of a replay and the hosts
+/// that replay it (`ON CLUSTER`, a `Replicated` database) always agree. The initiator requires `getRights`, and a host
+/// has full access except for the rights to use and to see named collections, of which it has only `getRights`
+/// (see `Context::setReplayNamedCollectionRights`). A collection read through a view is not named by the query, so a
+/// host refuses it.
+struct NamedCollectionsOfQuery
+{
+    /// Named by: the first argument of an engine with `named_collection_argument`, the argument of a table function at
+    /// `TableFunctionProperties::named_collection_argument`, `cache_name` of a `disk(...)`, `collection_name` of a
+    /// `Replicated` database, the source of a dictionary and the destination of a backup.
+    NameSet used;
+    /// Those of `used` whose keys the query may replace: arguments after the collection, the other keys of a dictionary
+    /// source, the `SETTINGS` of an engine with `named_collection_overrides_in_settings`. The hosts cannot know which
+    /// keys the collection stores, so this requires `SHOW NAMED COLLECTIONS SECRETS` also where a local query does not.
+    NameSet overridden;
+    /// A `BACKUP` that exports `system.named_collections` reads the values of all collections.
+    bool all_values = false;
+
+    void merge(NamedCollectionsOfQuery other)
+    {
+        used.merge(other.used);
+        overridden.merge(other.overridden);
+        all_values |= other.all_values;
+    }
+
+    /// `NAMED COLLECTION` on `used`.
+    AccessRightsElements getUseRights() const;
+    /// `getUseRights`, `SHOW NAMED COLLECTIONS SECRETS` on `overridden`, and both `SHOW` rights on all with `all_values`.
+    AccessRightsElements getRights() const;
+};
 
 /// What `RESTORE` replaces by `Null`: such an object uses no collection.
 struct ReplacedToNullOnRestore
@@ -17,18 +48,8 @@ struct ReplacedToNullOnRestore
     bool external_table_function = false;
 };
 
-/// The named collections that a definition names: the first argument of an engine with `named_collection_argument`,
-/// `cache_name` of a `disk(...)` in its settings, `collection_name` of a `Replicated` database, the source of a dictionary
-/// and those of its `SELECT` and of `AS table_function(...)` (see `getNamedCollectionsOfQuery`).
-NameSet getNamedCollectionsOfDefinition(
-    const ASTCreateQuery & create, const ContextPtr & context, const ReplacedToNullOnRestore & replaced = {});
+NamedCollectionsOfQuery getNamedCollectionsOfDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced = {});
 
-/// The named collections that a query names: those of the definitions in it (see `getNamedCollectionsOfDefinition`), of its
-/// table functions (see `TableFunctionProperties::named_collection_argument`), of the views with `SQL SECURITY INVOKER`
-/// it reads (resolved in `context`), of `disk(...)` in its settings and of its backup destinations. The initiator of a
-/// replay (`ON CLUSTER`, a `Replicated` database) requires `NAMED COLLECTION` on them, and the replay may read no other
-/// collection (see `Context::getNamedCollectionsAuthorizedByInitiator`). A view with `SQL SECURITY DEFINER` or `NONE`
-/// runs with the access of its definer or without checks, as locally.
-NameSet getNamedCollectionsOfQuery(const ASTPtr & query, const ContextPtr & context);
+NamedCollectionsOfQuery getNamedCollectionsOfQuery(const ASTPtr & query);
 
 }

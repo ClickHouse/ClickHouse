@@ -682,9 +682,9 @@ protected:
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
     /// this flag can only be set server-side and is safe to use for security-sensitive checks.
     bool is_ddl_or_on_cluster_internal = false;
-    /// Set for a `CREATE` replayed from `ON CLUSTER` or a `Replicated` database: the named collections its initiator required
-    /// `NAMED COLLECTION` on. The replay runs without the user, so a lookup of any other collection is refused.
-    std::optional<NameSet> named_collections_authorized_by_initiator;
+    /// Set for a query replayed without its user (`ON CLUSTER`, a `Replicated` database): its rights to use and to see named
+    /// collections, see `ContextAccessParams::replay_named_collection_rights`.
+    std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
     /// Set for CREATE queries a Replicated database replays from a definition it already stored.
     /// Such a definition describes existing state, so validation that may reject a new one must not run.
     bool is_recovery_from_stored_metadata = false;
@@ -2138,15 +2138,13 @@ public:
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }
 
-    const std::optional<NameSet> & getNamedCollectionsAuthorizedByInitiator() const { return named_collections_authorized_by_initiator; }
-    void setNamedCollectionsAuthorizedByInitiator(NameSet names) { named_collections_authorized_by_initiator = std::move(names); }
-    /// For a replay, adds the collections of a definition that the replay takes from elsewhere than its query: a backup
-    /// (the initiator checked the same definitions), or the server's metadata for a short `ATTACH`.
-    void addNamedCollectionsAuthorizedByInitiator(const NameSet & names)
-    {
-        if (named_collections_authorized_by_initiator)
-            named_collections_authorized_by_initiator->insert(names.begin(), names.end());
-    }
+    /// A host that replays a query without its user (`ON CLUSTER`, a `Replicated` database) has full access, except for the
+    /// rights to use and to see named collections: it has only `rights`, derived from the query (see `getNamedCollectionRightsOfQuery`).
+    void setReplayNamedCollectionRights(AccessRightsElements rights);
+    /// For a replay, adds the rights of definitions that it takes from elsewhere than its query: a backup (the initiator
+    /// checked the same definitions), or the server's metadata for a short `ATTACH`. Does nothing for another query.
+    void addReplayNamedCollectionRights(const AccessRightsElements & rights);
+    bool isReplayWithNamedCollectionRights() const;
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 

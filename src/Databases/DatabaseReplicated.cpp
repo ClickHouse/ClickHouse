@@ -1,4 +1,5 @@
 #include <Core/UUID.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -1676,12 +1677,9 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal && query_context->isDDLOrOnClusterInternal())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "It's not initial query. ON CLUSTER is not allowed for Replicated database.");
 
-    /// The replicas may read only these collections, see `DDLWorker::processTask`.
+    /// The replicas have only these rights on named collections, see `DDLWorker::processTask`.
     if (!flags.internal)
-    {
-        for (const auto & collection_name : getNamedCollectionsOfQuery(query, query_context))
-            query_context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-    }
+        query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
     checkQueryValid(query, query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());

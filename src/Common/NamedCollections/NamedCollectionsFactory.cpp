@@ -27,7 +27,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
-    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -106,11 +105,6 @@ void NamedCollectionFactory::checkAccess(const std::string & collection_name, co
     if (collection_name.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection is empty");
     context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
-    if (const auto & authorized = context->getNamedCollectionsAuthorizedByInitiator(); authorized && !authorized->contains(collection_name))
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED,
-            "The query uses the named collection `{}`, which its initiator did not require the grant `NAMED COLLECTION` on",
-            collection_name);
 }
 
 NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name, const ContextPtr & context)

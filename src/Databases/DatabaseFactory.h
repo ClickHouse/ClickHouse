@@ -81,7 +81,7 @@ public:
         /// Defaults to `std::nullopt` for non-source engines.
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
         /// The first argument of the engine, if it is an identifier, names a named collection.
-        /// `CREATE` requires `NAMED COLLECTION` on it, see `InterpreterCreateQuery::getNamedCollectionsOfDefinition`.
+        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
         bool named_collection_argument = false;
 
         /// Must be provided whenever `supports_settings` is set; `registerDatabase` enforces it.
