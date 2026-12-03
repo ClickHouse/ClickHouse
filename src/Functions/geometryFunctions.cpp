@@ -779,6 +779,10 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return definition->options.is_deterministic; }
     [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return definition->options.is_deterministic; }
 
+    /// The dictionary of a `LowCardinality` column always has the default value, and the default value of a `String`
+    /// is an empty string, which is not a geometry: the function is given only the values that the rows have.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     /// NULLs are handled here: the result for a NULL argument is NULL of `Geometry`, which `Nullable` cannot hold,
     /// and a string of a NULL row must not be parsed. `Geometry` is a `Variant` that is handled here as well.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

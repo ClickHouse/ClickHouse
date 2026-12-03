@@ -238,7 +238,7 @@ private:
     /// The size is checked by the caller.
     Float64 readFloat64(bool little_endian)
     {
-        UInt64 bits;
+        UInt64 bits = 0;
         input.read(&bits, sizeof(bits));
         if (little_endian != (std::endian::native == std::endian::little))
             bits = std::byteswap(bits);
@@ -250,7 +250,7 @@ private:
         Header header;
 
         checkRemaining(1);
-        UInt8 byte_order;
+        UInt8 byte_order = 0;
         input.read(&byte_order, 1);
         if (byte_order > 1)
             throw Exception(

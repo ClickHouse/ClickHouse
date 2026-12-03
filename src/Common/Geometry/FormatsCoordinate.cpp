@@ -14,7 +14,7 @@ namespace
 struct Decimal
 {
     /// A `Float64` needs at most 17 digits; one more place is for the carry of the rounding.
-    char digits[20];
+    char digits[20] = {};
     int size = 0;
     int point = 0;
 };

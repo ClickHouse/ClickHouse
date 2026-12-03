@@ -6,8 +6,8 @@
 #include <cmath>
 #include <limits>
 
-/** The predicates and the constructions of the Delaunay triangulation: the exact in-circle test, the circumcentre
-  * of a triangle and the point where two lines cross.
+/** The predicates and the constructions of the triangulations: the in-circle test, exact (`inCircleSign`) and filtered
+  * (`inCircleCertain`), the circumcentre of a triangle and the point where two lines cross.
   *
   * JTS evaluates the in-circle determinant in floating point, and the results of PostGIS for points of one circle show
   * that GEOS is not exact either. Here the sign is exact, so that the triangulation of points that lie on one circle
@@ -157,10 +157,9 @@ inline int inCircleSignExact(const Point & a, const Point & b, const Point & c, 
     return (top > 0) - (top < 0);
 }
 
-/// The sign of the determinant that tells where `p` is relative to the circle through `a`, `b`, `c`:
-/// if the triangle `a`, `b`, `c` is counterclockwise, 1 means inside the circle, -1 outside, 0 on the circle
-/// (for a clockwise triangle the signs are the opposite; 0 also if the three points are on one line together with `p`).
-inline int inCircleSign(const Point & a, const Point & b, const Point & c, const Point & p)
+/// The in-circle determinant of `inCircleSign` calculated in floating point, and the bound of its rounding error
+/// (the first stage of `incircle` from the paper): the sign of `det` is certain if its magnitude is above the bound.
+inline void inCircleDeterminant(const Point & a, const Point & b, const Point & c, const Point & p, Float64 & det, Float64 & error_bound)
 {
     const Float64 adx = a.x - p.x;
     const Float64 ady = a.y - p.y;
@@ -181,16 +180,26 @@ inline int inCircleSign(const Point & a, const Point & b, const Point & c, const
     const Float64 bdxady = bdx * ady;
     const Float64 clift = cdx * cdx + cdy * cdy;
 
-    const Float64 det = alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy) + clift * (adxbdy - bdxady);
+    det = alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy) + clift * (adxbdy - bdxady);
 
     const Float64 permanent
         = (std::abs(bdxcdy) + std::abs(cdxbdy)) * alift + (std::abs(cdxady) + std::abs(adxcdy)) * blift
         + (std::abs(adxbdy) + std::abs(bdxady)) * clift;
 
-    /// The bound of the rounding error of `det` from the paper, where its epsilon is half of the one of `std::numeric_limits`.
+    /// The bound from the paper, where its epsilon is half of the one of `std::numeric_limits`.
     constexpr Float64 half_epsilon = std::numeric_limits<Float64>::epsilon() / 2;
     constexpr Float64 error_bound_factor = (10.0 + 96.0 * half_epsilon) * half_epsilon;
-    const Float64 error_bound = error_bound_factor * permanent;
+    error_bound = error_bound_factor * permanent;
+}
+
+/// The sign of the determinant that tells where `p` is relative to the circle through `a`, `b`, `c`:
+/// if the triangle `a`, `b`, `c` is counterclockwise, 1 means inside the circle, -1 outside, 0 on the circle
+/// (for a clockwise triangle the signs are the opposite; 0 also if the three points are on one line together with `p`).
+inline int inCircleSign(const Point & a, const Point & b, const Point & c, const Point & p)
+{
+    Float64 det = 0;
+    Float64 error_bound = 0;
+    inCircleDeterminant(a, b, c, p, det, error_bound);
     if (det > error_bound)
         return 1;
     if (-det > error_bound)
@@ -198,6 +207,19 @@ inline int inCircleSign(const Point & a, const Point & b, const Point & c, const
     /// For four points of one circle with short coordinates (a grid) the exact stage is cheap: the expansions
     /// are of one component. A test whether `det` is exact as it is was measured not to be faster.
     return inCircleSignExact(a, b, c, p);
+}
+
+/// `p` is inside the circle through `a`, `b`, `c` given counterclockwise, and further from it than the rounding error
+/// of the calculation in floating point can be: the first stage of `inCircleSign` alone. It is never true when
+/// the exact sign is not positive, it needs no exact arithmetic, and it is false for the points that are on one circle
+/// or are nearer to it than the rounding noise, and if the determinant is NaN or infinite.
+/// The improvement of a triangulation of a polygon uses it (see `PolygonTriangulation.cpp`).
+inline bool inCircleCertain(const Point & a, const Point & b, const Point & c, const Point & p)
+{
+    Float64 det = 0;
+    Float64 error_bound = 0;
+    inCircleDeterminant(a, b, c, p, det, error_bound);
+    return det > error_bound;
 }
 
 

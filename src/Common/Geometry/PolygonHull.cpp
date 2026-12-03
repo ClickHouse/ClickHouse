@@ -507,9 +507,7 @@ void simplifyPolygonHull(const GeometryView & geometry, Float64 vertex_fraction,
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The geometry for the polygon hull must be a polygon or a multi-polygon");
 
     /// The sign is ignored, and the fraction is not more than 1. NaN stays.
-    Float64 fraction = std::fabs(vertex_fraction);
-    if (fraction > 1.0)
-        fraction = 1.0;
+    const Float64 fraction = std::min(std::fabs(vertex_fraction), 1.0);
 
     if (fraction == 1.0)
     {

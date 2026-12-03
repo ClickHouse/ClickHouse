@@ -170,7 +170,7 @@ private:
 
     Float64 readNumber()
     {
-        Float64 value;
+        Float64 value = 0;
         if (tryKeyword("NAN"))
         {
             value = std::numeric_limits<Float64>::quiet_NaN();

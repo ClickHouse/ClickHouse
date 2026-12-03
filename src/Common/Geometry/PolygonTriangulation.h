@@ -34,8 +34,11 @@
 namespace DB::Geo
 {
 
+namespace PolygonTriangulation
+{
 /// In `triangle_neighbors`: there is no triangle on the other side of the edge.
 inline constexpr UInt32 no_triangle = std::numeric_limits<UInt32>::max();
+}
 
 /// The triangles of the polygons of the geometry as a `MultiPolygon`, one polygon of four points per triangle,
 /// clockwise, in the order of the polygons of the geometry. PostGIS returns them as a `GEOMETRYCOLLECTION` of
@@ -50,9 +53,17 @@ void triangulatePolygon(const GeometryView & geometry, Geometry & result);
 void triangulatePolygon(const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes);
 
 /// The same, with the neighbours of the triangles: `triangle_neighbors[3 * t + i]` is the triangle on the other side
-/// of the edge of the triangle `t` from its vertex `i` to its vertex `(i + 1) % 3`, or `no_triangle`.
+/// of the edge of the triangle `t` from its vertex `i` to its vertex `(i + 1) % 3`, or
+/// `PolygonTriangulation::no_triangle`.
 /// The triangles on the two sides of a bridge to a hole are neighbours; the triangles of different polygons are not.
 void triangulatePolygon(
     const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes, Vector<UInt32> & triangle_neighbors);
+
+/// Some triangulation of the same polygons, for a caller that needs triangles which cover the polygons and does not
+/// need the ones of PostGIS: the output is as of `triangulatePolygon(geometry, vertices, triangle_vertex_indexes)`,
+/// with other triangles (the same `vertices`, the same number of triangles for a valid polygon, clockwise).
+/// A corner is tested for being an ear only when it has changed, and the triangulation is not improved towards
+/// the Delaunay one. It takes less time, and the time is not quadratic for long corridors.
+void triangulatePolygonAny(const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes);
 
 }

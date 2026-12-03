@@ -540,11 +540,11 @@ Returns NULL for an empty geometry (an empty string if the argument has a geomet
               "</gml:LinearRing></gml:outerBoundaryIs></gml:Polygon>"},
              {"A line in GML 3",
               "SELECT asGML(3, 'LINESTRING(1 2,3 4)')",
-              "<gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension=\"2\">1 2 3 4</gml:posList>"
+              R"(<gml:Curve><gml:segments><gml:LineStringSegment><gml:posList srsDimension="2">1 2 3 4</gml:posList>)"
               "</gml:LineStringSegment></gml:segments></gml:Curve>"},
              {"A point with an SRID, three digits after the decimal point",
               "SELECT asGML(3, 'SRID=4326;POINT(1.23456789 2.5)', 3)",
-              "<gml:Point srsName=\"EPSG:4326\"><gml:pos srsDimension=\"2\">1.235 2.5</gml:pos></gml:Point>"}}),
+              R"(<gml:Point srsName="EPSG:4326"><gml:pos srsDimension="2">1.235 2.5</gml:pos></gml:Point>)"}}),
         writer);
     registerPostGISAliases(factory, "asGML", {"ST_AsGML"});
 
@@ -570,7 +570,7 @@ The coordinates are written with at most `max_decimal_digits` digits after the d
              {"Relative moves", "SELECT asSVG('POLYGON((0 0,0 1,1 1,1 0,0 0))', 1)", "M 0 0 l 0 -1 1 0 0 1 z"},
              {"A point, three digits after the decimal point",
               "SELECT asSVG('POINT(1.23456789 2.5)', 0, 3)",
-              "cx=\"1.235\" cy=\"-2.5\""}}),
+              R"(cx="1.235" cy="-2.5")"}}),
         writer);
     registerPostGISAliases(factory, "asSVG", {"ST_AsSVG"});
 

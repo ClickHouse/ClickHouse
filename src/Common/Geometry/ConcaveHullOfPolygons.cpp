@@ -23,7 +23,7 @@ namespace Geo
 namespace
 {
 
-constexpr UInt32 none = no_triangle;
+constexpr UInt32 none = PolygonTriangulation::no_triangle;
 
 /// The order of points: by `x`, then by `y`.
 bool lessXY(const Point & a, const Point & b)
@@ -504,8 +504,7 @@ private:
                 if (neighbors[3 * triangle + edge] == none)
                     continue;
                 const Float64 length = edgeLength(triangle, edge);
-                if (length > max_length)
-                    max_length = length;
+                max_length = std::max(max_length, length);
                 if (min_length < 0 || length < min_length)
                     min_length = length;
             }

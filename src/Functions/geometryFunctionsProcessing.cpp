@@ -251,11 +251,11 @@ The result is a `MultiPoint` of exactly `point_count` points. Every point is ins
 
 Without `seed` the points are different in every call and in every row. With `seed`, which must be greater than zero, the points are determined by the polygon, the number of points and the seed, and they are the same on all platforms. They are not the points that PostGIS generates with the same seed, and they can change in a new version of ClickHouse.
 
-The polygon is cut into triangles first, and then every point takes the same time, however thin the polygon is. The time of the first step grows faster than linearly with the number of vertices of one ring.
+The polygon is cut into triangles first, and then every point takes the same time, however thin the polygon is. The time of the first step grows faster than linearly with the number of vertices of one ring: it is about 0.03 seconds for a ring of 10 thousand vertices and from 1 to 5 seconds for a ring of 100 thousand vertices, depending on its shape.
 
 The result is `NULL` if `point_count` is zero or negative and if the geometry is empty. If `polygon` is of a geometry data type, such as `Polygon`, and no argument is `Nullable`, the result is of the type `MultiPoint`, and it is an empty `MultiPoint` instead of `NULL`. Otherwise the result is of the type `Geometry`. An exception is thrown for a geometry that is not a `Polygon`, a `Ring` or a `MultiPolygon`, and for a polygon without area.
 
-The polygons must be valid. For an invalid polygon either the points are not specified or an exception is thrown.
+The polygons must be valid, and this is not checked. For a polygon that is not valid, either an exception is thrown (for example, for a ring that crosses itself like a bowtie), or points are returned, and the places that the polygon covers more than once, such as the common part of two polygons of a multi-polygon that overlap, get more points than the others. PostGIS can return another result for such a polygon.
 )",
             "generatePoints(polygon, point_count[, seed])",
             {{"polygon", "A polygon or a multi-polygon.", {"Polygon", "Ring", "MultiPolygon", "Geometry", "String"}},
@@ -264,7 +264,7 @@ The polygons must be valid. For an invalid polygon either the points are not spe
             {"The points, or `NULL` if there are none.", {"MultiPoint", "Geometry"}},
             {{"Three points in a square",
               "SELECT asText(generatePoints('POLYGON((0 0,10 0,10 10,0 10,0 0))', 3, 42), 3)",
-              "MULTIPOINT((0.753 3.953),(8.5 5.693),(7.093 0.269))"}}),
+              "MULTIPOINT((6.047 0.753),(4.307 8.5),(9.731 7.093))"}}),
         random_points);
     registerPostGISAliases(factory, "generatePoints", {"ST_GeneratePoints"});
 }

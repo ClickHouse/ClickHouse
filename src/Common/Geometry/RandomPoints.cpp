@@ -204,9 +204,12 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Random points cannot be generated in a polygon without area");
     }
 
+    /// Any triangles that cover the polygons will do, so the cheaper triangulation is taken.
+    /// For a polygon that is not valid it throws the exception `BAD_ARGUMENTS` or returns triangles that overlap;
+    /// they are used as they are, see the header.
     Vector<Point> vertices;
     Vector<UInt32> triangle_vertex_indexes;
-    triangulatePolygon(
+    triangulatePolygonAny(
         GeometryView{Dimension::Areal, std::span<const Part>(rings.data(), rings.size()), GeometryType::MultiPolygon},
         vertices,
         triangle_vertex_indexes);
@@ -233,18 +236,31 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
         triangle.c = vertices[triangle_vertex_indexes[i + 2]];
         triangle.side = sideExact(triangle.a, triangle.b, triangle.c);
 
+        /// A triangle without area gets no points.
+        if (triangle.side == 0)
+            continue;
+
         const Float64 ax = triangle.a.x * scale;
         const Float64 ay = triangle.a.y * scale;
-        const Float64 weight = std::abs(
+        Float64 weight = std::abs(
             (triangle.b.x * scale - ax) * (triangle.c.y * scale - ay) - (triangle.c.x * scale - ax) * (triangle.b.y * scale - ay));
 
-        /// A triangle without area gets no points.
-        if (triangle.side == 0 || !(weight > 0))
+        /// The two products can be equal after rounding for a triangle that is a few units of the last place wide,
+        /// and which of its vertices is the first one decides it. The triangle has an area, and it can be the only
+        /// one of the polygon, so its weight is taken from the exact predicate, which ends with a number that is
+        /// not zero.
+        if (weight == 0)
+            weight = std::abs(sideExactAdaptive(triangle.a, triangle.b, triangle.c)) * scale * scale;
+
+        /// Nothing is left of the area if the triangle is too small against the largest coordinate to have a share
+        /// of the points; it is not a number if the coordinates are not in the range where the predicates are exact.
+        if (!(weight > 0) || !std::isfinite(weight))
             continue;
         triangles.push_back(triangle);
         weights.push_back(weight);
         total += weight;
     }
+    /// No triangle with an area: the rings are not on one line, but they go there and back along the same lines.
     if (triangles.empty())
     {
         if (polygon.type == GeometryType::MultiPolygon)

@@ -379,6 +379,8 @@ SELECT countSubstrings(asText(generatePoints(readWKTPolygon('POLYGON((0 0,10 0,1
 SELECT countSubstrings(asText(generatePoints('MULTIPOLYGON(((0 0,1 0,1 1,0 0)),((5 5,6 5,6 6,5 5)),((8 8,9 8,9 9,8 8)))', 10)), ',');
 SELECT countSubstrings(asText(generatePoints('POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,2 8,8 8,8 2,2 2))', 50, 3)), ',');
 SELECT asText(generatePoints('POLYGON((0 0,10 0,10 10,0 10,0 0))', 1)) LIKE 'MULTIPOINT((%';
+SELECT countSubstrings(asText(generatePoints('POLYGON((13.993 -5.008,0 -21,-7 -29,13.993 -5.008))', 5, 42)), ',');
+SELECT countSubstrings(asText(generatePoints('POLYGON((0.30000000000000004 0,-0.2 0.5,0 0.30000000000000004,0.30000000000000004 0))', 5, 42)), ',');
 SELECT chaikinSmoothing('LINESTRING(0 0,4 4,8 0)', 0); -- { serverError BAD_ARGUMENTS }
 SELECT chaikinSmoothing('LINESTRING(0 0,4 4,8 0)', 6); -- { serverError BAD_ARGUMENTS }
 SELECT chaikinSmoothing('LINESTRING(0 0,4 4,8 0)', -1, true); -- { serverError BAD_ARGUMENTS }

@@ -7,8 +7,8 @@ doc_type: 'reference'
 ---
 
 The functions on this page work with geometries the way the functions of [PostGIS](https://postgis.net/docs/reference.html) do.
-Every function has a ClickHouse name and the name it has in PostGIS as an alias: `bufferCartesian` is also `ST_Buffer`.
-The aliases can be written in any letter case (`ST_Buffer`, `st_buffer`), as PostgreSQL does not distinguish it.
+Every function has a ClickHouse name and the name it has in PostGIS as an alias: `intersectsCartesian` is also `ST_Intersects`.
+The aliases can be written in any letter case (`ST_Intersects`, `st_intersects`), as PostgreSQL does not distinguish it.
 
 ## Geometries {#geometries}
 
@@ -19,21 +19,31 @@ An argument that is a geometry can be:
 - a `String` with a geometry in WKT or EWKT (`POINT(1 2)`, `SRID=4326;POINT(1 2)`), in WKB or EWKB, or in hexadecimal WKB or EWKB, as PostgreSQL converts a string to a geometry.
 
 A `Ring` is a polygon without holes. A `Point` with a `NaN` coordinate is an empty point (`POINT EMPTY`).
+A geometry without points is the empty geometry of its type: a multi-geometry whose elements are all empty (`MULTIPOLYGON(EMPTY, EMPTY)` in PostGIS) is `MULTIPOLYGON EMPTY`.
 
 A function that returns a geometry of one type returns the corresponding data type, and a function whose result can be of different types returns `Geometry`.
+A function that keeps the type of its argument (for example, `geometryReverse` or `geometryTranslate`) returns the data type of the argument.
 
 ## NULL {#null}
 
-If the types of all geometries are known from the query (no argument is `Geometry`, a `String`, or `Nullable`), a function returns a value for every row. Where PostGIS returns `NULL` for a geometry (for example, `ST_StartPoint` of a polygon), such a function returns `NaN`, zero, an empty string or an empty geometry.
+If the types of all geometries are known from the query (no argument is `Geometry`, a `String`, or `Nullable`), a function whose result is a number, a `Bool`, a `String` or a geometry of one type returns a value for every row. Where PostGIS returns `NULL` for a geometry (for example, for an empty one), such a function returns `NaN`, zero, an empty string or an empty geometry. A function that works only with geometries of some types (`endPoint` works with lines) does not accept an argument of another geometry data type.
 
-Otherwise the result is `Nullable` (or `Geometry`, which has `NULL`), and it is `NULL` in the rows where an argument is `NULL` and where PostGIS returns `NULL`.
+Otherwise the result is `Nullable` (or `Geometry`, which has `NULL`), and it is `NULL` in the rows where an argument is `NULL` and where PostGIS returns `NULL`: for example, `endPoint` of a `Geometry` that is a polygon.
 
 ## Differences from PostGIS {#differences-from-postgis}
 
 - The coordinates are two-dimensional. The Z and M coordinates of the input formats are skipped.
-- A value of a geometry data type has no spatial reference identifier (SRID). Only a `String` with EWKT or EWKB has one: `srid` returns it, `asEWKT`, `asEWKB` and `asHEXEWKB` write it, and `setSRID` returns a `String` with EWKB in hexadecimal digits, which is what PostgreSQL shows for a geometry and what every function accepts as a geometry. The other functions skip the SRID, and the functions that take one as a separate argument ignore it.
-- There is no type for a collection of geometries of different types (`GEOMETRYCOLLECTION`). The functions that return a set of rows or a collection in PostGIS return an array, and a function whose result would need a collection of geometries of different dimensions throws an exception.
+- A value of a geometry data type has no spatial reference identifier (SRID). Only a `String` with EWKT or EWKB has one: `srid` returns it, `asEWKT`, `asEWKB` and `asHEXEWKB` write it, and `setSRID` returns a `String` with EWKB in hexadecimal digits, which is what PostgreSQL shows for a geometry and what every function accepts as a geometry. `geometryTransform` converts the coordinates from one spatial reference system to another: the systems are its arguments, or the source system is the SRID of such a string. The other functions skip the SRID, and the functions that take one as a separate argument ignore it.
+- There is no type for a collection of geometries of different types (`GEOMETRYCOLLECTION`). The functions that return a set of rows or a collection in PostGIS return an array, and a function whose result would need a collection of geometries of different dimensions throws an exception or returns the parts of the highest dimension, as its description says.
+- The functions that are aggregate functions in PostGIS take an array of geometries: `ST_Collect(groupArray(geometry))`.
 - The functions with the suffix `Cartesian` calculate in the plane, as the functions of PostGIS do for the `geometry` type.
+
+## Exceptions {#exceptions}
+
+Where PostGIS raises an error, a function throws an exception:
+
+- a `String` that is not a geometry: `CANNOT_PARSE_TEXT` for a text and `INCORRECT_DATA` for a binary format;
+- a coordinate that is not finite in an argument of a function that calculates with the coordinates, a geometry of a type that the function does not work with, a `GEOMETRYCOLLECTION` or a curve in a `String`, an argument out of its range: `BAD_ARGUMENTS`.
 
 {/*
 The inner content of the tags below are replaced at doc framework build time with

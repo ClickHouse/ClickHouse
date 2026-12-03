@@ -65,4 +65,11 @@ LINESTRING(0 0,Infinity 1)	POINT(1 -Infinity)	LINESTRING(0 0,1 Infinity)	LINESTR
 -- The area does not depend on the direction of the rings, and a hole is subtracted
 99	99	99	100
 0.000304609685	0.000304609685
+-- The dictionary of a LowCardinality string always has an empty string, which is not a geometry and is not looked at
+POINT(1 2)	LowCardinality(Nullable(String))
+\N	LowCardinality(Nullable(String))
+POINT(1 2)	LowCardinality(Nullable(String))
+2	LINESTRING(1 1,0 0)	5
+2	LINESTRING(1 1,0 0)	\N
+2	LINESTRING(1 1,0 0)	5
 -- Errors

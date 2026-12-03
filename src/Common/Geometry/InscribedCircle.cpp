@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 namespace DB
 {
@@ -555,7 +556,7 @@ struct Cell
     Float64 max_distance = 0;
 
     Cell(Float64 x_, Float64 y_, Float64 half_side_, Float64 distance_)
-        : x(x_), y(y_), half_side(half_side_), distance(distance_), max_distance(distance_ + half_side_ * 1.4142135623730951)
+        : x(x_), y(y_), half_side(half_side_), distance(distance_), max_distance(distance_ + half_side_ * std::numbers::sqrt2)
     {
     }
 };
@@ -634,7 +635,7 @@ private:
 size_t maximumIterations(Float64 diagonal, Float64 tolerance)
 {
     constexpr size_t max_factor = 50;
-    constexpr Float64 e = 2.718281828459045;
+    constexpr Float64 e = std::numbers::e;
 
     const Float64 cells = diagonal / tolerance;
     size_t factor = 0;
@@ -807,10 +808,7 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
                 {
                     const Float64 y = parts[ring].data[i].y;
                     if (y <= middle)
-                    {
-                        if (y > low)
-                            low = y;
-                    }
+                        low = std::max(low, y);
                     else if (y < high)
                         high = y;
                 }

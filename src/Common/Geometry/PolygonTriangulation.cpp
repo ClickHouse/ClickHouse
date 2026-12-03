@@ -1,8 +1,8 @@
 #include <Common/Geometry/PolygonTriangulation.h>
 
 #include <Common/Exception.h>
-#include <Common/Geometry/PolygonTriangulationPredicates.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TriangulationPredicates.h>
 
 #include <algorithm>
 #include <bit>
@@ -24,7 +24,7 @@ namespace Geo
 namespace
 {
 
-constexpr UInt32 none = no_triangle;
+constexpr UInt32 none = PolygonTriangulation::no_triangle;
 
 /// The order of points: by `x`, then by `y`.
 bool lessXY(const Point & a, const Point & b)
@@ -384,8 +384,14 @@ class PolygonTriangulator
 {
 public:
     /// Appends the vertices and the triangles of one polygon, whose rings are `rings` (the first one is the exterior ring).
+    /// `is_any`: the caller needs some triangulation, not the one of PostGIS. Then the ears are cut in another order
+    /// (so the time is not quadratic for long corridors), and the triangulation is not improved.
     void triangulate(
-        std::span<const Part> rings, Vector<Point> & out_vertices, Vector<UInt32> & out_triangles, Vector<UInt32> * out_neighbors)
+        std::span<const Part> rings,
+        bool is_any,
+        Vector<Point> & out_vertices,
+        Vector<UInt32> & out_triangles,
+        Vector<UInt32> * out_neighbors)
     {
         if (!extractRings(rings))
             return;
@@ -400,13 +406,23 @@ public:
         else
             ring_vertex.assign(point_id.begin(), point_id.begin() + (ring_ends[0] - 1));
 
+        /// PostGIS keeps the repeated points of a ring, and its result depends on them. Another order of the ears
+        /// does not always get past them, and nothing but that result needs them.
+        if (is_any)
+            removeRepeatedRingVertices();
+
         triangles.clear();
-        clipEars();
+        if (is_any)
+            clipEarsInAnyOrder();
+        else
+            clipEars();
         if (triangles.empty())
             return;
 
-        buildNeighbors();
-        improve();
+        if (!is_any || out_neighbors)
+            buildNeighbors();
+        if (!is_any)
+            improve();
 
         if (out_vertices.size() + unique_points.size() > std::numeric_limits<UInt32>::max() - 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many vertices for the triangulation of a polygon");
@@ -483,6 +499,9 @@ private:
     Vector<UInt32> same;
     Vector<UInt8> removed;
     SequenceIndex vertex_index;
+    /// For `clipEarsInAnyOrder`.
+    Vector<UInt32> ear_queue;
+    Vector<UInt32> queue_place;
 
     /// Three vertices per triangle, clockwise; and the triangle on the other side of every edge.
     Vector<UInt32> triangles;
@@ -800,7 +819,7 @@ private:
         const Candidate * found = nullptr;
         if (candidates.size() == 1)
         {
-            found = &candidates[0];
+            found = candidates.data();
         }
         else if (candidates.size() > 1)
         {
@@ -928,7 +947,7 @@ private:
 
     /// The ring passes through the apex of the corner once more: the ear is valid unless that pass goes
     /// through the inside of the corner, or along both of its sides backwards.
-    bool isValidEarAtRepeatedApex(UInt32 apex, const Point & p0, const Point & p1, const Point & p2) const
+    [[nodiscard]] bool isValidEarAtRepeatedApex(UInt32 apex, const Point & p0, const Point & p1, const Point & p2) const
     {
         auto is_inside_corner = [&](const Point & point) { return sideExact(p1, p0, point) > 0 && sideExact(p1, point, p2) > 0; };
 
@@ -946,7 +965,7 @@ private:
         return true;
     }
 
-    bool isValidEar(UInt32 corner0, UInt32 apex, UInt32 corner2) const
+    [[nodiscard]] bool isValidEar(UInt32 corner0, UInt32 apex, UInt32 corner2) const
     {
         const Point & p0 = ring_point[corner0];
         const Point & p1 = ring_point[apex];
@@ -984,13 +1003,22 @@ private:
         return isValidEarAtRepeatedApex(apex, p0, p1, p2);
     }
 
-    /// Cuts the ears of the joined ring one by one, going around it.
-    void clipEars()
+    /// Leaves one of the vertices of the joined ring that go one after another and are the same point.
+    void removeRepeatedRingVertices()
+    {
+        size_t size = 0;
+        for (UInt32 vertex : ring_vertex)
+            if (size == 0 || ring_vertex[size - 1] != vertex)
+                ring_vertex[size++] = vertex;
+        while (size > 1 && ring_vertex[size - 1] == ring_vertex[0])
+            --size;
+        ring_vertex.resize(size);
+    }
+
+    /// The joined ring as a list of corners, for the cutting of ears.
+    void prepareRing()
     {
         const size_t count = ring_vertex.size();
-        if (count < 3)
-            return;
-
         ring_point.resize(count);
         next.resize(count);
         previous.resize(count);
@@ -1021,6 +1049,20 @@ private:
 
         vertex_index.build(count, true, [&](size_t i) { return Box(ring_point[i], ring_point[i]); });
         triangles.reserve(3 * (count - 2));
+    }
+
+    /// Cuts the ears of the joined ring one by one, going around it.
+    ///
+    /// After an ear is cut, the search goes on from the corner after the two that the cut has changed, as in JTS,
+    /// so the triangles are the ones of PostGIS. In a long corridor the next ear is one of those two corners,
+    /// and it is found only after a whole turn: the time is quadratic there.
+    void clipEars()
+    {
+        const size_t count = ring_vertex.size();
+        if (count < 3)
+            return;
+
+        prepareRing();
 
         size_t vertex_size = count;
         UInt32 corner0 = 0;
@@ -1097,6 +1139,99 @@ private:
             corner0 = next[corner0];
             corner1 = next[corner0];
             corner2 = next[corner1];
+        }
+    }
+
+    /// Cuts the ears in another order, for a caller that does not need the triangles of PostGIS: a corner is tested
+    /// again only after one of its sides has changed. The corners wait in a queue, in the order of the ring at first,
+    /// and a corner next to an ear that was cut goes to the end of the queue. So the ears are cut around the ring,
+    /// as in `clipEars` (the triangles of a convex ring do not make a fan, whose long triangles are slow to test),
+    /// but the corners that are known not to be ears are not visited again: the number of tests is linear.
+    void clipEarsInAnyOrder()
+    {
+        const size_t count = ring_vertex.size();
+        if (count < 3)
+            return;
+
+        prepareRing();
+
+        /// The apexes of the corners to test, and the place of every apex in the queue: the other places of it are obsolete.
+        ear_queue.resize(count);
+        std::iota(ear_queue.begin(), ear_queue.end(), 0);
+        queue_place.resize(count);
+        std::iota(queue_place.begin(), queue_place.end(), 0);
+
+        auto enqueue = [&](UInt32 apex)
+        {
+            queue_place[apex] = static_cast<UInt32>(ear_queue.size());
+            ear_queue.push_back(apex);
+        };
+
+        size_t vertex_size = count;
+        size_t head = 0;
+        /// Whether a corner was removed, and a corner that is not convex was seen, since all corners were put into the queue.
+        bool is_changed = true;
+        bool has_not_convex = false;
+
+        while (vertex_size >= 3)
+        {
+            if (head == ear_queue.size())
+            {
+                /// A corner can become an ear without a change of its sides only in a ring that touches itself.
+                /// Then all corners are tested anew, and if that changes nothing, nothing can change anymore.
+                if (!is_changed)
+                {
+                    if (has_not_convex)
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a convex corner");
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a valid ear");
+                }
+                is_changed = false;
+                has_not_convex = false;
+                ear_queue.clear();
+                head = 0;
+                for (size_t i = 0; i < count; ++i)
+                    if (!removed[i])
+                        enqueue(static_cast<UInt32>(i));
+            }
+
+            const size_t place = head++;
+            const UInt32 apex = ear_queue[place];
+            if (removed[apex] || queue_place[apex] != place)
+                continue;
+
+            const UInt32 corner0 = previous[apex];
+            const UInt32 corner2 = next[apex];
+            bool is_removed = false;
+            if (sideExact(ring_point[corner0], ring_point[apex], ring_point[corner2]) >= 0)
+            {
+                has_not_convex = true;
+                /// A corner of repeated points is removed without a triangle.
+                const UInt32 vertex0 = ring_vertex[corner0];
+                const UInt32 vertex1 = ring_vertex[apex];
+                const UInt32 vertex2 = ring_vertex[corner2];
+                is_removed = vertex1 == vertex0 || vertex1 == vertex2 || vertex0 == vertex2;
+            }
+            else if (isValidEar(corner0, apex, corner2))
+            {
+                triangles.push_back(ring_vertex[corner0]);
+                triangles.push_back(ring_vertex[apex]);
+                triangles.push_back(ring_vertex[corner2]);
+                is_removed = true;
+            }
+
+            if (is_removed)
+            {
+                next[corner0] = corner2;
+                previous[corner2] = corner0;
+                vertex_index.remove(apex);
+                removed[apex] = 1;
+                --vertex_size;
+                is_changed = true;
+                enqueue(corner0);
+                enqueue(corner2);
+            }
         }
     }
 
@@ -1201,7 +1336,7 @@ private:
         /// agrees with PostGIS less often in polygons whose vertices are on a grid or on a circle. So the test is
         /// "inside for certain": it cannot flip an edge back and forth, and it needs no exact arithmetic for the many
         /// rectangles of a grid. Four points that are nearly on one circle keep the diagonal of the ear clipping.
-        if (!inCircleCertain(adj0, opp0, adj1, opp1) && !inCircleCertain(adj1, opp1, adj0, opp0))
+        if (!Detail::inCircleCertain(adj0, opp0, adj1, opp1) && !Detail::inCircleCertain(adj1, opp1, adj0, opp0))
             return false;
 
         const UInt32 neighbor0 = neighbors[3 * triangle + (edge + 2) % 3];
@@ -1290,7 +1425,8 @@ void forEachPolygon(const GeometryView & geometry, F && f)
     }
 }
 
-void triangulate(const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & indexes, Vector<UInt32> * neighbors)
+void triangulate(
+    const GeometryView & geometry, bool is_any, Vector<Point> & vertices, Vector<UInt32> & indexes, Vector<UInt32> * neighbors)
 {
     vertices.clear();
     indexes.clear();
@@ -1298,20 +1434,26 @@ void triangulate(const GeometryView & geometry, Vector<Point> & vertices, Vector
         neighbors->clear();
 
     PolygonTriangulator triangulator;
-    forEachPolygon(geometry, [&](std::span<const Part> rings) { triangulator.triangulate(rings, vertices, indexes, neighbors); });
+    forEachPolygon(
+        geometry, [&](std::span<const Part> rings) { triangulator.triangulate(rings, is_any, vertices, indexes, neighbors); });
 }
 
 }
 
 void triangulatePolygon(const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes)
 {
-    triangulate(geometry, vertices, triangle_vertex_indexes, nullptr);
+    triangulate(geometry, false, vertices, triangle_vertex_indexes, nullptr);
+}
+
+void triangulatePolygonAny(const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes)
+{
+    triangulate(geometry, true, vertices, triangle_vertex_indexes, nullptr);
 }
 
 void triangulatePolygon(
     const GeometryView & geometry, Vector<Point> & vertices, Vector<UInt32> & triangle_vertex_indexes, Vector<UInt32> & triangle_neighbors)
 {
-    triangulate(geometry, vertices, triangle_vertex_indexes, &triangle_neighbors);
+    triangulate(geometry, false, vertices, triangle_vertex_indexes, &triangle_neighbors);
 }
 
 void triangulatePolygon(const GeometryView & geometry, Geometry & result)
@@ -1320,7 +1462,7 @@ void triangulatePolygon(const GeometryView & geometry, Geometry & result)
 
     Vector<Point> vertices;
     Vector<UInt32> indexes;
-    triangulate(geometry, vertices, indexes, nullptr);
+    triangulate(geometry, false, vertices, indexes, nullptr);
 
     result.points.reserve(indexes.size() / 3 * 4);
     for (size_t i = 0; i + 2 < indexes.size(); i += 3)

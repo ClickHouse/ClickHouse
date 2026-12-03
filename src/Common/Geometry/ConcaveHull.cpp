@@ -25,7 +25,7 @@ namespace Geo
 namespace
 {
 
-/// Not `no_triangle`: `PolygonTriangulation.h` has a constant of that name in this namespace.
+/// In the neighbours of a triangle of the Delaunay triangulation: the edge is on the border.
 constexpr UInt32 no_neighbour = DelaunayTriangulation::no_triangle;
 
 Float64 distance(const Point & a, const Point & b)
@@ -259,8 +259,7 @@ Float64 targetEdgeLength(const HullTriangles & triangles, Float64 ratio)
         for (size_t index = 0; index < 3; ++index)
         {
             const Float64 length = triangles.edgeLength(triangle, index);
-            if (length > longest)
-                longest = length;
+            longest = std::max(longest, length);
             if (shortest < 0 || length < shortest)
                 shortest = length;
         }
