@@ -4345,16 +4345,27 @@ size_t StorageMergeTree::clearOldMutations(bool truncate, UInt64 cleanup_epoch)
             LOG_WARNING(log, "Stopping the removal of mutations after {} of {}: this node is no longer the leader "
                 "of the leadership epoch they were selected in (leader_election)", removed, mutations_to_delete.size());
 
-            /// The files of the remaining entries stay, so the entries return to the memory. The node may still be
-            /// the leader of the same epoch (a heartbeat was late), and then nothing reloads the mutations: without
-            /// the entries, the files would stay until the next takeover or restart. If the leadership was lost,
-            /// the next takeover reconciles the entries with the files anyway (see `loadMutations`); an entry that
-            /// it has already loaded under the same version is kept.
+            /// The files of the remaining entries stay. While the leadership epoch is the one of the cleanup, the
+            /// entries return to the memory. The node may still be the leader of this epoch (a heartbeat was late),
+            /// and then nothing reloads the mutations: without the entries, the files would stay until the next
+            /// takeover or restart. If the node has lost the leadership, the reload of its next takeover reconciles
+            /// the entries with the files (see `loadMutations`).
+            ///
+            /// After an acquisition the entries do not return. The takeover reload of the new epoch loads what is in
+            /// the files, and it may have finished already: the file of an old entry may be gone, or the version may
+            /// belong to nothing yet, and an old entry in the memory would apply its commands to the parts that the
+            /// table has got since then (`selectPartsToMutate` takes an entry by its version). The epoch is
+            /// incremented before the reload runs, and the reload registers the entries under this mutex, so the
+            /// check is not racy (as in `restoreKilledMutationEntry`). The entries keep `is_registered`, so dropping
+            /// them does not remove the files.
             std::lock_guard lock(currently_processing_in_background_mutex);
-            for (size_t i = removed; i < mutations_to_delete.size(); ++i)
+            if (currentLeadershipEpoch() == cleanup_epoch)
             {
-                const UInt64 version = mutations_to_delete[i].block_number;
-                current_mutations_by_version.try_emplace(version, std::move(mutations_to_delete[i]));
+                for (size_t i = removed; i < mutations_to_delete.size(); ++i)
+                {
+                    const UInt64 version = mutations_to_delete[i].block_number;
+                    current_mutations_by_version.try_emplace(version, std::move(mutations_to_delete[i]));
+                }
             }
             break;
         }
