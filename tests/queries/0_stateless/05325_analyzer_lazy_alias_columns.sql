@@ -42,6 +42,12 @@ SELECT n.x, a1 FROM t_lazy_alias ARRAY JOIN n ORDER BY id, n.x;
 SELECT sum(a5) FROM t_lazy_alias WHERE a1 > 15;
 SELECT a2 FROM t_lazy_alias PREWHERE a1 = 21;
 
+-- Columns requested one by one, then all of them: a matcher, a Nested prefix and a typo hint after a column.
+SELECT id, a1, * FROM t_lazy_alias ORDER BY id FORMAT Vertical SETTINGS asterisk_include_alias_columns = 1;
+SELECT id, n FROM t_lazy_alias ORDER BY id;
+SELECT tup.a, m.keys, a4 FROM t_lazy_alias ORDER BY id;
+SELECT id, a6 FROM t_lazy_alias; -- { serverError UNKNOWN_IDENTIFIER }
+
 DROP TABLE t_lazy_alias;
 
 -- ALIAS columns added by ALTER, the query uses a part of them.

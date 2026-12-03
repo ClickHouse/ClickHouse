@@ -6179,8 +6179,8 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
 
-        /// Subquery / union projection lists are typically small; populate eagerly so the
-        /// lazy populator is never installed. Emplacing the optional marks the map populated.
+        /// Subquery / union projection lists are typically small, so the nodes of all their
+        /// columns are built here, and the map is marked complete.
         auto & node_map = table_expression_data.emplaceColumnNodeMap();
         node_map.reserve(table_expression_data.column_names_and_types.size());
         for (const auto & column_name_and_type : table_expression_data.column_names_and_types)
