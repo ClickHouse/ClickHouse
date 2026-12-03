@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_NAMED_COLLECTIONS;
     extern const int DATA_ENCRYPTION_ERROR;
+    extern const int ACCESS_DENIED;
 }
 
 namespace FailPoints
@@ -98,16 +99,26 @@ NamedCollectionsMap NamedCollectionFactory::getAll() const
     return loaded_named_collections;
 }
 
-NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name, const ContextPtr & context)
+void NamedCollectionFactory::checkAccess(const std::string & collection_name, const ContextPtr & context)
 {
     context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+    if (const auto & authorized = context->getNamedCollectionsAuthorizedByInitiator(); authorized && !authorized->contains(collection_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "The query uses the named collection `{}`, which its initiator did not require the grant `NAMED COLLECTION` on",
+            collection_name);
+}
+
+NamedCollectionPtr NamedCollectionFactory::get(const std::string & collection_name, const ContextPtr & context)
+{
+    checkAccess(collection_name, context);
     loadIfNot();
     return get(collection_name);
 }
 
 NamedCollectionPtr NamedCollectionFactory::tryGet(const std::string & collection_name, const ContextPtr & context)
 {
-    context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
+    checkAccess(collection_name, context);
     loadIfNot();
     return tryGet(collection_name);
 }

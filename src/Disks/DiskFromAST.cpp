@@ -18,6 +18,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Common/NamedCollections/NamedCollectionConfiguration.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 
 #include "config.h"
@@ -226,6 +227,10 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
 
     /// A short `ATTACH` is exempt like loading at start: it uses the disks of its own stored definition.
     const bool check_remote_hosts = !attach && !stored_definition;
+
+    /// Checked for a reused disk too: its creator, which looks the collection up, does not run again.
+    if (const auto cache_name = config->getString(".cache_name", ""); !cache_name.empty())
+        NamedCollectionFactory::checkAccess(cache_name, context);
 
     auto disk = context->getOrCreateDisk(disk_name, [&](const DisksMap & disks_map) -> DiskPtr {
         /// A wrapper (`encrypted`, `cache`) names a disk another session may have created with the opt-in. It is looked up

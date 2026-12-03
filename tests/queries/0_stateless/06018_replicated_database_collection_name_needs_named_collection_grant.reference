@@ -1,5 +1,6 @@
 without NAMED COLLECTION
-the grant NAMED COLLECTION ON nc
-0
+local: the grant NAMED COLLECTION ON nc
+on cluster: the grant NAMED COLLECTION ON nc
 with NAMED COLLECTION
-1
+local: 1
+on cluster: 1

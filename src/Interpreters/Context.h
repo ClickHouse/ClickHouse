@@ -669,6 +669,9 @@ protected:
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
     /// this flag can only be set server-side and is safe to use for security-sensitive checks.
     bool is_ddl_or_on_cluster_internal = false;
+    /// Set for a `CREATE` replayed from `ON CLUSTER` or a `Replicated` database: the named collections its initiator required
+    /// `NAMED COLLECTION` on. The replay runs without the user, so a lookup of any other collection is refused.
+    std::optional<NameSet> named_collections_authorized_by_initiator;
     /// Set for CREATE queries a Replicated database replays from a definition it already stored.
     /// Such a definition describes existing state, so validation that may reject a new one must not run.
     bool is_recovery_from_stored_metadata = false;
@@ -2121,6 +2124,9 @@ public:
 
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }
+
+    const std::optional<NameSet> & getNamedCollectionsAuthorizedByInitiator() const { return named_collections_authorized_by_initiator; }
+    void setNamedCollectionsAuthorizedByInitiator(NameSet names) { named_collections_authorized_by_initiator = std::move(names); }
 
     bool isRecoveryFromStoredMetadata() const { return is_recovery_from_stored_metadata; }
 
