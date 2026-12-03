@@ -352,37 +352,80 @@ bool isSchemeCharacter(char c)
     return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
 }
 
-/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
-std::optional<std::string> maskURLsInText(std::string_view text)
-{
-    static constexpr std::string_view SEPARATOR = "://";
+constexpr std::string_view URL_SEPARATOR = "://";
 
-    std::string result;
-    size_t copied = 0;
-    for (size_t separator = text.find(SEPARATOR); separator != std::string_view::npos; separator = text.find(SEPARATOR, separator + 1))
+/// Where the scheme of the URL whose `://` is at `separator` begins, not before `limit`; `separator` if it has none.
+size_t findSchemeBegin(std::string_view text, size_t separator, size_t limit)
+{
+    size_t begin = separator;
+    while (begin > limit && isSchemeCharacter(text[begin - 1]))
+        --begin;
+    while (begin < separator && !isAlphaASCII(text[begin]))
+        ++begin;
+    return begin;
+}
+
+/// Masks every URL in `span`, which starts with a URL and has no terminators. Each URL runs to the end of the span,
+/// so a URL inside another one, like a failover option after `|` or a URL in a parameter, is masked on its own too.
+bool maskURLsInSpan(std::string & span)
+{
+    /// Each URL rescans the rest of the span: past this many, the span is hidden rather than scanned again.
+    static constexpr size_t MAX_URLS_IN_SPAN = 16;
+
+    size_t urls = 0;
+    for (size_t separator = span.find(URL_SEPARATOR); separator != std::string::npos; separator = span.find(URL_SEPARATOR, separator + 1))
+        ++urls;
+    if (urls > MAX_URLS_IN_SPAN)
     {
-        size_t begin = separator;
-        while (begin > copied && isSchemeCharacter(text[begin - 1]))
-            --begin;
-        while (begin < separator && !isAlphaASCII(text[begin]))
-            ++begin;
+        span = span.substr(0, span.find(URL_SEPARATOR) + URL_SEPARATOR.size()) + std::string(DB::HIDDEN_SECRET);
+        return true;
+    }
+
+    bool masked = false;
+    size_t limit = 0;
+    for (size_t separator = span.find(URL_SEPARATOR); separator != std::string::npos; separator = span.find(URL_SEPARATOR, limit))
+    {
+        size_t begin = findSchemeBegin(span, separator, limit);
+        limit = separator + URL_SEPARATOR.size();
         if (begin == separator)
             continue;
 
-        size_t end = separator + SEPARATOR.size();
-        while (end < text.size() && !isEndOfURLInText(text[end]))
-            ++end;
-        while (end > separator + SEPARATOR.size() && std::string_view("),;.:").contains(text[end - 1]))
-            --end;
-
-        std::string url(text.substr(begin, end - begin));
+        std::string url = span.substr(begin);
         if (DB::maskURICredentials(url))
         {
+            span.replace(begin, std::string::npos, url);
+            masked = true;
+        }
+    }
+    return masked;
+}
+
+/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
+std::optional<std::string> maskURLsInText(std::string_view text)
+{
+    std::string result;
+    size_t copied = 0;
+    size_t position = 0;
+    for (size_t separator = text.find(URL_SEPARATOR); separator != std::string_view::npos; separator = text.find(URL_SEPARATOR, position))
+    {
+        size_t begin = findSchemeBegin(text, separator, position);
+        position = separator + URL_SEPARATOR.size();
+        if (begin == separator)
+            continue;
+
+        size_t end = position;
+        while (end < text.size() && !isEndOfURLInText(text[end]))
+            ++end;
+        while (end > position && std::string_view("),;.:").contains(text[end - 1]))
+            --end;
+        position = end;
+
+        std::string span(text.substr(begin, end - begin));
+        if (maskURLsInSpan(span))
+        {
             result.append(text, copied, begin - copied);
-            result.append(url);
+            result.append(span);
             copied = end;
-            /// Continue after the URL. A URL that was not masked is searched for nested ones.
-            separator = end - 1;
         }
     }
 
