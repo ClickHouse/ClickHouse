@@ -68,13 +68,19 @@ using DiskPtr = std::shared_ptr<IDisk>;
 /// learns neither whether it exists nor what its backend is.
 DiskPtr getDiskForDataLake(const String & disk_name, const ContextPtr & context, bool is_replayed_definition);
 
-/// Chooses the compression to apply on top of the read buffer of an object, by its file name and the
-/// `compression_hint`. Returns `CompressionMethod::None` instead of `gzip` inferred from the file name if the server
-/// removes the `gzip` content encoding of the object while serving it (GCS decompressive transcoding). This is known only from a `HEAD` response, so call it after `createReadBuffer`,
-/// which may fetch the metadata. If the object still has only the `skip_object_metadata` placeholder (cluster
-/// functions), its metadata is fetched here. Metadata from a bucket listing does not have this information.
+/// Chooses the compression to apply on top of the read buffer `read_buf` of an object, by its file name and the
+/// `compression_hint`. If the server removes the `gzip` content encoding of the object while serving it (GCS
+/// decompressive transcoding), `gzip` inferred from the file name is applied only if the served bytes start with the
+/// gzip magic number (the file under the content encoding is gzip-compressed too), otherwise `CompressionMethod::None`
+/// is returned. The transcoding is known only from a `HEAD` response, so call it after `createReadBuffer`, which may
+/// fetch the metadata. If the object still has only the `skip_object_metadata` placeholder (cluster functions), its
+/// metadata is fetched here. Metadata from a bucket listing does not have this information.
 CompressionMethod chooseCompressionMethodForRead(
-    RelativePathWithMetadata & object, const IObjectStorage & object_storage, const std::string & file_name, const std::string & compression_hint);
+    RelativePathWithMetadata & object,
+    const IObjectStorage & object_storage,
+    ReadBuffer & read_buf,
+    const std::string & file_name,
+    const std::string & compression_hint);
 
 /// Fetches the metadata of an object to read (e.g. by an S3 `HEAD` request), when its size and ETag are not
 /// known from listing or table metadata. Every metadata request of the read path must go through these

@@ -182,7 +182,8 @@ std::unique_ptr<ReadBuffer> ReadBufferIterator::recreateLastReadBuffer()
     {
         impl = createReadBuffer(current_object_info->relative_path_with_metadata, object_storage, context, getLogger("ReadBufferIterator"));
         compression_method = chooseCompressionMethodForRead(
-            current_object_info->relative_path_with_metadata, *object_storage, current_object_info->getFileName(), configuration->compression_method);
+            current_object_info->relative_path_with_metadata, *object_storage, *impl, current_object_info->getFileName(),
+            configuration->compression_method);
     }
 
     const auto & settings_ref = context->getSettingsRef();
@@ -311,7 +312,7 @@ ReadBufferIterator::Data ReadBufferIterator::next()
                 current_object_info->relative_path_with_metadata, object_storage, getContext(), getLogger("ReadBufferIterator"));
             /// After `createReadBuffer`, which may fetch the metadata of the object.
             compression_method = chooseCompressionMethodForRead(
-                current_object_info->relative_path_with_metadata, *object_storage, filename, configuration->compression_method);
+                current_object_info->relative_path_with_metadata, *object_storage, *read_buf, filename, configuration->compression_method);
         }
 
         if (!query_settings.skip_empty_files || !read_buf->eof())

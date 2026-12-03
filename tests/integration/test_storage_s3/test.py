@@ -4204,6 +4204,38 @@ def test_gcs_decompressive_transcoding_keeps_file_compression(started_cluster):
         assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
 
+def test_gcs_decompressive_transcoding_of_gzip_file(started_cluster):
+    """A gzip file stored with `Content-Encoding: gzip` is served by GCS with only
+    the outer layer removed, so the served gzip stream must still be decompressed.
+    Also check schema inference: the transcoded object has no known size, which
+    must not be taken for an empty file."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_double.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+    result = instance.query(
+        "SELECT id FROM s3("
+        "'http://resolver:8084/bucket/data_infer.json.gz', NOSIGN, 'JSONEachRow') ORDER BY id"
+    )
+    assert result.strip() == "1\n2\n3"
+
+
+def test_gcs_transcoding_marker_in_object_metadata(started_cluster):
+    """An ordinary object with `Content-Length` and the user-defined metadata key used
+    as the internal marker of transcoding is read with the compression of its name."""
+    instance = started_cluster.instances["dummy"]
+
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_forged.log.gz', NOSIGN, 'LineAsString', 'line String')"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
+
 def test_hive_partition_key_named_headers_with_map_value(started_cluster):
     # The storage type, not the registered type, says who owns `_headers`: only `Web` object storage
     # serves it as a response-header `Map`, and a Hive key of that name can infer as `Map` too, so on

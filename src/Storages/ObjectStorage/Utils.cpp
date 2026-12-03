@@ -20,6 +20,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <IO/ReadBuffer.h>
 #include <Poco/UUIDGenerator.h>
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -154,7 +155,11 @@ void validateSupportedColumns(
 }
 
 CompressionMethod chooseCompressionMethodForRead(
-    RelativePathWithMetadata & object, const IObjectStorage & object_storage, const std::string & file_name, const std::string & compression_hint)
+    RelativePathWithMetadata & object,
+    const IObjectStorage & object_storage,
+    ReadBuffer & read_buf,
+    const std::string & file_name,
+    const std::string & compression_hint)
 {
     const auto compression_method = chooseCompressionMethod(file_name, compression_hint);
 
@@ -171,11 +176,19 @@ CompressionMethod chooseCompressionMethodForRead(
         && object_storage.getType() == ObjectStorageType::S3)
         object.metadata = getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
 
-    /// The server already removed the `gzip` layer while serving the object, so it must not be applied again.
-    if (object.metadata && object.metadata->is_server_side_decompressed)
-        return CompressionMethod::None;
+    if (!object.metadata || !object.metadata->is_server_side_decompressed)
+        return compression_method;
 
-    return compression_method;
+    /// The server already removed one `gzip` layer while serving the object. The file under it may be gzip-compressed
+    /// itself (stored as `gzip(gzip(data))`), and nothing in the headers says so, so look at the served bytes:
+    /// only a stream that starts with the gzip magic number is decompressed again.
+    /// https://cloud.google.com/storage/docs/transcoding#using_gzip_on_compressed_objects
+    if (!read_buf.eof() && read_buf.available() >= 2
+        && static_cast<unsigned char>(read_buf.position()[0]) == 0x1f
+        && static_cast<unsigned char>(read_buf.position()[1]) == 0x8b)
+        return CompressionMethod::Gzip;
+
+    return CompressionMethod::None;
 }
 
 void validateLakeSchemaColumnNames(const NamesAndTypesList & schema, std::string_view lake_name)

@@ -75,9 +75,10 @@ namespace
         object_info.size = static_cast<size_t>(result.GetContentLength());
         object_info.is_size_known = result.ContentLengthHasBeenSet();
         /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`. `PocoHTTPClient` detects it
-        /// from the response headers and marks the response in its user-defined metadata.
+        /// from the response headers and marks the response in its user-defined metadata (dropping the same key
+        /// if it comes from the server). A transcoded response never has `Content-Length`.
         const Aws::String transcoding_key(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
-        object_info.is_server_side_decompressed = result.GetMetadata().contains(transcoding_key);
+        object_info.is_server_side_decompressed = !object_info.is_size_known && result.GetMetadata().contains(transcoding_key);
         object_info.last_modification_time = result.GetLastModified().Seconds();
         object_info.etag = result.GetETag();
 
