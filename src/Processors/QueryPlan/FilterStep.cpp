@@ -717,7 +717,10 @@ FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWi
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
-    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
+    /// the filter reads its column whole
+    auto needed_of_output = needed;
+    needed_of_output.erase(filter_column_name);
+    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed_of_output)};
 }
 
 IQueryPlanStep::ColumnsToSubcolumns FilterStep::replaceColumnsWithSubcolumns(

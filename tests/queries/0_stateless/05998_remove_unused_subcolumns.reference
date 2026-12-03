@@ -93,6 +93,9 @@ another column with the name of the subcolumn
 0	10
 1	11
 2	12
+the filter reads the whole column
+Output: x
+0
 final
 Output: t.a
 Output: t

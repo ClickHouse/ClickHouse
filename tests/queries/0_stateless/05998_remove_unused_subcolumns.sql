@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS tab_replacing;
 DROP TABLE IF EXISTS tab_summing;
 DROP TABLE IF EXISTS tab_mutated;
 DROP TABLE IF EXISTS tab_nested;
+DROP TABLE IF EXISTS tab_nullable;
 DROP VIEW IF EXISTS v;
 
 CREATE TABLE tab (id UInt64, t Tuple(a UInt64, b String), data JSON, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -79,6 +80,12 @@ SELECT 'another column with the name of the subcolumn';
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.b AS `t.a` FROM tab) ORDER BY ALL;
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, id + 10 AS `t.a` FROM tab WHERE t.a < 3) ORDER BY ALL;
 
+SELECT 'the filter reads the whole column';
+CREATE TABLE tab_nullable (id UInt64, x Nullable(UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab_nullable VALUES (1, 1), (2, NULL), (3, 0);
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT x.null FROM (SELECT x FROM tab_nullable WHERE x)) WHERE explain LIKE '% Output: %';
+SELECT x.null FROM (SELECT x FROM tab_nullable WHERE x);
+
 SELECT 'final';
 CREATE TABLE tab_replacing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = ReplacingMergeTree ORDER BY id;
 CREATE TABLE tab_summing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = SummingMergeTree ORDER BY id;
@@ -105,3 +112,4 @@ DROP TABLE tab_replacing;
 DROP TABLE tab_summing;
 DROP TABLE tab_mutated;
 DROP TABLE tab_nested;
+DROP TABLE tab_nullable;
