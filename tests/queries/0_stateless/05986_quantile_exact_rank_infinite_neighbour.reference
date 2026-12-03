@@ -10,9 +10,9 @@ nan
 1
 2
 [-inf,-inf]
-[('test','+Inf at the rank')]	inf
-[('test','-Inf at the rank')]	-inf
-[('test','finite before +Inf')]	2
-[('test','+Inf at the rank')]	inf
-[('test','-Inf at the rank')]	-inf
-[('test','finite before +Inf')]	2
+{'test':'+Inf at the rank'}	inf
+{'test':'-Inf at the rank'}	-inf
+{'test':'finite before +Inf'}	2
+{'test':'+Inf at the rank'}	inf
+{'test':'-Inf at the rank'}	-inf
+{'test':'finite before +Inf'}	2
