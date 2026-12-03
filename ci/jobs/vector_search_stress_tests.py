@@ -500,6 +500,8 @@ test_params_cohere_wiki_20m_ivf = {
     SEARCH_QUERY_LIMIT: 1000,
     # The 3M row insert blocks of the HNSW test would be converted to Float32 at once by the cluster assignment (12 GB)
     OTHER_SETTINGS: None,
+    # Merge into one part: every part holds a range of each cluster, which is read in whole granules
+    MERGE_TREE_SETTINGS: None,
     IVF_NPROBES: [32, 64],
     FETCH_MULTIPLIERS: [5, 10],
     IVF_MAX_THREADS: [4, 16],
@@ -1203,6 +1205,33 @@ class RunTest:
         for t in threads:
             t.join()
 
+    def log_table_layout(self):
+        result = self._chclient.query(
+            f"SELECT count(), sum(rows), min(rows), max(rows) FROM system.parts "
+            f"WHERE active AND database = currentDatabase() AND table = '{self._table}'"
+        )
+        parts, rows, min_rows, max_rows = result.result_rows[0]
+        logger(f"Active parts: {parts}, rows: {rows}, rows per part: min {min_rows}, max {max_rows}")
+        if self._search_method != SEARCH_METHOD_IVF:
+            return
+
+        # Rows per cluster, over the clusters which have rows
+        result = self._chclient.query(
+            f"SELECT count(), min(c), quantiles(0.01, 0.1, 0.5, 0.9, 0.99)(c), max(c) "
+            f"FROM (SELECT cid, count() AS c FROM {self._table} GROUP BY cid)"
+        )
+        clusters, min_size, quantiles, max_size = result.result_rows[0]
+        empty = self._test_params[IVF_CLUSTERS] - clusters
+        p01, p10, p50, p90, p99 = (round(q) for q in quantiles)
+        logger(
+            f"Clusters with rows: {clusters} (empty: {empty}), rows per cluster: min {min_size}, "
+            f"p1 {p01}, p10 {p10}, p50 {p50}, p90 {p90}, p99 {p99}, max {max_size}"
+        )
+        result = self._chclient.query(
+            f"SELECT cid, count() AS c FROM {self._table} GROUP BY cid ORDER BY c DESC LIMIT 10"
+        )
+        logger("Largest clusters (cid: rows): " + ", ".join(f"{cid}: {c}" for cid, c in result.result_rows))
+
     def drop_table(self):
         logger(f"Dropping table {self._table} ...")
         self._chclient.query(
@@ -1322,6 +1351,7 @@ def run_single_test(test_name, dataset, test_params):
         with phase_timer(timings, "merge"):
             test_runner.optimize_table()
         test_runner.capture_column_size()
+        test_runner.log_table_layout()
 
         # Run KNN queries first before building the index.
         if test_runner._test_params[GENERATE_TRUTH_SET]:
