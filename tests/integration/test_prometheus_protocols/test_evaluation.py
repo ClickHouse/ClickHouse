@@ -6162,17 +6162,14 @@ def test_standalone_step_range_range():
         [["{}", "[('1970-01-01 00:16:40.125',7.25),('1970-01-01 00:16:40.625',7.25),('1970-01-01 00:16:41.125',7.25),('1970-01-01 00:16:41.625',7.25),('1970-01-01 00:16:42.125',7.25)]"]],
     )
 
-    # A one-point range query: Prometheus returns 0 from `step` when the start equals the end, while ClickHouse returns
-    # the requested step. Prometheus gets the ClickHouse result as a constant; once ClickHouse returns 0, this check fails:
-    # remove `prometheus_query` and expect 0.
+    # A one-point range query: `step` returns 0 when the start equals the end.
     do_range_query_test(
         "vector(step() + range())",
         1000.125,
         1000.125,
         7.5,
-        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "7.5"]]}]}',
-        [["{}", "[('1970-01-01 00:16:40.125',7.5)]"]],
-        prometheus_query="vector(7.5)",
+        '{"resultType": "matrix", "result": [{"metric": {}, "values": [[1000.125, "0"]]}]}',
+        [["{}", "[('1970-01-01 00:16:40.125',0)]"]],
     )
 
     # Subqueries and offsets must not replace the outer step.
