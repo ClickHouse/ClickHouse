@@ -1,8 +1,9 @@
 -- Without `uniq` or `uniq_v2` statistics, the distinct count of a column was a guess of 10% of its rows. The bounds of
 -- `basic` and `minmax` statistics bound it by the span of the values, `max - min + 1`, for the types whose values are
--- integers (unscaled for `Decimal` and `DateTime64`), which is used if it is at most the non-NULL rows. A sparse key or a
--- timestamp, whose span is above the rows, keeps the guess. The distinct counts estimate the groups of an aggregation,
--- shown as `a[N]` in the `Join` line, the rows of an equality and the rows of a join.
+-- integers (unscaled for `Decimal` and `DateTime64`), which is used if the non-NULL rows average at least 10 per value of
+-- the span. A key with gaps, whose span is close to the rows, and a sparse key or a timestamp, whose span is above the
+-- rows, keep the guess, at most the span. The distinct counts estimate the groups of an aggregation, shown as `a[N]` in
+-- the `Join` line, the rows of an equality and the rows of a join.
 
 SET explain_query_plan_default = 'legacy';
 SET allow_statistics = 1;
@@ -20,6 +21,8 @@ SET enable_join_runtime_filters = 0;
 SET allow_suspicious_low_cardinality_types = 1;
 
 DROP TABLE IF EXISTS t_span;
+DROP TABLE IF EXISTS t_orders;
+DROP TABLE IF EXISTS t_items;
 DROP TABLE IF EXISTS t_span_minmax;
 DROP TABLE IF EXISTS t_span_parts;
 DROP TABLE IF EXISTS t_dim;
@@ -41,7 +44,8 @@ CREATE TABLE t_span
     dt64 DateTime64(3),
     extremes Int64,
     sparse UInt64,
-    f Float64
+    f Float64,
+    mostly_null Nullable(UInt16)
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', auto_statistics_types = 'basic';
@@ -61,7 +65,8 @@ INSERT INTO t_span SELECT
     toDateTime64('2026-01-01 00:00:00', 3) + toIntervalMillisecond(number % 17),
     if(number % 2 = 0, -9223372036854775808, 9223372036854775807),
     number * 1000,
-    (number % 5) / 2
+    (number % 5) / 2,
+    if(number % 10 = 0, intDiv(number, 10) % 200, NULL)
 FROM numbers(10000);
 OPTIMIZE TABLE t_span FINAL;
 
@@ -71,7 +76,7 @@ OPTIMIZE TABLE t_dim FINAL;
 
 SELECT '-- the true distinct counts';
 SELECT uniqExact(u), uniqExact(d), uniqExact(n), uniqExact(lc), uniqExact(lcn), uniqExact(e), uniqExact(ip), uniqExact(b),
-    uniqExact(i128), uniqExact(dec), uniqExact(dt64), uniqExact(extremes), uniqExact(sparse), uniqExact(f)
+    uniqExact(i128), uniqExact(dec), uniqExact(dt64), uniqExact(extremes), uniqExact(sparse), uniqExact(f), uniqExact(mostly_null)
 FROM t_span;
 
 -- `a[N]` is the estimate of the groups. The join is on the count `c`, so that it does not depend on the type of the key.
@@ -117,6 +122,10 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
 SELECT '-- Float64 has no span: the guess of 1000';
 SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT * FROM t_dim JOIN (SELECT f, count() AS c FROM t_span GROUP BY f) AS a ON t_dim.k = a.c) WHERE explain LIKE '%Join:%';
+-- 0..199 in 1000 non-NULL rows, 5 per value, are too few for a distinct count, but the span is below the guess.
+SELECT '-- Nullable(UInt16) 0..199 in 1000 non-NULL rows: the guess of 1000 bounded by the span 200';
+SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT * FROM t_dim JOIN (SELECT mostly_null, count() AS c FROM t_span GROUP BY mostly_null) AS a ON t_dim.k = a.c) WHERE explain LIKE '%Join:%';
 
 -- With a distinct count, an equality on a value that is not the default is estimated at the non-NULL rows divided by
 -- it, instead of the default selectivity of 1%.
@@ -134,6 +143,24 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT * FROM t_span AS t1 JOIN t_span AS t2 ON t1.u = t2.u WHERE t1.id < 1000 AND t2.id < 1000)
 WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
 SELECT count() FROM t_span AS t1 JOIN t_span AS t2 ON t1.u = t2.u WHERE t1.id < 1000 AND t2.id < 1000;
+
+-- Keys with gaps, as the order keys of TPC-H, which use 8 of every 32 values: 1500 orders with the keys 1..5988, and 4
+-- items of each in 6000 rows. The span 5988 is below the rows of the items, but far above the 1500 values. Taken as their
+-- distinct count, it made the key of the items look unique and the join 1500 rows. Both keys keep the guess, which the
+-- join order does not take, so the join keeps the rows of the larger side.
+CREATE TABLE t_orders (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic';
+INSERT INTO t_orders SELECT intDiv(number, 8) * 32 + number % 8 + 1 FROM numbers(1500);
+CREATE TABLE t_items (k UInt64, n UInt8) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = 'basic';
+INSERT INTO t_items SELECT k, n FROM t_orders ARRAY JOIN range(4) AS n;
+OPTIMIZE TABLE t_orders FINAL;
+OPTIMIZE TABLE t_items FINAL;
+
+SELECT '-- keys with gaps: the rows of the larger side';
+SELECT min(k), max(k), uniqExact(k), count() FROM t_items;
+SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT * FROM t_orders AS o JOIN t_items AS i ON o.k = i.k)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+SELECT count() FROM t_orders AS o JOIN t_items AS i ON o.k = i.k;
 
 -- `minmax` statistics have bounds, but no NULL count: the span is compared with all rows.
 CREATE TABLE t_span_minmax (id UInt64, u UInt8, n Nullable(UInt8))
@@ -162,6 +189,8 @@ SELECT trimLeft(explain) FROM (EXPLAIN keep_logical_steps = 1, actions = 1
     SELECT * FROM t_dim JOIN (SELECT u, count() AS c FROM t_span_parts GROUP BY u) AS a ON t_dim.k = a.c) WHERE explain LIKE '%Join:%';
 
 DROP TABLE t_span;
+DROP TABLE t_orders;
+DROP TABLE t_items;
 DROP TABLE t_span_minmax;
 DROP TABLE t_span_parts;
 DROP TABLE t_dim;

@@ -1,5 +1,5 @@
 -- the true distinct counts
-5	30	7	11	13	3	13	2	9	101	17	2	10000	5
+5	30	7	11	13	3	13	2	9	101	17	2	10000	5	200
 -- UInt8 0..4: 5
 Join: t_dim[1000] ⋈ a[5]
 -- Date with 30 days: 30
@@ -28,6 +28,8 @@ Join: t_dim[1000] ⋈ a[1000]
 Join: t_dim[1000] ⋈ a[1000]
 -- Float64 has no span: the guess of 1000
 Join: t_dim[1000] ⋈ a[1000]
+-- Nullable(UInt16) 0..199 in 1000 non-NULL rows: the guess of 1000 bounded by the span 200
+Join: t_dim[1000] ⋈ a[200]
 -- u = 3: 10000 / 5 = 2000 rows
 Join: t_dim[1000] ⋈ a[2000]
 -- f = 1.5 has no distinct count: 1% of 10000 rows
@@ -36,6 +38,11 @@ Join: t_dim[1000] ⋈ a[100]
 Join: t1[999] ⋈ t2[999]
 ResultRows: 199600
 200000
+-- keys with gaps: the rows of the larger side
+1	5988	1500	6000
+Join: o[1500] ⋈ i[6000]
+ResultRows: 6000
+6000
 -- minmax, UInt8 0..4: 5
 Join: t_dim[1000] ⋈ a[5]
 -- minmax, Nullable(UInt8) 0..6: 7

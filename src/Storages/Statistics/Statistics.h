@@ -223,7 +223,8 @@ public:
     [[nodiscard]] bool hasSum() const;
     /// True iff `estimateCardinality` is backed by a uniq sketch, set by `setCardinality`, or derived from the span of
     /// the bounds (see `getCardinalityFromValueSpan`). When it is not, that method returns a fixed fraction of the row
-    /// count, which callers dividing by the cardinality must not mistake for a measurement.
+    /// count, at most the span of the bounds, which callers dividing by the cardinality must not mistake for a
+    /// measurement.
     [[nodiscard]] bool hasCardinality() const;
     [[nodiscard]] UInt64 estimateCardinality() const;
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
@@ -259,9 +260,16 @@ private:
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
 
+    /// A span of the bounds is taken as the distinct count only if the non-NULL rows average at least this many per value
+    /// of the span, see `getCardinalityFromValueSpan`.
+    static constexpr UInt64 min_rows_per_value_of_span = 10;
+
     /// The span of the bounds of `basic` or `minmax` statistics (see `StatisticsUtils::getValueSpan`), which bounds the
-    /// number of distinct values, if the span is at most the non-NULL rows. Not for statistics that include a summary of
-    /// a data lake file (see `StatisticsBasic::includesSummary`), whose source decides the distinct count itself.
+    /// number of distinct values. Not for statistics that include a summary of a data lake file (see
+    /// `StatisticsBasic::includesSummary`), whose source decides the distinct count itself.
+    [[nodiscard]] std::optional<UInt64> getValueSpanOfBounds() const;
+    /// `getValueSpanOfBounds` as the number of distinct values, if the non-NULL rows average at least
+    /// `min_rows_per_value_of_span` per value of the span.
     [[nodiscard]] std::optional<UInt64> getCardinalityFromValueSpan() const;
 };
 

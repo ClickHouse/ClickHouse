@@ -587,7 +587,7 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
     return *right_count - *left_count;
 }
 
-std::optional<UInt64> ColumnStatistics::getCardinalityFromValueSpan() const
+std::optional<UInt64> ColumnStatistics::getValueSpanOfBounds() const
 {
     const Field * min = nullptr;
     const Field * max = nullptr;
@@ -610,10 +610,20 @@ std::optional<UInt64> ColumnStatistics::getCardinalityFromValueSpan() const
     else
         return std::nullopt;
 
-    /// A span above the non-NULL rows says nothing about them: a sparse key or a timestamp would look unique, although
-    /// it can have any number of values per row.
-    const auto span = StatisticsUtils::getValueSpan(*min, *max, stats_desc.data_type);
-    if (!span || *span > getNonNullRowCount())
+    return StatisticsUtils::getValueSpan(*min, *max, stats_desc.data_type);
+}
+
+std::optional<UInt64> ColumnStatistics::getCardinalityFromValueSpan() const
+{
+    /// The span is only an upper bound: the values between the bounds need not all occur. Those of a low-cardinality
+    /// column, such as a status, a small enumeration or the days of a period, usually do, but a span close to the rows is
+    /// typical of a key with gaps. TPC-H order keys use 8 of every 32 values, so their span is 4 times their distinct
+    /// count but still below the rows of `lineitem`: taken as the distinct count, it made a join on the key look 4 times
+    /// more selective than it is. So the span is taken only where the non-NULL rows average at least
+    /// `min_rows_per_value_of_span` per value of it, which also keeps it below the guess of `default_cardinality_ratio` of
+    /// the rows. A span above the rows, of a sparse key or a timestamp, is never taken.
+    const auto span = getValueSpanOfBounds();
+    if (!span || *span > getNonNullRowCount() / min_rows_per_value_of_span)
         return std::nullopt;
     return span;
 }
@@ -635,8 +645,13 @@ UInt64 ColumnStatistics::estimateCardinality() const
     /// the interpolation of ranges between the bounds, it takes the values to fill the span.
     if (const auto span = getCardinalityFromValueSpan())
         return *span;
-    /// Otherwise, guess that a share of `default_cardinality_ratio` (10%) of the rows are distinct.
-    return UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
+    /// Otherwise, guess that a share of `default_cardinality_ratio` (10%) of the rows are distinct. A span too close to
+    /// the non-NULL rows to be taken as the distinct count still bounds it, which can be below the guess where many rows
+    /// are NULL.
+    const UInt64 guess = UInt64(static_cast<Float64>(rows) * ConditionSelectivityEstimator::default_cardinality_ratio);
+    if (const auto span = getValueSpanOfBounds())
+        return std::min(guess, *span);
+    return guess;
 }
 
 bool ColumnStatistics::hasNullCount() const
