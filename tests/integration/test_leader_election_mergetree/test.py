@@ -4852,6 +4852,10 @@ def test_backup_rejected_on_follower(started_cluster):
     leader does not know which parts a follower's backup references either, so it could delete
     them in the middle of the backup. The follower rejects the `BACKUP` instead; the leader's
     backup is the positive control and must hold every row.
+
+    For the same reason a backup that the leader has admitted reads the files only in the
+    leadership epoch of its admission: after a leadership change the parts may be removed, and
+    their names may be given to other parts.
     """
     ensure_node_up(node1)
     ensure_node_up(node2)
@@ -4859,6 +4863,10 @@ def test_backup_rejected_on_follower(started_cluster):
     restored = "test_backup_on_follower_restored"
     backup_destination = (
         "S3('http://minio1:9001/root/backups/test_backup_rejected_on_follower', "
+        "'minio', 'ClickHouse_Minio_P@ssw0rd')"
+    )
+    fenced_backup_destination = (
+        "S3('http://minio1:9001/root/backups/test_backup_rejected_on_follower_fenced', "
         "'minio', 'ClickHouse_Minio_P@ssw0rd')"
     )
 
@@ -4886,6 +4894,18 @@ def test_backup_rejected_on_follower(started_cluster):
             assert "SUPPORT_IS_DISABLED" in error and "is not supported for disk" in error, (
                 f"Expected the follower to reject `{query}` with SUPPORT_IS_DISABLED, got: {error}"
             )
+
+        # The failpoint presents another leadership epoch to every check after the admission (as in
+        # `test_restore_fenced_to_admission_epoch`), so the backup is admitted and fails at a file.
+        failpoint = "merge_tree_leader_election_stale_epoch_before_commit"
+        leader.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        try:
+            error = leader.query_and_get_error(f"BACKUP TABLE {table} TO {fenced_backup_destination}")
+        finally:
+            leader.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        assert "TABLE_IS_READ_ONLY" in error and "the leadership has changed since the backup was admitted" in error, (
+            f"Expected the backup to fail at a file read in another leadership epoch, got: {error}"
+        )
 
         leader.query(f"BACKUP TABLE {table} TO {backup_destination}")
         # Same pattern as `test_restore_fenced_to_admission_epoch`: the destination is pre-created and

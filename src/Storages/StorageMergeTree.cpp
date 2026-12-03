@@ -8,6 +8,7 @@
 #include <unordered_map>
 
 #include <Backups/BackupEntriesCollector.h>
+#include <Backups/IBackupEntry.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/MergeSelectorAlgorithm.h>
 #include <Core/Names.h>
@@ -206,6 +207,7 @@ namespace ErrorCodes
     extern const int NO_SUCH_DATA_PART;
     extern const int ABORTED;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TABLE_IS_DROPPED;
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TOO_MANY_PARTS;
@@ -6695,6 +6697,84 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
 }
 
 
+namespace
+{
+
+/// A backup entry of a file of a `leader_election` table: `check_leadership` runs before every access to the file.
+///
+/// The entries address the files of the parts by path, and the backup reads them long after the entries were
+/// made. The files of a part do not change while this node is the leader that has admitted the backup. After a
+/// leadership change another node may remove the part, and the name of the part may be given to another part
+/// (the block numbers are counted from the beginning after the table is emptied and a leader restarts). Once this
+/// node has refreshed what it knows about the disk, the path leads to the files of that other part, and the
+/// backup would store them under the sizes and the checksums of the original one. So the backup fails as soon
+/// as it comes to a file in another leadership epoch.
+class BackupEntryFencedByLeadership final : public IBackupEntry
+{
+public:
+    using CheckLeadership = std::shared_ptr<const std::function<void()>>;
+
+    BackupEntryFencedByLeadership(BackupEntryPtr entry_, CheckLeadership check_leadership_)
+        : entry(std::move(entry_))
+        , check_leadership(std::move(check_leadership_))
+    {
+    }
+
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBuffer(const ReadSettings & read_settings) const override
+    {
+        (*check_leadership)();
+        return entry->getReadBuffer(read_settings);
+    }
+
+    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> getReadBufferForEncryptionHeader(const ReadSettings & read_settings) const override
+    {
+        (*check_leadership)();
+        return entry->getReadBufferForEncryptionHeader(read_settings);
+    }
+
+    [[nodiscard]] UInt128 getChecksum(const ReadSettings & read_settings) const override
+    {
+        (*check_leadership)();
+        return entry->getChecksum(read_settings);
+    }
+
+    [[nodiscard]] std::optional<UInt128> getPartialChecksum(UInt64 limit, const ReadSettings & read_settings) const override
+    {
+        (*check_leadership)();
+        return entry->getPartialChecksum(limit, read_settings);
+    }
+
+    /// The backup takes the disk of an entry right before it copies the file from the disk by its path, without
+    /// a read buffer (see `BackupImpl::writeFile`), so this is the access to the file on that way.
+    [[nodiscard]] DiskPtr getDisk() const override
+    {
+        (*check_leadership)();
+        return entry->getDisk();
+    }
+
+    [[nodiscard]] UInt64 getSize() const override { return entry->getSize(); }
+    [[nodiscard]] DataSourceDescription getDataSourceDescription() const override { return entry->getDataSourceDescription(); }
+    [[nodiscard]] bool isEncryptedByDisk() const override { return entry->isEncryptedByDisk(); }
+    [[nodiscard]] bool isFromFile() const override { return entry->isFromFile(); }
+    [[nodiscard]] bool isFromImmutableFile() const override { return entry->isFromImmutableFile(); }
+    [[nodiscard]] bool isFromRemoteFile() const override { return entry->isFromRemoteFile(); }
+    [[nodiscard]] bool isFromSnapshot() const override { return entry->isFromSnapshot(); }
+    [[nodiscard]] bool isNativeCopyAllowed() const override { return entry->isNativeCopyAllowed(); }
+    [[nodiscard]] String getEndpointURI() const override { return entry->getEndpointURI(); }
+    [[nodiscard]] String getNamespace() const override { return entry->getNamespace(); }
+    [[nodiscard]] String getRemotePath() const override { return entry->getRemotePath(); }
+    [[nodiscard]] String getFilePath() const override { return entry->getFilePath(); }
+    [[nodiscard]] bool isReference() const override { return entry->isReference(); }
+    [[nodiscard]] String getReferenceTarget() const override { return entry->getReferenceTarget(); }
+
+private:
+    BackupEntryPtr entry;
+    /// One for all the entries of a backup of a table.
+    CheckLeadership check_leadership;
+};
+
+}
+
 void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
@@ -6713,6 +6793,8 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
     /// references, so it may merge them away and delete their files while the backup is being written.
     /// `isLeaderAndWritable` also excludes the takeover window, in which a new leader has not yet loaded
     /// what the previous one committed.
+    /// The epoch is taken before the gate, as in `restoreDataFromBackup`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     if (leader_election_ptr)
         leader_election_ptr->assertIsLeaderAndWritable();
 
@@ -6727,8 +6809,41 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
         min_data_version = std::min(min_data_version, data_part->info.getDataVersion() + 1);
 
     auto parts_backup_entries = backupParts(data_parts, data_path_in_backup, backup_settings, local_context);
+
+    /// Once this node is not the leader anymore, the leader does not know which parts the backup still reads:
+    /// see `BackupEntryFencedByLeadership`. The check does not keep the table alive.
+    BackupEntryFencedByLeadership::CheckLeadership check_leadership;
+    if (leader_election_ptr)
+    {
+        check_leadership = std::make_shared<const std::function<void()>>([weak_storage = weak_from_this(), storage_id = getStorageID(), admission_epoch]
+        {
+            auto storage = std::static_pointer_cast<const StorageMergeTree>(weak_storage.lock());
+            if (!storage)
+                throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} was dropped while it was being backed up", storage_id.getNameForLogs());
+
+            try
+            {
+                storage->assertWritableLeaderAtEpoch(admission_epoch);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While reading a file of table {} for a backup: the leadership has changed since the backup "
+                    "was admitted, so the files of the parts may have been replaced. Run the backup again on the leader",
+                    storage_id.getNameForLogs());
+                throw;
+            }
+        });
+    }
+
     for (auto & part_backup_entries : parts_backup_entries)
+    {
+        if (check_leadership)
+        {
+            for (auto & [_, backup_entry] : part_backup_entries.backup_entries)
+                backup_entry = std::make_shared<BackupEntryFencedByLeadership>(std::move(backup_entry), check_leadership);
+        }
         backup_entries_collector.addBackupEntries(std::move(part_backup_entries.backup_entries));
+    }
 
     backup_entries_collector.addBackupEntries(backupMutations(min_data_version, data_path_in_backup));
 }
