@@ -5155,14 +5155,14 @@ TEST(SchedulerWorkloadResourceManager, WorkloadSettingsAdmissionThreshold)
     EXPECT_EQ(exact.getAdmissionAllocationLimit(CostUnit::MemoryByte), 300);
 
     // The ratio is a fraction of `max_memory` and the smaller value wins
-    EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, 400);
+    EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, 400);
     EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_before_queue", Field(Int64(300))},
-        {"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, 300);
+        {"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, 300);
 
     // Without `max_memory` the ratio has no base
-    EXPECT_EQ(parse({{"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, WorkloadSettings::unlimited);
+    EXPECT_EQ(parse({{"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, WorkloadSettings::unlimited);
 
-    EXPECT_THROW(parse({{"max_memory_ratio_before_queue", Field(Float64(1.5))}}), DB::Exception);
+    EXPECT_THROW(parse({{"max_memory_to_queue_ratio", Field(Float64(1.5))}}), DB::Exception);
 }
 
 TEST(SchedulerWorkloadResourceManager, WorkloadSettingsPerResourceScheduler)
@@ -5886,7 +5886,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdSmalle
 
     t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
     // Effective threshold = min(max_memory_before_queue = 700, 0.5 * max_memory = 500) = 500.
-    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 700, max_memory_ratio_before_queue = 0.5");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 700, max_memory_to_queue_ratio = 0.5");
 
     ClassifierPtr c = t.manager->acquire("all");
     ResourceLink link = c->get("memory");

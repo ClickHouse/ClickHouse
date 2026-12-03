@@ -157,7 +157,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         },
         {"admission_limit", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>()),
             "For `allocation_limit` nodes only. The effective admission threshold: while more memory is allocated, new queries wait in the queue "
-            "(the smaller of `max_memory_before_queue` and `max_memory_ratio_before_queue * max_memory`). NULL if there is no threshold."
+            "(the smaller of `max_memory_before_queue` and `max_memory_to_queue_ratio * max_memory`). NULL if there is no threshold."
         },
         // AllocationQueue
         {"rejects", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),

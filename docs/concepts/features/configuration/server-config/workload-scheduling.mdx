@@ -121,7 +121,7 @@ To customize workload the following settings could be used:
 * `max_memory_before_spill` - the soft memory limit above which the workload's queries are asked to spill reclaimable memory to disk, before the hard `max_memory` limit forces eviction. Experimental, see [Spilling reclaimable memory](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - the same soft limit as `max_memory_before_spill`, but normalized to this workload's `max_memory`. When both are set, the smaller resulting threshold wins.
 * `max_memory_before_queue` - the admission threshold: while the memory allocated in this workload exceeds it, new queries of the workload wait in the queue instead of starting. See [Queueing new queries](#queueing-new-queries).
-* `max_memory_ratio_before_queue` - the same admission threshold as `max_memory_before_queue`, but normalized to this workload's `max_memory`. When both are set, the smaller resulting threshold wins.
+* `max_memory_to_queue_ratio` - the same admission threshold as `max_memory_before_queue`, but normalized to this workload's `max_memory`. When both are set, the smaller resulting threshold wins.
 
 All limits specified through workload settings are independent for every resource. For example workload with `max_bytes_per_second = '10Mi'` will have 10 MB/s bandwidth limit for every read and write resource independently. If common limit for reading and writing is required, consider using the same resource for READ and WRITE access.
 
@@ -389,7 +389,7 @@ CREATE RESOURCE memory (MEMORY RESERVATION)
 -- Absolute admission threshold:
 CREATE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_before_queue = '6Gi', max_memory_before_spill = '8Gi'
 -- Or as a fraction of this workload's own max_memory:
-CREATE OR REPLACE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_ratio_before_queue = 0.6, max_memory_to_spill_ratio = 0.8
+CREATE OR REPLACE WORKLOAD all SETTINGS max_memory = '10Gi', max_memory_to_queue_ratio = 0.6, max_memory_to_spill_ratio = 0.8
 ```
 
 With these settings the workload queues new queries above 6 GiB, asks running queries to spill above 8 GiB, and evicts above 10 GiB.
