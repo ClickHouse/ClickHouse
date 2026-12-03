@@ -68,8 +68,8 @@ SELECT areaCartesian([[(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)], [(1, 1), (2,
 SELECT round(areaSpherical([[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]]::Polygon), 12), round(areaSpherical([[(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)]]::Polygon), 12);
 
 SELECT '-- The dictionary of a LowCardinality string always has an empty string, which is not a geometry and is not looked at';
-SELECT asText(if(number = 1, NULL, 'POINT(1 2)')) AS r, toTypeName(r) FROM numbers(3);
-SELECT nPoints(toLowCardinality(materialize('LINESTRING(0 0,1 1)'))), asText(geometryReverse(toLowCardinality(materialize('LINESTRING(0 0,1 1)')))), distanceCartesian(toLowCardinality(materialize('POINT(1 2)')), if(number = 1, NULL, 'POINT(4 6)')) FROM numbers(3);
+SELECT asText(toLowCardinality(if(number = 1, NULL, 'POINT(1 2)'))) AS r, toTypeName(r) FROM numbers(3);
+SELECT nPoints(toLowCardinality(materialize('LINESTRING(0 0,1 1)'))), asText(geometryReverse(toLowCardinality(materialize('LINESTRING(0 0,1 1)')))), distanceCartesian(toLowCardinality(materialize('POINT(1 2)')), toLowCardinality(if(number = 1, NULL, 'POINT(4 6)'))) FROM numbers(3);
 SELECT asText(s) FROM (SELECT toLowCardinality(arrayJoin(['POINT(1 2)', '', 'POINT(3 4)'])) AS s); -- { serverError CANNOT_PARSE_TEXT }
 
 SELECT '-- Errors';
