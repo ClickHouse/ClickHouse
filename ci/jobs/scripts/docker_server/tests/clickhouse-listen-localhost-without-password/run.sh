@@ -19,6 +19,10 @@
 # the users there and keeps the server on the loopback interface; `clickhouse docker-init` applies the password to
 # the users file that the server loads, or refuses to start with several of them. Either way, another container
 # must not get access without a password.
+# The same holds with a property of a user in the server arguments (`-- --users.default.password=`): the server reads
+# the users from the configuration files and not from its command line, so the password from `CLICKHOUSE_PASSWORD`
+# stays in effect, also when the users are in the main configuration (`user_directories` is removed), where the
+# command line is combined with that very file. `entrypoint.sh` does not start with the users in the main configuration.
 set -eo pipefail
 
 dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
@@ -91,6 +95,12 @@ cids[several]="$(
     -v "$config/second-users-file.xml":/etc/clickhouse-server/config.d/second-users-file.xml:ro \
     -v "$config/other-users.xml":/etc/clickhouse-server/other-users.xml:ro \
     --name "$(cname)" "$image"
+)"
+cids[argument]="$(docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password --name "$(cname)" "$image" -- --users.default.password=)"
+cids[main_config]="$(
+  docker run -d -e CLICKHOUSE_PASSWORD=listen_test_password \
+    -v "$dir/users-in-main-config.xml":/etc/clickhouse-server/config.d/users-in-main-config.xml:ro \
+    --name "$(cname)" "$image" -- --users.default.password=
 )"
 
 declare -A users=(
@@ -169,7 +179,7 @@ remoteQueryWithoutPassword() {
     clickhouse-client --host clickhouse --password '' --connect_timeout 2 --query 'SELECT 1' > /dev/null 2>&1
 }
 
-for name in alternate several; do
+for name in alternate several argument main_config; do
   # Until the server answers, or the container stops: the entrypoint may refuse the configuration.
   for _ in $(seq 1 "$((CLICKHOUSE_TEST_TRIES * CLICKHOUSE_TEST_SLEEP))"); do
     if ! running "$name" || localQueryWithAnyPassword "$name"; then
@@ -186,6 +196,10 @@ for name in alternate several; do
     fi
   fi
 done
+if ! running argument; then
+  echo "argument: the server does not start with a property of a user in the server arguments" >&2
+  exit 1
+fi
 
 # The server answers a local client, even if it does not let the client in.
 serverAnswers() {
