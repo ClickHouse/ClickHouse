@@ -229,7 +229,7 @@ namespace QueryPlanFormat
         {
             size_t remaining = MAX_EXPRESSION_LENGTH;
 
-            bool exhausted() const { return remaining == 0; }
+            [[nodiscard]] bool exhausted() const { return remaining == 0; }
             void charge(size_t size) { remaining -= std::min(size, remaining); }
 
             /// Clips to what is left, so one oversized leaf cannot carry the expression past the cap.
