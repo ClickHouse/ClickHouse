@@ -10935,11 +10935,12 @@ per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_minutes
         {"26.11", false, false, "New setting."}) \
     DECLARE(Float, iceberg_insert_snapshot_interval_minutes, 0, R"(
 How often, in minutes, an `INSERT` into an Iceberg table commits the rows it has inserted so far, so they become visible
-before the `INSERT` ends. A fraction of a minute is allowed. Every insert stream commits the data files it has written in a snapshot of their own at the first block it
-consumes once this interval has passed since it began or started its last commit, and the rest are committed at the end. So with
-`max_insert_threads` greater than `1`, every stream commits its own snapshots. With `0`, the `INSERT` commits one snapshot.
-An incremental refresh of a materialized view always commits one snapshot. A failure of the `INSERT` does not roll back the
-snapshots it has committed, and once the commit of a snapshot fails, the `INSERT` commits no more snapshots.
+before the `INSERT` ends. A fraction of a minute is allowed. Every insert stream commits the data files it has written
+in a snapshot of their own at the first block it consumes once this interval has passed since it began or started its
+last commit, and the rest are committed at the end. So with `max_insert_threads` greater than `1`, every stream commits
+its own snapshots. With `0`, the `INSERT` commits one snapshot. An incremental refresh of a materialized view always
+commits one snapshot. A failure of the `INSERT` does not roll back the snapshots it has committed, and once the commit
+of a snapshot fails, the `INSERT` commits no more snapshots.
 )", 0, \
         {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_max_partitions, 100, R"(
