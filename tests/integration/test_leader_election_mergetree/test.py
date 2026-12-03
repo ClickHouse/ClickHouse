@@ -2835,7 +2835,7 @@ def test_clear_old_mutations_stops_when_lease_goes_stale_mid_loop(started_cluste
     try:
         node1.query(
             f"""
-            CREATE TABLE {table} UUID '{SHARED_UUID_CLEAR_MUTATIONS_MID_LOOP}' (x UInt64)
+            CREATE TABLE {table} UUID '{SHARED_UUID_CLEAR_MUTATIONS_MID_LOOP}' (x UInt64, y UInt64)
             ENGINE = MergeTree ORDER BY x
             SETTINGS {TABLE_SETTINGS}, finished_mutations_to_keep = 100,
                      merge_tree_clear_old_parts_interval_seconds = 60,
@@ -2844,10 +2844,10 @@ def test_clear_old_mutations_stops_when_lease_goes_stale_mid_loop(started_cluste
         )
         wait_for_leader([node1], table_name=table)
 
-        node1.query(f"INSERT INTO {table} VALUES (1)")
+        node1.query(f"INSERT INTO {table} VALUES (1, 0)")
         for value in (10, 20):
             node1.query(
-                f"ALTER TABLE {table} UPDATE x = {value} WHERE 1 SETTINGS mutations_sync = 1"
+                f"ALTER TABLE {table} UPDATE y = {value} WHERE 1 SETTINGS mutations_sync = 1"
             )
 
         mutations_before = int(
@@ -2878,6 +2878,7 @@ def test_clear_old_mutations_stops_when_lease_goes_stale_mid_loop(started_cluste
             node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
         except Exception:
             pass
+
 
 SHARED_UUID_MERGE_TMP_COLLISION = "12345678-abcd-abcd-abcd-12345678ab27"
 
