@@ -122,6 +122,16 @@ bool lastTableEndsWithSampleRatio(const ASTSelectQuery & select)
     return table_expression.sample_size && !table_expression.sample_offset && !table_expression.stream_settings;
 }
 
+/// Whether the SELECT-first form prints a standalone `OFFSET` right after the FROM clause.
+bool standaloneOffsetFollowsTables(const ASTSelectQuery & select)
+{
+    return select.limitOffset() && !select.limitLength() && !select.limitAfter() && !select.limitUntil()
+        && !select.aliases() && !select.prewhere() && !select.where() && !select.groupBy() && !select.group_by_all
+        && !select.group_by_with_rollup && !select.group_by_with_cube && !select.group_by_with_totals
+        && !select.having() && !select.window() && !select.qualify() && !select.orderBy() && !select.order_by_all
+        && !select.shuffle && !select.limitByLength();
+}
+
 }
 
 
@@ -204,12 +214,9 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
         ostr << s.nl_or_ws;
     }
 
-    /// When a table has a SAMPLE clause and the query has a standalone OFFSET
-    /// (without LIMIT), use FROM-first syntax so that SELECT separates SAMPLE
-    /// from OFFSET.  Otherwise, the formatted "... SAMPLE r OFFSET n ..." is
-    /// ambiguous: the parser would consume OFFSET as the SAMPLE offset instead
-    /// of a query-level OFFSET.
-    bool format_from_first = (sampleSize() || lastTableEndsWithSampleRatio(*this)) && limitOffset() && !limitLength();
+    /// Use FROM-first syntax when the SELECT-first form would print the standalone `OFFSET` right after a `SAMPLE` ratio:
+    /// the parser would read it as the sample offset.
+    bool format_from_first = lastTableEndsWithSampleRatio(*this) && standaloneOffsetFollowsTables(*this);
 
     if (format_from_first && tables())
     {

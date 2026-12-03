@@ -25,3 +25,6 @@ SELECT 'cross join', formatQuery($$FROM system.one AS a CROSS JOIN system.one AS
 SELECT 'view comma join', formatQuery($$CREATE VIEW v AS FROM system.one AS a, system.one AS b SAMPLE 0.5 SELECT 1 OFFSET 10$$) AS f, formatQuery(f) = f;
 SELECT 'infile table', formatQuery($$INSERT INTO t (FROM `infile` SAMPLE 0.5 SELECT 1 OFFSET 10)$$) AS f, formatQuery(f) = f;
 SELECT formatQuery($$INSERT INTO t FROM infile SELECT 1$$);
+SELECT 'insert where', formatQuery($$INSERT INTO t SELECT 1 FROM system.one SAMPLE 0.5 WHERE 1 OFFSET 10$$) AS f, formatQuery(f) = f;
+SELECT 'insert sample offset', formatQuery($$INSERT INTO t SELECT 1 FROM system.one SAMPLE 0.5 OFFSET 0.5 OFFSET 10$$) AS f, formatQuery(f) = f;
+SELECT 'where', formatQuery($$FROM system.one SAMPLE 0.5 SELECT 1 WHERE 1 OFFSET 10$$) AS f, formatQuery(f) = f;

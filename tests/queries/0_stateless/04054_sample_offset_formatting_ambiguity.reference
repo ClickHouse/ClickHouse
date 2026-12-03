@@ -22,3 +22,6 @@ cross join	FROM system.one AS a\nCROSS JOIN system.one AS b\nSAMPLE 5 / 10\nSELE
 view comma join	CREATE VIEW v\nAS FROM system.one AS a, system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
 infile table	INSERT INTO t FROM infile\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
 INSERT INTO t SELECT 1\nFROM infile
+insert where	INSERT INTO t SELECT 1\nFROM system.one\nSAMPLE 5 / 10\nWHERE 1\nOFFSET 10	1
+insert sample offset	INSERT INTO t SELECT 1\nFROM system.one\nSAMPLE 5 / 10 OFFSET 5 / 10\nOFFSET 10	1
+where	SELECT 1\nFROM system.one\nSAMPLE 5 / 10\nWHERE 1\nOFFSET 10	1
