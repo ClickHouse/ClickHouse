@@ -102,16 +102,20 @@ Esta página descreve o processo para habilitar a implantação de serviços em 
   ## Migrar serviços existentes {#migrate-to-hipaa}
 </div>
 
-É altamente recomendável que os clientes implantem serviços em ambientes em conformidade, quando necessário. O processo de migrar serviços de uma região padrão para uma região compatível com a HIPAA envolve a restauração a partir de um backup e pode exigir algum tempo de inatividade.
+É altamente recomendável que os clientes implantem serviços em ambientes em conformidade, quando necessário. O processo de migrar serviços de uma região padrão para uma região compatível com a HIPAA envolve a restauração a partir de um backup e pode exigir alguma indisponibilidade.
 
 Se for necessário migrar de regiões padrão para regiões compatíveis com a HIPAA, siga estas etapas para realizar migrações por autoatendimento:
 
 1. Selecione o serviço a ser migrado.
 2. Clique em **Backups** no lado esquerdo.
-3. Clique em **Restore** ao lado do backup a ser restaurado.
-4. Em **Conformidade**, selecione **HIPAA** para restaurar o backup em um serviço em conformidade com a HIPAA.
-5. Quando a restauração for concluída, execute algumas consultas para verificar se os esquemas e as contagens de registros estão conforme o esperado.
-6. Exclua o serviço antigo.
+3. Teste primeiro: faça um backup e restaure-o em uma região compatível com a HIPAA em um serviço descartável, registrando quanto tempo cada operação leva. Esse será o tempo de indisponibilidade esperado.
+4. Interrompa todos os inserts no serviço: ClickPipes, jobs de ingestão e aplicações que gravam dados. (a indisponibilidade começa aqui)
+5. Execute um backup e aguarde sua conclusão.
+6. No novo backup, selecione os três pontos à esquerda.
+7. Selecione o **Tipo de região** para restaurar o backup em uma região compatível com a HIPAA.
+8. Quando a restauração for concluída, execute algumas consultas para verificar se os esquemas e as contagens de registros estão conforme o esperado. Verifique também usuários, concessões, dicionários e ClickPipes.
+9. Redirecione as aplicações e a ingestão para o novo serviço e retome os inserts. (a indisponibilidade termina aqui)
+10. Exclua o serviço antigo após 1–7 dias, e não imediatamente: o encerramento é irreversível e remove também os backups do serviço.
 
 <Info>
   **Restrições**

@@ -102,16 +102,20 @@ Esta página describe el proceso para habilitar el despliegue de servicios confo
   ## Migrar servicios existentes {#migrate-to-hipaa}
 </div>
 
-Se recomienda encarecidamente a los clientes desplegar servicios en entornos que cumplan la normativa cuando sea necesario. El proceso de migrar servicios de una región estándar a una región compatible con HIPAA implica restaurarlos a partir de una copia de seguridad y puede requerir cierto tiempo de inactividad.
+Se recomienda encarecidamente a los clientes desplegar servicios en entornos que cumplan la normativa cuando sea necesario. El proceso de migrar servicios de una región estándar a una región conforme con HIPAA implica restaurarlos a partir de una copia de seguridad y puede requerir cierto tiempo de inactividad.
 
-Si necesita migrar de regiones estándar a regiones compatibles con HIPAA, siga estos pasos para realizar migraciones de autoservicio:
+Si necesita migrar de regiones estándar a regiones conformes con HIPAA, siga estos pasos para realizar migraciones de autoservicio:
 
 1. Seleccione el servicio que se va a migrar.
 2. Haga clic en **Copias de seguridad** en el lado izquierdo.
-3. Haga clic en **Restaurar** junto a la copia de seguridad que se va a restaurar.
-4. En **Cumplimiento normativo**, seleccione **HIPAA** para restaurar la copia de seguridad en un servicio conforme con HIPAA.
-5. Cuando se complete la restauración, ejecute algunas consultas para verificar que los esquemas y los recuentos de registros sean los esperados.
-6. Elimine el servicio anterior.
+3. Haga primero una prueba: cree una copia de seguridad y restáurela en una región conforme con HIPAA en un servicio desechable, y anote cuánto tarda cada operación. Ese será el tiempo de inactividad previsto.
+4. Detenga todas las inserciones en el servicio: ClickPipes, trabajos de ingestión y procesos de escritura de las aplicaciones. (aquí comienza el tiempo de inactividad)
+5. Cree una copia de seguridad y espere a que se complete.
+6. En la nueva copia de seguridad, seleccione los tres puntos de la izquierda.
+7. Seleccione el **Tipo de región** para restaurar la copia de seguridad en una región conforme con HIPAA.
+8. Cuando se complete la restauración, ejecute algunas consultas para verificar que los esquemas y los recuentos de registros sean los esperados. Compruebe también los usuarios, los permisos, los diccionarios y ClickPipes.
+9. Redirija las aplicaciones y la ingestión al nuevo servicio y reanude las inserciones. (aquí termina el tiempo de inactividad)
+10. Elimine el servicio anterior pasados entre 1 y 7 días, no de inmediato: la eliminación es irreversible y borra también sus copias de seguridad.
 
 <Info>
   **Restricciones**

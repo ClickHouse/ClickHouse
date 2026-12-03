@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-03T21:25:23.512Z",
+          "updatedAt": "2026-12-03T21:32:22.722Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "es": {
-          "updatedAt": "2026-12-03T21:25:23.005Z",
+          "updatedAt": "2026-12-03T21:32:22.283Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "zh": {
-          "updatedAt": "2026-12-03T21:25:23.376Z",
+          "updatedAt": "2026-12-03T21:32:22.603Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T21:25:23.237Z",
+          "updatedAt": "2026-12-03T21:32:22.486Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ja": {
-          "updatedAt": "2026-12-03T21:25:23.087Z",
+          "updatedAt": "2026-12-03T21:32:22.364Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ru": {
-          "updatedAt": "2026-12-03T21:25:23.307Z",
+          "updatedAt": "2026-12-03T21:32:22.544Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ar": {
-          "updatedAt": "2026-12-03T21:25:23.444Z",
+          "updatedAt": "2026-12-03T21:32:22.666Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         },
         "ko": {
-          "updatedAt": "2026-12-03T21:25:23.165Z",
+          "updatedAt": "2026-12-03T21:32:22.429Z",
           "fileName": "docs.json",
           "postProcessHash": "9cc1a93de55a8c18232c999be1372fc594a3fe283ce15505ab60390e75e82b17"
         }
@@ -98782,47 +98782,47 @@
     },
     {
       "fileId": "f6ecab825f1b2d4bcebd51e82ab89ae2dc0706dd4f281a095cf42c7c0cf242fc",
-      "versionId": "68ba33782ca31e90a50ddd4da000f4ffde85a990acd1d209c9228a130178d1a0",
+      "versionId": "449a288650dbb787b8483570fc888f89abd50c17be5833ba2e3849d3e74949a0",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-03T00:43:31.836Z",
+          "updatedAt": "2026-12-03T21:32:24.247Z",
           "fileName": "zh/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "0144978242f64599a5236ae296823fe0f709fd59c6ff0f7b72287f5806b5fece"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T00:43:31.838Z",
-          "fileName": "es/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "9e9d5f0e7993616c8be2854738729f4ca3105329a1c58df2ffef1b1e8ce10f23"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T00:43:31.838Z",
-          "fileName": "fr/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "c44a04e9f0d20165e60706c97191892ad656daa3baac65eacea0e79bdb13bc74"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T00:43:31.839Z",
-          "fileName": "pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "4dfc6bf79c41ca0778c306afd6c6b76ce31976915a0fa5a6cfc03d8ddf8e3351"
-        },
-        "ja": {
-          "updatedAt": "2026-12-03T00:43:31.841Z",
-          "fileName": "ja/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "b8946d31e99b24e6f3ab195fe09b511b67e5c81d9ddcb906a0b4815475009c9e"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T00:43:31.842Z",
-          "fileName": "ko/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "c8adc674e2b4f3a386e288d418a9e7ce900cd604e43a8a0dd015bd871b1f82c1"
+          "postProcessHash": "3ea9e4167d3c240937c178c316db088cdf1d81c32b3ccab3950b99d32fe5f312"
         },
         "ru": {
-          "updatedAt": "2026-12-03T00:43:31.842Z",
+          "updatedAt": "2026-12-03T21:32:24.247Z",
           "fileName": "ru/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "271190df3ff3b4bff938e472a3b7e15c908e1bfa8bfa135738c1771a41a8dd37"
+          "postProcessHash": "1a7bb2539811c5fc30cc49091814b6ff3da16089d799b305dcf82e1bdb28dc37"
+        },
+        "ko": {
+          "updatedAt": "2026-12-03T21:32:24.248Z",
+          "fileName": "ko/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "98fc8cc1676e0fa2c1f025454108df839e0fbfdfad0ee56a0d8196fce2ae0c17"
         },
         "ar": {
-          "updatedAt": "2026-12-03T00:43:31.842Z",
+          "updatedAt": "2026-12-03T21:32:24.248Z",
           "fileName": "ar/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
-          "postProcessHash": "e69a9f60e37d759beae51331625211fa4b619164cbbd386cb2f8e6dd1cffc10c"
+          "postProcessHash": "c53b9fdc1d206f0975b3ef3dc393185409c61331d396d94902aa17f3d04ebb73"
+        },
+        "ja": {
+          "updatedAt": "2026-12-03T21:32:24.248Z",
+          "fileName": "ja/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "38c4ad1065d63819703c1980210db63252a1fd1739da7ca5220721d4efbe4921"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-03T21:32:24.248Z",
+          "fileName": "pt-BR/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "b0de0bd8804ea13663750cb22a85802953afdfcaa89274c7af484326e1859c44"
+        },
+        "fr": {
+          "updatedAt": "2026-12-03T21:32:24.249Z",
+          "fileName": "fr/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "8b9333dcb906df01b8f6ebc0b013cfbf762d731782de33c811d3a9eee300f950"
+        },
+        "es": {
+          "updatedAt": "2026-12-03T21:32:24.249Z",
+          "fileName": "es/products/cloud/guides/security/compliance/hipaa-onboarding.mdx",
+          "postProcessHash": "47393ec8b60ba91875350c900663d072e4ad85043848cc2e3e8e36877d08ca13"
         }
       },
       "fileName": "products/cloud/guides/security/compliance/hipaa-onboarding.mdx"
