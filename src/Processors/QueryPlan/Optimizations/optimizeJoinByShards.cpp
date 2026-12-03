@@ -16,6 +16,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/FullSortingMergeJoin.h>
+#include <Interpreters/SpillingHashJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -1006,11 +1007,13 @@ static bool partsFollowPartitionKey(const ReadFromMergeTree & reading, const Ran
 
 static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
 {
+    /// A hash join, or a hash join which can spill to disk: every group of partitions gets its own
+    /// (see `IJoin::cloneForShard`).
     const auto & join = join_step.getJoin();
-    if (!typeid_cast<const HashJoin *>(join.get()))
+    if (!typeid_cast<const HashJoin *>(join.get()) && !typeid_cast<const SpillingHashJoin *>(join.get()))
         return;
 
-    if (join->hasDelayedBlocks() || !join->isCloneSupported())
+    if (!join->isCloneForShardSupported())
         return;
 
     const auto & table_join = join->getTableJoin();

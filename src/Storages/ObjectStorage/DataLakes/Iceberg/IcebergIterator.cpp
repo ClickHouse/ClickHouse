@@ -197,8 +197,12 @@ IcebergIterator::IcebergIterator(
     /// Every manifest entry is logged when the trace is requested, so the manifests cannot be skipped then.
     const bool per_entry_trace_requested
         = getIcebergMetadataLogLevel(local_context) >= DB::IcebergMetadataLogLevel::ManifestFileEntry;
+    /// A manifest is skipped before it is opened, so before it is known whether its data files are read with the legacy
+    /// schema and must not be skipped by partition values (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    const bool may_match_by_unconfirmed_names = data_snapshot && data_snapshot->legacy_schema_scope
+        && !data_snapshot->legacy_schema_scope->namesAreConfirmedByMapping();
     const bool manifest_list_pruning_enabled = manifest_filter_dag && data_snapshot && table_state_snapshot
-        && data_snapshot->partition_specs && !per_entry_trace_requested
+        && data_snapshot->partition_specs && !per_entry_trace_requested && !may_match_by_unconfirmed_names
         && local_context->getSettingsRef()[Setting::use_iceberg_partition_pruning]
         && local_context->getSettingsRef()[Setting::use_iceberg_manifest_list_partition_pruning];
 
@@ -395,7 +399,8 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_list_entry.partition_spec_id,
         local_context,
         manifest_filter_dag,
-        table_state_snapshot->schema_id);
+        table_state_snapshot->schema_id,
+        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
 }
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
