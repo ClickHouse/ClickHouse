@@ -217,7 +217,11 @@ StorageKafka::StorageKafka(
         tasks.emplace_back(std::make_shared<TaskContext>(std::move(task)));
     }
 
-    heartbeat_task = getContext()->getMessageBrokerSchedulePool()->createTask(getStorageID(), log->name(), [this]{ heartbeatFunc(); });
+    /// Not in the pool of the streaming tasks: a streaming task keeps its thread while it collects
+    /// a block, for as long as `kafka_flush_interval_ms`, so when all the threads of that pool are
+    /// taken by streaming tasks, nothing would send the heartbeats, and the consumers would lose
+    /// their membership in the group after the session timeout. A heartbeat is a short request.
+    heartbeat_task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (heartbeats)", [this]{ heartbeatFunc(); });
     heartbeat_task->deactivate();
 
     consumers.resize(num_consumers);
