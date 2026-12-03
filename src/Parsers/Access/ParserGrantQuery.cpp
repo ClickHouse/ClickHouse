@@ -651,7 +651,7 @@ Allows executing [ALTER](/reference/statements/alter/index) queries according to
   - `ALTER CLEAR COLUMN`. Level: `COLUMN`. Aliases: `CLEAR COLUMN`
   - `ALTER RENAME COLUMN`. Level: `COLUMN`. Aliases: `RENAME COLUMN`
   - `ALTER INDEX`. Level: `GROUP`. Aliases: `INDEX`
-  - `ALTER ORDER BY`. Level: `TABLE`. Aliases: `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`
+  - `ALTER ORDER BY`. Level: `TABLE`. Aliases: `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`, `ALTER MODIFY PRIMARY KEY`, `MODIFY PRIMARY KEY`
   - `ALTER SAMPLE BY`. Level: `TABLE`. Aliases: `ALTER MODIFY SAMPLE BY`, `MODIFY SAMPLE BY`
   - `ALTER ADD INDEX`. Level: `TABLE`. Aliases: `ADD INDEX`
   - `ALTER DROP INDEX`. Level: `TABLE`. Aliases: `DROP INDEX`
