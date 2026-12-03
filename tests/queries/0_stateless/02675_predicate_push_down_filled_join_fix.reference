@@ -1,4 +1,4 @@
-Expression (((Project names + (Projection + )) + Post Join Actions))
+Expression (((Project names + (Projection + WHERE)) + Post Join Actions))
 Header: t1.id UInt64
         t1.value String
         t2.value String
