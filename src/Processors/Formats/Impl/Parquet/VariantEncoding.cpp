@@ -714,8 +714,7 @@ void decodeValueIntoTypedPath(
         return;
     }
 
-    /// TODO: Add a fast path for simple conversions (number -> number, string -> number,
-    /// number -> string, etc.) that doesn't create a column per value.
+    /// TODO: A fast path for simple conversions (number -> number, string -> number, number -> string, etc.) without a column per value.
     auto value_column = type->createColumn();
     decodeValueIntoColumn(data, pos, context, depth, *value_column);
     auto & cast = context.typed_path_casts->try_emplace(typed_type_name, typed_type).first->second;

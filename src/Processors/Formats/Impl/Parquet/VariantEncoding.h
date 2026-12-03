@@ -31,7 +31,6 @@ struct VariantSettings
     bool use_partial_match_to_skip_paths_by_regexp = true;
 };
 
-/// By the name of the typed path type.
 using TypedPathCasts = UnorderedMapWithMemoryTracking<String, CastColumnToType>;
 
 /// Decodes variant values, given as their `metadata` and `value` blobs, into a column of `output_type`,
