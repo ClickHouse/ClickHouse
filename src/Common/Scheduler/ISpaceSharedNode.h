@@ -64,7 +64,7 @@ public:
     virtual void updateMinMaxAllocated(ResourceCost new_value) = 0;
 
     /// True iff a parent `AllocationLimit` has an admission threshold. Then every new allocation, including
-    /// a zero-size one, waits in the queue for admission, and increases of running allocations go first.
+    /// a zero-size one, waits in the queue for admission.
     bool admission_queueing = false;
 
     /// Updates `admission_queueing` and recursively propagates to children.

@@ -275,10 +275,9 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
     IncreaseRequest * old_increase = increase;
     if (new_increase)
     {
-        if (new_increase->kind == IncreaseRequest::Kind::Pending && allocated > admission_limit)
+        if (new_increase->kind == IncreaseRequest::Kind::Pending && allocated > admission_limit && !canEvictForAdmission(*new_increase))
         {
-            // A new allocation waits until memory is released below the admission threshold.
-            // Nothing is killed for it. Children serve increases of running allocations first.
+            // A new allocation waits until memory is released below the admission threshold
             increase = nullptr;
         }
         else if (allocated + new_increase->size > max_allocated)
@@ -315,6 +314,15 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
         increase = nullptr; // No more increase requests
 
     return increase != old_increase;
+}
+
+bool AllocationLimit::canEvictForAdmission(IncreaseRequest & request)
+{
+    // Victim selection has no side effects. It finds a victim only if eviction rules let the new
+    // allocation displace one, e.g. one of lower precedence. Such an allocation is not held back
+    // by the admission threshold: it grows under the soft and hard limits like any running one.
+    String details;
+    return selectAllocationToKill(request, max_allocated, details) != nullptr;
 }
 
 bool AllocationLimit::setDecrease(DecreaseRequest * new_decrease)

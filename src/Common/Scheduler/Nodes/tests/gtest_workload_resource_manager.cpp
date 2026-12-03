@@ -5155,14 +5155,14 @@ TEST(SchedulerWorkloadResourceManager, WorkloadSettingsAdmissionThreshold)
     EXPECT_EQ(exact.getAdmissionAllocationLimit(CostUnit::MemoryByte), 300);
 
     // The ratio is a fraction of `max_memory` and the smaller value wins
-    EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, 400);
+    EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, 400);
     EXPECT_EQ(parse({{"max_memory", Field(Int64(1000))}, {"max_memory_before_queue", Field(Int64(300))},
-        {"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, 300);
+        {"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, 300);
 
     // Without `max_memory` the ratio has no base
-    EXPECT_EQ(parse({{"max_memory_to_queue_ratio", Field(Float64(0.4))}}).max_memory_before_queue, WorkloadSettings::unlimited);
+    EXPECT_EQ(parse({{"max_memory_ratio_before_queue", Field(Float64(0.4))}}).max_memory_before_queue, WorkloadSettings::unlimited);
 
-    EXPECT_THROW(parse({{"max_memory_to_queue_ratio", Field(Float64(1.5))}}), DB::Exception);
+    EXPECT_THROW(parse({{"max_memory_ratio_before_queue", Field(Float64(1.5))}}), DB::Exception);
 }
 
 TEST(SchedulerWorkloadResourceManager, WorkloadSettingsPerResourceScheduler)
@@ -5770,7 +5770,7 @@ struct WaitingQuery
         {
             try
             {
-                MemoryReservation reservation(link, name, 0, 1);
+                MemoryReservation reservation(link, name, 0, 1, std::chrono::steady_clock::now() + std::chrono::seconds(60));
                 admitted = true;
                 released.wait();
             }
@@ -5886,7 +5886,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdSmalle
 
     t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
     // Effective threshold = min(max_memory_before_queue = 700, 0.5 * max_memory = 500) = 500.
-    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 700, max_memory_to_queue_ratio = 0.5");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 700, max_memory_ratio_before_queue = 0.5");
 
     ClassifierPtr c = t.manager->acquire("all");
     ResourceLink link = c->get("memory");
@@ -5900,7 +5900,7 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdSmalle
     MemoryReservation admitted(link, "admitted", 0, 1, deadlineIn(std::chrono::seconds(60)));
 }
 
-TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdDoesNotBlockLowerPrecedence)
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdPrecedence)
 {
     ResourceTest t;
 
@@ -5914,13 +5914,52 @@ TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdDoesNo
     ResourceLink high_link = high->get("memory");
     ResourceLink low_link = low->get("memory");
 
-    TestAllocation a(low_link, "a", 600);
+    std::optional<TestAllocation> a;
+    a.emplace(low_link, "a", 600);
+    a->waitSync();
+
+    // A new query of the same or lower precedence than the running ones waits
+    WaitingQuery waiting(low_link, "waiting");
+    waitPendingAllocations(low_link, 1);
+
+    // A higher-precedence query may evict the running lower-precedence one, so the threshold does not hold it back
+    {
+        MemoryReservation admitted(high_link, "admitted", 0, 1, deadlineIn(std::chrono::seconds(10)));
+    }
+
+    // It then grows like a running query: over the hard limit it evicts the lower-precedence one
+    TestAllocation b(high_link, "b", 600);
+    a->waitKilled();
+    a.reset();
+    b.waitSync();
+    EXPECT_FALSE(waiting.admitted);
+
+    // The lower-precedence query waits for its own peers and for higher precedence
+    b.setSize(0);
+    b.waitSync();
+    waiting.waitAdmitted();
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionThresholdEqualPrecedenceWaits)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 1000, max_memory_before_queue = 500");
+    t.query("CREATE WORKLOAD x IN all");
+    t.query("CREATE WORKLOAD y IN all");
+
+    ClassifierPtr x = t.manager->acquire("x");
+    ClassifierPtr y = t.manager->acquire("y");
+    ResourceLink x_link = x->get("memory");
+    ResourceLink y_link = y->get("memory");
+
+    TestAllocation a(x_link, "a", 600);
     a.waitSync();
 
-    // The high-precedence query waits for memory that only the low-precedence one can release,
-    // so it must not block the low-precedence growth.
-    WaitingQuery waiting(high_link, "waiting");
-    waitPendingAllocations(high_link, 1);
+    // A sibling of equal precedence may not evict, so it waits
+    WaitingQuery waiting(y_link, "waiting");
+    waitPendingAllocations(y_link, 1);
     a.setSize(700);
     a.waitSync();
     EXPECT_FALSE(waiting.admitted);

@@ -62,7 +62,7 @@ struct WorkloadSettings
     Int64 max_memory_before_spill = unlimited;
 
     /// Admission threshold: while the workload's allocated memory is above it, new queries wait in the queue.
-    /// Computed as the minimum of the absolute `max_memory_before_queue` and `max_memory_to_queue_ratio * max_memory`.
+    /// Computed as the minimum of the absolute `max_memory_before_queue` and `max_memory_ratio_before_queue * max_memory`.
     /// `unlimited` means new queries never wait for it.
     Int64 max_memory_before_queue = unlimited;
 

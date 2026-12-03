@@ -179,26 +179,9 @@ bool PrecedenceAllocation::setIncrease(ISpaceSharedNode & from_child, IncreaseRe
     else if (new_increase && !detach_child)
         increasing_children.insert(from_child);
 
-    return selectIncrease();
-}
-
-bool PrecedenceAllocation::selectIncrease()
-{
+    // Update current increase request
     IncreaseRequest * old_increase = increase;
     increase_child = increasing_children.empty() ? nullptr : &*increasing_children.begin();
-    if (admission_queueing)
-    {
-        // A new allocation may wait for memory that only running allocations can release.
-        // Their increases go first, regardless of precedence, so they can finish.
-        for (auto & child : increasing_children)
-        {
-            if (child.increase->kind != IncreaseRequest::Kind::Pending)
-            {
-                increase_child = &child;
-                break;
-            }
-        }
-    }
     increase = increase_child ? increase_child->increase : nullptr;
     return old_increase != increase;
 }
@@ -251,8 +234,6 @@ void PrecedenceAllocation::updateAdmissionQueueing(bool new_value)
     admission_queueing = new_value;
     for (auto & [_, child] : children)
         child->updateAdmissionQueueing(admission_queueing);
-    if (selectIncrease() && parent)
-        propagate(Update().setIncrease(increase));
 }
 
 }

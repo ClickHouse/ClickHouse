@@ -188,7 +188,7 @@ void WorkloadSettings::initFromChanges(const ASTCreateWorkloadQuery::SettingsCha
         std::optional<Int64> max_memory_before_spill;
         std::optional<Float64> max_memory_to_spill_ratio;
         std::optional<Int64> max_memory_before_queue;
-        std::optional<Float64> max_memory_to_queue_ratio;
+        std::optional<Float64> max_memory_ratio_before_queue;
 
         static Float64 getFloat64(const String & name, const Field & field)
         {
@@ -322,13 +322,13 @@ void WorkloadSettings::initFromChanges(const ASTCreateWorkloadQuery::SettingsCha
             }
             else if (name == "max_memory_before_queue")
                 max_memory_before_queue = getNotNegativeInt64(name, value);
-            else if (name == "max_memory_to_queue_ratio")
+            else if (name == "max_memory_ratio_before_queue")
             {
                 Float64 ratio = getNotNegativeFloat64(name, value);
                 if (ratio > 1.0)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Workload setting '{}' must be in the range [0, 1], got {}", name, ratio);
-                max_memory_to_queue_ratio = ratio;
+                max_memory_ratio_before_queue = ratio;
             }
             else if (throw_on_unknown_setting)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown workload setting '{}'", name);
@@ -510,7 +510,7 @@ void WorkloadSettings::initFromChanges(const ASTCreateWorkloadQuery::SettingsCha
     // Admission threshold (new queries wait above it)
     max_memory_before_queue = get_threshold(
         get_value(specific.max_memory_before_queue, regular.max_memory_before_queue, Int64(0)),
-        get_value(specific.max_memory_to_queue_ratio, regular.max_memory_to_queue_ratio, 0.0));
+        get_value(specific.max_memory_ratio_before_queue, regular.max_memory_ratio_before_queue, 0.0));
 }
 
 }
