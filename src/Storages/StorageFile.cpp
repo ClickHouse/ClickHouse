@@ -3691,18 +3691,18 @@ void ReadFromFile::createIterator(const ActionsDAG::Node * predicate)
         storage->format_settings);
 }
 
-StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryConditionCacheKey() const
+bool ReadFromFile::canUseTopKQueryConditionCache() const
 {
     const auto & settings = getContext()->getSettingsRef();
     if (!top_k_filter || !settings[Setting::use_query_condition_cache] || !settings[Setting::use_query_condition_cache_for_top_k])
-        return {};
+        return false;
 
     /// Only plain local files have version tokens. A table without a UUID (the `file` table function, or a
     /// `File` table in a database without UUIDs) keeps its entries under a synthetic `table_id`
     /// (see `QueryConditionCache::getTableIdForFileEntries`), which partitions the TopK entries as well.
     /// With distributed processing the files arrive from the initiator at run time.
     if (storage->use_table_fd || storage->archive_info || storage->distributed_processing)
-        return {};
+        return false;
 
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
     /// key covers, and so must the rows the filter drops after the format, which do not make the threshold.
@@ -3710,11 +3710,18 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     /// pushed into the format (without the conjuncts on virtual and hive partition columns).
     /// Without any of them nothing else drops rows. A row policy is covered by neither.
     if (query_info.row_level_filter)
+        return false;
+
+    return !std::ranges::any_of(
+        top_k_filter->columns_deciding_threshold, [&](const String & name) { return info.hasDefaultOfColumnOrParent(name); });
+}
+
+StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryConditionCacheKey() const
+{
+    if (!canUseTopKQueryConditionCache())
         return {};
 
-    if (std::ranges::any_of(top_k_filter->columns_deciding_threshold, [&](const String & name) { return info.hasDefaultOfColumnOrParent(name); }))
-        return {};
-
+    const auto & settings = getContext()->getSettingsRef();
     auto key = std::make_shared<StorageFileSource::TopKQueryConditionCacheKey>();
     size_t condition_hash = 0;
     if (filter_actions_dag)
@@ -3933,8 +3940,7 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     format_filter_info->keep_filter_column_statistics = filter_actions_dag && !storage->use_table_fd && !storage->archive_info
         && ctx->getSettingsRef()[Setting::use_parquet_metadata_cache];
     auto top_k_query_condition_cache_key = makeTopKQueryConditionCacheKey();
-    /// A statistics-only threshold compares no rows: its entries drop only the row groups it skipped.
-    if (top_k_query_condition_cache_key && top_k_filter->filter_rows)
+    if (top_k_query_condition_cache_key)
     {
         /// The verdicts written under the key also cover row groups whose rows were all returned
         /// before the threshold got tight enough to drop them.

@@ -535,6 +535,8 @@ public:
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
     bool supportsTopKStatisticsOnlyFilter() const override { return true; }
+    const FormatTopKFilterInfo * getTopKFilter() const override { return top_k_filter.get(); }
+    bool canUseTopKQueryConditionCache() const override;
 
     bool supportsMinMaxFromStatistics() const override;
     void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
