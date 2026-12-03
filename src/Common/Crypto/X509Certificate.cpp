@@ -195,7 +195,7 @@ std::string X509Certificate::subjectName() const
 /// "admin\0.evil.com") would be silently truncated to "admin", letting a certificate impersonate a
 /// different subject during authentication. Preserving the exact bytes makes such a value compare
 /// unequal to any NUL-free configured subject, and also avoids silent truncation of long names.
-static std::string extractNameEntry(X509_NAME * name, uint nid)
+static std::string extractNameEntry(const X509_NAME * name, uint nid)
 {
     if (!name)
         return {};
@@ -213,11 +213,11 @@ static std::string extractNameEntry(X509_NAME * name, uint nid)
         return {};
 
     const unsigned char * bytes = ASN1_STRING_get0_data(data);
-    const int length = ASN1_STRING_length(data);
-    if (!bytes || length < 0)
+    const size_t length = ASN1_STRING_get_length(data);
+    if (!bytes)
         return {};
 
-    return std::string(reinterpret_cast<const char *>(bytes), static_cast<size_t>(length));
+    return std::string(reinterpret_cast<const char *>(bytes), length);
 }
 
 std::string X509Certificate::issuerName(uint nid) const
@@ -252,16 +252,28 @@ std::string X509Certificate::publicKeyAlgorithm() const
     return std::string(buf);
 }
 
+/// `ASN1_STRING` is opaque since OpenSSL 4.0, and its data is not guaranteed to be NUL-terminated.
+static std::string asn1StringToString(const ASN1_STRING * str)
+{
+    if (!str)
+        return {};
+
+    const unsigned char * bytes = ASN1_STRING_get0_data(str);
+    const size_t length = ASN1_STRING_get_length(str);
+    if (!bytes)
+        return {};
+
+    return std::string(reinterpret_cast<const char *>(bytes), length);
+}
+
 std::string X509Certificate::validFrom() const
 {
-    ASN1_TIME * valid_from = X509_get_notBefore(certificate);
-    return reinterpret_cast<char *>(valid_from->data);
+    return asn1StringToString(X509_get0_notBefore(certificate));
 }
 
 std::string X509Certificate::expiresOn() const
 {
-    ASN1_TIME * not_before = X509_get_notAfter(certificate);
-    return reinterpret_cast<char *>(not_before->data);
+    return asn1StringToString(X509_get0_notAfter(certificate));
 }
 
 static time_t asn1TimeToTimeT(const ASN1_TIME * time)
@@ -371,7 +383,7 @@ X509Certificate::Subjects X509Certificate::extractAllSubjects() const
         {
             const ASN1_IA5STRING * ia5 = name->d.ia5;
             const char * data = reinterpret_cast<const char *>(ASN1_STRING_get0_data(ia5));
-            std::size_t len = ASN1_STRING_length(ia5);
+            std::size_t len = ASN1_STRING_get_length(ia5);
             if (data && len > 0)
             {
                 std::string prefix = (name->type == GEN_DNS) ? "DNS:" : "URI:";

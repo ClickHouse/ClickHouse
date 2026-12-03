@@ -45,6 +45,16 @@ namespace Net
 
         static void clearErrorStack();
         /// Clears the error stack
+
+        static bool certificateMatchesHost(X509 * certificate, const std::string & host, unsigned int flags);
+        /// Whether the certificate is issued for the host name, with the rules of `X509_check_host`
+        /// and its `X509_CHECK_FLAG_*` flags. Only the names of the certificate are checked, not its chain.
+        /// Throws SSLException if the check itself fails.
+
+        static bool certificateMatchesIPAddress(X509 * certificate, const std::string & address);
+        /// Whether the certificate is issued for the IP address in its textual form, with the rules of
+        /// `X509_check_ip_asc`. Returns false if `address` is not an IP address.
+        /// Throws SSLException if the check itself fails.
     };
 
 

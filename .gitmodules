@@ -100,7 +100,7 @@
 	url = https://github.com/ClickHouse/msgpack-c
 [submodule "contrib/openldap"]
 	path = contrib/openldap
-	url = https://github.com/openldap/openldap
+	url = https://github.com/ClickHouse/openldap
 [submodule "contrib/fmtlib"]
 	path = contrib/fmtlib
 	url = https://github.com/ClickHouse/fmt

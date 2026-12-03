@@ -14,6 +14,7 @@
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/Utility.h>
 #include <openssl/x509v3.h>
 #endif
 
@@ -256,8 +257,8 @@ void Connection::verifyPeerHostName()
 
     Poco::Net::IPAddress ip;
     bool matches = Poco::Net::IPAddress::tryParse(host, ip)
-        ? X509_check_ip_asc(certificate, host.c_str(), 0) == 1
-        : X509_check_host(certificate, host.data(), host.size(), 0, nullptr) == 1;
+        ? Poco::Net::Utility::certificateMatchesIPAddress(certificate, host)
+        : Poco::Net::Utility::certificateMatchesHost(certificate, host, 0);
     if (!matches)
         throw Exception(ErrorCodes::CANNOT_CONNECT_PULSAR, "The certificate of the Pulsar broker does not match its host name {}", host);
 #endif
