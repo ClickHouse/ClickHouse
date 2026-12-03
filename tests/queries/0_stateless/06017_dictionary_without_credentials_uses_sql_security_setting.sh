@@ -72,5 +72,22 @@ ${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
     RESTORE DICTIONARY d_before AS d_restored FROM File('${dir}/backups/1') FORMAT Null;
     $(show d_restored)"
 
+echo "-- enabled: RESTORE into an existing dictionary accepts only the clause that it writes itself"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    RESTORE DICTIONARY d_before AS d_restored FROM File('${dir}/backups/1') FORMAT Null;
+    SELECT 'the same user restores again';"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "RESTORE DICTIONARY d_before AS d_none FROM File('${dir}/backups/1') FORMAT Null" 2>&1 \
+    | grep -o -m1 "CANNOT_RESTORE_TABLE" | sed 's/^/a dictionary with SQL SECURITY NONE: /'
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    CREATE USER other_definer;
+    CREATE DICTIONARY d_other ${definition} DEFINER = other_definer SQL SECURITY DEFINER;"
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "RESTORE DICTIONARY d_before AS d_other FROM File('${dir}/backups/1') FORMAT Null" 2>&1 \
+    | grep -o -m1 "CANNOT_RESTORE_TABLE" | sed 's/^/a dictionary with another definer: /'
+${CLICKHOUSE_LOCAL} "${enabled[@]}" --query "
+    RESTORE DICTIONARY d_before AS d_other FROM File('${dir}/backups/1') SETTINGS allow_different_table_def = 1 FORMAT Null;
+    $(show d_other)
+    DROP DICTIONARY d_other SYNC;
+    DROP USER other_definer;"
+
 echo "-- disabled again: the definitions are loaded as they were stored"
 ${CLICKHOUSE_LOCAL} "${disabled[@]}" --query "$(show d_before) $(show d_after) $(show d_none)"

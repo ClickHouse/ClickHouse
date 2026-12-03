@@ -551,7 +551,9 @@ If the clause is omitted, the result depends on the [`dictionaries_without_crede
 - Enabled: the clause `DEFINER = CURRENT_USER SQL SECURITY DEFINER` is written to the definition of the dictionary, so the dictionary reads the source with the privileges of the user who created it. A dictionary defined in a configuration file has no creator, and reads the source without a user, like `SQL SECURITY NONE`.
 - Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists.
 
-A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup.
+A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup. If the dictionary exists already, `RESTORE` accepts it with this clause, but not with another definer or with `SQL SECURITY NONE`, unless `allow_different_table_def` is set.
+
+The exception is `RESTORE ... ON CLUSTER`. Its hosts run the query without that user, unless `ON CLUSTER` queries are executed as their initiator (the `distributed_ddl_use_initial_user_and_roles` server setting with `distributed_ddl_entry_format_version` 8 or higher), so they restore such a dictionary as it is in the backup: without the clause, reading as the `default` user.
 
 The clause can be specified only for a ClickHouse source that reads from the same server and has no `user` and `password`, neither in the definition nor in its named collection. Otherwise `CREATE DICTIONARY` fails with a `BAD_ARGUMENTS` error, and the setting does not add the clause: such a source authenticates as before.
 
