@@ -135,5 +135,7 @@ def test_releases_parked_queries_and_allows_reenable(require_failpoints):
             "disable_all_parked_again",
         )
         node.query("SYSTEM WAIT FAILPOINT infinite_sleep PAUSE", timeout=QUERY_TIMEOUT)
-        node.query(DISABLE_ALL, timeout=QUERY_TIMEOUT)
+        # `WAIT ... PAUSE` also succeeds when there is no channel. `NOTIFY`
+        # verifies that re-enabling created one and releases the parked query.
+        node.query("SYSTEM NOTIFY FAILPOINT infinite_sleep", timeout=QUERY_TIMEOUT)
         parked_again.process.wait(timeout=QUERY_TIMEOUT)
