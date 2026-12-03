@@ -76,6 +76,13 @@ $CLICKHOUSE_LOCAL --query "
     SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(4040));
     INSERT INTO checkpoints SELECT 'plain cold many', * FROM checkpoint;
 
+    -- The same read from several threads. One of them decodes the rest of the file and bit-packs all marks,
+    -- while the others read the marks that are already decoded: the cache has to get the bit-packed marks anyway.
+    SYSTEM CLEAR MARK CACHE;
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(4040))
+    SETTINGS max_threads = 8, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
+    INSERT INTO checkpoints SELECT 'compressed parallel many', * FROM checkpoint;
+
     SYSTEM CLEAR MARK CACHE;
     SELECT sum(cityHash64(v)) FROM marks_small_blocks_compressed;
     INSERT INTO checkpoints SELECT 'small blocks compressed', * FROM checkpoint;
@@ -109,6 +116,9 @@ $CLICKHOUSE_LOCAL --query "
                 bytes['compressed many 1'] = bytes['plain many 1'] AND bytes['compressed cold many'] = bytes['plain cold many'],
                 [toInt64(bytes['compressed many 1']), toInt64(bytes['plain many 1']),
                     toInt64(bytes['compressed cold many']), toInt64(bytes['plain cold many'])]),
+            ('Marks decoded by several threads take the same memory as uncompressed marks',
+                bytes['compressed parallel many'] = bytes['plain cold many'],
+                [toInt64(bytes['compressed parallel many']), toInt64(bytes['plain cold many'])]),
             ('A compressed file larger than the bit-packed marks is not kept',
                 bytes['small blocks compressed'] = bytes['small blocks plain'],
                 [toInt64(bytes['small blocks compressed']), toInt64(bytes['small blocks plain'])])

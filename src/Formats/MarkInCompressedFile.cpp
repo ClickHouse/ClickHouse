@@ -285,6 +285,11 @@ struct MarksInCompressedFile::CompressedFile
         memory_usage.fetch_sub(content.allocated_bytes(), std::memory_order_relaxed);
         content = {};
         memory_usage.fetch_add(packed->approximateMemoryUsage(), std::memory_order_relaxed);
+
+        /// The cache has to replace this object with the bit-packed marks. The update that was requested for
+        /// the last decoded block is not enough: while the marks were being bit-packed, another thread could have
+        /// taken it, and it has found no bit-packed marks yet.
+        cache_update.store(true, std::memory_order_release);
     }
 
     /// Returns nullptr if the block is not decoded and will not be, because the marks of the whole file are bit-packed now.

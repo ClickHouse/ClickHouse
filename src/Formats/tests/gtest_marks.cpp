@@ -297,31 +297,44 @@ TEST(Marks, CompressedFileLargerThanPackedMarks)
     ASSERT_EQ(decodedBlocks() - decoded_before, 50);
 }
 
-TEST(Marks, CompressedFileConcurrentReads)
+namespace
 {
-    /// Marks cross the boundaries of blocks: 40 bytes per row and 1000 bytes per block.
-    const size_t num_columns = 2;
-    auto plain = generatePeriodicMarks(20000 * num_columns);
-    auto marks = createFromCompressedFile(plain, num_columns, true, "ZSTD", 1000);
+
+/// Reads the marks from several threads, each of which does what the owner of a mark cache entry does.
+void readConcurrently(const std::shared_ptr<MarksInCompressedFile> & marks, const PlainMarks & plain)
+{
     ASSERT_TRUE(marks->isDecodedOnDemand());
 
     UInt64 seed = randomSeed();
     SCOPED_TRACE(fmt::format("seed {}", seed));
     std::atomic<size_t> mismatches{0};
+    std::atomic<bool> replaced{false};
     std::vector<std::thread> threads;
     for (size_t thread = 0; thread < 8; ++thread)
     {
         threads.emplace_back([&, thread]
         {
             pcg64 rng(seed + thread);
+            size_t idx = rng() % plain.size();
             for (size_t i = 0; i < 50000; ++i)
             {
-                size_t idx = rng() % plain.size();
+                /// Mostly a mark from a block that is already decoded, so the threads keep reading marks
+                /// while one of them decodes a block or bit-packs the marks of the whole file.
+                if (rng() % 8 == 0)
+                    idx = rng() % plain.size();
                 if (marks->get(idx) != plain[idx])
                     ++mismatches;
-                /// What the owner of a mark cache entry does.
-                if (marks->takeCacheUpdate() && marks->getPacked() && marks->getPacked()->get(idx) != plain[idx])
-                    ++mismatches;
+
+                /// The owner replaces the entry once there are the bit-packed marks.
+                if (marks->takeCacheUpdate())
+                {
+                    if (auto packed = marks->getPacked())
+                    {
+                        replaced = true;
+                        if (packed->get(idx) != plain[idx])
+                            ++mismatches;
+                    }
+                }
             }
         });
     }
@@ -331,4 +344,74 @@ TEST(Marks, CompressedFileConcurrentReads)
     ASSERT_EQ(mismatches, 0);
     ASSERT_TRUE(marks->getPacked());
     ASSERT_EQ(marks->getPacked()->approximateMemoryUsage(), MarksInCompressedFile::create(plain)->approximateMemoryUsage());
+    /// While one thread bit-packs the marks of the whole file, other threads read the decoded blocks and take
+    /// the updates. Still, one of the threads has to learn that the bit-packed marks are ready.
+    ASSERT_TRUE(replaced);
+}
+
+}
+
+TEST(Marks, CompressedFileConcurrentReads)
+{
+    /// Marks cross the boundaries of blocks: 40 bytes per row and 1000 bytes per block.
+    /// The blocks are small, so the first read bit-packs the marks of the whole file.
+    const size_t num_columns = 2;
+    auto plain = generatePeriodicMarks(20000 * num_columns);
+    readConcurrently(createFromCompressedFile(plain, num_columns, true, "ZSTD", 1000), plain);
+}
+
+TEST(Marks, CompressedFileConcurrentReadsWhileBitPacking)
+{
+    /// 400 rows per block: most blocks are decoded on demand before the marks of the whole file are bit-packed.
+    const size_t rows_per_block = 400;
+    const size_t num_blocks = 200;
+    auto plain = generatePeriodicMarks(rows_per_block * num_blocks);
+    auto marks = createFromCompressedFile(plain, 1, true, "ZSTD", rows_per_block * 24);
+    ASSERT_TRUE(marks->isDecodedOnDemand());
+
+    std::atomic<size_t> mismatches{0};
+    std::atomic<bool> replaced{false};
+    std::atomic<bool> stop{false};
+
+    /// What the owner of a mark cache entry does after it gets a mark.
+    auto update_cache = [&]
+    {
+        if (marks->takeCacheUpdate() && marks->getPacked())
+            replaced = true;
+    };
+
+    /// These threads read the marks of the first block, which is decoded before they start, so they never wait
+    /// for another thread. They take the updates while this thread decodes the other blocks and bit-packs the marks
+    /// of the whole file. Still, some thread has to learn that the bit-packed marks are ready.
+    ASSERT_EQ(marks->get(0), plain[0]);
+    std::vector<std::thread> threads;
+    for (size_t thread = 0; thread < 4; ++thread)
+    {
+        threads.emplace_back([&]
+        {
+            for (size_t i = 0; !stop; ++i)
+            {
+                size_t idx = i % rows_per_block;
+                if (marks->get(idx) != plain[idx])
+                    ++mismatches;
+                update_cache();
+            }
+        });
+    }
+
+    for (size_t block = 1; block < num_blocks; ++block)
+    {
+        size_t idx = block * rows_per_block;
+        if (marks->get(idx) != plain[idx])
+            ++mismatches;
+        update_cache();
+    }
+
+    stop = true;
+    for (auto & thread : threads)
+        thread.join();
+
+    ASSERT_EQ(mismatches, 0);
+    ASSERT_TRUE(marks->getPacked());
+    ASSERT_TRUE(replaced);
 }
