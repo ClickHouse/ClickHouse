@@ -1138,7 +1138,6 @@ static VectorWithMemoryTracking<UInt64> getORCAncestorColumnIds(const ORC::Type 
     return ancestors;
 }
 
-/// The minimum and the maximum of the non-NULL values of a row group, as the reader returns them.
 static std::optional<std::pair<Field, Field>> getORCStatisticsBounds(
     const ORC::Proto::ColumnStatistics & stats, ORC::TypeKind kind, bool timestamps_comparable)
 {
@@ -1165,14 +1164,13 @@ static std::optional<std::pair<Field, Field>> getORCStatisticsBounds(
         }
         case ORC::TypeKind::TIMESTAMP:
         {
-            /// The UTC milliseconds and the sub-millisecond nanoseconds plus one, as in `PredicateLeaf::evaluatePredicateMinMax`.
+            /// ORC stores the UTC milliseconds and the sub-millisecond nanoseconds plus one.
             const auto & ts = stats.timestamp_statistics;
             auto valid_nanos = [](const std::optional<UInt64> & nanos) { return !nanos || (*nanos >= 1 && *nanos <= 1'000'000); };
             if (!timestamps_comparable || !ts || !ts->minimum_utc || !ts->maximum_utc || !valid_nanos(ts->minimum_nanos)
                 || !valid_nanos(ts->maximum_nanos))
                 return {};
-            /// Writers do not agree on how they store the timestamps before the epoch, so such row groups are not bounded.
-            /// The values are read as `DateTime64(9)`, which a nanosecond count out of Int64 does not fit.
+            /// Writers disagree on timestamps before the epoch, and `DateTime64(9)` cannot hold nanoseconds out of Int64.
             constexpr Int64 max_millis = std::numeric_limits<Int64>::max() / 1'000'000 - 1;
             if (*ts->minimum_utc < 0 || *ts->minimum_utc > *ts->maximum_utc || *ts->maximum_utc > max_millis)
                 return {};
@@ -1255,8 +1253,7 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
 
         std::optional<Field> null_value;
         const auto & declared_type = column_types->declared_type;
-        /// A NULL of a DATE or TIMESTAMP column may be read as a column `DEFAULT`, which is not known here,
-        /// so such row groups are not bounded.
+        /// A DATE or TIMESTAMP NULL may be read as a column `DEFAULT`, unknown here, so its row group is not bounded.
         if (is_integer && format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
         {
             auto default_column = declared_type->createColumn();
