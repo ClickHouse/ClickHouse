@@ -204,8 +204,8 @@ class DebianArtifactory:
             print("Running test command:")
             print(f"  {cmd}")
             if Shell.check(cmd, verbose=True):
-                return True
-        return False
+                return
+        assert False, f"apt install failed on every mirror: [{script}]"
 
     def test_packages(self):
         Shell.check("docker pull ubuntu:latest", strict=True, verbose=True)
@@ -223,18 +223,14 @@ class DebianArtifactory:
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             f"apt-get install -y clickhouse-common-static={self.version} clickhouse-client={self.version}"
         )
-        assert self._install_rotating_apt_mirrors(
-            f"{setup_key}; {debian_command}"
-        ), "apt install failed on every mirror"
+        self._install_rotating_apt_mirrors(f"{setup_key}; {debian_command}")
         print("Test packages installation, version [latest]")
         debian_command_2 = (
             f"echo 'deb [signed-by={self._KEYRING_PATH}] {self.repo_url} stable main' | "
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             "apt-get install -y clickhouse-common-static clickhouse-client"
         )
-        assert self._install_rotating_apt_mirrors(
-            f"{setup_key}; {debian_command_2}"
-        ), "apt install failed on every mirror"
+        self._install_rotating_apt_mirrors(f"{setup_key}; {debian_command_2}")
         self.release_info.debian = debian_command
         self.release_info.dump()
 
