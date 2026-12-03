@@ -20,8 +20,6 @@
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
 #include <QueryPipeline/BlockIO.h>
-#include <Parsers/ParserQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ExternalQueryBuilder.h>
@@ -35,7 +33,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
 }
 
 namespace
@@ -168,26 +165,6 @@ std::string ClickHouseDictionarySource::toString() const
     return "ClickHouse: " + configuration.db + '.' + configuration.table + (where.empty() ? "" : ", where: " + where);
 }
 
-namespace
-{
-
-/// The query text comes from the dictionary definition (possibly a `CREATE DICTIONARY` written by a user
-/// who has no other privileges), and for a local source it is executed as an `internal` query on behalf
-/// of the configured user. So only a `SELECT` is allowed: any other statement (`CREATE TABLE`, ...)
-/// would run with the access checks of `internal` queries skipped.
-void checkQueryIsSelect(const String & query, const char * description, const char * error_message)
-{
-    const char * query_begin = query.data();
-    const char * query_end = query.data() + query.size();
-    ParserQuery parser(query_end);
-    ASTPtr ast = parseQuery(parser, query_begin, query_end, description, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-
-    if (!ast || ast->getQueryKind() != IAST::QueryKind::Select)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
-}
-
-}
-
 ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 {
     /// Copy context because results of scalar subqueries potentially could be cached
@@ -210,16 +187,18 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
 
     auto context_copy = createQueryContext();
 
-    checkQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
+    checkDictionaryQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
 
     if (configuration.is_local)
     {
         context_copy->setCurrentQueryId({});
 
+        QueryScope query_scope;
         if (!CurrentThread::getGroup())
-            io.query_scope = QueryScope::create(context_copy);
+            query_scope = QueryScope::create(context_copy);
 
         io = executeQuery(query, context_copy, QueryFlags{ .internal = true }).second;
+        io.query_scope = std::move(query_scope);
 
         io.pipeline.convertStructureTo(empty_sample_block->getColumnsWithTypeAndName(), context_copy);
     }
@@ -236,7 +215,7 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
 {
     LOG_TRACE(log, "Performing invalidate query");
 
-    checkQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+    checkDictionaryQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
 
     auto context_copy = createQueryContext();
     context_copy->setCurrentQueryId("");
@@ -355,6 +334,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         }
 
         context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        /// The source query is stored in the dictionary definition: its table names are read as written.
+        context->setAllowCompoundTableIdentifierQualification(false);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");

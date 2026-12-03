@@ -200,7 +200,12 @@ void MergeTreeIndexReader::initStreamIfNeeded()
     version = index_format.version;
 }
 
-void MergeTreeIndexReader::loadGranule(MergeTreeIndexGranulePtr & res, size_t mark, const IMergeTreeIndexCondition * condition, const MarkRanges * readable_ranges)
+void MergeTreeIndexReader::loadGranule(
+    MergeTreeIndexGranulePtr & res,
+    size_t mark,
+    const IMergeTreeIndexCondition * condition,
+    const MarkRanges * readable_ranges,
+    const IndexReadTask * index_read_task)
 {
     initStreamIfNeeded();
 
@@ -221,6 +226,7 @@ void MergeTreeIndexReader::loadGranule(MergeTreeIndexGranulePtr & res, size_t ma
         .index = *index,
         .readable_ranges = readable_ranges,
         .text_index_read_postings = true,
+        .index_read_task = index_read_task,
         .reader_settings = settings,
     };
 
@@ -239,13 +245,18 @@ MergeTreeIndexGranules MergeTreeIndexReader::loadBlockOfGranules(size_t block_nu
     for (size_t mark = block.begin; mark < block.end; ++mark)
     {
         MergeTreeIndexGranulePtr granule;
-        loadGranule(granule, mark, /*condition=*/ nullptr, /*readable_ranges=*/ nullptr);
+        loadGranule(granule, mark, /*condition=*/ nullptr, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
         granules.push_back(std::move(granule));
     }
     return granules;
 }
 
-void MergeTreeIndexReader::read(size_t mark, const IMergeTreeIndexCondition * condition, MergeTreeIndexGranulePtr & granule, const MarkRanges * readable_ranges)
+void MergeTreeIndexReader::read(
+    size_t mark,
+    const IMergeTreeIndexCondition * condition,
+    MergeTreeIndexGranulePtr & granule,
+    const MarkRanges * readable_ranges,
+    const IndexReadTask * index_read_task)
 {
     if (skipping_index_cache)
     {
@@ -277,14 +288,28 @@ void MergeTreeIndexReader::read(size_t mark, const IMergeTreeIndexCondition * co
     /// The same cannot be done per granule for other skip indexes. Because their GRANULARITY is small (e.g. 1), the sheer number of skip
     /// index granules would create too much lock contention in the cache (this was learned the hard way). Instead, indexes which support it
     /// are cached in blocks of granules by the skipping index cache above.
-    if (index->isVectorSimilarityIndex() && !cache_key_prefix.empty())
+    ///
+    /// `cache_key_prefix` is empty for parts which are not Active (e.g. Outdated after a mutation): they are removed soon, so they are
+    /// not cached.
+    if (index->isVectorSimilarityIndex())
     {
-        VectorSimilarityIndexCacheKey key{cache_key_prefix, index->getFileName(), mark};
-        granule = vector_similarity_index_cache->getOrSet(key, [&](auto & res) { loadGranule(res, mark, condition, readable_ranges); });
+        if (!cache_key_prefix.empty())
+        {
+            VectorSimilarityIndexCacheKey key{cache_key_prefix, index->getFileName(), mark};
+            granule = vector_similarity_index_cache->getOrSet(
+                key, [&](auto & res) { loadGranule(res, mark, condition, readable_ranges, index_read_task); });
+        }
+        else
+        {
+            /// The part is inactive but the caller reuses `granule` across marks. It may still point to the object owned by the cache
+            /// (when the part was still active). Load into a new granule instead of overwriting the cached one.
+            granule = nullptr;
+            loadGranule(granule, mark, condition, readable_ranges, index_read_task);
+        }
     }
     else
     {
-        loadGranule(granule, mark, condition, readable_ranges);
+        loadGranule(granule, mark, condition, readable_ranges, index_read_task);
     }
 }
 

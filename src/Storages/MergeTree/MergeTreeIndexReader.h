@@ -38,7 +38,12 @@ public:
         bool interruptible_marks_read_);
     virtual ~MergeTreeIndexReader();
 
-    void read(size_t mark, const IMergeTreeIndexCondition * condition, MergeTreeIndexGranulePtr & granule, const MarkRanges * readable_ranges);
+    void read(
+        size_t mark,
+        const IMergeTreeIndexCondition * condition,
+        MergeTreeIndexGranulePtr & granule,
+        const MarkRanges * readable_ranges,
+        const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
     void adjustRightMark(size_t right_mark);
     void prefetchBeginOfRange(size_t from_mark, Priority priority);
@@ -69,7 +74,12 @@ private:
     size_t stream_mark = 0;
 
     void initStreamIfNeeded();
-    void loadGranule(MergeTreeIndexGranulePtr & res, size_t mark, const IMergeTreeIndexCondition * condition, const MarkRanges * readable_ranges);
+    void loadGranule(
+        MergeTreeIndexGranulePtr & res,
+        size_t mark,
+        const IMergeTreeIndexCondition * condition,
+        const MarkRanges * readable_ranges,
+        const IndexReadTask * index_read_task);
     MergeTreeIndexGranules loadBlockOfGranules(size_t block_number);
 };
 
