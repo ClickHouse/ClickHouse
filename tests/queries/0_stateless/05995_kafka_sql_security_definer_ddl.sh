@@ -16,13 +16,14 @@ kafka_settings="kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', ka
 
 cleanup()
 {
-    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_nc8 k_nc9 k_creator k_bk; do
+    for t in k k2 k3 k4 k_none k_nc0 k_nc1 k_nc2 k_nc3 k_nc4 k_nc5 k_nc6 k_nc7 k_nc8 k_nc9 k_nc10 k_nc11 k_creator k_bk; do
         $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t SYNC" 2>/dev/null
     done
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_schema" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_plain" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_kschema" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_string" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${nc}_file" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${u}_def, ${u}_def2, ${u}_def3, ${u}_def4, ${u}_def5, ${u}_def6, ${u}_def7, ${u}_creator, ${u}_eph, '${u}_eph:definer'" 2>/dev/null
 }
 trap cleanup EXIT
@@ -127,7 +128,7 @@ echo "-- a named collection that sets the schema"
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_schema AS
         kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
-        kafka_format = 'ProtobufSingle', format_schema = 'SELECT 1'"
+        kafka_format = 'ProtobufSingle', format_schema_source = 'query', format_schema = 'SELECT 1'"
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc1 (x String) ENGINE = Kafka(${nc}_schema) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
@@ -138,7 +139,7 @@ expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_kschema AS
         kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
-        kafka_format = 'ProtobufSingle', kafka_schema = 'SELECT 1'"
+        kafka_format = 'ProtobufSingle', format_schema_source = 'query', kafka_schema = 'SELECT 1'"
 expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc3 (x String) ENGINE = Kafka(${nc}_kschema) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 
@@ -164,7 +165,7 @@ expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_CLIENT
     SETTINGS format_schema_source = 'query', kafka_schema = 'SELECT 2'
     DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 
-echo "-- no schema query: the table or the collection sets format_schema_source to file or string"
+echo "-- no schema query: format_schema_source is file or string"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc8 (x String) ENGINE = Kafka(${nc}_schema)
     SETTINGS format_schema_source = 'file'
@@ -176,6 +177,24 @@ $CLICKHOUSE_CLIENT -q "
         kafka_format = 'ProtobufSingle', format_schema_source = 'string', format_schema = 'SELECT 1'"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc9 (x String) ENGINE = Kafka(${nc}_string) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 has_definer k_nc9 "${u}_def4"
+# Neither sets it: the server's default is `file`.
+$CLICKHOUSE_CLIENT -q "
+    CREATE NAMED COLLECTION ${nc}_file AS
+        kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
+        kafka_format = 'ProtobufSingle', format_schema = 'SELECT 1'"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc10 (x String) ENGINE = Kafka(${nc}_file) DEFINER = ${u}_def4 SQL SECURITY DEFINER"
+has_definer k_nc10 "${u}_def4"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc11 (x String) ENGINE = Kafka(${nc}_file)"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE k_nc11 MODIFY SQL SECURITY DEFINER DEFINER = ${u}_def4"
+has_definer k_nc11 "${u}_def4"
+# clickhouse-local applies command-line settings to its global context, which the consumer inherits.
+local_nc="CREATE NAMED COLLECTION nc AS kafka_broker_list = '127.0.0.1:9092', kafka_topic_list = 't', kafka_group_name = 'g',
+    kafka_format = 'ProtobufSingle', format_schema = 'SELECT 1';"
+$CLICKHOUSE_LOCAL -q "$local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SQL SECURITY DEFINER; SELECT 'created'"
+expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
+    $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc) SQL SECURITY DEFINER"
+expect_error BAD_ARGUMENTS "schema from the named collection" $CLICKHOUSE_LOCAL --format_schema_source query -q "
+    $local_nc CREATE TABLE k (x String) ENGINE = Kafka(nc); ALTER TABLE k MODIFY SQL SECURITY DEFINER"
 
 echo "-- a named collection with the connection only"
 $CLICKHOUSE_CLIENT -q "

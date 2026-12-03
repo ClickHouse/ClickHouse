@@ -39,9 +39,14 @@ BAD_ARGUMENTS
 1
 1
 BAD_ARGUMENTS
--- no schema query: the table or the collection sets format_schema_source to file or string
+-- no schema query: format_schema_source is file or string
 1
 1
+1
+1
+created
+BAD_ARGUMENTS
+BAD_ARGUMENTS
 -- a named collection with the connection only
 1
 -- the collection sets the schema later: the table loads, the definer cannot be set again
