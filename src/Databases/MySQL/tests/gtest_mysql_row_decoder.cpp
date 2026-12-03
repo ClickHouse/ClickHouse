@@ -3,11 +3,39 @@
 #include <Columns/ColumnArray.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <Core/MySQL/MySQLBinlogEvents.h>
+#include <Core/MySQL/MySQLReplicationReader.h>
 #include <Databases/MySQL/MySQLDDLParser.h>
 #include <Databases/MySQL/MySQLRowDecoder.h>
 
 using namespace DB;
 using namespace DB::MySQLReplication;
+
+TEST(MySQLRowDecoder, DateTimeWhichIsNotNegative)
+{
+    ColumnDefinition definition;
+    definition.name = "d";
+    definition.type = parseColumnDataType("datetime");
+
+    ValueConverter converter(definition);
+    auto column = converter.getType()->createColumn();
+
+    /// The packed value has the sign in its first bit: the zero value of the servers and `0001-01-01 00:00:00`.
+    for (const std::string_view bytes : {std::string_view("\x80\x00\x00\x00\x00", 5), std::string_view("\x80\x03\x82\x00\x00", 5)})
+    {
+        PayloadReader in(bytes);
+        converter.insertFromBinary(*column, in, ColumnType::DateTime2, 0);
+        EXPECT_TRUE(in.eof());
+    }
+    EXPECT_EQ(column->size(), 2);
+
+    /// A value which is less than zero is not a value of a server.
+    for (const std::string_view bytes : {std::string_view("\x00\x00\x00\x00\x00", 5), std::string_view("\x7f\xff\xff\xff\xff", 5)})
+    {
+        PayloadReader in(bytes);
+        EXPECT_THROW(converter.insertFromBinary(*column, in, ColumnType::DateTime2, 0), Exception);
+    }
+}
 
 TEST(MySQLRowDecoder, SizeOfVector)
 {

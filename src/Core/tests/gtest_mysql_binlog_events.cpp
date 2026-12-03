@@ -262,6 +262,23 @@ TEST(MySQLEventParser, TaggedGTID)
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, body + String(1, '\0')), Exception);
 }
 
+TEST(MySQLEventParser, TransactionPayloadIsTheRestOfTheEvent)
+{
+    /// The fields of the header (the type, the length, the value): the size of the payload is 5, there is no
+    /// compression, the size without compression is 5; then the end of the header and the payload.
+    const String header = String("\x01\x01\x05\x02\x03\xfc\xff\x00\x03\x01\x05\x00", 12);
+    {
+        const Event event = parseEvent(EventType::TransactionPayload, header + "12345");
+        const auto & payload = std::get<TransactionPayloadEvent>(event.body);
+        EXPECT_EQ(payload.payload, "12345");
+        EXPECT_EQ(payload.uncompressed_size, 5);
+    }
+
+    /// An event with bytes after the payload, and an event which ends before the end of the payload.
+    EXPECT_THROW(parseEvent(EventType::TransactionPayload, header + "123456"), Exception);
+    EXPECT_THROW(parseEvent(EventType::TransactionPayload, header + "1234"), Exception);
+}
+
 TEST(MySQLEventParser, MariaDBGTIDWithXA)
 {
     /// The sequence number, the domain, the flags; then what the flags tell about.

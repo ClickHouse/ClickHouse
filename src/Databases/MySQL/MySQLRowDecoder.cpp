@@ -345,8 +345,11 @@ Temporal readDateTime2(PayloadReader & in, UInt32 scale)
     Temporal res;
     res.microsecond = readFractionAsMicroseconds(in, scale);
 
-    /// A value of `DATETIME` is not negative.
-    const UInt64 value = integer_part < 0 ? 0 : static_cast<UInt64>(integer_part);
+    /// A value of `DATETIME` is not negative: the servers write the zero value as zero (the bytes 0x80 0x00 0x00 0x00 0x00),
+    /// and what is less is a damaged value.
+    if (integer_part < 0)
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "A value of the DATETIME type in the binary log is negative");
+    const UInt64 value = static_cast<UInt64>(integer_part);
     const UInt64 year_month_day = value >> 17;
     const UInt64 year_month = year_month_day >> 5;
     const UInt64 time = value % (1 << 17);

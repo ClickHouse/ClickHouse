@@ -1096,6 +1096,12 @@ TransactionPayloadEvent EventParser::parseTransactionPayload(std::string_view bo
     if (!payload_size)
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "A TRANSACTION_PAYLOAD_EVENT has no size of the payload");
 
+    /// The payload is the rest of the event (MySQL 8.0, 8.4, 9.7): what has another size is not what its header tells about.
+    if (*payload_size != in.available())
+        throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+            "The size of the payload of a TRANSACTION_PAYLOAD_EVENT ({}) is not the size of the rest of the event ({})",
+            *payload_size, in.available());
+
     res.payload = in.readBytes(*payload_size);
     return res;
 }

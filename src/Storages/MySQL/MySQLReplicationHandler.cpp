@@ -1888,7 +1888,24 @@ void MySQLReplicationHandler::flush()
                 buffer.transaction_rows = 0;
             }
 
-            insertIntoNestedTable(table, std::move(block));
+            /// A query can detach the table permanently at any moment, also in the middle of a transaction which is
+            /// written in parts: the query tells about it and drops the table itself, and the table is forgotten here
+            /// between the transactions. Until then its rows are not needed, and they are not written.
+            if (isTableRemoved(table))
+                continue;
+
+            try
+            {
+                insertIntoNestedTable(table, std::move(block));
+            }
+            catch (...)
+            {
+                /// The table was dropped by such a query after the check.
+                if (!isTableRemoved(table))
+                    throw;
+                LOG_INFO(log, "The rows of the table {} are not written: the table is detached permanently", table);
+                continue;
+            }
             rows_written[table] += rows;
         }
 
