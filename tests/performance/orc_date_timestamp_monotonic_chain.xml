@@ -17,5 +17,5 @@
     <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toDate(ts) = '2024-03-15'</query>
     <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toStartOfMonth(d) = '2024-03-01'</query>
     <!-- Nothing is skipped: the cost of checking the chain for every row group. -->
-    <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toYear(d) >= 2023</query>
+    <query>SELECT count(), sum(v) FROM test_orc_dt WHERE toStartOfMonth(d) >= '2023-01-01'</query>
 </test>

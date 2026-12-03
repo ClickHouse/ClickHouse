@@ -1245,8 +1245,9 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
             continue;
 
         const auto kind = orc_type->getKind();
-        if (kind != ORC::TypeKind::BYTE && kind != ORC::TypeKind::SHORT && kind != ORC::TypeKind::INT && kind != ORC::TypeKind::LONG
-            && kind != ORC::TypeKind::DATE && kind != ORC::TypeKind::TIMESTAMP)
+        const bool is_integer = kind == ORC::TypeKind::BYTE || kind == ORC::TypeKind::SHORT || kind == ORC::TypeKind::INT
+            || kind == ORC::TypeKind::LONG;
+        if (!is_integer && kind != ORC::TypeKind::DATE && kind != ORC::TypeKind::TIMESTAMP)
             continue;
 
         if (!isSameTypeAsInORCFile(column_types->result_type, *orc_type, format_settings))
@@ -1256,8 +1257,6 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
         const auto & declared_type = column_types->declared_type;
         /// A NULL of a DATE or TIMESTAMP column may be read as a column `DEFAULT`, which is not known here,
         /// so such row groups are not bounded.
-        const bool is_integer = kind == ORC::TypeKind::BYTE || kind == ORC::TypeKind::SHORT || kind == ORC::TypeKind::INT
-            || kind == ORC::TypeKind::LONG;
         if (is_integer && format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
         {
             auto default_column = declared_type->createColumn();
