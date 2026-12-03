@@ -287,7 +287,7 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
                 const auto & type = input_header.getByName(keys[key_index]).type;
                 auto serialization = type->getDefaultSerialization();
                 auto column = type->createColumn();
-                serialization->deserializeBinary(*column, 0, ctx.in, format_settings);
+                serialization->deserializeBinary(*column, ctx.in, format_settings);
                 value = (*column)[0];
             }
             constant_key_values.emplace(keys[key_index], std::move(value));
