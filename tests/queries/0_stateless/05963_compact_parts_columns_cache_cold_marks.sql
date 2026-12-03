@@ -1,4 +1,5 @@
--- Tags: no-random-settings, no-random-merge-tree-settings
+-- Tags: no-parallel, no-random-settings, no-random-merge-tree-settings
+-- Tag no-parallel: `SYSTEM DROP MARK CACHE` affects the whole server; there is no way to drop the marks of one table only.
 
 -- When the columns cache serves all the granules of a Compact part, the reader must not load the marks: they are only
 -- needed to create the streams to read the part.
