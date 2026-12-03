@@ -216,7 +216,7 @@ VortexExpressionPtr VortexExpressionConverter::tryConvert(const RPNBuilderTreeNo
         else if (value.getType() == Field::Types::Bool)
             is_false = !value.safeGet<bool>();
         if (is_false)
-            return VortexExpressionPtr(vortex_ffi_expr_literal_bool(false));
+            return buildVortexExpression(vortex_ffi_expr_literal_bool, false);
         return nullptr;
     }
 
@@ -267,7 +267,7 @@ VortexExpressionConverter::resolveColumn(const RPNBuilderTreeNode & node, TypeMa
     if (arrow_field->nullable && !header_nullable)
         return std::nullopt;
 
-    VortexExpressionPtr column(vortex_ffi_expr_column(column_name.c_str()));
+    VortexExpressionPtr column = buildVortexExpression(vortex_ffi_expr_column, column_name.c_str());
     if (!column)
         return std::nullopt;
 
@@ -377,13 +377,13 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
     auto make_int = [&](FFI_VortexPrimitiveType ptype) -> VortexExpressionPtr
     {
         if (converted.getType() == Field::Types::Int64)
-            return VortexExpressionPtr(vortex_ffi_expr_literal_int(ptype, converted.safeGet<Int64>()));
+            return buildVortexExpression(vortex_ffi_expr_literal_int, ptype, converted.safeGet<Int64>());
         if (converted.getType() == Field::Types::UInt64)
         {
             UInt64 uint_value = converted.safeGet<UInt64>();
             if (uint_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
                 return nullptr;
-            return VortexExpressionPtr(vortex_ffi_expr_literal_int(ptype, static_cast<Int64>(uint_value)));
+            return buildVortexExpression(vortex_ffi_expr_literal_int, ptype, static_cast<Int64>(uint_value));
         }
         return nullptr;
     };
@@ -391,13 +391,13 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
     auto make_uint = [&](FFI_VortexPrimitiveType ptype) -> VortexExpressionPtr
     {
         if (converted.getType() == Field::Types::UInt64)
-            return VortexExpressionPtr(vortex_ffi_expr_literal_uint(ptype, converted.safeGet<UInt64>()));
+            return buildVortexExpression(vortex_ffi_expr_literal_uint, ptype, converted.safeGet<UInt64>());
         if (converted.getType() == Field::Types::Int64)
         {
             Int64 int_value = converted.safeGet<Int64>();
             if (int_value < 0)
                 return nullptr;
-            return VortexExpressionPtr(vortex_ffi_expr_literal_uint(ptype, static_cast<UInt64>(int_value)));
+            return buildVortexExpression(vortex_ffi_expr_literal_uint, ptype, static_cast<UInt64>(int_value));
         }
         return nullptr;
     };
@@ -415,7 +415,7 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
             if (is_float_zero)
                 *is_float_zero = true;
         }
-        return VortexExpressionPtr(vortex_ffi_expr_literal_float(ptype, float_value));
+        return buildVortexExpression(vortex_ffi_expr_literal_float, ptype, float_value);
     };
 
     auto make_string = [&](bool is_utf8) -> VortexExpressionPtr
@@ -423,8 +423,8 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         if (converted.getType() != Field::Types::String)
             return nullptr;
         const auto & string_value = converted.safeGet<String>();
-        return VortexExpressionPtr(
-            vortex_ffi_expr_literal_string(reinterpret_cast<const uint8_t *>(string_value.data()), string_value.size(), is_utf8));
+        return buildVortexExpression(
+            vortex_ffi_expr_literal_string, reinterpret_cast<const uint8_t *>(string_value.data()), string_value.size(), is_utf8);
     };
 
     auto make_bool = [&]() -> VortexExpressionPtr
@@ -440,7 +440,7 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         /// as a range bound it degenerates to always/never - not worth a special case.
         if (bool_value > 1)
             return nullptr;
-        return VortexExpressionPtr(vortex_ffi_expr_literal_bool(bool_value == 1));
+        return buildVortexExpression(vortex_ffi_expr_literal_bool, bool_value == 1);
     };
 
     auto make_date = [&]() -> VortexExpressionPtr
@@ -448,13 +448,13 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         /// `Date32` values are day numbers in an `Int64` field, `Date` values day numbers in a
         /// `UInt64` one; the file column counts days from the same epoch either way.
         if (converted.getType() == Field::Types::Int64)
-            return VortexExpressionPtr(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, converted.safeGet<Int64>()));
+            return buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, converted.safeGet<Int64>());
         if (converted.getType() == Field::Types::UInt64)
         {
             UInt64 day_number = converted.safeGet<UInt64>();
             if (day_number > static_cast<UInt64>(std::numeric_limits<Int32>::max()))
                 return nullptr;
-            return VortexExpressionPtr(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, static_cast<Int64>(day_number)));
+            return buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, static_cast<Int64>(day_number));
         }
         return nullptr;
     };
@@ -468,7 +468,7 @@ VortexExpressionPtr VortexExpressionConverter::makeLiteral(
         /// Vortex refuses to compare timestamps whose metadata differs.
         const Int64 ticks = converted.safeGet<DecimalField<DateTime64>>().getValue().value;
         const std::string & timezone = file_type.timezone;
-        return VortexExpressionPtr(vortex_ffi_expr_literal_timestamp(*unit, timezone.empty() ? nullptr : timezone.c_str(), ticks));
+        return buildVortexExpression(vortex_ffi_expr_literal_timestamp, *unit, timezone.empty() ? nullptr : timezone.c_str(), ticks);
     };
 
     switch (fileType(file_type))
@@ -504,10 +504,10 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
         return nullptr;
 
     if (!literal_is_zero)
-        return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), literal.get()));
+        return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), literal.get());
 
     const auto ptype = fileType(column.field->type) == FileType::Float ? FFI_VortexPrimitiveType::F32 : FFI_VortexPrimitiveType::F64;
-    VortexExpressionPtr negative_zero(vortex_ffi_expr_literal_float(ptype, -0.0));
+    VortexExpressionPtr negative_zero = buildVortexExpression(vortex_ffi_expr_literal_float, ptype, -0.0);
     if (!negative_zero)
         return nullptr;
 
@@ -516,22 +516,23 @@ VortexExpressionPtr VortexExpressionConverter::makeFloatComparison(
         /// `literal` is `+0.0`: in the total order `x < +0.0` and `x <= +0.0` hold for both zeros.
         case FFI_VortexComparisonOperator::Lt:
         case FFI_VortexComparisonOperator::Lte:
-            return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), literal.get()));
+            return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), literal.get());
         /// And `x > -0.0` and `x >= -0.0` hold for both zeros.
         case FFI_VortexComparisonOperator::Gt:
         case FFI_VortexComparisonOperator::Gte:
-            return VortexExpressionPtr(vortex_ffi_expr_compare(op, column.expr.get(), negative_zero.get()));
+            return buildVortexExpression(vortex_ffi_expr_compare, op, column.expr.get(), negative_zero.get());
         case FFI_VortexComparisonOperator::Eq:
         case FFI_VortexComparisonOperator::NotEq: {
-            VortexExpressionPtr equals_positive(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column.expr.get(), literal.get()));
-            VortexExpressionPtr equals_negative(
-                vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column.expr.get(), negative_zero.get()));
+            VortexExpressionPtr equals_positive
+                = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column.expr.get(), literal.get());
+            VortexExpressionPtr equals_negative
+                = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column.expr.get(), negative_zero.get());
             if (!equals_positive || !equals_negative)
                 return nullptr;
-            VortexExpressionPtr equals_zero(vortex_ffi_expr_or(equals_positive.get(), equals_negative.get()));
+            VortexExpressionPtr equals_zero = buildVortexExpression(vortex_ffi_expr_or, equals_positive.get(), equals_negative.get());
             if (!equals_zero || op == FFI_VortexComparisonOperator::Eq)
                 return equals_zero;
-            return VortexExpressionPtr(vortex_ffi_expr_not(equals_zero.get()));
+            return buildVortexExpression(vortex_ffi_expr_not, equals_zero.get());
         }
     }
     return nullptr;
@@ -566,18 +567,20 @@ VortexExpressionConverter::keepUndecodableRows(const ResolvedColumn & column, Vo
     if (!allow_widening)
         return nullptr;
 
-    VortexExpressionPtr min_literal(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, min_day));
-    VortexExpressionPtr max_literal(vortex_ffi_expr_literal_date(FFI_VortexTimeUnit::Days, max_day));
+    VortexExpressionPtr min_literal = buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, min_day);
+    VortexExpressionPtr max_literal = buildVortexExpression(vortex_ffi_expr_literal_date, FFI_VortexTimeUnit::Days, max_day);
     if (!min_literal || !max_literal)
         return nullptr;
-    VortexExpressionPtr below(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Lt, column.expr.get(), min_literal.get()));
-    VortexExpressionPtr above(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Gt, column.expr.get(), max_literal.get()));
+    VortexExpressionPtr below
+        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Lt, column.expr.get(), min_literal.get());
+    VortexExpressionPtr above
+        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Gt, column.expr.get(), max_literal.get());
     if (!below || !above)
         return nullptr;
-    VortexExpressionPtr undecodable(vortex_ffi_expr_or(below.get(), above.get()));
+    VortexExpressionPtr undecodable = buildVortexExpression(vortex_ffi_expr_or, below.get(), above.get());
     if (!undecodable)
         return nullptr;
-    return VortexExpressionPtr(vortex_ffi_expr_or(atom.get(), undecodable.get()));
+    return buildVortexExpression(vortex_ffi_expr_or, atom.get(), undecodable.get());
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertAnd(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -595,7 +598,7 @@ VortexExpressionPtr VortexExpressionConverter::convertAnd(const RPNBuilderFuncti
             return nullptr;
         }
         if (result)
-            result = VortexExpressionPtr(vortex_ffi_expr_and(result.get(), child.get()));
+            result = buildVortexExpression(vortex_ffi_expr_and, result.get(), child.get());
         else
             result = std::move(child);
     }
@@ -613,7 +616,7 @@ VortexExpressionPtr VortexExpressionConverter::convertOr(const RPNBuilderFunctio
         if (!child)
             return nullptr;
         if (result)
-            result = VortexExpressionPtr(vortex_ffi_expr_or(result.get(), child.get()));
+            result = buildVortexExpression(vortex_ffi_expr_or, result.get(), child.get());
         else
             result = std::move(child);
     }
@@ -631,7 +634,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNot(const RPNBuilderFuncti
     auto child = tryConvert(node.getArgumentAt(0), /* allow_widening */ false);
     if (!child)
         return nullptr;
-    return VortexExpressionPtr(vortex_ffi_expr_not(child.get()));
+    return buildVortexExpression(vortex_ffi_expr_not, child.get());
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -689,7 +692,8 @@ VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilde
     if (isFloat(column->cmp_type))
         return makeFloatComparison(*column, *op, std::move(literal), literal_is_float_zero, allow_widening);
 
-    return keepUndecodableRows(*column, VortexExpressionPtr(vortex_ffi_expr_compare(*op, column->expr.get(), literal.get())), allow_widening);
+    return keepUndecodableRows(
+        *column, buildVortexExpression(vortex_ffi_expr_compare, *op, column->expr.get(), literal.get()), allow_widening);
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertEmpty(const RPNBuilderFunctionTreeNode & node, bool /* allow_widening */) const
@@ -708,7 +712,7 @@ VortexExpressionPtr VortexExpressionConverter::convertEmpty(const RPNBuilderFunc
         return nullptr;
 
     const auto op = node.getFunctionName() == "empty" ? FFI_VortexComparisonOperator::Eq : FFI_VortexComparisonOperator::NotEq;
-    return VortexExpressionPtr(vortex_ffi_expr_compare(op, column->expr.get(), literal.get()));
+    return buildVortexExpression(vortex_ffi_expr_compare, op, column->expr.get(), literal.get());
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIsNull(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -719,7 +723,7 @@ VortexExpressionPtr VortexExpressionConverter::convertIsNull(const RPNBuilderFun
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::NullPreserving);
     if (!column)
         return nullptr;
-    return keepUndecodableRows(*column, VortexExpressionPtr(vortex_ffi_expr_is_null(column->expr.get())), allow_widening);
+    return keepUndecodableRows(*column, buildVortexExpression(vortex_ffi_expr_is_null, column->expr.get()), allow_widening);
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIsNotNull(const RPNBuilderFunctionTreeNode & node, bool /* allow_widening */) const
@@ -729,8 +733,8 @@ VortexExpressionPtr VortexExpressionConverter::convertIsNotNull(const RPNBuilder
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::NullPreserving);
     if (!column)
         return nullptr;
-    VortexExpressionPtr null_check(vortex_ffi_expr_is_null(column->expr.get()));
-    return VortexExpressionPtr(vortex_ffi_expr_not(null_check.get()));
+    VortexExpressionPtr null_check = buildVortexExpression(vortex_ffi_expr_is_null, column->expr.get());
+    return buildVortexExpression(vortex_ffi_expr_not, null_check.get());
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
@@ -807,18 +811,18 @@ VortexExpressionPtr VortexExpressionConverter::convertIn(const RPNBuilderFunctio
             return nullptr;
         VortexExpressionPtr equals = literal_is_float_zero
             ? makeFloatComparison(*column, FFI_VortexComparisonOperator::Eq, std::move(literal), true, allow_widening)
-            : VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get()));
+            : buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
         if (!equals)
             return nullptr;
         if (result)
-            result = VortexExpressionPtr(vortex_ffi_expr_or(result.get(), equals.get()));
+            result = buildVortexExpression(vortex_ffi_expr_or, result.get(), equals.get());
         else
             result = std::move(equals);
     }
     if (!result)
         return nullptr;
     if (negated)
-        result = VortexExpressionPtr(vortex_ffi_expr_not(result.get()));
+        result = buildVortexExpression(vortex_ffi_expr_not, result.get());
     return keepUndecodableRows(*column, std::move(result), allow_widening);
 }
 
@@ -828,7 +832,8 @@ VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const 
     auto left_literal = makeLiteral(column.field->type, column.cmp_type, Field(prefix), std::make_shared<DataTypeString>());
     if (!left_literal)
         return nullptr;
-    VortexExpressionPtr left_bound(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Gte, column.expr.get(), left_literal.get()));
+    VortexExpressionPtr left_bound
+        = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Gte, column.expr.get(), left_literal.get());
     if (!left_bound)
         return nullptr;
 
@@ -840,10 +845,11 @@ VortexExpressionConverter::makePrefixRange(const ResolvedColumn & column, const 
     auto right_literal = makeLiteral(column.field->type, column.cmp_type, Field(right), std::make_shared<DataTypeString>());
     if (right_literal)
     {
-        VortexExpressionPtr right_bound(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Lt, column.expr.get(), right_literal.get()));
+        VortexExpressionPtr right_bound
+            = buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Lt, column.expr.get(), right_literal.get());
         if (!right_bound)
             return nullptr;
-        return VortexExpressionPtr(vortex_ffi_expr_and(left_bound.get(), right_bound.get()));
+        return buildVortexExpression(vortex_ffi_expr_and, left_bound.get(), right_bound.get());
     }
 
     /// The bumped last byte of the right bound may not be valid UTF-8 for a `Utf8` file column.
@@ -875,7 +881,7 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
         auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
         if (!literal)
             return nullptr;
-        return VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get()));
+        return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::Eq, column->expr.get(), literal.get());
     }
 
     if (prefix.prefix.empty())
@@ -912,7 +918,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNotLike(const RPNBuilderFu
         auto literal = makeLiteral(column->field->type, column->cmp_type, Field(prefix.prefix), std::make_shared<DataTypeString>());
         if (!literal)
             return nullptr;
-        return VortexExpressionPtr(vortex_ffi_expr_compare(FFI_VortexComparisonOperator::NotEq, column->expr.get(), literal.get()));
+        return buildVortexExpression(vortex_ffi_expr_compare, FFI_VortexComparisonOperator::NotEq, column->expr.get(), literal.get());
     }
 
     if (prefix.prefix.empty())
@@ -922,7 +928,7 @@ VortexExpressionPtr VortexExpressionConverter::convertNotLike(const RPNBuilderFu
     auto range = makePrefixRange(*column, prefix.prefix, /* allow_widening */ false);
     if (!range)
         return nullptr;
-    return VortexExpressionPtr(vortex_ffi_expr_not(range.get()));
+    return buildVortexExpression(vortex_ffi_expr_not, range.get());
 }
 
 VortexExpressionPtr VortexExpressionConverter::convertStartsWith(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const
