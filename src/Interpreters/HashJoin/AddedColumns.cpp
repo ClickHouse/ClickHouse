@@ -57,19 +57,19 @@ const UInt8 * buildRowSkipDataImpl(
 
 }
 
-const UInt8 * buildRowSkipData(
-    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, size_t range_begin, size_t range_size)
+const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
 {
+    const size_t rows = mask.getSize();
     return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
     {
-        for (size_t i = range_begin; i < range_begin + range_size; ++i)
+        for (size_t i = 0; i < rows; ++i)
             set_at(i);
     });
 }
 
-const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const
+const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
 {
-    return DB::buildRowSkipData(null_map, join_mask_column, buffer, range_begin, range_size);
+    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)
