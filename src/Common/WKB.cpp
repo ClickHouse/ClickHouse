@@ -28,17 +28,17 @@ namespace
 
 String getGeometricObjectTypeName(const GeometricObject & object)
 {
-    if (std::holds_alternative<CartesianPoint>(object))
+    if (std::holds_alternative<Geo::Point>(object))
         return "Point";
-    else if (std::holds_alternative<LineString<CartesianPoint>>(object))
+    else if (std::holds_alternative<Geo::LineString>(object))
         return "LineString";
-    else if (std::holds_alternative<MultiLineString<CartesianPoint>>(object))
+    else if (std::holds_alternative<Geo::MultiLineString>(object))
         return "MultiLineString";
-    else if (std::holds_alternative<Polygon<CartesianPoint>>(object))
+    else if (std::holds_alternative<Geo::Polygon>(object))
         return "Polygon";
-    else if (std::holds_alternative<MultiPolygon<CartesianPoint>>(object))
+    else if (std::holds_alternative<Geo::MultiPolygon>(object))
         return "MultiPolygon";
-    else if (std::holds_alternative<MultiPoint<CartesianPoint>>(object))
+    else if (std::holds_alternative<Geo::MultiPoint>(object))
         return "MultiPoint";
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometric object");
 }
@@ -58,22 +58,22 @@ void checkCount(UInt32 count, UInt32 limit, const char * what)
 
 }
 
-inline CartesianPoint readPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read)
+inline Geo::Point readPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read)
 {
     Float64 x = 0;
     Float64 y = 0;
     readBinaryEndian(x, in_buffer, endian_to_read);
     readBinaryEndian(y, in_buffer, endian_to_read);
-    return CartesianPoint(x, y);
+    return Geo::Point(x, y);
 }
 
-inline LineString<CartesianPoint> readLineWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::LineString readLineWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
     UInt32 num_points = 0;
     readBinaryEndian(num_points, in_buffer, endian_to_read);
     checkCount(num_points, limit, "points");
 
-    LineString<CartesianPoint> line;
+    Geo::LineString line;
     line.reserve(num_points);
 
     for (UInt32 i = 0; i < num_points; ++i)
@@ -81,13 +81,13 @@ inline LineString<CartesianPoint> readLineWKB(ReadBuffer & in_buffer, std::endia
     return line;
 }
 
-inline Ring<CartesianPoint> readRingWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::Ring readRingWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
     UInt32 num_points = 0;
     readBinaryEndian(num_points, in_buffer, endian_to_read);
     checkCount(num_points, limit, "points");
 
-    Ring<CartesianPoint> ring;
+    Geo::Ring ring;
     ring.reserve(num_points);
 
     for (UInt32 i = 0; i < num_points; ++i)
@@ -95,30 +95,30 @@ inline Ring<CartesianPoint> readRingWKB(ReadBuffer & in_buffer, std::endian endi
     return ring;
 }
 
-inline Polygon<CartesianPoint> readPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+inline Geo::Polygon readPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
     UInt32 num_rings = 0;
     readBinaryEndian(num_rings, in_buffer, endian_to_read);
     checkCount(num_rings, limit, "rings");
 
-    Polygon<CartesianPoint> polygon;
+    Geo::Polygon polygon;
     if (num_rings > 1)
-        polygon.inners().reserve(num_rings - 1);
+        polygon.inners.reserve(num_rings - 1);
     for (UInt32 i = 0; i < num_rings; ++i)
     {
         if (i == 0)
-            polygon.outer() = readRingWKB(in_buffer, endian_to_read, limit);
+            polygon.outer = readRingWKB(in_buffer, endian_to_read, limit);
         else
-            polygon.inners().push_back(readRingWKB(in_buffer, endian_to_read, limit));
+            polygon.inners.push_back(readRingWKB(in_buffer, endian_to_read, limit));
     }
     return polygon;
 }
 
 GeometricObject parseWKBFormat(ReadBuffer & in_buffer, UInt32 max_element_count);
 
-static MultiPoint<CartesianPoint> readMultiPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+static Geo::MultiPoint readMultiPointWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
-    MultiPoint<CartesianPoint> multipoint;
+    Geo::MultiPoint multipoint;
 
     UInt32 num_points = 0;
     readBinaryEndian(num_points, in_buffer, endian_to_read);
@@ -128,16 +128,16 @@ static MultiPoint<CartesianPoint> readMultiPointWKB(ReadBuffer & in_buffer, std:
     for (UInt32 i = 0; i < num_points; ++i)
     {
         auto current_point = parseWKBFormat(in_buffer, limit);
-        if (!std::holds_alternative<CartesianPoint>(current_point))
+        if (!std::holds_alternative<Geo::Point>(current_point))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MultiPoint contains an internal type {} that differs from Point", getGeometricObjectTypeName(current_point));
-        multipoint.push_back(std::get<CartesianPoint>(current_point));
+        multipoint.push_back(std::get<Geo::Point>(current_point));
     }
     return multipoint;
 }
 
-static MultiLineString<CartesianPoint> readMultiLineStringWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+static Geo::MultiLineString readMultiLineStringWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
-    MultiLineString<CartesianPoint> multiline;
+    Geo::MultiLineString multiline;
 
     UInt32 num_rings = 0;
     readBinaryEndian(num_rings, in_buffer, endian_to_read);
@@ -147,16 +147,16 @@ static MultiLineString<CartesianPoint> readMultiLineStringWKB(ReadBuffer & in_bu
     for (UInt32 i = 0; i < num_rings; ++i)
     {
         auto current_line = parseWKBFormat(in_buffer, limit);
-        if (!std::holds_alternative<LineString<CartesianPoint>>(current_line))
+        if (!std::holds_alternative<Geo::LineString>(current_line))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MultiLineString contains an internal type {} that differs from LineString", getGeometricObjectTypeName(current_line));
-        multiline.push_back(std::get<LineString<CartesianPoint>>(current_line));
+        multiline.push_back(std::get<Geo::LineString>(current_line));
     }
     return multiline;
 }
 
-static MultiPolygon<CartesianPoint> readMultiPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
+static Geo::MultiPolygon readMultiPolygonWKB(ReadBuffer & in_buffer, std::endian endian_to_read, UInt32 limit)
 {
-    MultiPolygon<CartesianPoint> multipolygon;
+    Geo::MultiPolygon multipolygon;
 
     UInt32 num_polygons = 0;
     readBinaryEndian(num_polygons, in_buffer, endian_to_read);
@@ -166,9 +166,9 @@ static MultiPolygon<CartesianPoint> readMultiPolygonWKB(ReadBuffer & in_buffer, 
     for (UInt32 i = 0; i < num_polygons; ++i)
     {
         auto current_polygon = parseWKBFormat(in_buffer, limit);
-        if (!std::holds_alternative<Polygon<CartesianPoint>>(current_polygon))
+        if (!std::holds_alternative<Geo::Polygon>(current_polygon))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MultiPolygon contains an internal type {} that differs from Polygon", getGeometricObjectTypeName(current_polygon));
-        multipolygon.push_back(std::get<Polygon<CartesianPoint>>(current_polygon));
+        multipolygon.push_back(std::get<Geo::Polygon>(current_polygon));
     }
     return multipolygon;
 }

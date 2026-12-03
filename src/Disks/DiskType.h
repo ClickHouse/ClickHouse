@@ -21,9 +21,10 @@ enum class ObjectStorageType : uint8_t
     HDFS = 3,
     Web = 4,
     Local = 5,
-    BorrowFromCache = 6,
+    GCS = 6,
+    BorrowFromCache = 7,
 
-    Max = 7,
+    Max = 8,
 };
 
 enum class MetadataStorageType : uint8_t

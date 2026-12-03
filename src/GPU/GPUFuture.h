@@ -91,7 +91,12 @@ public:
 
     T & value() { return promised; }
 
-    GPUFuture<T> fulfill() && { return GPUFuture<T>(std::move(promised), detail::recordOn(stream)); }
+    GPUFuture<T> fulfill() &&
+    {
+        /// Before the value moves: if recording throws, the value, which the device may still fill, stays with the promise.
+        EventPtr ready = detail::recordOn(stream);
+        return GPUFuture<T>(std::move(promised), std::move(ready));
+    }
 
 private:
     T promised;
