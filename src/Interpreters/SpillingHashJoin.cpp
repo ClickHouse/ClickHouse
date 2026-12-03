@@ -9,6 +9,8 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
+#include <base/unit.h>
+
 #include <algorithm>
 #include <atomic>
 
@@ -24,6 +26,20 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// The least share of `max_bytes_before_external_join` of the join of a shard, for one stream of the shard.
+/// A hash table with a few rows takes tens of kilobytes, and a threshold which is below it is never
+/// reached: the external join splits its buckets until there are too many of them and fails (see
+/// `GraceHashJoin::rehashBuckets`). A threshold which is enough for the join must not be divided into
+/// shares which are not, so a share is not less than this, or than the whole threshold if it is less.
+/// The joins of the shards together keep more than the threshold in memory then, but only if it is
+/// less than this for a stream, when what they keep is small anyway.
+constexpr size_t min_shard_threshold_for_stream = 1_MiB;
+
 }
 
 SpillingHashJoin::SpillingHashJoin(
@@ -125,8 +141,10 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
         any_take_last_row);
 
     /// Divided first: the threshold of a join which is not going to spill is close to the largest number.
-    shard_join->max_bytes_before_external_join
-        = std::max<size_t>(1, max_bytes_before_external_join / std::max<size_t>(1, total_streams) * num_streams);
+    const size_t share = max_bytes_before_external_join / std::max<size_t>(1, total_streams) * num_streams;
+    const size_t least_share
+        = std::min(max_bytes_before_external_join, min_shard_threshold_for_stream * std::max<size_t>(1, num_streams));
+    shard_join->max_bytes_before_external_join = std::max<size_t>({1, share, least_share});
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
