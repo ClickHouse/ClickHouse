@@ -126,6 +126,12 @@ CI_LOGS_CREDENTIALS_HOOK = (
     "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
 )
 
+# Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
+# the runner (where the CIDB secret is reachable) and hands the result to the
+# in-docker job, so the job never resolves the secret. A no-op for every job
+# that is not a targeted check.
+SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
+
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
@@ -239,7 +245,7 @@ common_build_job_config = Job.Config(
 )
 
 common_ft_job_config = Job.Config(
-    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.STATELESS,
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
@@ -264,10 +270,16 @@ common_ft_job_config = Job.Config(
             # `find_tests.py` selects which tests this job runs, so the digest
             # must cover it.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
             "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/defs/functional_test_selection.py",
             # `find_tests.py` selects the targeted tests from CIDB and reads
             # `Info`, so both modules decide which tests this job runs.
@@ -337,6 +349,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
+    pre_hooks=[SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -347,8 +360,15 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/integration_coverage_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
+            # The pre-hook runs that selection host-side; its result decides
+            # which tests this job runs.
+            "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
+            "./ci/jobs/scripts/test_selection_manifest.py",
+            # The pre-hook runs this selector self-test before its live queries,
+            # so a change to it must schedule the job (see Targeting.SELECTION_SOURCES).
+            "./ci/jobs/scripts/test_selection_smoke.py",
             "./ci/praktika/cidb.py",
             "./ci/praktika/info.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_upload_hook.py",
@@ -356,6 +376,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/promql_compliance_job.py",
             "./ci/jobs/scripts/job_hooks/promql_compliance_comment_hook.py",
             "./tests/integration/",
+            # The gRPC tests import these through symlinks.
+            "./utils/grpc-client/pb2",
             "./ci/docker/integration",
             "./ci/jobs/scripts/docker_in_docker.sh",
             "./ci/jobs/scripts/prefetch-integration-test-images",
@@ -438,7 +460,7 @@ class JobConfigs:
             # Timeout safety net only: a timed-out command is killed before its
             # teardown runs, so drop any leaked aliases here (best-effort: a hook
             # cannot fail the job, and a timed-out job already fails).
-            'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
+            "./ci/jobs/scripts/fast_test_darwin.sh --remove-aliases || true",
             "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
             "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
         ],
@@ -1571,6 +1593,8 @@ class JobConfigs:
                 # upgrade_runner.sh symlinks and runs both of these
                 "./ci/tools/get_previous_release_tag.py",
                 "./ci/tools/download_release_packages.py",
+                # ... and both download through this one
+                "./ci/tools/build_download_helper.py",
             ]
         ),
         timeout=3600 * 2,
@@ -2149,9 +2173,7 @@ class JobConfigs:
     )
     # One family per architecture: six selected-test shards, or eight full-suite shards.
     # pr-performance requests the full suite on ARM; ci-force-all does so on both architectures.
-    performance_comparison_pr_job = performance_comparison_with_master_head_job.copy()
-    performance_comparison_pr_job.enable_gh_read_token = True
-    performance_comparison_pr_jobs = performance_comparison_pr_job.parametrize(
+    performance_comparison_pr_jobs = performance_comparison_with_master_head_job.parametrize(
         *[
             Job.ParamSet(
                 parameter=f"{arch}_release, master_head, {batch}/{total_batches}",
@@ -2715,14 +2737,16 @@ class JobConfigs:
     build_profile_diff_job = Job.Config(
         name=JobNames.BUILD_PROFILE_DIFF,
         runs_on=RunnerLabels.ARM_SMALL,
-        # stateless-test rather than test-base: the job reads the CI logs
-        # cluster credentials from AWS SSM, and stateless-test is the test
-        # image that ships the aws CLI.
         run_in_docker="clickhouse/stateless-test",
         requires=["Build (arm_release)"],
         command="python3 ./ci/jobs/build_profile_diff_job.py",
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         digest_config=Job.CacheDigestConfig(
-            include_paths=["./ci/jobs/build_profile_diff_job.py"],
+            include_paths=[
+                "./ci/jobs/build_profile_diff_job.py",
+                "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+                "./ci/jobs/scripts/log_export.py",
+            ],
         ),
         timeout=1800,
         enable_gh_auth=True,
