@@ -44,8 +44,9 @@ def main():
     guest = darwin_tart.Tart.clone(golden, f"job-ft-{int(time.time())}")
     guest.start()
     imds = "http://169.254.169.254/latest"
-    exposed = guest.ssh(f"curl -sf -m 5 -o /dev/null {imds}/meta-data/ || curl -sf -m 5 -o /dev/null -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' {imds}/api/token", check=False) == 0
-    assert not exposed, f"the VM gets an answer from the EC2 instance metadata at {imds}"
+    # Without `-f` any HTTP answer, a `401` of IMDSv2 included, exits 0; 7 and 28 are the only "no connection" codes.
+    rc = guest.ssh(f"curl -s -m 5 -o /dev/null {imds}/meta-data/", check=False)
+    assert rc in (7, 28), f"curl in the VM to the EC2 instance metadata at {imds} exited with {rc}, not with 7 or 28 (no connection)"
     guest.ssh(f"sudo mkdir -p {shlex.quote(str(REPO))} && sudo chown {darwin_tart.GUEST_USER} {shlex.quote(str(REPO))}")
     guest.ssh(f"sudo rm -rf {DIAGNOSTIC_REPORTS}/*")
     darwin_tart.log("copying the checkout and job inputs into the VM")
