@@ -18,7 +18,7 @@ CREATE TABLE t_values_date_to_time (t Time, t64 Time64(3)) ENGINE = Memory;
 SET input_format_values_deduce_templates_of_expressions = 0;
 INSERT INTO t_values_date_to_time VALUES (CAST('1970-01-02' AS Date), CAST('1970-01-02' AS Date32));
 INSERT INTO t_values_date_to_time VALUES (CAST('2024-05-17' AS Date32), CAST('2024-05-17' AS Date));
-SELECT * FROM t_values_date_to_time;
+SELECT * FROM t_values_date_to_time ORDER BY ALL;
 
 DROP TABLE t_values_date_to_time;
 
