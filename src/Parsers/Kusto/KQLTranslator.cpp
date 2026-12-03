@@ -167,19 +167,6 @@ public:
         select->tables()->children.push_back(element);
     }
 
-    /// Exchanges the two operands of the join added by `addJoin`.
-    void swapJoinOperands()
-    {
-        auto * first = select->tables()->children.front()->as<ASTTablesInSelectQueryElement>();
-        auto * second = select->tables()->children.back()->as<ASTTablesInSelectQueryElement>();
-        std::swap(first->table_expression, second->table_expression);
-        first->children.clear();
-        first->children.push_back(first->table_expression);
-        second->children.clear();
-        second->children.push_back(second->table_join);
-        second->children.push_back(second->table_expression);
-    }
-
     void addWhere(ASTPtr predicate)
     {
         if (stage > Stage::Where)
@@ -311,7 +298,13 @@ private:
     /// Wraps a whole tabular expression as a subquery table expression, for FROM and JOIN.
     ASTPtr asTableExpression(const KQLTabularExpression & query, const String & alias = {})
     {
-        auto subquery = make_intrusive<ASTSubquery>(translate(query)->clone());
+        return subqueryTableExpression(translate(query)->clone(), alias);
+    }
+
+    /// Wraps a translated select as a subquery table expression.
+    static ASTPtr subqueryTableExpression(ASTPtr query, const String & alias = {})
+    {
+        auto subquery = make_intrusive<ASTSubquery>(std::move(query));
         if (!alias.empty())
             subquery->setAlias(alias);
         auto table_expression = make_intrusive<ASTTableExpression>();
@@ -740,6 +733,25 @@ private:
         }
     }
 
+    /// The name under which the side dropped by a semi or anti join exposes its join key.
+    static String droppedSideKeyName(size_t position)
+    {
+        return fmt::format("__kql_join_key_{}", position + 1);
+    }
+
+    /// The select list of the side that a semi or anti join drops: only its join keys.
+    static ASTs droppedSideKeys(const KQLOperator & op, bool left_side)
+    {
+        ASTs keys;
+        for (size_t i = 0; i < op.join_keys.size(); ++i)
+        {
+            ASTPtr key = ident(left_side ? op.join_keys[i].first : op.join_keys[i].second);
+            key->setAlias(droppedSideKeyName(i));
+            keys.push_back(std::move(key));
+        }
+        return keys;
+    }
+
     void applyJoin(SelectBuilder & builder, const KQLOperator & op)
     {
         /// `innerunique` - Kusto's default - keeps one left row per value of the join keys
@@ -751,6 +763,18 @@ private:
                 keys.push_back(ident(left));
             builder.setLimitBy(lit(1u), std::move(keys));
         }
+
+        /// Semi and anti joins return only the columns of the side they keep. The other side
+        /// is needed only for its join keys, so it is reduced to those keys under generated
+        /// names. No column of the kept side can then have the name of a column of the other
+        /// side, and the `kql_left_N.*` or `kql_right_N.*` below returns the plain column
+        /// names. Otherwise a name used by both sides could come back as `kql_right_N.name`,
+        /// depending on the side and on `single_join_prefer_left_table`, and a later operator
+        /// could not refer to it.
+        const bool keeps_left_side = op.join_kind == KQLJoinKind::LeftSemi || op.join_kind == KQLJoinKind::LeftAnti;
+        const bool keeps_right_side = op.join_kind == KQLJoinKind::RightSemi || op.join_kind == KQLJoinKind::RightAnti;
+        if (keeps_right_side)
+            builder.setProjection(droppedSideKeys(op, /*left_side=*/ true));
 
         /// Everything accumulated so far becomes the left operand, so the join sits at the
         /// top of a fresh select. Both operands are subqueries, and a joined subquery has to
@@ -785,7 +809,7 @@ private:
                 table_join->strictness = JoinStrictness::Semi;
                 break;
             case KQLJoinKind::RightSemi:
-                table_join->kind = JoinKind::Left;
+                table_join->kind = JoinKind::Right;
                 table_join->strictness = JoinStrictness::Semi;
                 break;
             case KQLJoinKind::LeftAnti:
@@ -793,18 +817,10 @@ private:
                 table_join->strictness = JoinStrictness::Anti;
                 break;
             case KQLJoinKind::RightAnti:
-                table_join->kind = JoinKind::Left;
+                table_join->kind = JoinKind::Right;
                 table_join->strictness = JoinStrictness::Anti;
                 break;
         }
-
-        /// `rightsemi` and `rightanti` are written as a LEFT join with the operands exchanged
-        /// below, so the side a semi or anti join keeps is always the left table of the
-        /// generated join. A column of the left table keeps its own name in the result even
-        /// when the other side has a column with the same name, while a column of the right
-        /// table would be returned as `kql_right_N.name`, and a later operator could not
-        /// refer to it.
-        const bool keeps_right_side = op.join_kind == KQLJoinKind::RightSemi || op.join_kind == KQLJoinKind::RightAnti;
 
         /// Do not use `USING` even when both key names agree: unlike Kusto it coalesces the
         /// matching columns, while Kusto joins that return both sides keep both key columns.
@@ -812,10 +828,11 @@ private:
             /// Qualify both sides with the subquery aliases: `on $left.a == $right.b` must
             /// stay unambiguous when both inputs expose both names.
             ASTPtr condition;
-            for (const auto & [left, right] : op.join_keys)
+            for (size_t i = 0; i < op.join_keys.size(); ++i)
             {
-                ASTPtr left_key = make_intrusive<ASTIdentifier>(std::vector<String>{left_alias, left});
-                ASTPtr right_key = make_intrusive<ASTIdentifier>(std::vector<String>{right_alias, right});
+                const auto & [left, right] = op.join_keys[i];
+                ASTPtr left_key = make_intrusive<ASTIdentifier>(std::vector<String>{left_alias, keeps_right_side ? droppedSideKeyName(i) : left});
+                ASTPtr right_key = make_intrusive<ASTIdentifier>(std::vector<String>{right_alias, keeps_left_side ? droppedSideKeyName(i) : right});
                 ASTPtr equality = makeASTFunction("equals", std::move(left_key), std::move(right_key));
                 condition = condition ? ASTPtr(makeASTFunction("and", condition, equality)) : equality;
             }
@@ -823,29 +840,22 @@ private:
             table_join->children.push_back(condition);
         }
 
-        builder.addJoin(asTableExpression(*op.inputs.front(), right_alias), table_join);
-        if (keeps_right_side)
-            builder.swapJoinOperands();
-
-        /// Semi and anti joins return only the columns of the side they keep.
-        String kept_side;
-        switch (op.join_kind)
+        if (keeps_left_side)
         {
-            case KQLJoinKind::LeftSemi:
-            case KQLJoinKind::LeftAnti:
-                kept_side = left_alias;
-                break;
-            case KQLJoinKind::RightSemi:
-            case KQLJoinKind::RightAnti:
-                kept_side = right_alias;
-                break;
-            default:
-                break;
+            SelectBuilder right_keys;
+            right_keys.setTableExpression(asTableExpression(*op.inputs.front()));
+            right_keys.setProjection(droppedSideKeys(op, /*left_side=*/ false));
+            builder.addJoin(subqueryTableExpression(right_keys.build(), right_alias), table_join);
         }
-        if (!kept_side.empty())
+        else
+        {
+            builder.addJoin(asTableExpression(*op.inputs.front(), right_alias), table_join);
+        }
+
+        if (keeps_left_side || keeps_right_side)
         {
             auto qualified = make_intrusive<ASTQualifiedAsterisk>();
-            qualified->qualifier = ident(kept_side);
+            qualified->qualifier = ident(keeps_left_side ? left_alias : right_alias);
             qualified->children.push_back(qualified->qualifier);
             builder.setProjection({qualified});
         }
