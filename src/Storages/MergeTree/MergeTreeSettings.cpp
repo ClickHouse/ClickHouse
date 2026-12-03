@@ -3129,10 +3129,15 @@ Tables on disks with any other metadata layout, including the default per-replic
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
 This setting is not supported for `ReplicatedMergeTree`: such a table is rejected at create and attach whenever its
-effective value of the setting is on, including when it is only inherited from a server-wide default. Do not enable it
-in the server-wide `merge_tree` section on a server that also has `ReplicatedMergeTree` tables: they would fail to
-attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to `0` in the
-`replicated_merge_tree` section).
+effective value of the setting is on, including when it is only inherited from a server-wide default.
+The server-wide `merge_tree` section gives the default only for a new table, and the enabled value is then written to
+the definition of the table, so a later change of the configuration does not change who owns the data of the table.
+A table that already exists does not take the setting from the server-wide default: if its definition does not state
+the setting while the default enables it, the table is not attached until `leader_election = 1` or
+`leader_election = 0` is added to its definition. So do not enable the setting in the server-wide `merge_tree` section
+on a server that already has tables of the `MergeTree` family, the tables of the `system` database included: they
+would fail to attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to
+`0` in the `replicated_merge_tree` section for the `ReplicatedMergeTree` tables).
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable leader election for non-replicated MergeTree tables on shared object storage"}) \
     DECLARE(Seconds, leader_election_heartbeat_interval, 10, R"(
@@ -3293,15 +3298,31 @@ void MergeTreeSettingsImpl::loadFromQuery(
 #undef ADD_IF_ABSENT
 
     /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
-    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`. So when a new
-    /// definition inherits it enabled from the server's `merge_tree` section, record it in the definition,
+    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`. So the definition of
+    /// the table is the only place that says it, and the server's `merge_tree` section is only the default for
+    /// a new definition: when a new definition inherits the setting enabled, it is recorded in the definition,
     /// and later changes of the server default do not change the ownership mode of the existing table.
     /// Only the enabled value is recorded, so the definitions of all other tables stay as they were.
-    /// Definitions loaded from existing metadata are left as they are.
-    if (!is_loading_from_existing_metadata && (*this)[MergeTreeSetting::leader_election]
+    ///
+    /// A stored definition (a restart, `UNDROP TABLE`, `ATTACH TABLE` in the short form) is not written again,
+    /// so there is nowhere to record the inherited value. A table that took it from the server default would
+    /// use leader election only until the default is removed, and after the next restart it would write to
+    /// the data that another node leads. So such a definition is refused until it states the setting, in the
+    /// same way for a table that could use leader election and for a table that could not.
+    if ((*this)[MergeTreeSetting::leader_election]
         && std::find_if(changes.begin(), changes.end(), [](const SettingChange & c) { return c.name == "leader_election"; })
             == changes.end())
+    {
+        if (is_loading_from_existing_metadata || stored_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The stored definition of the table does not state the `leader_election` setting, while the server-wide "
+                "default (the `merge_tree` section of the configuration) enables it. An existing table does not take "
+                "this setting from the server-wide default, because the ownership of its data must not change with "
+                "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
+                "of the table definition, or remove the setting from the server-wide default");
+
         changes.push_back(SettingChange{"leader_election", Field(true)});
+    }
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const

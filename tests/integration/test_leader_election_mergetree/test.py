@@ -5342,11 +5342,12 @@ def test_global_leader_election_default_does_not_load_lazy_replicated(started_cl
     value says nothing at all.
 
     A `ReplicatedMergeTree` cannot carry `leader_election` in its own `CREATE` query — that is
-    rejected at create/attach — but it does inherit a server-wide `merge_tree.leader_election = 1`
-    default. Under such a default the effective-value-only predicate materialized a lazy
-    `ReplicatedMergeTree` on `RENAME DATABASE`, and materializing it throws, so a metadata-only
-    rename failed because of an unrelated dormant table. `04339_leader_election_rename_database.sh`
-    and `05099`/`05100` cover the `MergeTree` directions of the same hook.
+    rejected at create/attach — and under a server-wide `merge_tree.leader_election = 1` default
+    its stored definition, which does not state the setting, cannot be loaded. Under such a default
+    the effective-value-only predicate materialized a lazy `ReplicatedMergeTree` on
+    `RENAME DATABASE`, and materializing it throws, so a metadata-only rename failed because of an
+    unrelated dormant table. `04339_leader_election_rename_database.sh` and `05099`/`05100` cover
+    the `MergeTree` directions of the same hook.
     """
     node = node6_global_leader_election_default
     ensure_node_up(node)
@@ -5392,8 +5393,9 @@ def test_global_leader_election_default_does_not_load_lazy_replicated(started_cl
             f"`RENAME DATABASE` materialized a lazy table that cannot carry the guard, got: {engines}"
         )
 
-        # And materializing it really would have failed the rename: the inherited default is
-        # invalid for this engine. That is the table's own problem, not the rename's.
+        # And materializing it really would have failed the rename: an existing table does not
+        # take the setting from the server-wide default, and its definition does not state it.
+        # That is the table's own problem, not the rename's.
         error = node.query_and_get_error(f"SELECT x FROM {database}_new.rmt")
         assert "leader_election" in error, (
             f"Expected the `leader_election` rejection on materialization, got: {error}"
@@ -5498,12 +5500,19 @@ def test_global_leader_election_default_and_detached_tables_on_rename(started_cl
     the rename just because the server-wide default is on.
     `05136_leader_election_rename_database_detached.sh` covers the directions that do not need such
     a default.
+
+    The same table shows what the server-wide default means for a table that already exists: the
+    table does not take `leader_election` from it. A stored definition is not written again, so the
+    inherited value would not be recorded, and the table would write to the shared data without the
+    lease after the default is removed. Such a definition is refused while the default enables the
+    setting, and the table is the same as before when the default is removed.
     """
     node = node6_global_leader_election_default
     ensure_node_up(node)
     table_db = "detached_table_le_db"
     view_db = "detached_view_le_db"
     databases = (table_db, f"{table_db}_new", view_db, f"{view_db}_new")
+    default_is_on = False
     try:
         for name in databases:
             node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
@@ -5512,6 +5521,7 @@ def test_global_leader_election_default_and_detached_tables_on_rename(started_cl
         # below as metadata only, which is what `PERMANENTLY` gives.
         node.query(f"CREATE DATABASE {table_db} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
         node.query(f"CREATE TABLE {table_db}.mt (x UInt64) ENGINE = MergeTree ORDER BY x")
+        node.query(f"INSERT INTO {table_db}.mt VALUES (42)")
         node.query(f"DETACH TABLE {table_db}.mt PERMANENTLY")
 
         node.query(f"CREATE DATABASE {view_db} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
@@ -5521,9 +5531,12 @@ def test_global_leader_election_default_and_detached_tables_on_rename(started_cl
         # Turn the default on. `Context::getMergeTreeSettings` reads the `merge_tree` config section
         # once per process, so this needs a restart, not `SYSTEM RELOAD CONFIG`.
         node.replace_config(GLOBAL_LEADER_ELECTION_CONFIG_PATH, GLOBAL_LEADER_ELECTION_CONFIG)
+        default_is_on = True
         node.restart_clickhouse()
 
-        # The detached `MergeTree` table inherits the default, so it may carry the guard: reject.
+        # The definition of the detached `MergeTree` table does not state the setting, and the
+        # default enables it: the table cannot be attached until its definition says whether it
+        # uses `leader_election`, so it may carry the guard: reject.
         error = node.query_and_get_error(f"RENAME DATABASE {table_db} TO {table_db}_new")
         assert "SUPPORT_IS_DISABLED" in error and "mt" in error, (
             f"The rename was not rejected because of the detached `leader_election` table: {error}"
@@ -5541,12 +5554,29 @@ def test_global_leader_election_default_and_detached_tables_on_rename(started_cl
         assert detached == "v", (
             f"The renamed database did not keep its detached view, got: {detached}"
         )
-    finally:
+
+        # The existing table does not take the setting from the default: its stored definition
+        # is refused, and not because of its disk, which is what a table with the setting would
+        # be refused for.
+        error = node.query_and_get_error(f"ATTACH TABLE {table_db}.mt")
+        assert "does not state the `leader_election` setting" in error, (
+            f"The stored definition was not refused under the server-wide default: {error}"
+        )
+
+        # Without the default the table is what it was: it never used `leader_election`.
         node.remove_file_from_container(GLOBAL_LEADER_ELECTION_CONFIG_PATH)
-        try:
-            node.restart_clickhouse()
-        except Exception:
-            ensure_node_up(node)
+        node.restart_clickhouse()
+        default_is_on = False
+        node.query(f"ATTACH TABLE {table_db}.mt")
+        assert node.query(f"SELECT x FROM {table_db}.mt").strip() == "42"
+        assert "leader_election" not in node.query(f"SHOW CREATE TABLE {table_db}.mt")
+    finally:
+        if default_is_on:
+            node.remove_file_from_container(GLOBAL_LEADER_ELECTION_CONFIG_PATH)
+            try:
+                node.restart_clickhouse()
+            except Exception:
+                ensure_node_up(node)
         for name in databases:
             try:
                 node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
