@@ -14,12 +14,13 @@ CREATE TABLE t_folded (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTING
 CREATE TABLE t_plan_based (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 CREATE TABLE t_hash_left (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 CREATE TABLE t_hash_right (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
-INSERT INTO t_filter SELECT number, number * 7 FROM numbers(1000000);
-INSERT INTO t_prewhere SELECT number, number * 7, number FROM numbers(1000000);
-INSERT INTO t_folded SELECT number, number * 7 FROM numbers(1000000);
-INSERT INTO t_plan_based SELECT number, number * 7 FROM numbers(1000000);
-INSERT INTO t_hash_left SELECT number FROM numbers(1000000);
-INSERT INTO t_hash_right SELECT number, number * 7 FROM numbers(1000000);
+INSERT INTO t_filter SELECT number, number * 7 FROM numbers(100000);
+INSERT INTO t_prewhere SELECT number, number * 7, number FROM numbers(100000);
+INSERT INTO t_folded SELECT number, number * 7 FROM numbers(100000);
+INSERT INTO t_plan_based SELECT number, number * 7 FROM numbers(100000);
+-- Above 500000 keys: below that, an aggregation in one stream gets no size hint from the statistics.
+INSERT INTO t_hash_left SELECT number FROM numbers(600000);
+INSERT INTO t_hash_right SELECT number, number * 7 FROM numbers(600000);
 
 -- Ignoring the thresholds would apply the plan with parallel replicas, whose lambda is not compiled with plan-based parallel replicas.
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, automatic_parallel_replicas_ignore_thresholds = 0,
