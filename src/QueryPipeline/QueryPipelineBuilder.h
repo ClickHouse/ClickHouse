@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Processors/IProcessor_fwd.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -9,6 +10,9 @@
 
 namespace DB
 {
+
+class StepProfiler;
+using StepProfilerPtr = std::shared_ptr<StepProfiler>;
 
 class QueryPipelineProcessorsCollector;
 
@@ -171,12 +175,17 @@ public:
         const std::optional<String> & seal_gate = std::nullopt,
         Processors * collected_processors = nullptr);
 
+    /// Join the shards of two pipelines, port by port, each by its own join.
+    /// With `wait_for_all_shards` the left side of every shard is read only after the right side of all
+    /// the shards is built, as in a join which is not sharded: it is needed for the runtime filters of
+    /// the join, which are complete only then.
     static std::unique_ptr<QueryPipelineBuilder> joinPipelinesByShards(
         std::unique_ptr<QueryPipelineBuilder> left,
         std::unique_ptr<QueryPipelineBuilder> right,
         JoinPtr join,
         SharedHeader & output_header,
         size_t max_block_size,
+        bool wait_for_all_shards,
         IQueryPlanStep * join_step,
         Processors * collected_processors = nullptr);
 
@@ -203,6 +212,18 @@ public:
         std::unique_ptr<QueryPipelineBuilder> right,
         JoinPtr table_join,
         SharedHeader & out_header,
+        size_t max_block_size,
+        IQueryPlanStep * join_step,
+        Processors * collected_processors = nullptr);
+
+    /// Join N pipelines sorted by their keys with one transform per stream, created by `create_transform`.
+    /// With `by_shards` the streams of all pipelines are shards with the same borders, otherwise every
+    /// pipeline is merged into one sorted stream.
+    static std::unique_ptr<QueryPipelineBuilder> joinPipelinesMultiwayMerge(
+        VectorWithMemoryTracking<std::unique_ptr<QueryPipelineBuilder>> pipelines,
+        const VectorWithMemoryTracking<Names> & key_names,
+        bool by_shards,
+        std::function<ProcessorPtr(const SharedHeaders &)> create_transform,
         size_t max_block_size,
         IQueryPlanStep * join_step,
         Processors * collected_processors = nullptr);
@@ -236,6 +257,9 @@ public:
 
     void setProcessListElement(QueryStatusPtr elem);
     void setProgressCallback(ProgressCallback callback);
+
+    /// Carried only so that `getPipeline` can hand it to the pipeline, which owns it from then on.
+    void setStepProfiler(StepProfilerPtr step_profiler_) { step_profiler = std::move(step_profiler_); }
 
     /// Recommend number of threads for pipeline execution.
     size_t getNumThreads() const
@@ -298,12 +322,17 @@ private:
     bool read_stream_count_was_reduced = false;
 
     QueryStatusPtr process_list_element;
+    StepProfilerPtr step_profiler;
     ProgressCallback progress_callback = nullptr;
 
     void checkInitialized();
     void checkInitializedAndNotCompleted();
 
     void setCollectedProcessors(Processors * processors);
+
+    /// Merges the streams, sorted by the keys, into one sorted stream.
+    static void mergeToSingleSortedStream(
+        QueryPipelineBuilder & pipeline, const Names & key_names, size_t max_block_size, Processors * collected_processors);
 
     friend class QueryPipelineProcessorsCollector;
 };
