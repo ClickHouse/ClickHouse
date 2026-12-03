@@ -41,4 +41,15 @@ getInfoIfClickHouseDictionarySource(DictionaryConfigurationPtr & config, Context
 /// Unknown counts as local: an unresolved host, or one hidden in a named collection.
 bool mayBeLocalClickHouseDictionarySource(const ASTCreateQuery & query, ContextPtr context, const std::string & database_ = "");
 
+/// Whether the definition has the `ClickHouse` source and names no credentials (`user`, `password`) in it.
+/// The queries that such a source runs on this server have no user to authenticate as, so the SQL security
+/// of the dictionary says who runs them. It is the same condition as the one the source checks when it is created
+/// (see `registerDictionarySourceClickHouse`), except that a named collection can still bring credentials then.
+bool isClickHouseDictionarySourceWithoutCredentials(const ASTCreateQuery & query);
+
+/// The SQL security of a dictionary created by a query, as `getDictionaryConfigurationFromAST` writes it, relative
+/// to the dictionary. It is outside of the `source` element, whose keys are the ones written in the definition.
+inline constexpr auto dictionary_sql_security_type_key = "sql_security.type";
+inline constexpr auto dictionary_sql_security_definer_key = "sql_security.definer";
+
 }

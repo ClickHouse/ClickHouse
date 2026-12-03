@@ -9,6 +9,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSQLSecurity.h>
+#include <base/EnumReflection.h>
 #include <Core/Names.h>
 #include <Core/Field.h>
 #include <Core/UUID.h>
@@ -826,6 +828,30 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
         comment_element->appendChild(comment_value);
     }
 
+    if (query.sql_security)
+    {
+        const auto & sql_security = query.sql_security->as<const ASTSQLSecurity &>();
+        if (sql_security.type)
+        {
+            /// See `dictionary_sql_security_type_key` and `dictionary_sql_security_definer_key`.
+            AutoPtr<Element> sql_security_element(xml_document->createElement("sql_security"));
+            current_dictionary->appendChild(sql_security_element);
+
+            AutoPtr<Element> type_element(xml_document->createElement("type"));
+            sql_security_element->appendChild(type_element);
+            AutoPtr<Text> type_value(xml_document->createTextNode(toXMLString(String(magic_enum::enum_name(*sql_security.type)))));
+            type_element->appendChild(type_value);
+
+            if (sql_security.definer)
+            {
+                AutoPtr<Element> definer_element(xml_document->createElement("definer"));
+                sql_security_element->appendChild(definer_element);
+                AutoPtr<Text> definer_value(xml_document->createTextNode(toXMLString(sql_security.definer->toString())));
+                definer_element->appendChild(definer_value);
+            }
+        }
+    }
+
     conf->load(xml_document);
     return conf;
 }
@@ -885,6 +911,33 @@ bool mayBeLocalClickHouseDictionarySource(const ASTCreateQuery & query, ContextP
 
     /// An unresolvable host is not a remote one: the loader resolves it again and may go local.
     return info->is_local || info->host_unresolved;
+}
+
+bool isClickHouseDictionarySourceWithoutCredentials(const ASTCreateQuery & query)
+{
+    if (!query.is_dictionary || !query.dictionary || !query.dictionary->source || !query.dictionary->source->elements)
+        return false;
+    if (Poco::toLower(query.dictionary->source->name) != "clickhouse")
+        return false;
+
+    /// The keys are written to the configuration as they are, see `buildConfigurationFromFunctionWithKeyValueArguments`.
+    bool has_named_collection = false;
+    bool has_user = false;
+    bool has_username = false;
+    bool has_password = false;
+    for (const auto & child : query.dictionary->source->elements->children)
+    {
+        const auto * pair = child->as<ASTPair>();
+        if (!pair)
+            continue;
+        has_named_collection |= pair->first == "name";
+        has_user |= pair->first == "user";
+        has_username |= pair->first == "username";
+        has_password |= pair->first == "password";
+    }
+
+    /// `username` is an alias of `user` only among the keys of a named collection.
+    return !has_user && !has_password && !(has_named_collection && has_username);
 }
 
 }

@@ -919,6 +919,14 @@
              When set to true, you can grant READ and WRITE separately for sources
              instead of a single grant covering both. By default, false. -->
         <enable_read_write_grants>false</enable_read_write_grants>
+
+        <!-- By default, for backward compatibility a dictionary with the ClickHouse source that reads from this server
+             and has no "user" and "password" authenticates as the "default" user with an empty password.
+             If it's set to true, such a dictionary reads the source without authentication, with the privileges set by
+             its SQL SECURITY clause: "CREATE DICTIONARY" writes "DEFINER = CURRENT_USER SQL SECURITY DEFINER" to the definition
+             when the clause is omitted, so the dictionary reads with the privileges of the user who created it;
+             a dictionary from a configuration file reads without a user. The dictionaries created before that are not affected. -->
+        <dictionaries_without_credentials_use_sql_security>false</dictionaries_without_credentials_use_sql_security>
     </access_control_improvements>
 
     <!-- Default profile of settings. -->

@@ -26,6 +26,11 @@
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Dictionaries/getDictionaryConfigurationFromAST.h>
+#include <Access/AccessControl.h>
+#include <Core/Settings.h>
+#include <Storages/StorageInMemoryMetadata.h>
+#include <base/EnumReflection.h>
 
 namespace DB
 {
@@ -33,6 +38,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DICTIONARY_DEFINITION;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -165,8 +172,83 @@ std::string ClickHouseDictionarySource::toString() const
     return "ClickHouse: " + configuration.db + '.' + configuration.table + (where.empty() ? "" : ", where: " + where);
 }
 
+namespace
+{
+
+struct SourceSQLSecurity
+{
+    std::optional<SQLSecurityType> type;
+    std::optional<String> definer;
+};
+
+/// A source that reads from this server and names no credentials has no user to authenticate as.
+/// Returns the SQL security its queries run with, or nothing if they run the old way: as the `default` user
+/// with an empty password, which has to pass the authentication.
+///
+/// A dictionary created by a query has the SQL security written in its definition (`DEFINER` or `NONE`),
+/// by default when `access_control_improvements.dictionaries_without_credentials_use_sql_security` is enabled.
+/// One created without it keeps the old way, so enabling the setting does not change the existing dictionaries.
+/// A dictionary from a configuration file has nobody to be its definer: it is defined by whoever
+/// administers the server, so with the setting enabled it reads its source without a user, like `SQL SECURITY NONE`.
+SourceSQLSecurity getSQLSecurityOfSourceWithoutCredentials(
+    const Poco::Util::AbstractConfiguration & config, const std::string & source_config_prefix, const ContextPtr & global_context, bool created_from_ddl)
+{
+    if (!created_from_ddl)
+    {
+        if (global_context->getAccessControl().doDictionariesWithoutCredentialsUseSQLSecurity())
+            return {.type = SQLSecurityType::NONE, .definer = std::nullopt};
+        return {};
+    }
+
+    /// `source_config_prefix` is the `source` element of the dictionary, see `DictionaryFactory::create`.
+    static constexpr std::string_view source_suffix = ".source";
+    if (!source_config_prefix.ends_with(source_suffix))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected configuration prefix of a dictionary source: {}", source_config_prefix);
+    const auto dictionary_config_prefix = source_config_prefix.substr(0, source_config_prefix.size() - source_suffix.size());
+
+    const auto type_key = dictionary_config_prefix + '.' + dictionary_sql_security_type_key;
+    if (!config.has(type_key))
+        return {};
+
+    /// Raw values: a user name is not a template for `${...}` substitutions.
+    const auto type = magic_enum::enum_cast<SQLSecurityType>(config.getRawString(type_key));
+    if (!type || *type == SQLSecurityType::INVOKER)
+        throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION,
+            "Unsupported SQL SECURITY of a dictionary: {}", config.getRawString(type_key));
+
+    if (*type == SQLSecurityType::NONE)
+        return {.type = type, .definer = std::nullopt};
+
+    const auto definer_key = dictionary_config_prefix + '.' + dictionary_sql_security_definer_key;
+    if (!config.has(definer_key))
+        throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "A dictionary with SQL SECURITY DEFINER has no definer");
+
+    return {.type = type, .definer = config.getRawString(definer_key)};
+}
+
+}
+
 ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 {
+    if (configuration.sql_security_type)
+    {
+        /// Like the refresh of a materialized view: nobody authenticated, and the SQL security of the dictionary
+        /// says who runs the query. The context is built anew for every query, so the roles, the grants and
+        /// the settings profiles that the definer has now apply, as in a new session of the definer.
+        /// The changed settings of `context`, which are the ones of the dictionary, are applied on top
+        /// within the constraints of the definer.
+        StorageInMemoryMetadata sql_security;
+        sql_security.sql_security_type = configuration.sql_security_type;
+        sql_security.definer = configuration.definer;
+
+        auto query_context = sql_security.getSQLSecurityOverriddenContext(context);
+        query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
+        query_context->setInitiatorVersionIfUnset();
+        /// The source query is stored in the dictionary definition: its table names are read as written.
+        query_context->setAllowCompoundTableIdentifierQualification(false);
+        return query_context;
+    }
+
     /// Copy context because results of scalar subqueries potentially could be cached
     auto context_copy = Context::createCopy(context);
     context_copy->makeQueryContext();
@@ -270,6 +352,11 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             const auto default_port = getPortFromContext(global_context, secure);
             const auto host = named_collection->getAnyOrDefault<String>({"host", "hostname"}, "localhost");
             const auto port = static_cast<UInt16>(named_collection->getOrDefault<UInt64>("port", default_port));
+            const bool is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port);
+            const bool has_credentials = named_collection->hasAny({"user", "username", "password"});
+            const auto sql_security = is_local && !has_credentials
+                ? getSQLSecurityOfSourceWithoutCredentials(config, config_prefix, global_context, created_from_ddl)
+                : SourceSQLSecurity{};
 
             configuration.emplace(Configuration{
                 .host = host,
@@ -286,8 +373,10 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .port = port,
-                .is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port),
+                .is_local = is_local,
                 .secure = secure,
+                .sql_security_type = sql_security.type,
+                .definer = sql_security.definer,
             });
         }
         else
@@ -296,6 +385,12 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
             const auto default_port = getPortFromContext(global_context, secure);
             const auto host = config.getString(settings_config_prefix + ".host", "localhost");
             const auto port = static_cast<UInt16>(config.getUInt(settings_config_prefix + ".port", default_port));
+            const bool is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port);
+            /// The same condition as in `isClickHouseDictionarySourceWithoutCredentials`.
+            const bool has_credentials = config.has(settings_config_prefix + ".user") || config.has(settings_config_prefix + ".password");
+            const auto sql_security = is_local && !has_credentials
+                ? getSQLSecurityOfSourceWithoutCredentials(config, config_prefix, global_context, created_from_ddl)
+                : SourceSQLSecurity{};
 
             configuration.emplace(Configuration{
                 .host = host,
@@ -312,13 +407,24 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .update_field = config.getString(settings_config_prefix + ".update_field", ""),
                 .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
                 .port = port,
-                .is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port),
+                .is_local = is_local,
                 .secure = secure,
+                .sql_security_type = sql_security.type,
+                .definer = sql_security.definer,
             });
         }
 
         ContextMutablePtr context;
-        if (configuration->is_local)
+        if (configuration->sql_security_type)
+        {
+            /// Nobody authenticates: `createQueryContext` sets the user of every query as the SQL security says.
+            /// It applies the changed settings of this context on top of the ones of that user, so start
+            /// with no changed settings: only the settings of the dictionary are added below.
+            context = Context::createCopy(global_context);
+            context->setSettings(Settings{});
+            context->setClientInterface(ClientInfo::Interface::LOCAL);
+        }
+        else if (configuration->is_local)
         {
             /// We should set user info even for the case when the dictionary is loaded in-process (without TCP communication).
             Session session(global_context, ClientInfo::Interface::LOCAL);
@@ -400,10 +506,10 @@ Setting fields:
 
 | Setting | Description |
 |---------|-------------|
-| `host` | The ClickHouse host. If it is a local host, the query is processed without any network activity. To improve fault tolerance, you can create a [Distributed](/reference/engines/table-engines/special/distributed) table and enter it in subsequent configurations. |
-| `port` | The port on the ClickHouse server. |
-| `user` | Name of the ClickHouse user. |
-| `password` | Password of the ClickHouse user. |
+| `host` | The ClickHouse host. If it is a local host, the query is processed without any network activity. To improve fault tolerance, you can create a [Distributed](/reference/engines/table-engines/special/distributed) table and enter it in subsequent configurations. Optional, `localhost` by default. |
+| `port` | The port on the ClickHouse server. Optional, the port of this server by default. |
+| `user` | Name of the ClickHouse user. Optional, see [below](#sql-security). |
+| `password` | Password of the ClickHouse user. Optional, see [below](#sql-security). |
 | `db` | Name of the database. |
 | `table` | Name of the table. |
 | `where` | The selection criteria. Optional. |
@@ -418,6 +524,40 @@ The `table` or `where` fields cannot be used together with the `query` field. An
 <Note>
 In ClickHouse Cloud, when a user other than `default` creates the dictionary, the source must specify both `user` and `password`, and `user` cannot be `default`. Otherwise `CREATE DICTIONARY` fails with a `BAD_ARGUMENTS` error. Use a dedicated user that has `SELECT` on the source table.
 </Note>
+
+## Reading from the same server without credentials {#sql-security}
+
+When the source is the server that owns the dictionary (`host` is omitted or is a local address, and `port` is omitted or is the port of the server), the queries of the source are run inside the server, without a network connection.
+
+If `user` or `password` is specified, the server still authenticates this user, and the queries run with the privileges of the user.
+
+If neither is specified, the queries run as the `SQL SECURITY` of the dictionary says, like the queries of a [refreshable materialized view](/reference/statements/create/view#refreshable-materialized-view):
+
+```sql
+CREATE DICTIONARY ids_dict (id UInt64, value String)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'ids'))
+LAYOUT(HASHED())
+LIFETIME(60)
+DEFINER = dict_reader SQL SECURITY DEFINER;
+```
+
+| Clause | The queries of the source run |
+|--------|-------------------------------|
+| `DEFINER = user SQL SECURITY DEFINER` | With the privileges, the default roles, and the settings of `user`, as they are at the time of each query. The user needs `SELECT` on the source table. Specifying a user other than yourself requires the `SET DEFINER` privilege for that user, and the user cannot be dropped while the dictionary exists. |
+| `DEFINER = CURRENT_USER`, or `SQL SECURITY DEFINER` alone | The same, with the user who creates the dictionary as the definer. |
+| `SQL SECURITY NONE` | Without a user, with no privilege checks. Requires the `ALLOW SQL SECURITY NONE` privilege. |
+
+`SQL SECURITY INVOKER` is not supported: the data of a dictionary is loaded once and is shared by all its readers. Use `CREATE OR REPLACE DICTIONARY` to change the clause.
+
+If the clause is omitted, the result depends on the [`dictionaries_without_credentials_use_sql_security`](/reference/settings/server-settings/settings/access-control#access_control_improvements) setting in the `access_control_improvements` section of the server configuration:
+
+- Enabled: the clause `DEFINER = CURRENT_USER SQL SECURITY DEFINER` is written to the definition of the dictionary, so the dictionary reads the source with the privileges of the user who created it. A dictionary defined in a configuration file has no creator, and reads the source without a user, like `SQL SECURITY NONE`.
+- Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists.
+
+A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again.
+
+The clause can be specified only for the ClickHouse source without `user` and `password`. It has no effect when the source is another server: the connection is then made as the `default` user with an empty password. It also has no effect when the source takes `user` or `password` from a named collection: the server then authenticates that user.
 )DOCS_MD",
         .syntax = "SOURCE(CLICKHOUSE(host 'host' port 9000 user 'user' password 'password' db 'db' table 'table'))",
         .related = {"mysql", "postgresql"}});

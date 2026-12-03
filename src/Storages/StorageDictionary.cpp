@@ -1,5 +1,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
+#include <Common/CurrentThread.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -48,6 +51,7 @@ namespace ErrorCodes
     extern const int THERE_IS_NO_COLUMN;
     extern const int CANNOT_DETACH_DICTIONARY_AS_TABLE;
     extern const int DICTIONARY_ALREADY_EXISTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
@@ -162,7 +166,8 @@ StorageDictionary::StorageDictionary(
 StorageDictionary::StorageDictionary(
     const StorageID & table_id,
     LoadablesConfigurationPtr dictionary_configuration,
-    ContextPtr context_)
+    ContextPtr context_,
+    const ASTPtr & sql_security_)
     : StorageDictionary(
         table_id,
         table_id.getFullNameNotQuoted(),
@@ -177,6 +182,28 @@ StorageDictionary::StorageDictionary(
 #endif
     configuration = dictionary_configuration;
 
+    if (sql_security_)
+    {
+        /// The source of the dictionary takes the SQL security from the configuration. The metadata of the table
+        /// keeps it for `ALTER`, which rewrites the stored definition, and for the `definer` column of `system.tables`.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(context_, false);
+        StorageInMemoryMetadata storage_metadata = *metadata_snapshot;
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
+
+        if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of dictionary {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    table_id.getNameForLogs());
+            /// The definer cannot be dropped while the dictionary reads its source as that user.
+            DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id);
+        }
+
+        setInMemoryMetadata(storage_metadata);
+    }
+
     auto repository = std::make_unique<ExternalLoaderDictionaryStorageConfigRepository>(*this);
     remove_repository_callback = context_->getExternalDictionariesLoader().addConfigRepository(std::move(repository));
 }
@@ -188,6 +215,13 @@ StorageDictionary::~StorageDictionary()
         SystemDictionaryUUIDs::instance().remove(getStorageID().uuid);
 #endif
     removeDictionaryConfigurationFromRepository();
+}
+
+void StorageDictionary::drop()
+{
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().removeDependencies(getStorageID());
 }
 
 void StorageDictionary::checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const
@@ -409,7 +443,8 @@ void registerStorageDictionary(StorageFactory & factory)
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
                 *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
-            auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
+            auto result_storage = std::make_shared<StorageDictionary>(
+                dictionary_id, abstract_dictionary_configuration, local_context, args.query.sql_security);
 
             bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);

@@ -437,6 +437,8 @@ ASTPtr ASTCreateQuery::clone() const
             res->set(res->dictionary_attributes_list, dictionary_attributes_list->clone());
         if (dictionary)
             res->set(res->dictionary, dictionary->clone());
+        if (sql_security)
+            res->set(res->sql_security, sql_security->clone());
         if (comment)
             res->set(res->comment, comment->clone());
     }
@@ -778,13 +780,14 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTSQLSecurity>("sql_security");
     if (child)
     {
-        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`), but
+        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`) and dictionaries, but
         /// `InterpreterCreateQuery::createTable` runs `processSQLSecurityOption` for any non-null
-        /// `sql_security`. Reject it on non-view shapes (e.g. a plain `CREATE TABLE`) so the formatted
+        /// `sql_security`. Reject it on other shapes (e.g. a plain `CREATE TABLE`) so the formatted
         /// SQL cannot hide a definer clause that execution still enforces.
-        if (!supportSQLSecurity())
+        /// `ParserCreateDictionaryQuery` reads it together with the definition, so not for `ATTACH DICTIONARY`.
+        if (!supportSQLSecurity() && !(is_dictionary && !attach))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW during AST JSON deserialization");
+                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW / DICTIONARY during AST JSON deserialization");
         set(sql_security, child);
     }
 
