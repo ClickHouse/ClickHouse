@@ -105,8 +105,6 @@ public:
         /// The first argument of the engine, if it is an identifier, names a named collection.
         /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
         bool named_collection_argument = false;
-        /// The `SETTINGS` of the engine may replace keys of that named collection.
-        bool named_collection_overrides_in_settings = false;
 
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
         GetExportAccessFn * get_export_access_fn = nullptr;
@@ -159,7 +157,6 @@ public:
         .supports_sql_security = false,
         .source_access_type = std::nullopt,
         .named_collection_argument = false,
-        .named_collection_overrides_in_settings = false,
         .has_builtin_setting_fn = nullptr,
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,

@@ -2,6 +2,7 @@
 
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupInfo.h>
+#include <Backups/BackupSettings.h>
 #include <Backups/BackupUtils.h>
 #include <Common/checkStackSize.h>
 #include <Databases/DatabaseFactory.h>
@@ -87,12 +88,8 @@ void collectTableFunction(const ASTFunction & function, NamedCollectionsOfQuery 
 
 void collectBackupDestination(const ASTFunction * destination, NamedCollectionsOfQuery & result)
 {
-    if (!destination)
-        return;
-    const auto info = BackupInfo::fromAST(*destination);
-    insertName(info.id_arg, result.used);
-    if (!info.id_arg.empty() && !info.kv_args.empty())
-        result.overridden.insert(info.id_arg);
+    if (destination)
+        result.merge(getNamedCollectionsOfBackupDestination(BackupInfo::fromAST(*destination)));
 }
 
 void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result);
@@ -110,7 +107,6 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
     if (engine && engine->arguments)
     {
         bool named_collection_argument = false;
-        bool overrides_in_settings = false;
         if (is_database)
         {
             const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine->name);
@@ -119,18 +115,21 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
         else if (storage_it != storages.end())
         {
             named_collection_argument = storage_it->second.features.named_collection_argument;
-            overrides_in_settings = storage_it->second.features.named_collection_overrides_in_settings;
         }
+        const auto & arguments = engine->arguments->children;
         if (named_collection_argument)
         {
-            const auto & arguments = engine->arguments->children;
             collectArguments(arguments, 0, result);
-            if (overrides_in_settings && storage.settings && !storage.settings->changes.empty())
+            /// Several engines take their settings from the collection, which their `SETTINGS` may replace (`Kafka`, `MySQL`).
+            if (storage.settings && !storage.settings->changes.empty())
             {
                 if (auto name = getNamedCollectionName(arguments); name && !name->empty())
                     result.overridden.insert(*name);
             }
         }
+        /// The table functions in the arguments: `Remote('host', fuzzJSON(collection))`.
+        for (const auto & argument : arguments)
+            collectQuery(argument, result);
     }
 
     if (!storage.settings)
@@ -193,6 +192,7 @@ void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result)
         /// The initiator removes `system.named_collections` from a wildcard selection of a user who may not read the
         /// values of the collections, and requires the rights for an explicit selection (see `BackupsWorker`).
         if (backup->kind == ASTBackupQuery::Kind::BACKUP
+            && BackupSettings::fromBackupQuery(*backup).backup_named_collections != false
             && (BackupUtils::explicitSelectionExportsSystemNamedCollections(backup->elements)
                 || BackupUtils::wildcardSelectionExportsSystemNamedCollections(backup->elements)))
             result.all_values = true;
@@ -236,6 +236,15 @@ AccessRightsElements NamedCollectionsOfQuery::getRights() const
     if (all_values)
         rights.emplace_back(AccessFlags{AccessType::SHOW_NAMED_COLLECTIONS} | AccessType::SHOW_NAMED_COLLECTIONS_SECRETS);
     return rights;
+}
+
+NamedCollectionsOfQuery getNamedCollectionsOfBackupDestination(const BackupInfo & info)
+{
+    NamedCollectionsOfQuery result;
+    insertName(info.id_arg, result.used);
+    if (!info.id_arg.empty() && !info.kv_args.empty())
+        result.overridden.insert(info.id_arg);
+    return result;
 }
 
 NamedCollectionsOfQuery getNamedCollectionsOfDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)

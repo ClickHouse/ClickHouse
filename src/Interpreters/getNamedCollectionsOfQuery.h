@@ -8,6 +8,7 @@ namespace DB
 
 class ASTCreateQuery;
 class AccessRightsElements;
+struct BackupInfo;
 
 /// The named collections that a query names, derived from its text only, so that the initiator of a replay and the hosts
 /// that replay it (`ON CLUSTER`, a `Replicated` database) always agree. The initiator requires `getRights`, and a host
@@ -21,8 +22,9 @@ struct NamedCollectionsOfQuery
     /// `Replicated` database, the source of a dictionary and the destination of a backup.
     NameSet used;
     /// Those of `used` whose keys the query may replace: arguments after the collection, the other keys of a dictionary
-    /// source, the `SETTINGS` of an engine with `named_collection_overrides_in_settings`. The hosts cannot know which
-    /// keys the collection stores, so this requires `SHOW NAMED COLLECTIONS SECRETS` also where a local query does not.
+    /// source, the `SETTINGS` of an engine that takes the collection, the arguments of a backup destination. The hosts
+    /// cannot know which keys the collection stores, so this requires `SHOW NAMED COLLECTIONS SECRETS` also where a local
+    /// query does not.
     NameSet overridden;
     /// A `BACKUP` that exports `system.named_collections` reads the values of all collections.
     bool all_values = false;
@@ -49,6 +51,9 @@ struct ReplacedToNullOnRestore
 };
 
 NamedCollectionsOfQuery getNamedCollectionsOfDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced = {});
+
+/// The collection of a backup destination, also of a base backup that the metadata of a backup names.
+NamedCollectionsOfQuery getNamedCollectionsOfBackupDestination(const BackupInfo & info);
 
 NamedCollectionsOfQuery getNamedCollectionsOfQuery(const ASTPtr & query);
 

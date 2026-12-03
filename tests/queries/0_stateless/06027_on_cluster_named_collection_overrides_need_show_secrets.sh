@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Replacing a key stored in a named collection requires `SHOW NAMED COLLECTIONS SECRETS` on it. The hosts of
 # `ON CLUSTER` cannot know which keys the collection of the initiator stores, so there any key passed with the
-# collection requires it.
+# collection, and any `SETTINGS` of an engine that takes a collection, requires it.
 
 db="${CLICKHOUSE_DATABASE}_atomic"
 nc="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -32,13 +32,13 @@ ${CLICKHOUSE_CLIENT} -m -q "
 # Prints the missing grant or whether the table was created.
 create_table()
 {
-    local label=$1 override=$2
+    local label=$1 engine=$2
     for where in local "on cluster"; do
         local on_cluster=""
         [ "$where" = "on cluster" ] && on_cluster="ON CLUSTER test_shard_localhost"
         local output
         output=$(${CLICKHOUSE_CLIENT} --user "$user" -q "
-            CREATE TABLE $db.t $on_cluster (x UInt32) ENGINE = URL($nc, $override) FORMAT Null" 2>&1 \
+            CREATE TABLE $db.t $on_cluster (x UInt32) ENGINE = $engine FORMAT Null" 2>&1 \
             | grep -o -m1 "the grant [^:.()]*" | sed "s/$nc/nc/")
         echo "$label, $where: ${output:-$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name = 't'")}"
         ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS $db.t SYNC"
@@ -47,8 +47,9 @@ create_table()
 
 create_all()
 {
-    create_table "a stored key" "url = 'http://localhost:11111/other.tsv'"
-    create_table "a key that is not stored" "compression_method = 'none'"
+    create_table "a stored key" "URL($nc, url = 'http://localhost:11111/other.tsv')"
+    create_table "a key that is not stored" "URL($nc, compression_method = 'none')"
+    create_table "settings" "URL($nc) SETTINGS input_format_tsv_crlf_end_of_line = 1"
 }
 
 echo "without SHOW NAMED COLLECTIONS SECRETS"
