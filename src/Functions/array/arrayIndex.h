@@ -1634,7 +1634,7 @@ private:
         else
             needle.column = needle.column->replicate(col_array->getOffsets());
 
-        ColumnPtr found = DecimalComparison<Decimal256, Decimal256, EqualsOp>::apply(elements, needle, /* check_overflow */ true)
+        ColumnPtr found = compareDecimalColumns(decimal_comparison_kernels<EqualsOp>, elements, needle, /* check_overflow */ true)
                               ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
