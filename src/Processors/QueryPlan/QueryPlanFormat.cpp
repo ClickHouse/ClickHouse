@@ -267,8 +267,9 @@ namespace QueryPlanFormat
             bool runtime_filter_truncated = false;
         };
 
-        /// Splits a conjunction into its atoms, at most `max_atoms` per class. Duplicates are kept, so
-        /// the atoms shown stay the ones the optimizer sees.
+        /// Splits a conjunction into its atoms, at most `max_atoms` per class. As in
+        /// `ActionsDAG::extractConjunctionAtoms`, a shared `and` is expanded once and duplicate atoms are
+        /// kept, so the atoms shown stay the ones the optimizer sees.
         ConjunctionAtoms extractConjunctionAtomsBounded(const ActionsDAG::Node * predicate, size_t max_atoms)
         {
             /// The quotas alone cannot stop the walk: a conjunction holding only one class never fills
@@ -278,6 +279,7 @@ namespace QueryPlanFormat
 
             ConjunctionAtoms result;
 
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> expanded;
             StackWithMemoryTracking<const ActionsDAG::Node *> stack;
             stack.push(predicate);
 
@@ -295,8 +297,9 @@ namespace QueryPlanFormat
                 if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
                     && node->function_base->getName() == "and")
                 {
-                    for (const auto * arg : node->children)
-                        stack.push(arg);
+                    if (expanded.insert(node).second)
+                        for (const auto * arg : node->children)
+                            stack.push(arg);
 
                     continue;
                 }
@@ -324,8 +327,9 @@ namespace QueryPlanFormat
                 if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
                     && node->function_base->getName() == "and")
                 {
-                    for (const auto * arg : node->children)
-                        stack.push(arg);
+                    if (expanded.insert(node).second)
+                        for (const auto * arg : node->children)
+                            stack.push(arg);
 
                     continue;
                 }

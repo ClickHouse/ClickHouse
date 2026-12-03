@@ -67,3 +67,19 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE r1_05025"
 $CLICKHOUSE_CLIENT -q "DROP TABLE r2_05025"
+
+# The same stop with no runtime filter in the conjunction: the walk runs out of visits on the
+# condition alone. A stopped walk knows only that more of the classes it HAS collected remain, so it
+# must not print a runtime filter line. Distinct atoms on one column, with the `NOT IN` rewrite held off.
+conds=$(seq 0 8199 | awk '{printf "%snumber != %s", (NR > 1 ? " AND " : ""), $1}')
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS c_05025"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE c_05025 (number UInt64) ENGINE = MergeTree ORDER BY number"
+$CLICKHOUSE_CLIENT -q "INSERT INTO c_05025 SELECT number FROM numbers(10)"
+echo "
+SELECT countIf(explain LIKE '%Prewhere filter column:%' AND explain LIKE '%...') > 0,
+       countIf(explain LIKE '%Runtime filters%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+      SELECT number FROM c_05025 PREWHERE $conds
+      SETTINGS optimize_min_inequality_conjunction_chain_length = 100000)" \
+    | $CLICKHOUSE_CLIENT --max_query_size 1000000
+$CLICKHOUSE_CLIENT -q "DROP TABLE c_05025"
