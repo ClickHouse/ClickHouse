@@ -774,7 +774,8 @@ struct SearchWorkspace
 };
 
 /// The distance between two geometries: on the unit sphere in radians, or on the spheroid in meters.
-/// The search stops early if the distance is surely not more than `stop_distance` (in the same units).
+/// The search stops early if the distance is surely not more than `stop_distance` (in the same units): the result
+/// is then a number that is not more than `stop_distance`, not the distance.
 /// If the distance is surely more than `max_distance`, the result can be NaN instead of it: the geometries that are
 /// far from each other are then told by their caps, without a look at their edges.
 /// `kept` is the workspace of the caller, if it has one; the result does not depend on it.
@@ -786,6 +787,21 @@ std::optional<Float64> distanceOn(
     Float64 stop_distance,
     Float64 max_distance)
 {
+    /// A geodesic on the spheroid is from 0.9944 to 1.0045 of the arc of the great circle on the sphere
+    /// of the mean radius between the points with the same coordinates: these are the ratios of the radii of curvature
+    /// of the meridian at the equator and at a pole to the mean radius (the length of every small step on the spheroid
+    /// is between these two radii times its length on the sphere, so the lengths of all the paths are).
+    constexpr Float64 longest_geodesic_of_angle = wgs84_mean_radius * 1.0046;
+    constexpr Float64 shortest_geodesic_of_angle = wgs84_mean_radius * 0.9943;
+    const Float64 stop_angle
+        = std::max(0.0, surface == Surface::Sphere ? stop_distance : stop_distance / longest_geodesic_of_angle) * (1 - 1e-12);
+    const Float64 max_angle
+        = (surface == Surface::Sphere ? max_distance : max_distance / shortest_geodesic_of_angle) * (1 + 1e-12) + 1e-15;
+    /// A geodesic takes ten times longer to find than an angle on the sphere, and if the question is whether the distance
+    /// is within a limit, the angle answers it for all the pairs of points but the ones within half a percent of the limit:
+    /// then the result is not the distance, but a number on the same side of the limit.
+    const bool is_limited = surface == Surface::Spheroid && max_angle < infinity;
+
     /// Two points, the most frequent case, need nothing of what is prepared for the search.
     if (isSinglePoint(raw_a) && isSinglePoint(raw_b))
     {
@@ -793,7 +809,20 @@ std::optional<Float64> distanceOn(
         const Point q = coercePoint(raw_b.parts[0].data[0]);
         if (isSamePoint(p, q))
             return 0.0;
-        return surface == Surface::Sphere ? angleBetweenPoints(p, q) : geodesicInverseDistance(p.x, p.y, q.x, q.y);
+        if (surface == Surface::Sphere)
+            return angleBetweenPoints(p, q);
+        if (is_limited)
+        {
+            /// The angle is known up to the rounding errors of its calculation, which are less than 1e-15: what is
+            /// nearer to the limit than that is left to the geodesic, and so is every limit below 2.5e-8 m.
+            constexpr Float64 angle_error = 4e-15;
+            const Float64 angle = angleBetweenPoints(p, q);
+            if (angle - angle_error > max_angle)
+                return std::numeric_limits<Float64>::quiet_NaN();
+            if (angle + angle_error <= stop_angle)
+                return (angle + angle_error) * longest_geodesic_of_angle;
+        }
+        return geodesicInverseDistance(p.x, p.y, q.x, q.y);
     }
 
     std::optional<SearchWorkspace> own;
@@ -801,12 +830,7 @@ std::optional<Float64> distanceOn(
     SphereGeometry & sphere_a = workspace.prepare(0, raw_a);
     SphereGeometry & sphere_b = workspace.prepare(1, raw_b);
     NearestPoints nearest;
-    /// A geodesic on the spheroid is from 0.9944 to 1.0045 of the arc of the great circle on the sphere
-    /// of the mean radius between the points with the same coordinates: these are the ratios of the radii of curvature
-    /// of the meridian at the equator and at a pole to the mean radius.
-    const Float64 stop_angle = surface == Surface::Sphere ? stop_distance : stop_distance / (wgs84_mean_radius * 1.0046);
-    const Float64 max_angle = surface == Surface::Sphere ? max_distance : max_distance / (wgs84_mean_radius * 0.9943);
-    if (!findNearestPoints(sphere_a, sphere_b, std::max(0.0, stop_angle) * (1 - 1e-12), max_angle * (1 + 1e-12) + 1e-15, nearest))
+    if (!findNearestPoints(sphere_a, sphere_b, stop_angle, max_angle, nearest))
         return std::nullopt;
 
     if (!(nearest.squared_chord < infinity))
@@ -815,6 +839,14 @@ std::optional<Float64> distanceOn(
         return 0.0;
     if (surface == Surface::Sphere)
         return nearest.angle();
+    if (is_limited)
+    {
+        /// A point inside an edge is known up to the rounding errors of the vectors, about 1e-15: they are a hundred
+        /// times less than what is added here.
+        const Float64 angle = nearest.angle();
+        if (angle + 1e-13 <= stop_angle)
+            return (angle + 1e-13) * longest_geodesic_of_angle;
+    }
     return geodesicInverseDistance(
         nearest.coordinates_a.x, nearest.coordinates_a.y, nearest.coordinates_b.x, nearest.coordinates_b.y);
 }

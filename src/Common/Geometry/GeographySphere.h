@@ -278,8 +278,26 @@ inline Vec3 toVector(const Point & point)
     return Vec3{cos_lat * cos_lon, cos_lat * sin_lon, sin_lat};
 }
 
-/// The angle between two points by their coordinates, in [0, pi]. Its error is about 1e-16 for all pairs of points:
-/// for the ones that are close to each other and for the nearly antipodal ones.
+/// The difference `to - from` of two longitudes in degrees, as an angle in [-180, 180].
+/// Between two points on the two sides of the antimeridian the difference is about 360, and it is rounded there
+/// to 6e-14 degrees. What is lost, up to 3 nm on the Earth, can be all the distance between two points next to the
+/// antimeridian: they would be at the distance zero, while they are different points for PostGIS however close they are.
+/// So the lost part is found (the rounding error of a sum of two numbers is a number that can be calculated:
+/// Knuth, The Art of Computer Programming, 4.2.2) and added after the whole turn is subtracted, which is exact.
+inline Float64 longitudeDifference(Float64 from, Float64 to)
+{
+    const Float64 difference = to - from;
+    if (!(std::fabs(difference) > 180)) [[likely]]
+        return difference;
+    const Float64 to_part = difference + from;
+    const Float64 from_part = difference - to_part;
+    const Float64 lost = (to - to_part) + (-from - from_part);
+    return (difference - std::copysign(360.0, difference)) + lost;
+}
+
+/// The angle between two points by their coordinates, in [0, pi]. Its error is a few units of 1e-16 for all pairs
+/// of points: for the ones that are close to each other, for the nearly antipodal ones and for the ones on the two
+/// sides of the antimeridian.
 inline Float64 angleBetweenPoints(const Point & p, const Point & q)
 {
     Float64 sin_lat1 = 0;
@@ -290,7 +308,7 @@ inline Float64 angleBetweenPoints(const Point & p, const Point & q)
     Float64 cos_lon12 = 0;
     sinCosDegrees(p.y, sin_lat1, cos_lat1);
     sinCosDegrees(q.y, sin_lat2, cos_lat2);
-    sinCosDegrees(q.x - p.x, sin_lon12, cos_lon12);
+    sinCosDegrees(longitudeDifference(p.x, q.x), sin_lon12, cos_lon12);
     const Float64 x = cos_lat2 * sin_lon12;
     const Float64 y = cos_lat1 * sin_lat2 - sin_lat1 * cos_lat2 * cos_lon12;
     const Float64 z = sin_lat1 * sin_lat2 + cos_lat1 * cos_lat2 * cos_lon12;

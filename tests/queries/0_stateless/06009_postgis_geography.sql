@@ -274,6 +274,18 @@ SELECT dWithinSpheroid('POLYGON((0 80,90 80,180 80,-90 80,0 80))', 'POINT(45 70)
 SELECT intersectsSpherical('POLYGON((0 -70,-120 -70,120 -70,0 -70))', 'POINT(77 -90)');
 SELECT asText(closestPointSpherical('POLYGON((0 -70,-120 -70,120 -70,0 -70))', 'POINT(0 -60)'), 9);
 
+-- Two points on the two sides of the antimeridian, 3 nm from each other, are different points; the longitude -180 is 180.
+SELECT intersectsSpherical('POINT(-179.99999999999997 0)', 'POINT(180 0)');
+SELECT dWithinSpherical('POINT(-179.99999999999997 0)', 'POINT(180 0)', 0);
+SELECT dWithinSpheroid('POINT(-179.99999999999997 0)', 'POINT(180 0)', 0);
+SELECT dWithinSpherical('POINT(180 0)', 'POINT(-179.99999999999997 0)', 0);
+SELECT dWithinSpheroid('POINT(180 0)', 'POINT(-179.99999999999997 0)', 0);
+SELECT round(distanceSpherical('POINT(-179.99999999999997 0)', 'POINT(180 0)'), 6);
+SELECT round(distanceSpheroid('POINT(-179.99999999999997 0)', 'POINT(180 0)'), 6);
+SELECT intersectsSpherical('POINT(179.99999999999997 10)', 'POINT(-180 10)');
+SELECT dWithinSpherical('POINT(179.99999999999997 10)', 'POINT(-180 10)', 0);
+SELECT dWithinSpheroid('POINT(179.99999999999997 10)', 'POINT(-180 10)', 0);
+
 -- Coordinates out of the ranges are brought into them.
 SELECT round(distanceSpheroid('POINT(190 0)', 'POINT(-170 0)'), 6);
 SELECT round(distanceSpheroid('POINT(0 95)', 'POINT(0 85)'), 6);
