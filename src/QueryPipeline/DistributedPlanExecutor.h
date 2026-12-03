@@ -196,7 +196,7 @@ protected:
 
     /// The dependencies of `stage_name` as the `clickhouse.distributed.depends_on` attribute of its
     /// stage span: the producer stages, sorted. Empty for a stage that depends on nothing.
-    String dependsOnAttribute(const String & stage_name) const;
+    [[nodiscard]] String dependsOnAttribute(const String & stage_name) const;
 
     const UUID unique_query_id;
     const DistributedQueryPlan & distributed_query_plan;
