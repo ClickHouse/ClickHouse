@@ -6,6 +6,7 @@
 
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Common/Logger.h>
+#include <Common/PODArray.h>
 
 #include <usearch/index_dense.hpp>
 
@@ -24,6 +25,9 @@ struct UsearchHnswParams
 {
     size_t connectivity = default_connectivity;
     size_t expansion_add = default_expansion_add;
+    /// Add the vectors in batches, so that the same rows always produce the same index, whatever the number and timing of threads.
+    /// See the MergeTree setting `vector_similarity_index_deterministic_build`.
+    bool deterministic_build = false;
 };
 
 using USearchIndex = unum::usearch::index_dense_t;
@@ -121,9 +125,12 @@ struct MergeTreeIndexAggregatorVectorSimilarity final : IMergeTreeIndexAggregato
 
     ~MergeTreeIndexAggregatorVectorSimilarity() override = default;
 
-    [[nodiscard]] bool empty() const override { return !index || index->size() == 0; }
+    [[nodiscard]] bool empty() const override { return (!index || index->size() == 0) && pending_rows == 0; }
     MergeTreeIndexGranulePtr getGranuleAndReset() override;
     void update(const Block & block, size_t * pos, size_t limit) override;
+
+    /// With `deterministic_build`: adds the pending vectors which fill a batch, or all of them if `all`.
+    void addPendingVectors(bool all);
 
     const String index_name;
     const Block index_sample_block;
@@ -132,6 +139,12 @@ struct MergeTreeIndexAggregatorVectorSimilarity final : IMergeTreeIndexAggregato
     const unum::usearch::scalar_kind_t scalar_kind;
     const UsearchHnswParams usearch_hnsw_params;
     USearchIndexWithSerializationPtr index;
+
+    /// With `deterministic_build`: the vectors not added to the index yet, because they do not fill a batch.
+    /// The batches depend only on the number of vectors in the index, not on how the rows are split into blocks.
+    PODArray<char> pending_vectors;
+    size_t pending_rows = 0;
+    TypeIndex pending_type = TypeIndex::Nothing;
 };
 
 

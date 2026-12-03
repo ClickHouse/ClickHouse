@@ -14,6 +14,7 @@
 #include <Common/quoteString.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -23,11 +24,13 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/castColumn.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <string_view>
 
@@ -59,8 +62,14 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_build_vector_similarity_index_thread_pool_size;
 }
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool vector_similarity_index_deterministic_build;
+}
+
 namespace ErrorCodes
 {
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int FORMAT_VERSION_TOO_OLD;
     extern const int ILLEGAL_COLUMN;
     extern const int INCORRECT_DATA;
@@ -306,6 +315,8 @@ MergeTreeIndexAggregatorVectorSimilarity::MergeTreeIndexAggregatorVectorSimilari
 
 MergeTreeIndexGranulePtr MergeTreeIndexAggregatorVectorSimilarity::getGranuleAndReset()
 {
+    addPendingVectors(/*all*/ true);
+
     auto granule = std::make_shared<MergeTreeIndexGranuleVectorSimilarity>(index_name, metric_kind, scalar_kind, usearch_hnsw_params, index);
     index = nullptr;
     return granule;
@@ -462,6 +473,182 @@ void updateImpl(const ColumnArray * column_array, const ColumnArray::Offsets & c
     runner.waitForAllToFinishAndRethrowFirstError();
 }
 
+size_t getBuildThreads()
+{
+    size_t threads = Context::getGlobalContextInstance()->getServerSettings()[ServerSetting::max_build_vector_similarity_index_thread_pool_size];
+    return threads ? threads : getNumberOfCPUCoresToUse();
+}
+
+/// Runs the tasks of one phase of `add_batch_deterministic` on the thread pool for building vector similarity indexes.
+/// USearch calls `fixed` from `noexcept` code, so an exception is stored, and `rethrowIfFailed` must be called after USearch returns.
+class USearchBatchExecutor
+{
+public:
+    USearchBatchExecutor(ThreadPool & pool_, size_t threads_)
+        : pool(pool_)
+        , threads(threads_)
+    {
+    }
+
+    size_t size() const noexcept { return threads; }
+
+    /// Calls function(thread, task) for every task, where `thread` < `size` and no two concurrent calls get the same `thread`.
+    template <typename Function>
+    void fixed(size_t tasks, Function && function) noexcept
+    {
+        if (exception)
+            return;
+        try
+        {
+            std::atomic<size_t> next_task = 0;
+            /// Declared before the runner, so that the runner waits for the jobs before these are destroyed.
+            auto work = [&next_task, &function, tasks](size_t thread)
+            {
+                for (size_t task = next_task.fetch_add(1); task < tasks; task = next_task.fetch_add(1))
+                    function(thread, task);
+            };
+            ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::MERGETREE_VECTOR_SIM_INDEX);
+            for (size_t thread = 0; thread < std::min(threads, tasks); ++thread)
+                runner.enqueueAndKeepTrack([&work, thread] { work(thread); });
+            runner.waitForAllToFinishAndRethrowFirstError();
+        }
+        catch (...)
+        {
+            exception = std::current_exception();
+        }
+    }
+
+    void rethrowIfFailed() const
+    {
+        if (exception)
+            std::rethrow_exception(exception);
+    }
+
+private:
+    ThreadPool & pool;
+    const size_t threads;
+    std::exception_ptr exception;
+};
+
+/// Adds the vectors in batches of `deterministic_batch_size`, see `index_gt::add_batch_deterministic` in USearch.
+/// The index then depends only on the vectors, not on the threads, nor on how the rows of the part are split into blocks.
+/// Returns how many vectors were added: if not `all`, the vectors which do not fill a batch are left for the next call.
+template <typename Value>
+size_t addVectorsDeterministic(USearchIndexWithSerialization & index, const Value * vectors, size_t rows, size_t dimensions, bool all)
+{
+    const size_t threads = getBuildThreads();
+    USearchBatchExecutor executor(Context::getGlobalContextInstance()->getBuildVectorSimilarityIndexThreadPool(), threads);
+    VectorWithMemoryTracking<USearchIndex::vector_key_t> keys;
+
+    size_t added = 0;
+    while (added < rows)
+    {
+        size_t batch = index.deterministic_batch_size();
+        if (rows - added < batch)
+        {
+            if (!all)
+                break;
+            batch = rows - added;
+        }
+
+        /// USearch does not check for cancellation, so check it between batches.
+        CurrentThread::checkIfNotCancelled();
+
+        if (index.size() + batch > index.capacity() || index.limits().threads() < threads)
+        {
+            unum::usearch::index_limits_t limits(roundUpToPowerOfTwoOrZero(std::max(index.size() + batch, index.capacity())), threads);
+            if (!index.try_reserve(limits))
+                throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Could not reserve memory for vector similarity index");
+        }
+
+        keys.resize(batch);
+        std::iota(keys.begin(), keys.end(), static_cast<USearchIndex::vector_key_t>(index.size()));
+
+        const Value * batch_vectors = vectors + added * dimensions;
+        unum::usearch::index_dense_t::add_result_t result;
+        if constexpr (std::is_same_v<Value, BFloat16>)
+            result = index.add_batch_deterministic(keys.data(), reinterpret_cast<const unum::usearch::bf16_bits_t *>(batch_vectors), batch, executor);
+        else
+            result = index.add_batch_deterministic(keys.data(), batch_vectors, batch, executor);
+
+        executor.rethrowIfFailed();
+        if (!result)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Could not add data to vector similarity index. Error: {}", result.error.release());
+
+        ProfileEvents::increment(ProfileEvents::USearchAddCount, batch);
+        ProfileEvents::increment(ProfileEvents::USearchAddVisitedMembers, result.visited_members);
+        ProfileEvents::increment(ProfileEvents::USearchAddComputedDistances, result.computed_distances);
+
+        added += batch;
+    }
+    return added;
+}
+
+/// Adds the full batches of the rows, and keeps the rest in `pending_vectors` for the next block or `getGranuleAndReset`.
+template <typename Column>
+void updateDeterministic(
+    MergeTreeIndexAggregatorVectorSimilarity & aggregator, const ColumnArray * column_array, const ColumnArray::Offsets & column_array_offsets, size_t rows)
+{
+    using Value = typename Column::ValueType;
+    const auto & column_array_data = typeid_cast<const Column &>(column_array->getData()).getData();
+    const size_t dimensions = aggregator.dimensions;
+
+    for (size_t row = 0; row < rows; ++row)
+    {
+        const size_t row_begin = column_array_offsets[static_cast<ssize_t>(row) - 1];
+        if (column_array_offsets[row] - row_begin != dimensions)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "All arrays in column with vector similarity index must have equal length");
+        checkVectorIsSane(&column_array_data[row_begin], dimensions, aggregator.scalar_kind, ErrorCodes::INCORRECT_DATA, "indexed vector");
+    }
+
+    const Value * vectors = &column_array_data[column_array_offsets[-1]];
+    const size_t bytes_per_row = dimensions * sizeof(Value);
+    aggregator.pending_type = TypeToTypeIndex<Value>;
+
+    if (aggregator.pending_rows == 0)
+    {
+        /// Add directly from the column, and buffer only what does not fill a batch.
+        size_t added = addVectorsDeterministic(*aggregator.index, vectors, rows, dimensions, /*all*/ false);
+        const char * rest = reinterpret_cast<const char *>(vectors + added * dimensions);
+        aggregator.pending_vectors.insert(rest, rest + (rows - added) * bytes_per_row);
+        aggregator.pending_rows = rows - added;
+    }
+    else
+    {
+        const char * begin = reinterpret_cast<const char *>(vectors);
+        aggregator.pending_vectors.insert(begin, begin + rows * bytes_per_row);
+        aggregator.pending_rows += rows;
+        aggregator.addPendingVectors(/*all*/ false);
+    }
+}
+
+}
+
+void MergeTreeIndexAggregatorVectorSimilarity::addPendingVectors(bool all)
+{
+    if (pending_rows == 0)
+        return;
+
+    const char * data = pending_vectors.data();
+    size_t added;
+    switch (pending_type)
+    {
+        case TypeIndex::Float32:
+            added = addVectorsDeterministic(*index, reinterpret_cast<const Float32 *>(data), pending_rows, dimensions, all);
+            break;
+        case TypeIndex::Float64:
+            added = addVectorsDeterministic(*index, reinterpret_cast<const Float64 *>(data), pending_rows, dimensions, all);
+            break;
+        case TypeIndex::BFloat16:
+            added = addVectorsDeterministic(*index, reinterpret_cast<const BFloat16 *>(data), pending_rows, dimensions, all);
+            break;
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of pending vectors in vector similarity index");
+    }
+
+    const size_t bytes_per_row = pending_vectors.size() / pending_rows;
+    pending_vectors.erase(pending_vectors.begin(), pending_vectors.begin() + added * bytes_per_row);
+    pending_rows -= added;
 }
 
 void MergeTreeIndexAggregatorVectorSimilarity::update(const Block & block, size_t * pos, size_t limit)
@@ -516,6 +703,22 @@ void MergeTreeIndexAggregatorVectorSimilarity::update(const Block & block, size_
 
     const TypeIndex nested_type_index = data_type_array->getNestedType()->getTypeId();
     WhichDataType which(nested_type_index);
+
+    if (usearch_hnsw_params.deterministic_build)
+    {
+        if (which.isFloat32())
+            updateDeterministic<ColumnFloat32>(*this, column_array, column_array_offsets, rows);
+        else if (which.isFloat64())
+            updateDeterministic<ColumnFloat64>(*this, column_array, column_array_offsets, rows);
+        else if (which.isBFloat16())
+            updateDeterministic<ColumnBFloat16>(*this, column_array, column_array_offsets, rows);
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected data type Array(Float*)");
+
+        *pos += rows_read;
+        return;
+    }
+
     if (which.isFloat32())
         updateImpl<ColumnFloat32>(column_array, column_array_offsets, index, dimensions, scalar_kind, rows);
     else if (which.isFloat64())
@@ -672,7 +875,7 @@ MergeTreeIndexConditionPtr MergeTreeIndexVectorSimilarity::createIndexCondition(
     return std::make_shared<MergeTreeIndexConditionVectorSimilarity>(parameters, index_column, metric_kind, context);
 }
 
-MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
+MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)
 {
     FieldVector args = getFieldsFromIndexArgumentsAST(index.arguments);
     UInt64 dimensions = args[2].safeGet<UInt64>();
@@ -694,6 +897,8 @@ MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snaps
         if (scalar_kind == unum::usearch::scalar_kind_t::b1x8_k)
             metric_kind = unum::usearch::metric_kind_t::hamming_k;
     }
+
+    usearch_hnsw_params.deterministic_build = settings[MergeTreeSetting::vector_similarity_index_deterministic_build];
 
     return std::make_shared<MergeTreeIndexVectorSimilarity>(std::move(metadata_snapshot), index, dimensions, metric_kind, scalar_kind, usearch_hnsw_params);
 }
