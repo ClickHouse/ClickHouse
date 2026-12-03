@@ -749,7 +749,10 @@ public:
         }
         else
         {
-            for (size_t i = row_begin; i < row_end; ++i)
+            /// This is the main loop of aggregation with keys. The hint tells that it has many iterations: without it
+            /// the inliner does not consider the call hot, and `add` of a medium size (`groupArraySorted`, `entropy`)
+            /// is not inlined, which makes such functions up to two times slower.
+            for (size_t i = row_begin; likely(i < row_end); ++i)
                 static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
         }
     }
