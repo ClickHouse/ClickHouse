@@ -76,7 +76,17 @@ public:
     /// `rows` is the number of rows of the block: a constant column of an empty block is not converted,
     /// so that an invalid constant does not throw when there is nothing to calculate.
     /// With `check_finite`, throws if a coordinate of any row is NaN or infinite.
-    ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite = true);
+    /// With `skip_empty_rings_`, a ring without points of a polygon does not exist: the first ring that has points
+    /// is the exterior one. The reader of WKB and the writers of WKT and WKB leave such rings out, as PostGIS does, and
+    /// the functions that are compatible with PostGIS take a value in the same way, so that a value and what is written
+    /// from it are the same geometry. The functions that existed before keep such a ring where it is.
+    ColumnGeometries(
+        const ColumnPtr & column,
+        GeometryKind kind_,
+        RingCorrection correction_,
+        size_t rows,
+        bool check_finite = true,
+        bool skip_empty_rings_ = false);
 
     ColumnGeometries(const ColumnGeometries &) = delete;
     ColumnGeometries & operator=(const ColumnGeometries &) = delete;
@@ -106,6 +116,7 @@ private:
     GeometryKind kind;
     Geo::Dimension dimension;
     RingCorrection correction;
+    bool skip_empty_rings;
     bool is_const = false;
 
     /// The nesting of arrays above the points: the offsets from the outermost to the innermost.

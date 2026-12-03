@@ -85,3 +85,12 @@ SELECT asText('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS 
 SELECT areaCartesian('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT pointN('not a geometry', 1); -- { serverError CANNOT_PARSE_TEXT }
 SELECT pointN(1, 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- A ring without points in a polygon does not exist, as PostGIS leaves such rings out when it reads a geometry:
+-- the first ring that has points is the exterior one.
+SELECT asText(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon)), nRings(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon)), areaCartesian(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon));
+SELECT asText(CAST([[(0, 0), (9, 0), (9, 9), (0, 0)], [], [(2, 1), (3, 1), (3, 2), (2, 1)]] AS Polygon)), numInteriorRings(CAST([[(0, 0), (9, 0), (9, 9), (0, 0)], [], [(2, 1), (3, 1), (3, 2), (2, 1)]] AS Polygon)), areaCartesian(CAST([[(0, 0), (9, 0), (9, 9), (0, 0)], [], [(2, 1), (3, 1), (3, 2), (2, 1)]] AS Polygon));
+SELECT asText(CAST([[], []] AS Polygon)), geometryIsEmpty(CAST([[], []] AS Polygon)), nRings(CAST([[], []] AS Polygon));
+SELECT asText(CAST([[[], [(0, 0), (4, 0), (4, 4), (0, 0)]], [[]], [[(5, 5), (6, 5), (6, 6), (5, 5)], []]] AS MultiPolygon)), nRings(CAST([[[], [(0, 0), (4, 0), (4, 4), (0, 0)]], [[]], [[(5, 5), (6, 5), (6, 6), (5, 5)], []]] AS MultiPolygon)), numGeometries(CAST([[[], [(0, 0), (4, 0), (4, 4), (0, 0)]], [[]], [[(5, 5), (6, 5), (6, 6), (5, 5)], []]] AS MultiPolygon));
+SELECT asText(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon)::Geometry), hex(asBinary(CAST([[], [(0, 0), (1, 0), (1, 1), (0, 0)]] AS Polygon))) = hex(asBinary('POLYGON((0 0,1 0,1 1,0 0))'));
+SELECT equalsCartesian(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon), 'POLYGON((0 0,4 0,4 4,0 0))'), asText(geometryTranslate(CAST([[], [(0, 0), (4, 0), (4, 4), (0, 0)]] AS Polygon), 1, 1));

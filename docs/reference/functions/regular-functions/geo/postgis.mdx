@@ -20,6 +20,7 @@ An argument that is a geometry can be:
 
 A `Ring` is a polygon without holes. A `Point` with a `NaN` coordinate is an empty point (`POINT EMPTY`).
 A geometry without points is the empty geometry of its type: a multi-geometry whose elements are all empty (`MULTIPOLYGON(EMPTY, EMPTY)` in PostGIS) is `MULTIPOLYGON EMPTY`.
+A ring without points in a `Polygon` or a `MultiPolygon` does not exist for the functions, as PostGIS leaves such rings out when it reads a geometry: the first ring that has points is the exterior ring of the polygon.
 
 A function that returns a geometry of one type returns the corresponding data type, and a function whose result can be of different types returns `Geometry`.
 A function that keeps the type of its argument (for example, `geometryReverse` or `geometryTranslate`) returns the data type of the argument.

@@ -362,7 +362,8 @@ SELECT ST_IsValid('POLYGON((0 0,10 10,10 0,0 10))'), ST_IsValidReason('POLYGON((
 SELECT ST_IsValid('POLYGON((0 0,10 0,10 10,0 10),(2 2,4 2,4 4,2 4))'), ST_IsValidReason('POLYGON((0 0,10 0,10 10,0 10),(2 2,4 2,4 4,2 4))');
 SELECT ST_IsValid('MULTIPOLYGON(((0 0,10 0,10 10,0 10)),((2 2,4 2,4 4,2 4)))'), ST_IsValidReason('MULTIPOLYGON(((0 0,10 0,10 10,0 10)),((2 2,4 2,4 4,2 4)))');
 
--- Rings and lines of too few points, and a polygon that has holes and no exterior ring.
+-- Rings and lines of too few points, and a polygon whose first ring has no points: such a ring does not exist,
+-- so the next ring is the exterior one.
 SELECT ST_IsValid(CAST([(1, 1)] AS Ring)), ST_IsValidReason(CAST([(1, 1)] AS Ring));
 SELECT ST_IsValid(CAST([(1, 1), (2, 2)] AS Ring)), ST_IsValidReason(CAST([(1, 1), (2, 2)] AS Ring));
 SELECT ST_IsValid(CAST([(1, 1), (2, 2), (1, 1)] AS Ring)), ST_IsValidReason(CAST([(1, 1), (2, 2), (1, 1)] AS Ring));

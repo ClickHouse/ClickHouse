@@ -269,9 +269,11 @@ VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::conv
 }
 
 
-ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite)
+ColumnGeometries::ColumnGeometries(
+    const ColumnPtr & column, GeometryKind kind_, RingCorrection correction_, size_t rows, bool check_finite, bool skip_empty_rings_)
     : kind(kind_)
     , correction(isAreal(kind_) ? correction_ : RingCorrection::None)
+    , skip_empty_rings(skip_empty_rings_)
 {
     switch (kind)
     {
@@ -425,18 +427,25 @@ void ColumnGeometries::convert(size_t row)
         used += size;
     };
 
-    /// The rings of the polygon number `polygon`. A polygon without rings still is a polygon: it gets an empty exterior ring.
+    /// The rings of the polygon number `polygon`. With `skip_empty_rings`, a ring without points is left out, and
+    /// the first ring that has points is the exterior one. A polygon without rings still is a polygon: it gets an empty
+    /// exterior ring.
     auto add_polygon = [&](size_t polygon)
     {
         const size_t ring_begin = offset_at(*ring_offsets, polygon);
         const size_t ring_end = (*ring_offsets)[polygon];
-        if (ring_begin == ring_end)
-        {
-            parts.push_back(Geo::Part{out + used, 0, true});
-            return;
-        }
+        bool has_ring = false;
         for (size_t ring = ring_begin; ring < ring_end; ++ring)
-            add_part(offset_at(*point_offsets, ring), (*point_offsets)[ring], ring == ring_begin);
+        {
+            const size_t begin = offset_at(*point_offsets, ring);
+            const size_t end = (*point_offsets)[ring];
+            if (skip_empty_rings && begin == end)
+                continue;
+            add_part(begin, end, !has_ring);
+            has_ring = true;
+        }
+        if (!has_ring)
+            parts.push_back(Geo::Part{out + used, 0, true});
     };
 
     switch (kind)

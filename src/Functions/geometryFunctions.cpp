@@ -288,7 +288,8 @@ GeometryArgument::GeometryArgument(
     }
     else
     {
-        state.geometries.emplace(state.column, *type->kind, state.correction, state.column->size(), false);
+        state.geometries.emplace(
+            state.column, *type->kind, state.correction, state.column->size(), /* check_finite= */ false, /* skip_empty_rings_= */ true);
     }
 }
 
@@ -335,7 +336,8 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
             /// its geometries are prepared when the first row of the alternative is met.
             const GeometryKind kind = state.alternative_kinds[discriminator];
             const ColumnPtr & column = state.variant->getVariantPtrByGlobalDiscriminator(discriminator);
-            alternative = std::make_unique<ColumnGeometries>(column, kind, state.correction, column->size(), false);
+            alternative = std::make_unique<ColumnGeometries>(
+                column, kind, state.correction, column->size(), /* check_finite= */ false, /* skip_empty_rings_= */ true);
         }
         view = alternative->get(state.variant->offsetAt(row));
     }

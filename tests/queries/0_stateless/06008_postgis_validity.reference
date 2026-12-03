@@ -331,7 +331,7 @@ Self-intersection[5 5]	Self-intersection	Self-intersection[5 5]	Self-intersectio
 0	Too few points in geometry component[1 1]
 0	Too few points in geometry component[1 1]
 0	Too few points in geometry component[3 3]
-0	Hole lies outside shell[2 2]
+1	Valid Geometry
 1	Valid Geometry
 0	Too few points in geometry component[20 20]
 0	Too few points in geometry component[3 4]
