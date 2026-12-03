@@ -18,6 +18,7 @@
 #include <functional>
 #include <future>
 #include <optional>
+#include <string_view>
 #include <variant>
 
 namespace DB
@@ -27,6 +28,9 @@ class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class AccessRightsElements;
+class ASTInsertQuery;
+class IStorage;
+using StoragePtr = std::shared_ptr<IStorage>;
 
 struct Settings;
 
@@ -74,9 +78,11 @@ public:
 
     static void validateSettings(const Settings & settings, LoggerPtr log);
 
-    /// Async inserts never take part in a transaction, explicit or `implicit_transaction`. Inside one, throws NOT_IMPLEMENTED,
-    /// or returns true (the caller must insert synchronously) if `throw_on_unsupported_query_inside_transaction` is disabled.
-    static bool checkInsideTransaction(const ContextPtr & query_context);
+    /// `table` may be null.
+    static bool isAsyncInsertRequested(const ContextPtr & query_context, const StoragePtr & table);
+
+    /// The reasons shared by every route into the queue; empty if the insert may be queued.
+    static std::string_view getReasonToInsertSynchronously(const ASTInsertQuery & query, const ContextPtr & query_context);
 
     /// Force flush the whole queue.
     void flushAll();
@@ -176,6 +182,10 @@ public:
     };
 
 private:
+    /// Async inserts never take part in a transaction, explicit or `implicit_transaction`. Inside one, throws NOT_IMPLEMENTED,
+    /// or returns true (the caller must insert synchronously) if `throw_on_unsupported_query_inside_transaction` is disabled.
+    static bool checkInsideTransaction(const ContextPtr & query_context);
+
     struct DataChunk : public std::variant<StringWithMemoryTracking, Block>
     {
         using std::variant<StringWithMemoryTracking, Block>::variant;

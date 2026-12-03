@@ -105,7 +105,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool async_insert;
     extern const SettingsUInt64 async_insert_max_data_size;
     extern const SettingsBool calculate_text_stack_trace;
     extern const SettingsBool discard_query_data;
@@ -1632,18 +1631,25 @@ void TCPHandler::processInsertQuery(QueryState & state)
     Block processed_block;
     const auto & settings = state.query_context->getSettingsRef();
 
-    auto * insert_queue = state.query_context->tryGetAsynchronousInsertQueue();
     const auto & insert_query = assert_cast<const ASTInsertQuery &>(*state.parsed_query);
 
-    bool async_insert_enabled = settings[Setting::async_insert];
+    StoragePtr insert_table;
     if (insert_query.table_id)
-        if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, state.query_context))
-            async_insert_enabled |= table->areAsynchronousInsertsEnabled();
+        insert_table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, state.query_context);
 
-    if (insert_queue && async_insert_enabled && !insert_query.select
-        && !AsynchronousInsertQueue::checkInsideTransaction(state.query_context))
+    bool async_insert = false;
+    if (!insert_query.select && AsynchronousInsertQueue::isAsyncInsertRequested(state.query_context, insert_table))
     {
-        auto result = processAsyncInsertQuery(state, *insert_queue);
+        const auto reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(insert_query, state.query_context);
+        if (reason.empty())
+            async_insert = true;
+        else
+            LOG_DEBUG(log, "Setting async_insert=1, but INSERT query will be executed synchronously (reason: {})", reason);
+    }
+
+    if (async_insert)
+    {
+        auto result = processAsyncInsertQuery(state, *state.query_context->tryGetAsynchronousInsertQueue());
         if (result.status == AsynchronousInsertQueue::PushResult::OK)
         {
             /// Reset pipeline because it may hold write lock for some storages.

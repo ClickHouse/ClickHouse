@@ -90,6 +90,7 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
+    extern const SettingsBool async_insert;
     extern const SettingsDouble async_insert_busy_timeout_decrease_rate;
     extern const SettingsDouble async_insert_busy_timeout_increase_rate;
     extern const SettingsMilliseconds async_insert_busy_timeout_min_ms;
@@ -1044,6 +1045,22 @@ bool AsynchronousInsertQueue::checkInsideTransaction(const ContextPtr & query_co
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Async inserts inside transactions are not supported");
     }
     return true;
+}
+
+bool AsynchronousInsertQueue::isAsyncInsertRequested(const ContextPtr & query_context, const StoragePtr & table)
+{
+    return query_context->getSettingsRef()[Setting::async_insert] || (table && table->areAsynchronousInsertsEnabled());
+}
+
+std::string_view AsynchronousInsertQueue::getReasonToInsertSynchronously(const ASTInsertQuery & query, const ContextPtr & query_context)
+{
+    if (!query_context->tryGetAsynchronousInsertQueue())
+        return "asynchronous insert queue is not configured";
+    if (query.returning)
+        return "the query has RETURNING";
+    if (checkInsideTransaction(query_context))
+        return "query runs inside a transaction";
+    return {};
 }
 
 void AsynchronousInsertQueue::flush(const std::vector<StorageID> & tables)

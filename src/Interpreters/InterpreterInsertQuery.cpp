@@ -85,7 +85,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
-    extern const SettingsBool async_insert;
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsBool insert_null_as_default;
@@ -1719,22 +1718,15 @@ BlockIO InterpreterInsertQuery::execute()
             /// Internal inserts (refresh, POPULATE, CTAS) swap or publish their destination as soon as
             /// execute() returns, so the async route with wait_for_async_insert = 0 would race the flush
             /// and lose data. Kept before the transaction guard, which throws rather than downgrades.
-            if (query.returning)
-                reason = "the query has RETURNING";
-            else if (!is_initial_insert)
+            if (!is_initial_insert)
                 reason = "insert is not user-initiated";
             else if (!settings[Setting::async_insert_select_as_async_insert])
                 reason = "async_insert_select_as_async_insert is disabled";
-            else if (!context->tryGetAsynchronousInsertQueue())
-                reason = "asynchronous insert queue is not configured";
-            else if (!settings[Setting::async_insert] && !table->areAsynchronousInsertsEnabled())
+            else if (!AsynchronousInsertQueue::isAsyncInsertRequested(context, table))
                 reason = "async_insert is disabled for this query and table";
-            /// Async inserts are never used inside a transaction. Checked before the guards that only
-            /// downgrade the query, and with the same contract as the inlined-data path in
-            /// `executeQuery`, so `INSERT ... VALUES` and `INSERT ... SELECT` react to the same
-            /// settings alike: throw, unless the user opted out of the exception.
-            else if (AsynchronousInsertQueue::checkInsideTransaction(context))
-                reason = "query runs inside a transaction";
+            /// Before the guards that only downgrade the query, as its transaction check may throw.
+            else if (auto shared_reason = AsynchronousInsertQueue::getReasonToInsertSynchronously(query, context); !shared_reason.empty())
+                reason = shared_reason;
             /// `StorageAlias::isMergeTree` delegates to its target, so the alias needs no unwrapping.
             else if (!table->isMergeTree())
                 reason = "destination table is not a MergeTree-family table";
