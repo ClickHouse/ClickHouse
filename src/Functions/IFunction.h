@@ -62,6 +62,12 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -464,8 +470,13 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
+    /// The context the factory created the function with, to build it again for other arguments with the same settings.
+    ContextPtr tryGetFactoryContext() const { return factory_context.lock(); }
+    void setFactoryContext(ContextWeakPtr context) const { factory_context = std::move(context); }
+
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
+    mutable ContextWeakPtr factory_context;
 };
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
@@ -588,6 +599,9 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
+    ContextPtr tryGetFactoryContext() const { return factory_context.lock(); }
+    void setFactoryContext(ContextWeakPtr context) const { factory_context = std::move(context); }
+
 protected:
 
     virtual FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & /* arguments */, const DataTypePtr & /* result_type */) const;
@@ -672,6 +686,7 @@ private:
 
     /// mutable beacuse it's set after construction by FunctionFactory, resolvers themselves are otherwise immutable
     mutable const FunctionCreator * factory_handle = nullptr;
+    mutable ContextWeakPtr factory_context;
 };
 
 /// Old function interface. Check documentation in IFunction.h.
@@ -717,6 +732,12 @@ public:
       * override this when the function handles NULLs itself but still propagates them.
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
