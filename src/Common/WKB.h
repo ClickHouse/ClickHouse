@@ -4,7 +4,7 @@
 #include <vector>
 
 #include <IO/ReadBuffer.h>
-#include <Common/Geometry/Types.h>
+#include <Functions/geometryConverters.h>
 #include <Core/Field.h>
 #include <IO/WriteBuffer.h>
 
@@ -22,12 +22,12 @@ enum class WKBGeometry : UInt32
 };
 
 using GeometricObject = std::variant<
-    Geo::Point,
-    Geo::LineString,
-    Geo::MultiLineString,
-    Geo::Polygon,
-    Geo::MultiPolygon,
-    Geo::MultiPoint>;
+    CartesianPoint,
+    LineString<CartesianPoint>,
+    MultiLineString<CartesianPoint>,
+    Polygon<CartesianPoint>,
+    MultiPolygon<CartesianPoint>,
+    MultiPoint<CartesianPoint>>;
 
 /// Hard limit on WKB element counts that cannot be overridden by settings.
 static constexpr UInt32 MAX_WKB_GEOMETRY_ELEMENTS_HARD_LIMIT = 100'000'000;

@@ -13,13 +13,11 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <Formats/FormatSettings.h>
 #include <Functions/geometryConverters.h>
-#include <Functions/geometryFormatting.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
-#include <Common/Geometry/WKT.h>
 #include <Common/assert_cast.h>
 
 #include <Poco/JSON/Array.h>
@@ -29,19 +27,25 @@
 #include <boost/algorithm/string/trim.hpp>
 
 #include <cmath>
+#include <sstream>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_PARSE_TEXT;
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
 }
 
 namespace
 {
+
+const FormatSettings & formatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
 
 [[noreturn]] void throwIncorrectValue(const BigQueryField & field, const String & value)
 {
@@ -84,35 +88,18 @@ void insertGeographyValue(IColumn & column, const DataTypePtr & type, const BigQ
     auto shape = boost::to_lower_copy(text);
     boost::trim_left(shape);
 
-    /// The reader reports a parse error as `CANNOT_PARSE_TEXT` with its own introduction; translate it.
+    /// `read_wkt` reports a parse error as an implementation-defined exception type; translate it.
     auto read_wkt = [&](auto & out)
     {
         try
         {
-            if constexpr (std::is_same_v<std::decay_t<decltype(out)>, Geo::Point>)
-            {
-                /// A ClickHouse `Point` is a `Tuple(Float64, Float64)` with no empty representation,
-                /// while an empty point is valid WKT in several spellings.
-                if (!Geo::readWKT(text, out))
-                    throw Exception(
-                        ErrorCodes::NOT_IMPLEMENTED,
-                        "The BigQuery GEOGRAPHY field '{}' contains an empty point, which is not supported", field.name);
-            }
-            else
-                Geo::readWKT(text, out);
+            boost::geometry::read_wkt(text, out);
         }
-        catch (const Exception & e)
+        catch (const std::exception & e)
         {
-            if (e.code() != ErrorCodes::CANNOT_PARSE_TEXT)
-                throw;
-
-            std::string_view reason = e.message();
-            constexpr std::string_view introduction = "Cannot parse WKT string: ";
-            if (reason.starts_with(introduction))
-                reason.remove_prefix(introduction.size());
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
-                "Cannot parse the WKT value of the BigQuery GEOGRAPHY field '{}': {}", field.name, reason);
+                "Cannot parse the WKT value of the BigQuery GEOGRAPHY field '{}': {}", field.name, e.what());
         }
     };
 
@@ -126,49 +113,58 @@ void insertGeographyValue(IColumn & column, const DataTypePtr & type, const BigQ
 
     if (shape.starts_with("multipoint"))
     {
-        Geo::MultiPoint multipoint;
+        MultiPoint<CartesianPoint> multipoint;
         read_wkt(multipoint);
-        MultiPointSerializer serializer;
+        MultiPointSerializer<CartesianPoint> serializer;
         serializer.add(multipoint);
         insert_geometry("MultiPoint", serializer);
     }
     else if (shape.starts_with("point"))
     {
-        Geo::Point point;
+        /// A ClickHouse `Point` is a `Tuple(Float64, Float64)` with no empty representation, while
+        /// `POINT EMPTY` is valid WKT that `read_wkt` accepts without writing the coordinates.
+        auto rest = shape.substr(strlen("point"));
+        boost::trim(rest);
+        if (rest == "empty")
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The BigQuery GEOGRAPHY field '{}' contains an empty point, which is not supported", field.name);
+
+        CartesianPoint point;
         read_wkt(point);
-        PointSerializer serializer;
+        PointSerializer<CartesianPoint> serializer;
         serializer.add(point);
         insert_geometry("Point", serializer);
     }
     else if (shape.starts_with("multilinestring"))
     {
-        Geo::MultiLineString multilinestring;
+        MultiLineString<CartesianPoint> multilinestring;
         read_wkt(multilinestring);
-        MultiLineStringSerializer serializer;
+        MultiLineStringSerializer<CartesianPoint> serializer;
         serializer.add(multilinestring);
         insert_geometry("MultiLineString", serializer);
     }
     else if (shape.starts_with("linestring"))
     {
-        Geo::LineString linestring;
+        LineString<CartesianPoint> linestring;
         read_wkt(linestring);
-        LineStringSerializer serializer;
+        LineStringSerializer<CartesianPoint> serializer;
         serializer.add(linestring);
         insert_geometry("LineString", serializer);
     }
     else if (shape.starts_with("multipolygon"))
     {
-        Geo::MultiPolygon multipolygon;
+        MultiPolygon<CartesianPoint> multipolygon;
         read_wkt(multipolygon);
-        MultiPolygonSerializer serializer;
+        MultiPolygonSerializer<CartesianPoint> serializer;
         serializer.add(multipolygon);
         insert_geometry("MultiPolygon", serializer);
     }
     else if (shape.starts_with("polygon"))
     {
-        Geo::Polygon polygon;
+        Polygon<CartesianPoint> polygon;
         read_wkt(polygon);
-        PolygonSerializer serializer;
+        PolygonSerializer<CartesianPoint> serializer;
         serializer.add(polygon);
         insert_geometry("Polygon", serializer);
     }
@@ -187,11 +183,17 @@ String geographyWKT(const DataTypePtr & type, const IColumn & column, size_t row
     /// A single row is cut out, because the converters work on whole columns.
     auto value_column = column_variant.getVariantByGlobalDiscriminator(discriminator).cut(column_variant.offsetAt(row), 1);
 
-    const GeometryKind kind = getGeometryKind(variant_type);
-    ColumnGeometries geometries(value_column, kind, RingCorrection::None, 1);
-    WriteBufferFromOwnString out;
-    writeWKT(out, geometries.get(0), kind);
-    return out.str();
+    String result;
+    callOnGeometryDataType<CartesianPoint>(variant_type, [&](const auto & converter_type)
+    {
+        using Converter = typename std::decay_t<decltype(converter_type)>::Type;
+        auto figures = Converter::convert(value_column);
+        std::stringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        out.exceptions(std::ios::failbit);
+        out << boost::geometry::wkt(figures[0]);
+        result = out.str();
+    });
+    return result;
 }
 
 void insertLeafValue(IColumn & column, const DataTypePtr & type, const BigQueryField & field, const Poco::Dynamic::Var & value);
@@ -318,7 +320,7 @@ void insertLeafValue(IColumn & column, const DataTypePtr & type, const BigQueryF
             ReadBufferFromString buf(text);
             try
             {
-                type->getDefaultSerialization()->deserializeWholeText(column, buf, getDefaultFormatSettings());
+                type->getDefaultSerialization()->deserializeWholeText(column, buf, formatSettings());
             }
             catch (Exception & e)
             {
@@ -461,7 +463,7 @@ Poco::Dynamic::Var leafJSONValue(const BigQueryField & field, const DataTypePtr 
             /// A TIMESTAMP without a time zone suffix is interpreted as UTC, which matches
             /// the DateTime64(6, 'UTC') serialization.
             WriteBufferFromOwnString out;
-            type->getDefaultSerialization()->serializeText(column, row, out, getDefaultFormatSettings());
+            type->getDefaultSerialization()->serializeText(column, row, out, formatSettings());
             return Poco::Dynamic::Var(out.str());
         }
         case BigQueryField::Type::Record:
@@ -499,7 +501,7 @@ Poco::Dynamic::Var bigQueryJSONValue(const BigQueryField & field, const DataType
         const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
 
         Poco::JSON::Array::Ptr elements = new Poco::JSON::Array;
-        size_t start = row == 0 ? 0 : offsets[static_cast<ssize_t>(row) - 1];
+        size_t start = row == 0 ? 0 : offsets[row - 1];
         for (size_t i = start; i < offsets[row]; ++i)
             elements->add(nonRepeatedJSONValue(field, nested_type, column_array.getData(), i));
         return Poco::Dynamic::Var(elements);

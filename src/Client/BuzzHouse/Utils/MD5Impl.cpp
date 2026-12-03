@@ -14,7 +14,7 @@ extern const int BUZZHOUSE;
 namespace BuzzHouse
 {
 
-void MD5Impl::hashFile(const String & filePath, DB::MD5Hasher::Digest & res)
+void MD5Impl::hashFile(const String & filePath, Poco::DigestEngine::Digest & res)
 {
     std::ifstream file(filePath, std::ios::binary);
 
@@ -22,12 +22,11 @@ void MD5Impl::hashFile(const String & filePath, DB::MD5Hasher::Digest & res)
     {
         throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Could not open file: {}", filePath);
     }
-    DB::MD5Hasher ctx;
     while (file.read(reinterpret_cast<char *>(inputBuffer), inputBufferSize) || file.gcount() > 0)
     {
-        ctx.update(inputBuffer, static_cast<size_t>(file.gcount()));
+        ctx.update(reinterpret_cast<const uint8_t *>(inputBuffer), file.gcount());
     }
-    res = ctx.finalize();
+    res = ctx.digest();
 }
 
 }
