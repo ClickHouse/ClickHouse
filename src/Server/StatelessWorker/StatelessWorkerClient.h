@@ -21,8 +21,4 @@ void cancelTask(const String & endpoint_uri, const String & task_id, const Conte
 
 void forgetTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context);
 
-/// Asks a worker for the versions it reads and writes, with a `get_status` request for no task. Empty when the worker is too
-/// old to report them. Throws when the worker cannot be reached.
-StatelessWorkerProtocolVersions getWorkerProtocolVersions(const String & endpoint_uri, const String & auth_token, const ContextPtr & context);
-
 }

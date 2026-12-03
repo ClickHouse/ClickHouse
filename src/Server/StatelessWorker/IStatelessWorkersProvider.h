@@ -9,7 +9,6 @@
 #include <vector>
 #include <memory>
 #include <boost/core/noncopyable.hpp>
-#include <Server/StatelessWorker/StatelessWorkerProtocolVersions.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation_fwd.h>
 
 namespace Poco
@@ -32,8 +31,8 @@ struct StatelessWorkerState
     uint16_t port = 0;
     bool secure = false;
     uint64_t worker_version = 0;
-    /// Empty when the worker reported no versions.
-    StatelessWorkerProtocolVersions protocol_versions;
+    /// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` of the worker; unset when it reported none.
+    std::optional<uint64_t> query_plan_serialization_version;
     uint64_t memory_bytes = 0;
     uint64_t cpu_cores = 0;
     std::string status;
@@ -76,9 +75,6 @@ public:
 
     /// The token to present when dialing this provider's workers; empty when there is none.
     [[nodiscard]] virtual std::string getAuthToken() const = 0;
-
-    /// Whether `allocate` returns the versions the workers reported; when not, the caller asks the workers.
-    virtual bool reportsProtocolVersions() const { return false; }
 
     /// Begin/stop the provider's background work, if any.
     virtual void start() = 0;

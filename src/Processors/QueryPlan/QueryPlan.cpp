@@ -50,7 +50,6 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
-#include <Common/FailPoint.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Planner/Utils.h>
 
@@ -64,11 +63,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-
-namespace FailPoints
-{
-    extern const char distributed_plan_skip_step_version_switches[];
-}
 
 namespace ErrorCodes
 {
@@ -978,7 +972,8 @@ static void disableProjectionsForDistributedPlan(QueryPlanOptimizationSettings &
 
 
 /// Why the stateless workers cannot run the plan, or nothing after turning off, before `optimize`, the optimizations whose content
-/// their step versions cannot carry; also in the decision contexts, from which some callers build their settings afterwards.
+/// cannot be written at the common query plan serialization version; also in the decision contexts, from which some callers build
+/// their settings afterwards.
 static std::optional<PreformattedMessage> applyStatelessWorkersCompatibility(
     QueryPlanOptimizationSettings & settings, const VectorWithMemoryTracking<ContextMutablePtr> & decision_contexts)
 {
@@ -990,9 +985,6 @@ static std::optional<PreformattedMessage> applyStatelessWorkersCompatibility(
     if (!compatibility.incompatibility.empty())
         return PreformattedMessage::create("The stateless workers cannot run the query: {}", compatibility.incompatibility);
 
-    bool skip_switches = false;
-    fiu_do_on(FailPoints::distributed_plan_skip_step_version_switches, { skip_switches = true; });
-
     auto turn_off = [&](bool & optimization, std::string_view setting_name)
     {
         optimization = false;
@@ -1000,36 +992,25 @@ static std::optional<PreformattedMessage> applyStatelessWorkersCompatibility(
             decision_context->setSetting(setting_name, false);
     };
 
-    for (const auto & [name, version] : compatibility.plan_step_versions)
+    const auto & registry = QueryPlanStepRegistry::instance();
+    auto written_below = [&](const std::string & step_name, UInt64 step_version)
     {
-        const UInt64 newest = QueryPlanStepRegistry::instance().versionToWrite(name, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
-        if (version == newest)
-            continue;
+        return registry.hasStep(step_name) && registry.versionToWrite(step_name, compatibility.plan_version) < step_version;
+    };
 
-        if (skip_switches)
-            continue;
-
-        /// TODO AI made this decision: the Cloud worker read step is matched by name in the shared code, not in a Cloud hook.
-        if (name == "ReadFromMergeTreeAtWorker" && version < 2)
-        {
-            /// Only version 2 carries the read order of a worker read.
-            turn_off(settings.read_in_order, "optimize_read_in_order");
-            turn_off(settings.distinct_in_order, "optimize_distinct_in_order");
-            turn_off(settings.aggregation_in_order, "optimize_aggregation_in_order");
-            turn_off(settings.distributed_plan_read_in_order, "distributed_plan_read_in_order");
-        }
-        else if (name == "BuildRuntimeFilter" && version < 1)
-        {
-            /// Only version 1 carries the filter exchanges.
-            turn_off(settings.distributed_plan_join_runtime_filters, "distributed_plan_join_runtime_filters");
-        }
-        else if (name == "Aggregating")
-        {
-            /// Version 0 leaves out the `GROUP BY` top-K parameters; a worker then returns all its partial states.
-        }
-        else
-            return PreformattedMessage::create(
-                "The stateless workers cannot run the query: they read the query plan step `{}` at version {}, not {}", name, version, newest);
+    /// TODO AI made this decision: the Cloud worker read step is matched by name in the shared code, not in a Cloud hook.
+    if (written_below("ReadFromMergeTreeAtWorker", 2))
+    {
+        /// Only version 2 carries the read order of a worker read.
+        turn_off(settings.read_in_order, "optimize_read_in_order");
+        turn_off(settings.distinct_in_order, "optimize_distinct_in_order");
+        turn_off(settings.aggregation_in_order, "optimize_aggregation_in_order");
+        turn_off(settings.distributed_plan_read_in_order, "distributed_plan_read_in_order");
+    }
+    if (written_below("BuildRuntimeFilter", 1))
+    {
+        /// Only version 1 carries the filter exchanges.
+        turn_off(settings.distributed_plan_join_runtime_filters, "distributed_plan_join_runtime_filters");
     }
     return {};
 }

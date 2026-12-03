@@ -1,13 +1,14 @@
-same versions
+local
 14286	714278571
-worker reports no versions
+configured
 14286	714278571
-worker reports another plan version
+no version
 14286	714278571
-worker reads an older distinct step
+previous release
 14286	714278571
-distributed
-05979_same	1
-05979_none	0
-05979_other	0
-05979_older_distinct	0
+-- configured: the workers have the version of this server, so the plan is written at it and distributes.
+-- no version: a worker without a version is not used, so the query runs locally with the reason.
+-- previous release: a worker of another release is not used, so the query runs locally with the reason.
+05979_configured	1	22	
+05979_no_version	0		The stateless workers cannot run the query: worker 127.0.0.1 reported no query plan serialization version
+05979_previous_release	0		The stateless workers cannot run the query: worker 127.0.0.1 has query plan serialization version 21, this server 22

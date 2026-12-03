@@ -21,6 +21,14 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
+static std::optional<UInt64> readQueryPlanSerializationVersion(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+{
+    const String key = config_prefix + ".query_plan_serialization_version";
+    if (!config.has(key))
+        return {};
+    return config.getUInt64(key);
+}
+
 std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorkerAddresses(
     const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
 {
@@ -29,6 +37,7 @@ std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorke
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "No global context to resolve static stateless workers");
 
     std::vector<StatelessWorkerAddress> addresses;
+    const auto query_plan_serialization_version = readQueryPlanSerializationVersion(config, config_prefix);
 
     const String cluster_name = config.getString(config_prefix + ".cluster", "");
     if (!cluster_name.empty())
@@ -50,13 +59,14 @@ std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorke
 
         addresses.reserve(shard_addresses[0].size());
         for (const auto & replica : shard_addresses[0])
-            addresses.push_back({replica.host_name, replica.stateless_worker_port, replica.streaming_exchange_port, {}});
+            addresses.push_back(
+                {replica.host_name, replica.stateless_worker_port, replica.streaming_exchange_port, query_plan_serialization_version});
     }
     else
     {
         const String host = config.getString(config_prefix + ".host", "");
         if (!host.empty())
-            addresses.push_back({host, 0, 0, {}});
+            addresses.push_back({host, 0, 0, query_plan_serialization_version});
     }
 
     if (addresses.empty())
@@ -69,6 +79,7 @@ std::vector<StatelessWorkerAddress> StaticStatelessWorkersProvider::resolveWorke
 StaticStatelessWorkersProvider::StaticStatelessWorkersProvider(
     const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
     : cluster_name(config.getString(config_prefix + ".cluster", ""))
+    , query_plan_serialization_version(readQueryPlanSerializationVersion(config, config_prefix))
     , addresses(resolveWorkerAddresses(config, config_prefix))
 {
     if (!cluster_name.empty())
@@ -171,7 +182,8 @@ StatelessWorkersProviderPtr StaticStatelessWorkersProvider::makeActiveWorkersPro
         if (!is_active[replica_index])
             continue;
         const auto & replica = shard_addresses[0][replica_index];
-        active_addresses.push_back({replica.host_name, replica.stateless_worker_port, replica.streaming_exchange_port, {}});
+        active_addresses.push_back(
+            {replica.host_name, replica.stateless_worker_port, replica.streaming_exchange_port, query_plan_serialization_version});
     }
     return std::make_shared<StaticStatelessWorkersProvider>(std::move(active_addresses));
 }
@@ -195,7 +207,8 @@ void registerStaticStatelessWorkersProvider(StatelessWorkersProviderFactory & fa
         /// `cluster` name too, because the provider reads the liveness of the cluster with this name.
         .config_signature = [](const Poco::Util::AbstractConfiguration & config, const String & config_prefix) -> String
         {
-            String signature = config.getString(config_prefix + ".cluster", "") + "|";
+            String signature = config.getString(config_prefix + ".cluster", "") + "|"
+                + config.getString(config_prefix + ".query_plan_serialization_version", "") + "|";
             for (const auto & address : StaticStatelessWorkersProvider::resolveWorkerAddresses(config, config_prefix))
                 signature += address.host + ":" + std::to_string(address.stateless_worker_port)
                     + ":" + std::to_string(address.streaming_exchange_port) + "|";
@@ -217,6 +230,7 @@ std::vector<StatelessWorkerState> StaticStatelessWorkersProvider::getWorkersStat
         state.worker_id = address.host + ":" + std::to_string(address.stateless_worker_port);
         state.hostname = address.host;
         state.port = address.stateless_worker_port;
+        state.query_plan_serialization_version = address.query_plan_serialization_version;
         state.status = "STATIC";
         state.cached = true;
         state.refcount = 0;

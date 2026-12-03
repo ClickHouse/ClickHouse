@@ -1,9 +1,6 @@
 #pragma once
 
-#include <map>
-
 #include <Core/Block_fwd.h>
-#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
@@ -161,12 +158,7 @@ public:
     /// values (a `TupleValues` record bounded by `sets_transfer_limits`), and a set without
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
-    /// `step_versions`, when set, gives the version to write for each step instead of the newest at the plan version.
-    void serializeForDistributedTask(
-        WriteBuffer & out,
-        size_t max_supported_version,
-        const SizeLimits & sets_transfer_limits,
-        const MapWithMemoryTracking<std::string, UInt64, std::less<>> * step_versions = nullptr) const;
+    void serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const;
     static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
@@ -329,8 +321,6 @@ private:
         SizeLimits sets_transfer_limits = {};
         /// The nesting depth of plans for sets from subqueries, used on deserialize to limit the recursion.
         size_t subquery_nesting_depth = 0;
-        /// See `serializeForDistributedTask`.
-        const MapWithMemoryTracking<std::string, UInt64, std::less<>> * step_versions = nullptr;
     };
 
     void serialize(WriteBuffer & out, const SerializationFlags & flags) const;

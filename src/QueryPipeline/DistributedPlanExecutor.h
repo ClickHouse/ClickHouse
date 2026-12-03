@@ -205,8 +205,8 @@ std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
 /// it without waiting for the executor mutex.
 void cancelDistributedQueryInMemoryExchanges(const UUID & unique_query_id, std::exception_ptr failure);
 
-/// What the stateless workers of the query's allocation can run: the reason they cannot, or the version to write for every query
-/// plan step. Checked once per allocation.
+/// What the stateless workers of the query's allocation can run: the reason they cannot, or the query plan serialization version
+/// to write at. Checked once per allocation.
 StatelessWorkersCompatibility getStatelessWorkersCompatibility(const ContextPtr & context);
 
 /// Contains info about hosts assigned to exchange buckets

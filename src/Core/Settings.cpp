@@ -11797,7 +11797,7 @@ Only takes effect when `make_distributed_plan` (private preview) is enabled.
 )", 0, \
         {"26.9", false, true, "New setting to fall back to local execution when a plan cannot be distributed (only takes effect under `make_distributed_plan`)."}) \
     DECLARE(Bool, distributed_plan_check_worker_versions, false, R"(
-Before a query is split into distributed stages, check the versions that each leased stateless worker reads and writes, and write each query plan step at a version all workers read. If a worker reports no versions, a version of another format differs from this server's, or the plan needs a step version the workers do not read, the query runs locally (or fails with `distributed_plan_fallback_to_local_execution = 0`).
+Before a query is split into distributed stages, check the query plan serialization version of each leased stateless worker. The discovery service reports it; for a static cluster it is `stateless_worker_client.query_plan_serialization_version` in the server configuration. If a worker has no version or one that differs from this server's, the query runs locally (or fails with `distributed_plan_fallback_to_local_execution = 0`).
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_execute_locally, false, R"(

@@ -1,11 +1,8 @@
 #pragma once
 
 #include <Processors/QueryPlan/IQueryPlanStep.h>
-#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-
-#include <map>
 
 namespace DB
 {
@@ -50,6 +47,8 @@ public:
         const std::string & name,
         IQueryPlanStep::Deserialization & ctx) const;
 
+    [[nodiscard]] bool hasStep(const std::string & name) const { return steps.contains(name); }
+
     /// The version to write for a stream serialized at `plan_version`: the newest one the peer's
     /// release knows.
     [[nodiscard]] UInt64 versionToWrite(const std::string & name, UInt64 plan_version) const;
@@ -57,22 +56,6 @@ public:
     /// Throws unless `version` is one this binary can read. Called before `createStep`, so an unknown
     /// version is refused up front and never misparsed.
     void checkVersionReadable(const std::string & name, UInt64 version) const;
-
-    using ReadableVersions = MapWithMemoryTracking<std::string, VectorWithMemoryTracking<UInt64>, std::less<>>;
-
-    /// The serialization versions of every registered step, by name: what this binary reads.
-    [[nodiscard]] ReadableVersions getReadableVersions() const;
-
-    struct ChosenVersions
-    {
-        /// Per step, the newest version this binary writes at the plan version that every peer reads.
-        MapWithMemoryTracking<std::string, UInt64, std::less<>> versions;
-        /// The steps without such a version.
-        VectorWithMemoryTracking<std::string> unreadable;
-    };
-
-    /// `peers` holds what `getReadableVersions` returned on each peer.
-    [[nodiscard]] ChosenVersions chooseVersionsToWrite(UInt64 plan_version, const VectorWithMemoryTracking<const ReadableVersions *> & peers) const;
 
 private:
     struct Entry

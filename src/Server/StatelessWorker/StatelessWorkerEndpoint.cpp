@@ -8,7 +8,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
@@ -23,14 +22,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
-}
-
-namespace FailPoints
-{
-    extern const char stateless_worker_omit_protocol_versions[];
-    extern const char stateless_worker_report_other_plan_version[];
-    extern const char stateless_worker_report_older_worker_read_step[];
-    extern const char stateless_worker_report_older_distinct_step[];
 }
 
 StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size)
@@ -346,28 +337,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
                 task_status.status = fmt::format("Unexpected task status: {}", static_cast<int>(status.result));
                 break;
             }
-        }
-        /// Asked by a tenant that decides whether it can use this worker.
-        if (params.has("protocol_versions"))
-        {
-            task_status.protocol_versions = getStatelessWorkerProtocolVersions();
-            /// As a worker older than the versions answer.
-            fiu_do_on(FailPoints::stateless_worker_omit_protocol_versions, { task_status.protocol_versions.reset(); });
-            /// As a worker of a build with another plan serialization version.
-            fiu_do_on(FailPoints::stateless_worker_report_other_plan_version,
-            {
-                task_status.protocol_versions->formats[String{StatelessWorkerProtocol::PLAN}] = DBMS_QUERY_PLAN_SERIALIZATION_VERSION + 1;
-            });
-            /// As a worker of the same release built before a step got its newest version.
-            [[maybe_unused]] auto drop_newest_step_version = [&](const String & step)
-            {
-                auto & plan_steps = task_status.protocol_versions->plan_steps;
-                if (auto it = plan_steps.find(step); it != plan_steps.end() && it->second.size() > 1)
-                    it->second.pop_back();
-            };
-            /// TODO AI made this decision: the failpoint of the Cloud worker read step stays here; elsewhere it drops nothing.
-            fiu_do_on(FailPoints::stateless_worker_report_older_worker_read_step, { drop_newest_step_version("ReadFromMergeTreeAtWorker"); });
-            fiu_do_on(FailPoints::stateless_worker_report_older_distinct_step, { drop_newest_step_version("Distinct"); });
         }
         task_status.write(out, status.collectors);
     }

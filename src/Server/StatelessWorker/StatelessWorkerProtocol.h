@@ -2,7 +2,6 @@
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
-#include <Server/StatelessWorker/StatelessWorkerProtocolVersions.h>
 
 #include <optional>
 #include <string_view>
@@ -17,13 +16,9 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
-/// Version of the control protocol: the `get_status` reply and the endpoint operations.
-constexpr UInt64 STATELESS_WORKER_CONTROL_PROTOCOL_VERSION = 1;
-
 /// Payload tags of a `get_status` reply. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
-constexpr UInt64 TASK_STATUS_PAYLOAD_PROTOCOL_VERSIONS = 2;
 
 /// The `collect` parameter of `start`: which payloads the worker adds to status replies. Unknown names are ignored.
 struct TaskCollectors
@@ -61,13 +56,9 @@ struct DistributedQueryTaskStatus
     /// worker is new enough to collect them.
     std::optional<TaskLogsPayload> logs;
 
-    /// Set when the coordinator asked for the worker's versions (`get_status` with `protocol_versions`) and the
-    /// worker reports them.
-    std::optional<StatelessWorkerProtocolVersions> protocol_versions;
-
     /// The fixed part of the reply (status, error, progress, error code) is written exactly as it
-    /// always was. Payloads follow only when `collectors` names at least one or `protocol_versions` is set, so a
-    /// coordinator that asked for nothing gets a reply it has always understood.
+    /// always was. Payloads follow only when `collectors` names at least one, so a coordinator that
+    /// asked for nothing gets a reply it has always understood.
     void write(WriteBuffer & out, const TaskCollectors & collectors) const;
     /// Reads the fixed part, then payloads until the end tag if the body continues. A worker that
     /// appended nothing (older, or not asked) leaves `logs` unset.

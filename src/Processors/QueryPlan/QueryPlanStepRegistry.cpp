@@ -2,7 +2,6 @@
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 
 #include <algorithm>
-#include <optional>
 
 namespace DB
 {
@@ -88,56 +87,6 @@ void QueryPlanStepRegistry::checkVersionReadable(const std::string & name, UInt6
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Query plan step '{}' cannot be read at serialization version {}; this server does not know it",
             name, version);
-}
-
-QueryPlanStepRegistry::ReadableVersions QueryPlanStepRegistry::getReadableVersions() const
-{
-    ReadableVersions result;
-    for (const auto & [name, entry] : steps)
-    {
-        auto & versions = result[name];
-        for (const auto & candidate : entry.versions)
-            versions.push_back(candidate.version);
-    }
-    return result;
-}
-
-QueryPlanStepRegistry::ChosenVersions
-QueryPlanStepRegistry::chooseVersionsToWrite(UInt64 plan_version, const VectorWithMemoryTracking<const ReadableVersions *> & peers) const
-{
-    auto all_peers_read = [&](const std::string & name, UInt64 version)
-    {
-        return std::all_of(peers.begin(), peers.end(), [&](const ReadableVersions * peer)
-        {
-            auto it = peer->find(name);
-            return it != peer->end() && std::find(it->second.begin(), it->second.end(), version) != it->second.end();
-        });
-    };
-
-    VectorWithMemoryTracking<const std::string *> names;
-    names.reserve(steps.size());
-    for (const auto & [name, entry] : steps)
-        names.push_back(&name);
-    std::sort(names.begin(), names.end(), [](const std::string * lhs, const std::string * rhs) { return *lhs < *rhs; });
-
-    ChosenVersions result;
-    for (const auto * name : names)
-    {
-        std::optional<UInt64> chosen;
-        /// Sorted by the release that introduced them, so the last match is the newest.
-        for (const auto & candidate : steps.at(*name).versions)
-        {
-            if (candidate.since_plan_version > plan_version)
-                break;
-            if (all_peers_read(*name, candidate.version))
-                chosen = candidate.version;
-        }
-        if (chosen)
-            result.versions.emplace(*name, *chosen);
-        else
-            result.unreadable.push_back(*name);
-    }
-    return result;
 }
 
 void registerExpressionStep(QueryPlanStepRegistry & registry);
