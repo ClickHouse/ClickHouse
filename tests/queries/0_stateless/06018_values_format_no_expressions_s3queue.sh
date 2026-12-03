@@ -14,8 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-S3_PATH="test/${CLICKHOUSE_DATABASE}_06017"
-KEEPER_PATH="/clickhouse/${CLICKHOUSE_DATABASE}/06017_s3queue"
+S3_PATH="test/${CLICKHOUSE_DATABASE}_values_s3queue"
+KEEPER_PATH="/clickhouse/${CLICKHOUSE_DATABASE}/values_s3queue"
 
 function upload()
 {
