@@ -976,9 +976,10 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     if (compare)
     {
         /// Session settings that cut the result short or reorder it, the query cache, which would answer the second run,
-        /// and the strictness of joins written without one, which may be `ANY`
+        /// the strictness of joins written without one, which may be `ANY`, and the deleted rows, which merges remove
+        /// at any time
         query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0, "
-                 "join_default_strictness = 'ALL'";
+                 "join_default_strictness = 'ALL', apply_deleted_mask = 1, apply_patch_parts = 1, asterisk_include_virtual_columns = 0";
         for (const auto & mode :
              {"read_overflow_mode",
               "read_overflow_mode_leaf",
