@@ -812,7 +812,9 @@ These three settings can be changed for an existing database with `ALTER DATABAS
 
 ### `materialized_mysql_server_id` {#materialized-mysql-server-id}
 
-The identifier of a server (`server_id`) under which ClickHouse connects to MySQL as a replica. It has to differ from the identifiers of MySQL and of all its other replicas. By default it is derived from the UUID of the database.
+The identifier of a server (`server_id`) under which ClickHouse connects to MySQL as a replica. It has to differ from the identifiers of MySQL and of all its other replicas. By default it is derived from the UUID of the database and of the ClickHouse server, so it is stable and differs for every database of every server.
+
+A database which is created `ON CLUSTER` is replicated from MySQL by every server of the cluster on its own, and every server has its own identifier by default. A value of this setting is the same on all the servers of such a query: do not set it for a database which is created `ON CLUSTER`, because a MariaDB server closes the connection of a replica when another one connects with the same identifier (MySQL tells the replicas apart by their UUIDs, which ClickHouse always derives in the same way as the default identifier).
 
 ### `materialized_mysql_connect_timeout` {#materialized-mysql-connect-timeout}
 

@@ -38,7 +38,8 @@ namespace ErrorCodes
         "The time for which the rows from the binary log are collected in memory before they are written to the tables.", 0) \
     DECLARE(UInt64, materialized_mysql_server_id, 0, \
         "The identifier of a server (`server_id`) under which ClickHouse connects to MySQL as a replica. It has to differ " \
-        "from the identifiers of MySQL and of all its other replicas. Zero means that it is derived from the UUID of the database.", 0) \
+        "from the identifiers of MySQL and of all its other replicas. Zero means that it is derived from the UUID of the database " \
+        "and of the ClickHouse server, so it differs on the servers of a cluster.", 0) \
     DECLARE(UInt64, materialized_mysql_connect_timeout, 10, \
         "The timeout of a connection to MySQL, in seconds.", 0) \
     DECLARE(UInt64, materialized_mysql_read_write_timeout, 300, \

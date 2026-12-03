@@ -4,6 +4,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Common/SipHash.h>
+#include <Core/ServerUUID.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/assert_cast.h>
@@ -229,13 +230,23 @@ void MySQLReplicationHandler::streamEvents()
 {
     setStatus("Replicating");
 
+    /// The identity under which the binary log is read: a UUID of a replica and an identifier of a server.
+    /// A server lets one replica with an identity read its binary log, and closes the connection of the one which was
+    /// reading under it before (MySQL looks at the UUID, MariaDB at the identifier). So the identity is stable
+    /// and different for every database of every ClickHouse server: the UUID of a database alone is the same
+    /// on all the servers of a cluster when the database is created `ON CLUSTER`, and they would close
+    /// the connections of each other.
+    SipHash identity_hash;
+    identity_hash.update(database.getUUID());
+    identity_hash.update(ServerUUID::get());
+    const UInt128 identity = identity_hash.get128();
+    const String replica_uuid = toString(UUID(identity));
+
     UInt32 server_id = static_cast<UInt32>((*settings)[MaterializedMySQLSetting::materialized_mysql_server_id]);
     if (!server_id)
     {
-        /// Derived from the UUID of the database: stable and different for every database. The highest bit is set
-        /// not to coincide with the identifiers which people give to their servers.
-        const UUID uuid = database.getUUID();
-        server_id = static_cast<UInt32>(sipHash64(uuid) & 0x7FFFFFFF) | 0x80000000;
+        /// The highest bit is set not to coincide with the identifiers which people give to their servers.
+        server_id = static_cast<UInt32>(static_cast<UInt64>(identity) & 0x7FFFFFFF) | 0x80000000;
     }
 
     /// When there are no events, the server sends an event about that: for the connection to be known as alive
@@ -255,8 +266,7 @@ void MySQLReplicationHandler::streamEvents()
 
     LOG_INFO(log, "Reading the binary log of MySQL from the position {}", state.position.toString(state.use_gtid));
 
-    connection.startBinlogDump(
-        server_info, state.position, state.use_gtid, server_id, toString(database.getUUID()), heartbeat_interval_ms);
+    connection.startBinlogDump(server_info, state.position, state.use_gtid, server_id, replica_uuid, heartbeat_interval_ms);
 
     while (!stop_requested && !restart_stream)
     {
