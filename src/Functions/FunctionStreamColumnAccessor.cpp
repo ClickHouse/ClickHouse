@@ -77,7 +77,6 @@ REGISTER_FUNCTION(StreamColumnAccessor)
 Returns the time attribute of the current row of a stream: its event time.
 
 For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
-A subquery passes the time of its rows on by selecting the call.
 The value is not a column of a table, so the function cannot be used in `PREWHERE`.
     )";
     FunctionDocumentation::Syntax syntax = "timeAttribute()";
@@ -89,9 +88,31 @@ The value is not a column of a table, so the function cannot be used in `PREWHER
     {
         "The time of each row of a stream",
         R"(
-SELECT x, timeAttribute() FROM t STREAM WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
         )",
-        ""
+        R"(
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+        )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};

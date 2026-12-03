@@ -124,10 +124,6 @@ String StreamFromMergeTree::getName() const
 
 void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
 {
-#if !defined(OS_LINUX) && !defined(OS_DARWIN)
-    UNUSED(pipeline);
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
-#else
     const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
     const auto source_columns = makeSourceColumns(required_source_columns, query_info);
 
@@ -138,15 +134,7 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     {
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
-        pipes.emplace_back(std::make_shared<MergeTreeCommitOrderSource>(
-            source_header,
-            data,
-            query_info,
-            context,
-            source_columns,
-            num_streams,
-            max_block_size,
-            std::move(subscription)));
+        pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
     }
 
     data.triggerStreamingSubscriptionEnrichment();
@@ -169,7 +157,6 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
 
     pipeline.init(std::move(pipe));
     pipeline.addContext(context);
-#endif
 }
 
 void StreamFromMergeTree::applyFilters(ActionDAGNodes /*added_filter_nodes*/)
