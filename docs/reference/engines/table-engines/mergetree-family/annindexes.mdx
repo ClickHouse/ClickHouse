@@ -981,6 +981,9 @@ SELECT id, vec, cid FROM docs_source
 SETTINGS insert_allow_materialized_columns = 1;
 ```
 
+Cluster id 0 is reserved and must not be inserted: it is never assigned to a cluster, and a future version will use it for rows
+which are not assigned to a cluster yet.
+
 #### Searching {#ivf-searching}
 
 Vector search queries are written as usual; ClickHouse adds the cluster pruning automatically:
