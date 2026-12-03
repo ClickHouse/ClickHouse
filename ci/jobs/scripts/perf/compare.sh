@@ -98,6 +98,8 @@ function configure
         --top_level_domains_path "$perf_wd/top_level_domains"
         --keeper_server.storage_path coordination0
         --tcp_port $LEFT_SERVER_PORT
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     left/clickhouse-server "${setup_left_server_opts[@]}" &> setup-server-log.log &
     left_pid=$!
@@ -324,7 +326,10 @@ function restart # [static TLS surplus in bytes, for both servers]
         no_aslr_prefix="setarch $(uname -m) -R"
         if [ -n "${1:-}" ]
         then
-            tls_prefix="env GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=$1"
+            # A glibc binary moves the thread stacks by the static TLS surplus above its default of 512 bytes. A static
+            # musl binary (the release build) has no tunables: the ClickHouse fork of musl leaves a gap of the same size
+            # at the top of each new thread stack instead. Each library ignores the variable of the other.
+            tls_prefix="env GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=$1 MUSL_THREAD_STACK_GAP=$(( $1 - 512 ))"
         fi
     fi
 
@@ -349,6 +354,8 @@ function restart # [static TLS surplus in bytes, for both servers]
         --zookeeper.node.port $LEFT_SERVER_KEEPER_PORT
         --interserver_http_port $LEFT_SERVER_INTERSERVER_PORT
         --jemalloc_profiler_sampling_rate $JEMALLOC_PROFILER_SAMPLING_RATE
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     $pinning_prefix $no_aslr_prefix $tls_prefix left/clickhouse-server "${left_server_opts[@]}" &>> left-server-log.log &
     left_pid=$!
@@ -483,20 +490,10 @@ function run_tests
         fi
     fi
 
-    # For PRs w/o changes in test definitions, test only a subset of queries,
-    # and run them less times. If the corresponding environment variables are
-    # already set, keep those values.
+    # The same limit applies to PRs and to the master branch. If CHPC_MAX_QUERIES
+    # is already set, keep its value.
     #
     # NOTE: too high CHPC_RUNS/CHPC_MAX_QUERIES may hit internal CI timeout.
-    # NOTE: Currently we disabled complete run even for master branch
-    #if [ "$PR_TO_TEST" -ne 0 ] && [ "$(wc -l < changed-test-definitions.txt)" -eq 0 ]
-    #then
-    #    CHPC_RUNS=${CHPC_RUNS:-7}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-10}
-    #else
-    #    CHPC_RUNS=${CHPC_RUNS:-13}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-0}
-    #fi
 
     # CHPC_RUNS has no default any more: it is forwarded to perf.py --runs
     # ("at least N runs per query") only when the caller set it; otherwise the
@@ -544,14 +541,6 @@ function run_tests
         profile_seconds=$(awk "BEGIN { print ($profile_seconds_left > 0 ? 10 : 0) }")
 
         max_queries=0
-# TODO: remove?
-#        if rg --quiet "$(basename $test)" changed-test-definitions.txt
-#        then
-#          # Run all queries from changed test files to ensure that all new queries will be tested.
-#          max_queries=0
-#        else
-#          max_queries=$CHPC_MAX_QUERIES
-#        fi
 
         (
             set +x
@@ -571,6 +560,8 @@ function run_tests
                 --max-queries "$max_queries"
                 --profile-seconds "$profile_seconds"
                 --stop-merges
+                # The Iceberg configuration (`iceberg_local`, `iceberg_s3`), see perf.py --table-engine.
+                ${CHPC_TABLE_ENGINE:+--table-engine "$CHPC_TABLE_ENGINE"}
 
                 "$test"
             )
@@ -628,21 +619,19 @@ function get_profiles
     # smaller.
     local query_log_columns="type, event_time, query_id, query_duration_ms, memory_usage, read_rows, read_bytes, written_rows, written_bytes, result_rows, result_bytes, query, exception_code, exception, ProfileEvents, Settings"
 
-    # The only consumer of the trace_log dump is the 'stacks' table below, which
-    # reads exactly these four columns. The dropped ones include the per-frame
-    # 'symbols' and 'lines' arrays - by far the largest fields, and unused because
-    # symbols are resolved through *-addresses.tsv instead. A full dump reaches
-    # tens of GBs and can exhaust the runner disk.
-    local trace_log_columns="query_id, trace, trace_type, size"
+    # The only consumer is the 'stacks' table below, which sums the samples of
+    # each stack, so dump them already summed. Deallocation samples are dropped:
+    # their stack is the free site, not the allocation site.
+    local trace_log_query="select query_id, trace, trace_type, count() samples, sum(size) bytes from system.trace_log where size >= 0 group by query_id, trace_type, trace"
 
     clickhouse-client --port $LEFT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > left-query-log.tsv ||: &
-    clickhouse-client --port $LEFT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
+    clickhouse-client --port $LEFT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > left-addresses.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > left-metric-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > left-async-metric-log.tsv ||: &
 
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > right-query-log.tsv ||: &
-    clickhouse-client --port $RIGHT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
+    clickhouse-client --port $RIGHT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > right-addresses.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > right-metric-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > right-async-metric-log.tsv ||: &
@@ -676,11 +665,13 @@ do
     test_name=$(basename "$test_file" "-raw.tsv")
     sed -n "s/^query\t/$test_name\t/p" < "$test_file" >> "analyze/query-runs.tsv"
     sed -n "s/^profile\t/$test_name\t/p" < "$test_file" >> "analyze/query-profiles.tsv"
+    sed -n "s/^profile-timeout\t/$test_name\t/p" < "$test_file" >> "analyze/profile-timeouts.tsv"
     sed -n "s/^client-time\t/$test_name\t/p" < "$test_file" >> "analyze/client-times.tsv"
     sed -n "s/^report-threshold\t/$test_name\t/p" < "$test_file" >> "analyze/report-thresholds.tsv"
     sed -n "s/^skipped\t/$test_name\t/p" < "$test_file" >> "analyze/skipped-tests.tsv"
     sed -n "s/^display-name\t/$test_name\t/p" < "$test_file" >> "analyze/query-display-names.tsv"
     sed -n "s/^partial\t/$test_name\t/p" < "$test_file" >> "analyze/partial-queries.tsv"
+    sed -n "s/^result-mismatch\t/$test_name\t/p" < "$test_file" >> "analyze/result-mismatches.tsv"
 done
 
 # for each query run, prepare array of metrics from query log
@@ -805,6 +796,8 @@ create table query_run_metric_names engine File(TSV, 'analyze/query-run-metric-n
 # query. We also don't have lateral joins. So I just put all runs of each
 # query into a separate file, and then compute randomization distribution
 # for each file. I do this in parallel using GNU parallel.
+# A run with no query measured on both servers writes neither file in the loop.
+touch analyze/commands.txt analyze/query-metric-stats.tsv
 ( set +x # do not bloat the log
 IFS=$'\n'
 for prefix in $(cut -f1,2 "analyze/query-run-metrics-for-stats.tsv" | sort | uniq)
@@ -861,7 +854,8 @@ clickhouse-local --query "
 -- Because of this, we make a view with arrays first, and then apply all the
 -- array joins.
 create view query_metric_stat_arrays as
-    with (select * from file('analyze/query-run-metric-names.tsv',
+    -- any gives [] for an empty file, which a plain scalar subquery rejects.
+    with (select any(n) from file('analyze/query-run-metric-names.tsv',
         TSV, 'n Array(String)')) as metric_name
     select test, query_index, metric_name, left, right, diff, stat_threshold
     from file('analyze/query-metric-stats.tsv', TSV, 'left Array(float),
@@ -1010,19 +1004,37 @@ then
     perf_py="$script_dir/../../../../tests/performance/scripts/perf.py"
 fi
 
-# Also cap the confirmation wall-clock time. Tests not rerun keep their
-# original verdict (fail-open in the strict direction: no demotion).
+# Also cap the confirmation wall-clock time: 20 minutes, or less when the
+# caller passes CHPC_CONFIRM_DEADLINE_SEC (the SECONDS of this script by which
+# the reruns must end). Tests not rerun keep their original verdict
+# (fail-open in the strict direction: no demotion).
 local confirm_deadline=$(( SECONDS + 1200 ))
-local confirm_test confirm_test_file confirm_indexes
+if [ -n "${CHPC_CONFIRM_DEADLINE_SEC:-}" ] && [ "$CHPC_CONFIRM_DEADLINE_SEC" -lt "$confirm_deadline" ]
+then
+    confirm_deadline=$CHPC_CONFIRM_DEADLINE_SEC
+fi
+local confirm_test confirm_test_file confirm_indexes confirm_time_left
 # Every start of a binary puts its thread stacks at the same place, and a change
 # can come from where the hot frames land in their pages alone, so rerun at three
 # stack placements and confirm a change only if it reproduces at two (step 4).
 # glibc puts the static TLS block, with its surplus (default 512), at the top of
 # every thread stack: the other two move the stacks 1/3 and 2/3 of a page lower.
+# For a static musl binary `restart` moves them by the same amounts with
+# `MUSL_THREAD_STACK_GAP`.
 local tls_surplus=("" $(( 512 + 21 * 64 )) $(( 512 + 43 * 64 )))
 local placement placements_done=0
 for placement in 0 1 2
 do
+    if [ "$SECONDS" -ge "$confirm_deadline" ]
+    then
+        if [ "$placements_done" -eq 0 ]
+        then
+            echo "confirm_changes: WARNING: no time left, skipping confirmation"
+            return 0
+        fi
+        echo "confirm_changes: WARNING: time budget exhausted before stack placement $placement, using the placements measured so far"
+        break
+    fi
     echo "confirm_changes: rerunning at stack placement $placement (static TLS surplus ${tls_surplus[placement]:-default})"
     # The caller runs us with errexit disabled (fail-open), which also masks
     # failures inside restart: its return value only reflects the last check.
@@ -1048,7 +1060,8 @@ do
 
     for confirm_test in $(cut -f1 ${confirm_dir}/flagged-queries.tsv | sort | uniq)
     do
-        if [ "$SECONDS" -ge "$confirm_deadline" ]
+        confirm_time_left=$(( confirm_deadline - SECONDS ))
+        if [ "$confirm_time_left" -le 0 ]
         then
             echo "confirm_changes: WARNING: time budget exhausted at stack placement $placement, the remaining tests are not rerun"
             break 2
@@ -1069,14 +1082,17 @@ do
         # The output goes through a temp file renamed only on success: a partial
         # raw file from a failed rerun could otherwise demote the queries that
         # did rerun, contradicting "the whole test keeps its original verdict".
+        # timeout: a rerun must not run past the deadline (a cut rerun fails like any other).
+        # --foreground keeps perf.py in our process group, so a caller's group kill still reaches it.
         # shellcheck disable=SC2086
-        if "$perf_py" "$confirm_test_file" \
+        if timeout --foreground -k 10 "$confirm_time_left" "$perf_py" "$confirm_test_file" \
             --host localhost localhost \
             --port "$LEFT_SERVER_PORT" "$RIGHT_SERVER_PORT" \
             --binary left/clickhouse right/clickhouse \
             --http-port "$LEFT_SERVER_HTTP_PORT" "$RIGHT_SERVER_HTTP_PORT" \
             ${CHPC_RUNS:+--runs "$CHPC_RUNS"} ${PR_TO_TEST:+--pr-number "$PR_TO_TEST"} \
             --max-queries 0 --profile-seconds 0 --stop-merges \
+            ${CHPC_TABLE_ENGINE:+--table-engine "$CHPC_TABLE_ENGINE"} \
             --queries-to-run $confirm_indexes \
             > "${confirm_dir}/$confirm_test-raw-$placement.tsv.tmp" \
             2> "${confirm_dir}/$confirm_test-err-$placement.log"
@@ -1171,8 +1187,9 @@ parallel -v -j "$(nproc --all)" --joblog ${confirm_dir}/parallel-log.txt --null 
     || echo "confirm_changes: some rerun stats failed to compute, those queries keep their original verdict"
 
 # Give step 5 (and the dashboard check, which applies the same rule) one row per
-# query, copied from one placement: with all three measured, a row on the side
-# of the two-of-three majority of step 5's rule, the farthest from its
+# query, copied from one placement: with all three measured, a placement where
+# the change vanished (clearing neither threshold of step 5's rule), else a row
+# on the side of the two-of-three majority of that rule, the farthest from its
 # thresholds; otherwise placement 0's row. No row keeps the original verdict.
 for placement in $(seq 0 $(( placements_done - 1 )))
 do
@@ -1197,6 +1214,9 @@ create view placement_verdicts as
         sign(diff_rerun) = sign(diff)
             and abs(diff_rerun) > changed_threshold
             and abs(diff_rerun) >= stat_threshold_rerun reproduced,
+        not (sign(diff_rerun) = sign(diff)
+            and (abs(diff_rerun) > changed_threshold
+                or abs(diff_rerun) >= stat_threshold_rerun)) vanished,
         if(sign(diff_rerun) = sign(diff),
             least(abs(diff_rerun) - changed_threshold, abs(diff_rerun) - stat_threshold_rerun),
             -inf) margin
@@ -1208,6 +1228,7 @@ create view selected_placements as
     select test, query_index,
         arraySort(groupArray((placement, diff_rerun, stat_threshold_rerun, reproduced))) placements,
         multiIf(count() < 3, 0,
+            countIf(vanished) > 0, argMinIf(placement, margin, vanished),
             countIf(reproduced) >= 2, argMaxIf(placement, margin, reproduced),
             argMinIf(placement, margin, not reproduced)) selected_placement
     from placement_verdicts
@@ -1403,6 +1424,61 @@ create table queries engine File(TSVWithNamesAndTypes, 'report/queries.tsv')
     order by test, query_index, metric_name
     ;
 
+-- Hardware counters of the profile runs, which perf.py does for the queries it
+-- sees changed. The measured runs keep `metrics_perf_events_enabled` off,
+-- because the counters add overhead and noise to the timings. Instructions
+-- that stay the same while cycles grow point at stalls or contention (memory,
+-- alignment, frequency) rather than at a change in the executed code.
+create view profile_run_counters as
+    select test, query_index, version,
+        avg(instructions) instructions,
+        avg(cycles) cycles
+    from file('analyze/query-profiles.tsv', TSV,
+        'test text, query_index int, query_id text, version UInt8, time float') query_profiles
+    join (
+        -- All statements of a multi-statement item share the `query_id` of the
+        -- run, so the counters are summed per run.
+        select version, query_id,
+            sum(ProfileEvents['PerfInstructions']) instructions,
+            sum(ProfileEvents['PerfCPUCycles']) cycles
+        from (
+            select 0 version, query_id, ProfileEvents
+                from file('left-query-log.tsv', TSVWithNamesAndTypes)
+                where type = 'QueryFinish'
+            union all
+            select 1 version, query_id, ProfileEvents
+                from file('right-query-log.tsv', TSVWithNamesAndTypes)
+                where type = 'QueryFinish'
+        )
+        where query_id like '%.profile%'
+        group by version, query_id
+    ) profile_query_log using (version, query_id)
+    -- A run that timed out still has a `profile` row and may have finished
+    -- some of its statements, so it is dropped as a whole: counting a part of
+    -- the work as a run would skew the ratios. The runner reports such runs
+    -- itself, because a statement that times out while it is planned leaves
+    -- an `ExceptionBeforeStart` record, which the query log export skips.
+    where (version, query_id) not in (
+        select version, query_id
+        from file('analyze/profile-timeouts.tsv', TSV,
+            'test text, query_index int, query_id text, version UInt8, time float'))
+    group by test, query_index, version
+    ;
+
+-- The ratios are NULL when the query has no complete profile run on a server
+-- (the profiling time budget ran out) or the counters are unavailable on the
+-- runner.
+create view profile_counters as
+    select test, query_index,
+        nullIf(anyIf(instructions, version = 0), 0) left_instructions,
+        nullIf(anyIf(instructions, version = 1), 0) right_instructions,
+        nullIf(anyIf(cycles, version = 0), 0) left_cycles,
+        nullIf(anyIf(cycles, version = 1), 0) right_cycles
+    from profile_run_counters
+    group by test, query_index
+    ;
+
+-- Keep the columns in sync with read_slower_queries in ci/jobs/performance_tests.py.
 create table changed_perf_report engine File(TSV, 'report/changed-perf.tsv')
     as with
         -- server_time is sometimes reported as zero (if it's less than 1 ms),
@@ -1417,8 +1493,14 @@ create table changed_perf_report engine File(TSV, 'report/changed-perf.tsv')
     select
         round(left, 3), round(right, 3), times_change_str,
         round(diff, 3), round(stat_threshold, 3),
+        ifNull(toString(round(right_instructions / left_instructions, 2)), ''),
+        ifNull(toString(round(right_cycles / left_cycles, 2)), ''),
+        ifNull(toString(round(left_instructions / left_cycles, 2)), ''),
+        ifNull(toString(round(right_instructions / right_cycles, 2)), ''),
         changed_fail, test, query_index, query_display_name
-    from queries where changed_show order by abs(diff) desc;
+    from queries
+    left join profile_counters using (test, query_index)
+    where changed_show order by abs(diff) desc;
 
 -- Flagged changes that did not reproduce on the confirmation rerun. They no
 -- longer fail the check (changed_fail was demoted above), but are reported
@@ -1471,7 +1553,7 @@ create view test_speedup as
 create view total_speedup as
     select
         'Total' test,
-        exp2(avg(log2(times_speedup))) times_speedup,
+        exp2(ifNotFinite(avg(log2(times_speedup)), 0)) times_speedup,
         sum(queries) queries,
         unstable + changed bad,
         sum(changed) changed,
@@ -1791,12 +1873,9 @@ create table stacks engine File(TSV, 'report/stacks.$version.tsv') as
             ';'
         ) readable_trace,
         -- Allocation samples are weighted by bytes; CPU/Real samples by count.
-        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(size)), count()) c
+        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(bytes)), sum(samples)) c
     from trace_log
     join unstable_query_runs using query_id
-    -- Drop deallocation samples: their stack is the free site, not the
-    -- allocation site, so they cannot be folded with the matching allocation.
-    where size >= 0
     group by test, query_index, trace_type, trace
     order by test, query_index, trace_type, trace
     ;

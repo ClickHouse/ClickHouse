@@ -56,6 +56,7 @@ configure_file ("${CH}/src/Common/config.h.in" "${CMAKE_BINARY_DIR}/gen/Common/c
 file (GLOB PARSER_SOURCES CONFIGURE_DEPENDS
     "${CH}/src/Parsers/*.cpp"
     "${CH}/src/Parsers/Access/*.cpp"
+    "${CH}/src/Parsers/WhatIf/*.cpp"
     "${CH}/src/Parsers/Prometheus/CreateQueryTimeSeriesSettings.cpp"
     "${CH}/src/Access/Common/*.cpp"
 )
@@ -67,6 +68,7 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/AllocatorWithMemoryTracking.cpp"
     "${CH}/src/Common/CalendarTimeInterval.cpp"
     "${CH}/src/Common/ErrorCodes.cpp"
+    "${CH}/src/Common/ErrorCodesRegistry.cpp"
     "${CH}/src/Common/FiberLocal.cpp"
     "${CH}/src/Common/FieldVisitorConvertToNumber.cpp"
     "${CH}/src/Common/FieldVisitorDump.cpp"
