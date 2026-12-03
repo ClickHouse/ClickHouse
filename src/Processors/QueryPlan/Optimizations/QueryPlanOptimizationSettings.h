@@ -105,6 +105,7 @@ struct QueryPlanOptimizationSettings
     bool filter_push_down_below_limit_by;
     bool propagate_predicate_across_join;
     bool fuse_filter_into_array_join;
+    bool read_array_sizes_for_array_join;
     bool lower_array_join_function;
     bool legacy_array_join_function_nondeterministic_evaluation;
     bool enable_lazy_columns_replication;

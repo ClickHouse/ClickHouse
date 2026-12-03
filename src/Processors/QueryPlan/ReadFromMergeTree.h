@@ -683,6 +683,10 @@ public:
     bool canRemoveUnusedColumns() const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
+    /// Reads a subcolumn of a column in place of the column, if the output has the column as the table has it.
+    /// The subcolumn takes the position of the column in the output. Returns the name of the subcolumn.
+    std::optional<String> tryReadSubcolumnInsteadOfColumn(const String & column_name, const String & subcolumn_name);
+
     bool isSelectedForTopKFilterOptimization() const { return top_k_filter_info.has_value(); }
     const std::optional<TopKFilterInfo> & getTopKFilterInfo() const { return top_k_filter_info; }
 

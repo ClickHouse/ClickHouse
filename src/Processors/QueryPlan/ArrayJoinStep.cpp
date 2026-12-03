@@ -58,7 +58,8 @@ void ArrayJoinStep::updateOutputHeader()
 
 std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
 {
-    if (is_unaligned)
+    /// a column of which only the sizes are used can be the sizes, not an array
+    if (is_unaligned || !only_sizes_columns.empty())
         return {};
 
     ActionsDAG dag(getInputHeaders().front()->getNamesAndTypesList());

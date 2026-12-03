@@ -7786,6 +7786,45 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
+std::optional<String> ReadFromMergeTree::tryReadSubcolumnInsteadOfColumn(const String & column_name, const String & subcolumn_name)
+{
+    /// FINAL merges the rows by the values of the columns
+    if (!output_header || !output_header->has(column_name) || query_info.isFinal()
+        || data.merging_params.mode == MergeTreeData::MergingParams::Graphite)
+        return {};
+
+    /// a filter of the read can change the column or read it
+    const auto reads_column = [&](const ActionsDAG & dag)
+    {
+        return std::ranges::contains(dag.getInputs(), column_name, &ActionsDAG::Node::result_name);
+    };
+    if ((query_info.prewhere_info && reads_column(query_info.prewhere_info->prewhere_actions))
+        || (query_info.row_level_filter && reads_column(query_info.row_level_filter->actions)))
+        return {};
+
+    auto subcolumn_full_name = Nested::concatenateName(column_name, subcolumn_name);
+    if (std::ranges::count(all_column_names, column_name) != 1 || std::ranges::contains(all_column_names, subcolumn_full_name))
+        return {};
+
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+    const auto column = storage_snapshot->tryGetColumn(options, column_name);
+    const auto subcolumn = storage_snapshot->tryGetColumn(options, subcolumn_full_name);
+    if (!column || column->isSubcolumn() || !subcolumn || !subcolumn->isSubcolumn() || subcolumn->getNameInStorage() != column_name)
+        return {};
+
+    std::ranges::replace(all_column_names, column_name, subcolumn_full_name);
+    output_header = std::make_shared<const Block>(MergeTreeSelectProcessor::transformHeader(
+        storage_snapshot->getSampleBlockForColumns(all_column_names),
+        query_info.row_level_filter,
+        query_info.prewhere_info));
+
+    if (analyzed_result_ptr)
+        analyzed_result_ptr->column_names_to_read = all_column_names;
+    required_source_columns = all_column_names;
+
+    return subcolumn_full_name;
+}
+
 ReadFromMergeTree::LazilyReadablePositions ReadFromMergeTree::getLazilyReadablePositions(const ColumnPruning & pruning) const
 {
     const auto & virtuals = getStorageMetadata()->virtuals;
