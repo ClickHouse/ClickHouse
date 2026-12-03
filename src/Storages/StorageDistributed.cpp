@@ -1076,22 +1076,62 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
     return rewrite;
 }
 
-/// Adds the aliases in `ast` and, with `compound_identifiers`, the first parts of its compound identifiers; subqueries are other scopes.
-void collectBoundNames(const ASTPtr & ast, NameSet & names, bool compound_identifiers = true)
+bool isLambda(const ASTPtr & ast)
+{
+    const auto * function = ast->as<ASTFunction>();
+    return function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2;
+}
+
+/// Adds the aliases of the scope of `ast`; subqueries and lambda bodies are other scopes.
+void collectAliases(const ASTPtr & ast, NameSet & names)
 {
     if (ast->as<ASTSelectWithUnionQuery>())
         return;
     if (auto alias = ast->tryGetAlias(); !alias.empty())
         names.insert(std::move(alias));
-    if (const auto * identifier = ast->as<ASTIdentifier>(); compound_identifiers && identifier && identifier->name_parts.size() > 1)
-        names.insert(identifier->name_parts.front());
+    if (isLambda(ast))
+        return;
     for (const auto & child : ast->children)
-        collectBoundNames(child, names, compound_identifiers);
+        collectAliases(child, names);
+}
+
+/// Adds the parameters and the aliases of a lambda, which are visible only in its body, also with `prefer_column_name_to_alias`.
+NameSet namesInLambda(const ASTFunction & lambda, const NameSet & outer_names)
+{
+    NameSet names = outer_names;
+    if (const auto * tuple = lambda.arguments->children[0]->as<ASTFunction>(); tuple && tuple->arguments)
+        for (const auto & parameter : tuple->arguments->children)
+            if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                names.insert(parameter_identifier->name());
+    collectAliases(lambda.arguments->children[1], names);
+    return names;
+}
+
+/// Adds the first parts of the compound identifiers in the scope of `ast`, and in its lambdas unless the lambda binds that name.
+void collectCompoundFirstParts(const ASTPtr & ast, NameSet & names)
+{
+    if (ast->as<ASTSelectWithUnionQuery>())
+        return;
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->name_parts.size() > 1)
+        names.insert(identifier->name_parts.front());
+    if (isLambda(ast))
+    {
+        const auto & lambda = ast->as<ASTFunction &>();
+        NameSet in_lambda;
+        collectCompoundFirstParts(lambda.arguments->children[1], in_lambda);
+        const NameSet lambda_names = namesInLambda(lambda, {});
+        for (const auto & name : in_lambda)
+            if (!lambda_names.contains(name))
+                names.insert(name);
+        return;
+    }
+    for (const auto & child : ast->children)
+        collectCompoundFirstParts(child, names);
 }
 
 /// Casts each identifier of a drifted column, and derives each subcolumn only its declared type has, unless its name is in
-/// `other_names` (an alias, a parameter of an enclosing lambda); subqueries are other scopes. Adds each result without an alias to
-/// `unnamed` with the name of its identifier.
+/// `other_names` (an alias, a parameter or an alias of an enclosing lambda); subqueries are other scopes. Adds each result without
+/// an alias to `unnamed` with the name of its identifier.
 void castDriftedIdentifiers(
     ASTPtr & ast,
     const DriftedColumnTypes & types,
@@ -1145,19 +1185,42 @@ void castDriftedIdentifiers(
     }
     if (ast->as<ASTSelectWithUnionQuery>())
         return;
-    if (const auto * function = ast->as<ASTFunction>();
-        function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+    if (isLambda(ast))
     {
-        NameSet names = other_names;
-        if (const auto * tuple = function->arguments->children[0]->as<ASTFunction>(); tuple && tuple->arguments)
-            for (const auto & parameter : tuple->arguments->children)
-                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                    names.insert(parameter_identifier->name());
-        castDriftedIdentifiers(function->arguments->children[1], types, declared_columns, unnamed, names);
+        auto & lambda = ast->as<ASTFunction &>();
+        castDriftedIdentifiers(lambda.arguments->children[1], types, declared_columns, unnamed, namesInLambda(lambda, other_names));
         return;
     }
     for (auto & child : ast->children)
         castDriftedIdentifiers(child, types, declared_columns, unnamed, other_names);
+}
+
+/// Gives each cast in `unnamed` the name of its column unless that name is bound in its scope (`names`: aliases, lambda parameters)
+/// or would capture a compound identifier there (`compound_first_parts`).
+void nameDriftedCasts(
+    const ASTPtr & ast,
+    const std::unordered_map<const IAST *, String> & unnamed,
+    const NameSet & names,
+    const NameSet & compound_first_parts)
+{
+    if (auto it = unnamed.find(ast.get()); it != unnamed.end())
+    {
+        if (!names.contains(it->second) && !compound_first_parts.contains(it->second))
+            ast->setAlias(it->second);
+        return;
+    }
+    if (ast->as<ASTSelectWithUnionQuery>())
+        return;
+    if (isLambda(ast))
+    {
+        const auto & lambda = ast->as<ASTFunction &>();
+        NameSet lambda_compound_first_parts;
+        collectCompoundFirstParts(lambda.arguments->children[1], lambda_compound_first_parts);
+        nameDriftedCasts(lambda.arguments->children[1], unnamed, namesInLambda(lambda, names), lambda_compound_first_parts);
+        return;
+    }
+    for (const auto & child : ast->children)
+        nameDriftedCasts(child, unnamed, names, compound_first_parts);
 }
 
 /// `shard_table_expression` receives the node of the result that reads the shard's table; null for a table function.
@@ -1359,17 +1422,21 @@ void StorageDistributed::read(
             UserDefinedSQLFunctionVisitor::visit(modified_query_info.additional_filter_ast, local_context);
             NameSet aliases;
             if (!local_context->getSettingsRef()[Setting::prefer_column_name_to_alias])
-                collectBoundNames(modified_query_info.additional_filter_ast, aliases, /*compound_identifiers=*/ false);
+                collectAliases(modified_query_info.additional_filter_ast, aliases);
             std::vector<std::pair<ASTPtr, String>> unnamed;
             castDriftedIdentifiers(
                 modified_query_info.additional_filter_ast, drifted_columns, storage_snapshot->metadata->getColumns(), unnamed, aliases);
             /// A shard names function arguments (`formatRow`, a named `tuple`) by their text, so a cast gets the name of its column,
             /// unless that alias would capture another name of the filter. The condition itself cannot have an alias.
-            NameSet bound_names;
-            collectBoundNames(modified_query_info.additional_filter_ast, bound_names);
+            std::unordered_map<const IAST *, String> unnamed_casts;
             for (auto & [cast, name] : unnamed)
-                if (cast != modified_query_info.additional_filter_ast && !bound_names.contains(name))
-                    cast->setAlias(name);
+                if (cast != modified_query_info.additional_filter_ast)
+                    unnamed_casts.emplace(cast.get(), std::move(name));
+            NameSet names;
+            NameSet compound_first_parts;
+            collectAliases(modified_query_info.additional_filter_ast, names);
+            collectCompoundFirstParts(modified_query_info.additional_filter_ast, compound_first_parts);
+            nameDriftedCasts(modified_query_info.additional_filter_ast, unnamed_casts, names, compound_first_parts);
         }
 
         /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)
