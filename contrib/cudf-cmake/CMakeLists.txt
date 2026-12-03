@@ -360,6 +360,7 @@ set (CUDF_SOURCES
     "${CUDF_DIR}/src/groupby/streaming_groupby/impl.cu"
     "${CUDF_DIR}/src/groupby/streaming_groupby/insert.cu"
     "${CUDF_DIR}/src/groupby/streaming_groupby/insert_nested.cu"
+    "${CUDF_DIR}/src/groupby/streaming_groupby/insert_packed.cu"
     "${CUDF_DIR}/src/groupby/streaming_groupby/merge.cu"
     "${CUDF_DIR}/src/groupby/streaming_groupby/warp_aggregate.cu"
     "${CUDF_DIR}/src/hash/md5_hash.cu"

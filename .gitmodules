@@ -389,7 +389,7 @@
 	url = https://github.com/ARM-software/optimized-routines
 [submodule "contrib/cudf"]
 	path = contrib/cudf
-	url = https://github.com/rapidsai/cudf.git
+	url = https://github.com/ClickHouse/cudf.git
 [submodule "contrib/rmm"]
 	path = contrib/rmm
 	url = https://github.com/rapidsai/rmm.git
