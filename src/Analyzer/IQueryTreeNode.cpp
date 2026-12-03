@@ -130,32 +130,52 @@ private:
     bool is_identity = true;
 };
 
-using NodesSet = UnorderedSetWithMemoryTracking<const IQueryTreeNode *>;
-
-/// The nodes of the tree: the root and everything that is reachable from it through the children.
-/// A column source is not a child of a column, so it is in the set only if it is a part of the tree.
-NodesSet collectTreeNodes(const IQueryTreeNode * root)
+/** The table expressions that are parts of two compared trees: the tables and the subqueries of a subquery
+  * that is used as an expression, and the arguments of a lambda.
+  *
+  * Such a table expression corresponds to the table expression at the same position of the other tree,
+  * and the columns that refer to it must agree with this. Otherwise, the subqueries
+  * `SELECT l.x FROM t AS l JOIN t AS r` and `SELECT r.x FROM t AS l JOIN t AS r` are equal without
+  * the comparison of aliases: the column sources `l` of the first one and `r` of the second one
+  * have the same content.
+  *
+  * A node can be used in several places of a tree, so a table expression can be at several positions.
+  * So this is a set of pairs, and not a bijection: `f(a, a)`, where the two arguments are one node with a lambda,
+  * is equal to `f(b, c)`, where `b` and `c` are different nodes that are equal to `a`.
+  */
+class TableExpressionsAtSamePositions
 {
-    NodesSet nodes;
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process = {root};
-
-    while (!nodes_to_process.empty())
+public:
+    void add(const IQueryTreeNode * lhs_table_expression, const IQueryTreeNode * rhs_table_expression)
     {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
+        if (!pairs.emplace(lhs_table_expression, rhs_table_expression).second)
+            return;
 
-        if (!nodes.emplace(node).second)
-            continue;
-
-        for (const auto & child : node->getChildren())
-        {
-            if (child)
-                nodes_to_process.push_back(child.get());
-        }
+        lhs_table_expressions.emplace(lhs_table_expression);
+        rhs_table_expressions.emplace(rhs_table_expression);
     }
 
-    return nodes;
-}
+    /// Whether one of the two column sources is a table expression inside of its tree,
+    /// and the other one is not the table expression at the same position.
+    [[nodiscard]] bool contradicts(const IQueryTreeNode * lhs_source, const IQueryTreeNode * rhs_source) const
+    {
+        if (!lhs_table_expressions.contains(lhs_source) && !rhs_table_expressions.contains(rhs_source))
+            return false;
+
+        return !pairs.contains(std::make_pair(lhs_source, rhs_source));
+    }
+
+    /// Whether the column source is a table expression inside of one of the trees.
+    [[nodiscard]] bool contains(const IQueryTreeNode * lhs_source, const IQueryTreeNode * rhs_source) const
+    {
+        return lhs_table_expressions.contains(lhs_source) || rhs_table_expressions.contains(rhs_source);
+    }
+
+private:
+    std::unordered_set<NodePair, NodePairHash> pairs;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> lhs_table_expressions;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> rhs_table_expressions;
+};
 
 }
 
@@ -189,15 +209,22 @@ bool IQueryTreeNode::isEqualWithColumnSources(
       */
     VectorWithMemoryTracking<const IQueryTreeNode *> shared_nodes;
 
-    /** For the comparison of column sources by identity: the nodes of each of the two trees.
-      * Two different column sources can be paired only if each of them is inside of its tree:
-      * a lambda, or a table expression of a subquery that is used as an expression.
-      * The sets are collected only when such a pair is found, it is not so in the usual case.
-      */
-    std::optional<NodesSet> lhs_tree_nodes;
-    std::optional<NodesSet> rhs_tree_nodes;
+    TableExpressionsAtSamePositions table_expressions;
 
-    nodes_to_process.emplace_back(this, &rhs);
+    /// The pairs of column sources of the compared columns. They are checked against `table_expressions`
+    /// after the traversal, when all the table expressions of the trees are known.
+    std::unordered_set<NodePair, NodePairHash> column_source_pairs;
+
+    /// The two nodes are the roots, or children at the same position.
+    auto add_nodes_at_same_position = [&](const IQueryTreeNode * lhs_node, const IQueryTreeNode * rhs_node)
+    {
+        if (lhs_node->asTableExpression() && rhs_node->asTableExpression())
+            table_expressions.add(lhs_node, rhs_node);
+
+        nodes_to_process.emplace_back(lhs_node, rhs_node);
+    };
+
+    add_nodes_at_same_position(this, &rhs);
 
     while (!nodes_to_process.empty())
     {
@@ -212,16 +239,6 @@ bool IQueryTreeNode::isEqualWithColumnSources(
 
         if (equals_pairs.contains(std::make_pair(lhs_node_to_compare, rhs_node_to_compare)))
             continue;
-
-        /** A table expression that is a part of the tree is paired with the table expression at the same position
-          * of the other tree. The columns that refer to it must agree with this pairing. Otherwise, the subqueries
-          * `SELECT l.x FROM t AS l JOIN t AS r` and `SELECT r.x FROM t AS l JOIN t AS r` are equal without
-          * the comparison of aliases: the column sources `l` of the first one and `r` of the second one
-          * have the same content.
-          */
-        if (lhs_node_to_compare->asTableExpression()
-            && column_sources.add(lhs_node_to_compare, rhs_node_to_compare) == ColumnSourcesBijection::AddResult::Conflict)
-            return false;
 
         if (lhs_node_to_compare == rhs_node_to_compare)
         {
@@ -255,7 +272,7 @@ bool IQueryTreeNode::isEqualWithColumnSources(
                 return false;
 
             if (lhs_child && rhs_child)
-                nodes_to_process.emplace_back(lhs_child.get(), rhs_child.get());
+                add_nodes_at_same_position(lhs_child.get(), rhs_child.get());
         }
 
         if (const auto * lhs_column_node = lhs_node_to_compare->as<ColumnNode>())
@@ -280,21 +297,16 @@ bool IQueryTreeNode::isEqualWithColumnSources(
                     if (lhs_weak_source.owner_before(rhs_weak_source) || rhs_weak_source.owner_before(lhs_weak_source))
                         return false;
                 }
-                else if (lhs_source != rhs_source)
+                else
                 {
-                    if (!lhs_tree_nodes)
-                    {
-                        lhs_tree_nodes = collectTreeNodes(this);
-                        rhs_tree_nodes = collectTreeNodes(&rhs);
-                    }
-
-                    if (!lhs_tree_nodes->contains(lhs_source.get()) || !rhs_tree_nodes->contains(rhs_source.get()))
-                        return false;
+                    /// The comparison does not go from a column to its column source.
+                    column_source_pairs.emplace(lhs_source.get(), rhs_source.get());
                 }
             }
-
-            if (lhs_source && rhs_source)
+            else if (lhs_source && rhs_source)
             {
+                column_source_pairs.emplace(lhs_source.get(), rhs_source.get());
+
                 auto add_result = column_sources.add(lhs_source.get(), rhs_source.get());
 
                 if (add_result == ColumnSourcesBijection::AddResult::Conflict)
@@ -309,7 +321,19 @@ bool IQueryTreeNode::isEqualWithColumnSources(
         equals_pairs.emplace(lhs_node_to_compare, rhs_node_to_compare);
     }
 
-    if (column_sources.isIdentity() || shared_nodes.empty())
+    for (const auto & [lhs_source, rhs_source] : column_source_pairs)
+    {
+        if (table_expressions.contradicts(lhs_source, rhs_source))
+            return false;
+
+        /// The column sources are outside of the trees, so they must be the same table expression.
+        if (column_sources_comparison == ColumnSourcesComparison::ByIdentity
+            && lhs_source != rhs_source
+            && !table_expressions.contains(lhs_source, rhs_source))
+            return false;
+    }
+
+    if (column_sources_comparison == ColumnSourcesComparison::ByIdentity || column_sources.isIdentity() || shared_nodes.empty())
         return true;
 
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_shared_nodes;
