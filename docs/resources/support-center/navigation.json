@@ -1,9 +1,13 @@
 {
   "groups": [
     {
+      "group": "Explore articles",
+      "root": "resources/support-center/home",
+      "pages": []
+    },
+    {
       "group": "Knowledgebase",
       "pages": [
-        "resources/support-center/home",
         {
           "group": "Performance & optimization",
           "pages": [
@@ -342,5 +346,5 @@
       ]
     }
   ],
-  "item": "Support center"
+  "item": "Knowledge base & FAQ"
 }
