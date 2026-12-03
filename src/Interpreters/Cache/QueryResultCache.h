@@ -196,7 +196,7 @@ public:
         /// with different `enable_reads_from_query_cache` / `enable_writes_to_query_cache` / `query_cache_on_disk_cache_name`,
         /// which do not contribute to `ast_hash`.
         bool serve_from_memory = false;
-        String on_disk_cache_name; /// empty if the on-disk query result cache does not serve the waiters
+        String on_disk_cache_name = {}; /// empty if the on-disk query result cache does not serve the waiters
 
         bool operator==(const CoalescingKey & other) const;
     };
