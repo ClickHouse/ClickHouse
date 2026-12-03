@@ -77,6 +77,14 @@ public:
     // Sync actual size with MemoryTracker, issues and waits increase/decrease requests as needed.
     void syncWithMemoryTracker(const MemoryTracker * memory_tracker);
 
+    /// Remaining bytes before the workload's hard `max_memory` limit for this query, or `max` if unlimited.
+    size_t getHardLimitRoom(Int64 current_query_bytes) const;
+
+    /// Syncs `memory_tracker` with the scheduler, forces reclaimable reporting for `spillable`, flushes one
+    /// scheduler event-queue turn so `AllocationLimit::checkSoftLimit` sees the wave's allocation, and
+    /// executes or awaits any resulting spill on `spillable`. Caller must hold no join or reservation mutexes.
+    void syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTracker * memory_tracker);
+
     ResourceCost getTotalReclaimable();
     void registerSpillable(const ISpillable * spillable);
     void unregisterSpillable(const ISpillable * spillable, const IProcessor * owner);
@@ -99,6 +107,7 @@ public:
     void cancelSpill(const ISpillable * spillable, ResourceCost bytes);
 
 private:
+    ResourceCost takeSpillRequestLocked(const ISpillable * spillable, ResourceCost spillable_bytes);
     void throwIfNeeded();
     void reportReclaimable(bool force = false);
     void notifySpillRequested();
@@ -177,4 +186,5 @@ private:
 
 using MemoryReservationPtr = std::unique_ptr<MemoryReservation>;
 
+void syncJoinBuildWaveBeforeSeal(ISpillable * spillable);
 }

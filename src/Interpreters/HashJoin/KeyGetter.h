@@ -150,25 +150,6 @@ struct LowCardinalityKeyGetterForJoin
             return EmplaceResult(inserted);
     }
 
-    /// Like `emplaceKey`, with `hash_value` = `data.hash` of the key of `row`, computed before.
-    template <typename Data>
-    ALWAYS_INLINE EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
-    {
-        auto key_holder = getKeyHolder(row, pool);
-        typename Data::LookupResult it;
-        bool inserted = false;
-        data.emplace(key_holder, it, inserted, hash_value);
-        if constexpr (has_mapped)
-        {
-            auto & mapped = it->getMapped();
-            if (inserted)
-                new (&mapped) MappedNonConst();
-            return EmplaceResult(mapped, mapped, inserted);
-        }
-        else
-            return EmplaceResult(inserted);
-    }
-
     template <typename Data>
     ALWAYS_INLINE FindResult findKey(Data & data, size_t row_, Arena & pool)
     {
@@ -560,7 +541,7 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     const IColumn::Offset * offsets;
     const UInt8 * chars;
 
-    /// The number of `emplaceKey` and `emplaceKeyWithHash` calls, and how many of their keys are hashed.
+    /// The number of `emplaceKey` calls, and how many of their keys are hashed.
     size_t emplaced_keys = 0;
     size_t hashed_keys = 0;
 
@@ -599,18 +580,7 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     template <typename Data>
     ALWAYS_INLINE typename Base::EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
-        return countKey(Base::emplaceKey(data, row, pool));
-    }
-
-    template <typename Data>
-    ALWAYS_INLINE typename Base::EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
-    {
-        return countKey(Base::emplaceKeyWithHash(data, row, pool, hash_value));
-    }
-
-private:
-    ALWAYS_INLINE typename Base::EmplaceResult countKey(typename Base::EmplaceResult result)
-    {
+        auto result = Base::emplaceKey(data, row, pool);
         ++emplaced_keys;
         hashed_keys += (result.getKey().items[1] & PackedStringJoinKey::hashed_flag) != 0;
         return result;

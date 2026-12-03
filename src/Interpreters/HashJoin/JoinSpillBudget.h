@@ -1,61 +1,56 @@
 #pragma once
 
 #include <base/arithmeticOverflow.h>
+#include <base/defines.h>
 
-#include <algorithm>
 #include <atomic>
 #include <limits>
+#include <memory>
 
 namespace DB
 {
 
-/// The admission rule of a hash join that may spill: an insert that would add `bytes` is admitted only if what the join
-/// holds, what other inserts in progress reserved and `bytes` stay under the limit (`max_bytes_before_external_join`).
-/// `tryReserve` adds to the reservations before it loads what the join holds, and an insert adds what it allocated to what
-/// the join holds before it calls `release`. So a check sees every byte at least once.
+/// Byte budget (`max_bytes_before_external_join`) shared by `SpillingHashJoin`, `HashJoin`, and `GraceHashJoin`.
 class JoinSpillBudget
 {
 public:
     explicit JoinSpillBudget(size_t limit_) : limit(limit_) {}
 
-    /// `also_fits` must fit together with `bytes`, but is not reserved: every insert that comes checks the same next table, and
-    /// a reservation of it would make a concurrent check count it twice.
-    template <typename LoadHeld>
-    bool tryReserve(size_t bytes, size_t also_fits, LoadHeld && load_held)
+    size_t getLimit() const { return limit; }
+    size_t getUsed() const { return used.load(std::memory_order_acquire); }
+
+    /// Admits `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked without adding to `used` so concurrent
+    /// arrivals do not count the upcoming round's hash tables more than once.
+    bool tryAcquire(size_t bytes, size_t also_fits = 0)
     {
         if (add(bytes, also_fits) >= limit)
             return false;
 
-        const size_t prev = reserved.fetch_add(bytes, std::memory_order_acq_rel);
-        const size_t held = load_held();
-        if (add(add(add(held, prev), bytes), also_fits) >= limit)
+        const size_t prev = used.fetch_add(bytes, std::memory_order_acq_rel);
+        if (add(add(prev, bytes), also_fits) >= limit)
         {
-            reserved.fetch_sub(bytes, std::memory_order_release);
+            used.fetch_sub(bytes, std::memory_order_release);
             return false;
         }
         return true;
     }
 
-    /// For an insert that goes ahead whatever the limit says. Returns the bytes reserved, to pass to `release`.
-    size_t reserveUnchecked(size_t bytes)
+    void acquireUnchecked(size_t bytes)
     {
-        bytes = std::min(bytes, limit);
-        reserved.fetch_add(bytes, std::memory_order_acq_rel);
-        return bytes;
+        if (bytes == 0)
+            return;
+        used.fetch_add(bytes, std::memory_order_acq_rel);
     }
 
-    /// Call after the bytes are added to what the join holds, or once they will not be added.
-    void release(size_t bytes) { reserved.fetch_sub(bytes, std::memory_order_release); }
-
-    size_t getReserved() const { return reserved.load(std::memory_order_acquire); }
-
-    /// Whether what the join holds and the reservations reach the limit. It loads the reservations first, as `tryReserve` does.
-    template <typename LoadHeld>
-    bool exhausted(LoadHeld && load_held) const
+    void release(size_t bytes)
     {
-        const size_t reserved_now = getReserved();
-        return add(load_held(), reserved_now) >= limit;
+        if (bytes == 0)
+            return;
+        [[maybe_unused]] const size_t prev = used.fetch_sub(bytes, std::memory_order_release);
+        chassert(prev >= bytes);
     }
+
+    bool exhausted() const { return getUsed() >= limit; }
 
     static size_t add(size_t a, size_t b)
     {
@@ -71,7 +66,8 @@ public:
 
 private:
     const size_t limit;
-    std::atomic<size_t> reserved{0};
+    std::atomic<size_t> used{0};
 };
 
+using JoinSpillBudgetPtr = std::shared_ptr<JoinSpillBudget>;
 }

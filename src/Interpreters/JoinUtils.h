@@ -202,20 +202,9 @@ IColumn::Selector hashToSelector(const PaddedPODArray<UInt32> & hashes, Sharder 
     return selector;
 }
 
-/// The hash that `scatterBlockByHash` gives every row of shard `shard`, if all those rows have the same hash.
-struct ShardHash
-{
-    explicit ShardHash(size_t shard_) : shard(shard_) {}
-
-    size_t shard;
-    /// False if the scatter did not hash the rows: it moves a block into its only shard as it is.
-    bool hashed = false;
-    std::optional<UInt32> hash;
-};
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards, ShardHash * shard_hash = nullptr);
+Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards);
 /// Frees each column of `block` once it is scattered. With one shard, the result is `block` itself.
-Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards, ShardHash * shard_hash = nullptr);
+Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
 /// The hash that `scatterBlockByHash` gives every row of `block`, if all rows have the same hash: no number of shards splits them.

@@ -60,7 +60,7 @@ public:
 
     /// Call under the lock of `slot`. On the first insert of `slot` into `map`, reserves the
     /// slot's share of `reserve_keys` over the slot's buckets, and at least `min_keys_per_bucket` keys in each.
-    /// Returns the share of `reserve_keys`. The caller uses it only for `HashJoinPreallocatedElementsInHashTables`.
+    /// Returns the slot's share of `reserve_keys`.
     template <typename Map>
     size_t reserveOnFirstInsert(Map & map, size_t slot)
     {
@@ -75,7 +75,7 @@ public:
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
                 map.impls[bucket].reserve(keys_per_bucket);
             reserved[slot] = 1;
-            return reserve_keys / slots.size();
+            return reserve_keys / slots.size() + (slot < reserve_keys % slots.size());
         }
     }
 

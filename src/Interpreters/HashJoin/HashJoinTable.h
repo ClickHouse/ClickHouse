@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <any>
+#include <array>
+#include <concepts>
 #include <functional>
 #include <optional>
 #include <span>
@@ -143,8 +145,9 @@ struct Inserter
     }
 };
 
-/// Whether the arrival of a block in a two-phase build keeps the map's hash of each row for its round, see `ArrivedRows`: for
-/// the keys that are not numbers. The map hashes a number in a few cycles, faster than a stored hash is read back.
+/// Whether `arrive` keeps `map.hash` per row in `ArrivedRows::hashes`: only for unpacked `String` and `FixedString`
+/// keys. Fixed-width keys hash in a few instructions, `LowCardinality` keys use dictionary `saved_hash`, and
+/// `PreparedKeyGetter` keys store `ArrivedRows::prebuilt_keys`.
 constexpr bool arrivalKeepsMapHash(HashJoin::Type type)
 {
     using enum HashJoin::Type;
@@ -152,18 +155,8 @@ constexpr bool arrivalKeepsMapHash(HashJoin::Type type)
     {
         case key_string:
         case key_fixed_string:
-        case keys128:
-        case keys256:
-        case hashed:
-        case low_cardinality_key_string:
-        case low_cardinality_key_fixed_string:
         case two_level_key_string:
         case two_level_key_fixed_string:
-        case two_level_keys128:
-        case two_level_keys256:
-        case two_level_hashed:
-        case two_level_key_packed_string:
-        case key_packed_string:
             return true;
         default:
             return false;
@@ -624,13 +617,21 @@ public:
     /// Each slot reserves its share of `keys_to_reserve` at its first insert.
     void reserve(size_t keys_to_reserve) { slots.setReserve(keys_to_reserve); }
 
-    /// The arrival of a block in a two-phase build: one pass over the keys of `rows` that fills `arrived` for the insert of the
-    /// block in a later round, or in an insert on arrival. If `sketch` is set, adds to it the keys of the rows that the insert
-    /// takes, so not those with a `NULL` key or filtered out by the `ON` mask.
+    /// The arrival of a block in a two-phase build: fills `arrived` where the key type keeps prebuilt keys or hashes for a
+    /// later `insert` or `hasNewKeys`. If `sketch` is set, adds to it the keys of the rows that `insert` takes, skipping
+    /// those with a `NULL` key or filtered out by the `ON` mask.
     template <typename Maps>
     void arrive(const InsertRows & rows, ArrivedRows & arrived, JoinKeySketch * sketch) const
     {
-        dispatchType([&]<Type TYPE>() { arriveTyped<TYPE, Maps>(rows, arrived, sketch); });
+        dispatchType(
+            [&]<Type TYPE>()
+            {
+                using KeyGetter = typename KeyGetterForType<TYPE, JoinMapOf<TYPE, Maps>>::Type;
+                if (sketch)
+                    arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch);
+                else if constexpr (PreparedKeyGetter<KeyGetter> || arrivalKeepsMapHash(TYPE))
+                    arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, nullptr);
+            });
     }
 
     /// Whether a row of `rows` that the insert would take has a key that the map does not hold. `arrived` is what `arrive` kept
@@ -893,6 +894,39 @@ private:
 
     [[noreturn]] static void throwKeysNotRecoverable(Type type);
 
+    template <Type TYPE, typename KeyGetter>
+    static const UInt64 * bindArrivedRows(const InsertRows & rows, const ArrivedRows & arrived, KeyGetter & key_getter)
+    {
+        if constexpr (PreparedKeyGetter<KeyGetter>)
+        {
+            if (arrived.prebuilt_keys.size() != rows.num_rows)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "{} join keys were built ahead for a block of {} rows",
+                    arrived.prebuilt_keys.size(),
+                    rows.num_rows);
+            if (rows.selector.size())
+                key_getter.usePrebuiltKeys(arrived.prebuilt_keys, rows.selector[0]);
+        }
+        else
+        {
+            chassert(arrived.prebuilt_keys.empty(), "Join keys were built ahead for a key getter that does not read them");
+        }
+
+        if constexpr (arrivalKeepsMapHash(TYPE))
+        {
+            if (arrived.hashes.size() != rows.num_rows)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR, "{} join key hashes were kept for a block of {} rows", arrived.hashes.size(), rows.num_rows);
+            return arrived.hashes.data();
+        }
+        else
+        {
+            chassert(arrived.hashes.empty(), "Join key hashes were kept for a map that hashes keys itself");
+            return nullptr;
+        }
+    }
+
     /// Kept out of line: with the libc++ 23 headers the inliner folds every instantiation into `insertFromBlockImpl`
     /// (5 KB to 43 KB), and the build loop then overlaps fewer of its independent cache misses with join software
     /// prefetch on (TPC-H Q9 1.3x slower at 4 to 16 threads on aarch64). The call runs once per block.
@@ -909,72 +943,65 @@ private:
         [[maybe_unused]] constexpr bool mapped_one = std::is_same_v<typename Maps::MappedType, RowRef>;
         constexpr bool is_set = SetJoinMaps<Maps>;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+        constexpr bool keeps_hash = arrivalKeepsMapHash(TYPE);
 
         HashMap & map = typedMap<TYPE, Maps>(*this);
+        KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
+        const UInt64 * map_hashes = arrived ? bindArrivedRows<TYPE>(rows, *arrived, key_getter) : nullptr;
 
-        std::vector<ScatteredBlock::Selector> scattered;
-        VectorWithMemoryTracking<UInt32> scattered_bucket_rows;
-        std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
-        /// If the key getter can build its keys ahead, the scatter builds them here once, for the inserts of all slots.
+        [[maybe_unused]] IColumn::Filter skip_buffer;
+        [[maybe_unused]] const UInt8 * raw_skip = nullptr;
+        if constexpr (PreparedKeyGetter<KeyGetter>)
+            raw_skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, rows.num_rows);
+
+        /// If the key getter can build its keys ahead and `arrive` did not run, the scatter builds them here once, for all slots.
         PaddedPODArray<UInt128> scattered_keys;
+
+        VectorWithMemoryTracking<ScatteredBlock::Selector> scattered;
+        std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
+        [[maybe_unused]] std::array<UInt32, HashMap::NUM_BUCKETS> bucket_rows_array;
+        const UInt32 * bucket_rows = nullptr;
         /// Only the parallel layout has more than one slot, and only its maps have more than one bucket.
         if constexpr (HashMap::NUM_BUCKETS > 1)
         {
-            if (arrived)
+            if (slots.size() > 1 && rows.selector.size())
             {
-                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinRoundScatterMicroseconds);
-                if constexpr (arrivalKeepsMapHash(TYPE))
-                    scattered = scatterByBucket(
-                        [hashes = arrived->hashes.data()](size_t row) { return HashMap::getBucketFromHash(hashes[row]); },
-                        arrived->hashes.size(), rows.selector, scattered_bucket_rows);
+                if constexpr (!PreparedKeyGetter<KeyGetter>)
+                    raw_skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, rows.num_rows);
+                else if (!arrived)
+                    key_getter.buildAllKeys(rows.selector, scattered_keys);
+
+                UInt32 * bucket_rows_out = nullptr;
+                if (arrived && !round_unsized)
+                {
+                    bucket_rows_array.fill(0);
+                    bucket_rows_out = bucket_rows_array.data();
+                    bucket_rows = bucket_rows_out;
+                }
+                std::optional<ProfileEventTimeIncrement<Microseconds>> scatter_watch;
+                if (arrived)
+                    scatter_watch.emplace(ProfileEvents::HashJoinRoundScatterMicroseconds);
+                if constexpr (keeps_hash)
+                {
+                    scattered = map_hashes ? scatterBySlot<true>(map, key_getter, rows.selector, raw_skip, map_hashes, bucket_rows_out)
+                                           : scatterBySlot<false>(map, key_getter, rows.selector, raw_skip, nullptr, bucket_rows_out);
+                }
                 else
-                    scattered = scatterByBucket(
-                        [buckets = arrived->buckets.data()](size_t row) { return buckets[row]; },
-                        arrived->buckets.size(), rows.selector, scattered_bucket_rows);
-                if (slots.size() > 1)
-                    per_slot = scattered;
-            }
-            else if (slots.size() > 1)
-            {
-                scattered = scatterBySlot<TYPE, is_asof_join>(map, rows, scattered_keys);
+                {
+                    scattered = scatterBySlot<false>(map, key_getter, rows.selector, raw_skip, nullptr, bucket_rows_out);
+                }
                 per_slot = scattered;
             }
         }
         else
             chassert(slots.size() == 1);
-        const PaddedPODArray<UInt128> & prebuilt_keys = arrived ? arrived->prebuilt_keys : scattered_keys;
-        if constexpr (!PreparedKeyGetter<KeyGetter>)
-            chassert(prebuilt_keys.empty(), "Join keys were built ahead for a key getter that does not read them");
-        else
-            chassert(!arrived || !prebuilt_keys.empty(), "A round would build again the join keys that the arrival built");
-        if (!prebuilt_keys.empty() && prebuilt_keys.size() != rows.num_rows)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "{} join keys were built ahead for a block of {} rows",
-                prebuilt_keys.size(),
-                rows.num_rows);
-        const UInt64 * map_hashes = nullptr;
-        if constexpr (arrivalKeepsMapHash(TYPE))
-        {
-            if (arrived)
-            {
-                if (arrived->hashes.size() != rows.num_rows)
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "{} join key hashes were kept for a block of {} rows",
-                        arrived->hashes.size(),
-                        rows.num_rows);
-                map_hashes = arrived->hashes.data();
-            }
-        }
 
-        KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
+        const PaddedPODArray<UInt128> & prebuilt_keys = arrived ? arrived->prebuilt_keys : scattered_keys;
 
         /// The skip bytes of the block, for the inserts of all slots.
         const UInt8 * skip = nullptr;
         if constexpr (PreparedKeyGetter<KeyGetter>)
-            skip = key_getter.skipOrAllSelected(
-                buildRowSkipData(rows.null_map, rows.join_mask, key_getter.skip_buffer, 0, key_getter.num_rows));
+            skip = key_getter.skipOrAllSelected(raw_skip);
 
         /// No other call allocates in `arena` meanwhile. The guard also counts what was allocated before a throw, as the slots do below.
         const size_t arena_bytes_before = arena.allocatedBytes();
@@ -1008,7 +1035,7 @@ private:
                     else
                         slots.sizeForRound(map, slot);
                 }
-                if (!round_may_grow && !rowsFitInRound(map, slot, scattered_bucket_rows, selector.size()))
+                if (!round_may_grow && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
                 {
                     auto & stop = slots.growthStop(slot);
                     stop.refused = false;
@@ -1039,7 +1066,7 @@ private:
                         skip,
                         growth_stop);
                 };
-                if constexpr (arrivalKeepsMapHash(TYPE))
+                if constexpr (keeps_hash)
                     if (map_hashes)
                         return insert.template operator()<true>();
                 return insert.template operator()<false>();
@@ -1065,7 +1092,24 @@ private:
             result.full |= slot_result.full;
         };
 
-        slots.forEachLocked(per_slot, insert_slot);
+        if (rows.selector.size())
+            slots.forEachLocked(per_slot, insert_slot);
+
+        /// `scatterBySlot` skips `NULL` rows, which still keep the block for `RIGHT` and `FULL` joins.
+        if constexpr (!is_set && HashMap::NUM_BUCKETS > 1)
+        {
+            if (slots.size() > 1 && !result.is_inserted && rows.null_map)
+            {
+                for (size_t i = 0; i < rows.selector.size(); ++i)
+                {
+                    if ((*rows.null_map)[rows.selector[i]])
+                    {
+                        result.is_inserted = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         /// `insertSlotRows` takes a key getter that is not trivially copyable by reference, so these counts cover all slots.
         if constexpr (requires { key_getter.hashed_keys; })
@@ -1229,16 +1273,16 @@ private:
     }
 
     /// Whether each bucket of `slot` takes its new keys without growing: `bucket_rows[b]` of them in bucket `b`, or `slot_rows`
-    /// in every bucket if `bucket_rows` is empty. Call under the slot lock.
+    /// in every bucket if `bucket_rows` is `nullptr`. Call under the slot lock.
     template <typename Map>
-    bool rowsFitInRound(const Map & map, size_t slot, const VectorWithMemoryTracking<UInt32> & bucket_rows, size_t slot_rows) const
+    bool rowsFitInRound(const Map & map, size_t slot, const UInt32 * bucket_rows, size_t slot_rows) const
     {
         if constexpr (is_partitioned_fixed_table<Map>)
             return true;
         else
         {
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                if ((bucket_rows.empty() ? slot_rows : bucket_rows[bucket]) > map.impls[bucket].keysBeforeResize())
+                if ((bucket_rows ? bucket_rows[bucket] : slot_rows) > map.impls[bucket].keysBeforeResize())
                     return false;
             return true;
         }
@@ -1251,55 +1295,7 @@ private:
         if constexpr (PreparedKeyGetter<KeyGetter>)
             if (rows.key_columns.empty())
                 return KeyGetter(rows.num_rows);
-        return createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
-    }
-
-    /// Like `scatterBySlot`, with the buckets from what `arrive` kept: `bucket_of(row)` is the bucket of a row, and `kept_rows`
-    /// the rows it kept them for. Sets `bucket_rows` to the rows of each bucket. With one slot it only counts them.
-    template <typename BucketOf>
-    std::vector<ScatteredBlock::Selector> scatterByBucket(
-        BucketOf && bucket_of,
-        size_t kept_rows,
-        const ScatteredBlock::Selector & selector,
-        VectorWithMemoryTracking<UInt32> & bucket_rows) const
-    {
-        const size_t num_rows = selector.size();
-        const size_t num_slots = slots.size();
-        if (kept_rows < num_rows)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The buckets of {} rows were kept for a block of {} rows", kept_rows, num_rows);
-
-        bucket_rows.assign(NUM_HASH_TABLE_BUCKETS, 0);
-        for (size_t i = 0; i < num_rows; ++i)
-            ++bucket_rows[bucket_of(selector[i])];
-        if (num_slots == 1)
-            return {};
-        VectorWithMemoryTracking<size_t> counts(num_slots, 0);
-        for (size_t bucket = 0; bucket < NUM_HASH_TABLE_BUCKETS; ++bucket)
-            counts[bucket & (num_slots - 1)] += bucket_rows[bucket];
-
-        VectorWithMemoryTracking<ScatteredBlock::Selector::IndexesPtr> indexes;
-        indexes.reserve(num_slots);
-        for (size_t slot = 0; slot < num_slots; ++slot)
-        {
-            auto column = ScatteredBlock::Selector::Indexes::create();
-            column->getData().resize(counts[slot]);
-            indexes.push_back(std::move(column));
-        }
-
-        VectorWithMemoryTracking<UInt64 *> next(num_slots);
-        for (size_t slot = 0; slot < num_slots; ++slot)
-            next[slot] = indexes[slot]->getData().data();
-        for (size_t i = 0; i < num_rows; ++i)
-        {
-            const size_t row = selector[i];
-            *next[bucket_of(row) & (num_slots - 1)]++ = row;
-        }
-
-        std::vector<ScatteredBlock::Selector> result;
-        result.reserve(num_slots);
-        for (auto & column : indexes)
-            result.emplace_back(std::move(column));
-        return result;
+        return createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes, key_range);
     }
 
     template <Type TYPE, typename Maps>
@@ -1308,40 +1304,29 @@ private:
         using HashMap = const JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, HashMap>::Type;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+        constexpr bool keeps_hash = arrivalKeepsMapHash(TYPE);
 
         if (!rows.selector.size())
             return false;
         const HashMap & map = typedMap<TYPE, Maps>(*this);
-        /// Routed by what the arrival kept, as the inserts route them, so that each bucket is read under the lock that guards it.
-        std::vector<ScatteredBlock::Selector> scattered;
+        KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
+        IColumn::Filter skip_buffer;
+        const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, rows.num_rows);
+        [[maybe_unused]] const UInt64 * map_hashes = bindArrivedRows<TYPE>(rows, arrived, key_getter);
+
+        /// Routed as the inserts route them, so that each bucket is read under the lock that guards it.
+        VectorWithMemoryTracking<ScatteredBlock::Selector> scattered;
         std::span<const ScatteredBlock::Selector> per_slot(&rows.selector, 1);
         if constexpr (HashMap::NUM_BUCKETS > 1)
         {
             if (slots.size() > 1)
             {
-                VectorWithMemoryTracking<UInt32> bucket_rows;
-                if constexpr (arrivalKeepsMapHash(TYPE))
-                    scattered = scatterByBucket(
-                        [hashes = arrived.hashes.data()](size_t row) { return HashMap::getBucketFromHash(hashes[row]); },
-                        arrived.hashes.size(), rows.selector, bucket_rows);
-                else
-                    scattered = scatterByBucket(
-                        [buckets = arrived.buckets.data()](size_t row) { return buckets[row]; },
-                        arrived.buckets.size(), rows.selector, bucket_rows);
+                scattered = scatterBySlot<keeps_hash>(map, key_getter, rows.selector, skip, map_hashes, /*bucket_rows=*/nullptr);
                 per_slot = scattered;
             }
         }
         else
             chassert(slots.size() == 1);
-
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes, key_range);
-        IColumn::Filter skip_buffer;
-        const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, rows.num_rows);
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-        {
-            skip = key_getter.skipOrAllSelected(skip);
-            key_getter.usePrebuiltKeys(arrived.prebuilt_keys, rows.selector[0]);
-        }
 
         bool has_new_keys = false;
         Arena pool;
@@ -1357,9 +1342,9 @@ private:
                         continue;
                     /// Not `findKey`: it also numbers the cell, and a two-level map numbers its cells only in `freezeForProbing`.
                     auto key_holder = key_getter.getKeyHolder(row, pool);
-                    bool found;
-                    if constexpr (arrivalKeepsMapHash(TYPE))
-                        found = map.find(keyHolderGetKey(key_holder), arrived.hashes[row]);
+                    bool found = false;
+                    if constexpr (keeps_hash)
+                        found = map.find(keyHolderGetKey(key_holder), map_hashes[row]);
                     else
                         found = map.find(keyHolderGetKey(key_holder));
                     if (!found)
@@ -1372,155 +1357,175 @@ private:
         return has_new_keys;
     }
 
-    template <Type TYPE, typename Maps>
-    NO_INLINE void arriveTyped(const InsertRows & rows, ArrivedRows & arrived, JoinKeySketch * sketch) const
-    {
-        if (sketch)
-            arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch);
-        else
-            arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, sketch);
-    }
-
     template <Type TYPE, typename Maps, bool with_sketch>
-    void arriveRows(const InsertRows & rows, ArrivedRows & arrived, [[maybe_unused]] JoinKeySketch * sketch) const
+    NO_INLINE void arriveRows(
+        [[maybe_unused]] const InsertRows & rows, [[maybe_unused]] ArrivedRows & arrived, [[maybe_unused]] JoinKeySketch * sketch) const
     {
         using HashMap = JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, HashMap>::Type;
-        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+        constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
         constexpr bool keeps_hash = arrivalKeepsMapHash(TYPE);
-        /// With one slot the insert still counts the rows of each bucket by them, for the fill limits of the round.
-        constexpr bool store_buckets = HashMap::NUM_BUCKETS > 1;
-        [[maybe_unused]] const HashMap & map = typedMap<TYPE, Maps>(*this);
-        const auto & selector = rows.selector;
-        const size_t num_rows = selector.size();
-        const size_t block_rows = rows.num_rows;
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-        {
-            key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
-            /// The round reads only these keys, without the key columns.
-            if (num_rows)
-                key_getter.checkPrebuiltKey(arrived.prebuilt_keys, selector[0]);
-        }
 
-        IColumn::Filter skip_buffer;
-        const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, block_rows);
-
-        [[maybe_unused]] UInt8 * buckets = nullptr;
-        [[maybe_unused]] UInt64 * map_hashes = nullptr;
-        if constexpr (keeps_hash)
-        {
-            arrived.hashes.resize_fill(block_rows, 0);
-            map_hashes = arrived.hashes.data();
-        }
-        else if constexpr (store_buckets)
-        {
-            arrived.buckets.resize_fill(block_rows, 0);
-            buckets = arrived.buckets.data();
-        }
-
-        /// Nothing to do per row: an insert on arrival into a map of one bucket, with a number key.
-        if constexpr (!keeps_hash && !store_buckets && !with_sketch)
+        if constexpr (!prepared && !keeps_hash && !with_sketch)
             return;
-
-        /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
-        /// for a hash and can overlap.
-        static constexpr size_t chunk_rows = 256;
-        [[maybe_unused]] UInt64 sketch_hashes[chunk_rows];
-        Arena scratch_pool;
-        for (size_t begin = 0; begin < num_rows; begin += chunk_rows)
+        else
         {
-            const size_t end = std::min(num_rows, begin + chunk_rows);
-            [[maybe_unused]] size_t taken = 0;
-            for (size_t i = begin; i < end; ++i)
+            constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+            const auto & selector = rows.selector;
+            const size_t num_rows = selector.size();
+            KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
+            if constexpr (prepared)
             {
-                const size_t row = selector[i];
-                if (skip && skip[row])
-                    continue;
-                auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
-                const auto & key = keyHolderGetKey(key_holder);
+                key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
+                /// The round reads only these keys, without the key columns.
+                if (num_rows)
+                    key_getter.checkPrebuiltKey(arrived.prebuilt_keys, selector[0]);
+            }
+
+            if constexpr (!keeps_hash && !with_sketch)
+                return;
+            else
+            {
+                const size_t block_rows = rows.num_rows;
+                [[maybe_unused]] UInt64 * map_hashes = nullptr;
                 if constexpr (keeps_hash)
                 {
-                    const size_t hash = map.hash(key);
-                    map_hashes[row] = hash;
-                    if constexpr (with_sketch)
-                    {
-                        /// A packed `String` of 16 bytes or more is its SipHash, which needs no other hash.
-                        if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
-                            sketch_hashes[taken++] = JoinKeySketchHash::hash(
-                                (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : hash);
-                        else
-                            sketch_hashes[taken++] = JoinKeySketchHash::hash(hash);
-                    }
+                    arrived.hashes.resize_fill(block_rows, 0);
+                    map_hashes = arrived.hashes.data();
                 }
-                else
+
+                if (!num_rows)
+                    return;
+
+                [[maybe_unused]] const HashMap & map = typedMap<TYPE, Maps>(*this);
+                IColumn::Filter skip_buffer;
+                const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer, 0, block_rows);
+
+                /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
+                /// for a hash and can overlap.
+                static constexpr size_t chunk_rows = 256;
+                [[maybe_unused]] UInt64 sketch_hashes[chunk_rows];
+                Arena scratch_pool;
+                for (size_t begin = 0; begin < num_rows; begin += chunk_rows)
                 {
-                    if constexpr (store_buckets)
-                        buckets[row] = static_cast<UInt8>(getBucketOfKey<HashMap>(key, map.hash(key)));
+                    const size_t end = std::min(num_rows, begin + chunk_rows);
+                    [[maybe_unused]] size_t taken = 0;
+                    for (size_t i = begin; i < end; ++i)
+                    {
+                        const size_t row = selector[i];
+                        if (skip && skip[row])
+                            continue;
+                        auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
+                        const auto & key = keyHolderGetKey(key_holder);
+                        if constexpr (keeps_hash)
+                        {
+                            const UInt64 hash = map.hash(key);
+                            map_hashes[row] = hash;
+                            if constexpr (with_sketch)
+                                sketch_hashes[taken++] = JoinKeySketchHash::hash(hash);
+                        }
+                        else if constexpr (with_sketch)
+                        {
+                            /// A packed `String` of 16 bytes or more is its SipHash, which needs no other hash.
+                            if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
+                                sketch_hashes[taken++] = JoinKeySketchHash::hash(
+                                    (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));
+                            else if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
+                                sketch_hashes[taken++] = JoinKeySketchHash::hash(key);
+                            else
+                                sketch_hashes[taken++] = JoinKeySketchHash::hash(map.hash(key));
+                        }
+                    }
                     if constexpr (with_sketch)
-                        sketch_hashes[taken++] = JoinKeySketchHash::hash(key);
+                        for (size_t k = 0; k < taken; ++k)
+                            sketch->insert(sketch_hashes[k]);
                 }
+                if constexpr (with_sketch)
+                    sketch->markChanged();
             }
-            if constexpr (with_sketch)
-                for (size_t k = 0; k < taken; ++k)
-                    sketch->insert(sketch_hashes[k]);
         }
-        if constexpr (with_sketch)
-            sketch->markChanged();
     }
 
-    /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`.
-    template <Type TYPE, bool is_asof_join, typename Map>
-    std::vector<ScatteredBlock::Selector> scatterBySlot(
-        const Map & map, const InsertRows & rows, [[maybe_unused]] PaddedPODArray<UInt128> & prebuilt_keys) const
+    /// Routes the non-skipped rows of `selector` to slots the way `map` places their keys: by `map_hashes` when `with_hashes`,
+    /// else by `map.hash` and `getBucketOfKey`. If `bucket_rows` is set, adds the routed row count of each bucket to it.
+    template <bool with_hashes, typename Map, typename KeyGetter>
+    VectorWithMemoryTracking<ScatteredBlock::Selector> scatterBySlot(
+        [[maybe_unused]] const Map & map,
+        [[maybe_unused]] KeyGetter & key_getter,
+        const ScatteredBlock::Selector & selector,
+        const UInt8 * skip,
+        [[maybe_unused]] const UInt64 * map_hashes,
+        UInt32 * bucket_rows) const
     {
-        using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
+        using NonConstMap = std::remove_const_t<Map>;
 
-        if constexpr (requires { KeyGetter::has_pre_computed_hashes; })
+        if constexpr (!with_hashes && requires { KeyGetter::has_pre_computed_hashes; })
             static_assert(!KeyGetter::has_pre_computed_hashes, "Bucket routing assumes the map computes the hash it places by");
 
-        const auto & key_columns = rows.key_columns;
-        const auto & selector = rows.selector;
-
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, key_sizes);
-
-        /// The rows are routed by these keys below, and the slot inserts read them too.
-        if constexpr (PreparedKeyGetter<KeyGetter>)
-            key_getter.buildAllKeys(selector, prebuilt_keys);
-
         /// Nothing here outlives the call: the key holders are read for their hash, never persisted.
-        Arena scratch_pool;
+        [[maybe_unused]] Arena scratch_pool;
 
         const size_t num_rows = selector.size();
         const size_t num_slots = slots.size();
+        const size_t slot_mask = num_slots - 1;
+        const auto skipped_slot = static_cast<UInt32>(num_slots);
 
-        PODArray<UInt32> row_to_slot(num_rows);
-        std::vector<size_t> counts(num_slots, 0);
+        PaddedPODArray<UInt32> row_to_slot(num_rows);
+        VectorWithMemoryTracking<size_t> counts(num_slots, 0);
         for (size_t i = 0; i < num_rows; ++i)
         {
-            auto key_holder = key_getter.getKeyHolder(selector[i], scratch_pool);
-            const auto & key = keyHolderGetKey(key_holder);
+            const size_t row = selector[i];
+            if (skip && skip[row])
+            {
+                row_to_slot[i] = skipped_slot;
+                continue;
+            }
 
-            const size_t bucket = getBucketOfKey<Map>(key, map.hash(key));
+            size_t bucket = 0;
+            if constexpr (with_hashes)
+                bucket = NonConstMap::getBucketFromHash(map_hashes[row]);
+            else
+            {
+                auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
+                const auto & key = keyHolderGetKey(key_holder);
+                bucket = getBucketOfKey<NonConstMap>(key, map.hash(key));
+            }
+            if (bucket_rows)
+                ++bucket_rows[bucket];
+
             /// The slot count is a power of two, so this is `bucket % num_slots`.
-            const auto slot = static_cast<UInt32>(bucket & (num_slots - 1));
+            const auto slot = static_cast<UInt32>(bucket & slot_mask);
             row_to_slot[i] = slot;
             ++counts[slot];
         }
 
-        std::vector<ScatteredBlock::Selector::IndexesPtr> indexes;
+        VectorWithMemoryTracking<ScatteredBlock::Selector::IndexesPtr> indexes;
         indexes.reserve(num_slots);
+        VectorWithMemoryTracking<UInt64 *> next(num_slots, nullptr);
         for (size_t slot = 0; slot < num_slots; ++slot)
         {
             auto column = ScatteredBlock::Selector::Indexes::create();
-            column->getData().reserve(counts[slot]);
+            if (counts[slot])
+            {
+                column->getData().resize(counts[slot]);
+                next[slot] = column->getData().data();
+            }
             indexes.push_back(std::move(column));
         }
 
-        for (size_t i = 0; i < num_rows; ++i)
-            indexes[row_to_slot[i]]->getData().push_back(selector[i]);
+        if (skip)
+        {
+            for (size_t i = 0; i < num_rows; ++i)
+                if (const UInt32 slot = row_to_slot[i]; slot < skipped_slot)
+                    *next[slot]++ = selector[i];
+        }
+        else
+        {
+            for (size_t i = 0; i < num_rows; ++i)
+                *next[row_to_slot[i]]++ = selector[i];
+        }
 
-        std::vector<ScatteredBlock::Selector> result;
+        VectorWithMemoryTracking<ScatteredBlock::Selector> result;
         result.reserve(num_slots);
         for (auto & column : indexes)
             result.emplace_back(std::move(column));

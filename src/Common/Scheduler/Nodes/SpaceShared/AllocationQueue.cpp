@@ -282,6 +282,7 @@ void AllocationQueue::purgeQueue()
     reclaiming = 0;
     pending_reclaimable_delta = 0;
     pending_spilled_settled_bytes = 0;
+    published_hard_limit.store(std::numeric_limits<ResourceCost>::max(), std::memory_order_relaxed);
     is_not_usable = true;
 
     // Older hierarchy versions can retain this retired queue after its workload is destroyed.
@@ -293,12 +294,11 @@ void AllocationQueue::propagateUpdate(ISpaceSharedNode &, Update &&)
     chassert(false);
 }
 
-void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit)
+void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
 {
     std::lock_guard lock(mutex);
     min_max_allocated = new_value;
-    min_soft_limit = new_soft_limit;
-    publishLimits(new_value, new_soft_limit);
+    published_hard_limit.store(new_value, std::memory_order_relaxed);
 
     // Reject pending allocations that can never succeed because they exceed the new limit.
     // Unlink the allocation from every intrusive container before notifying the owner — see

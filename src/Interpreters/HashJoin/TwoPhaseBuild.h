@@ -4,15 +4,18 @@
 #include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Interpreters/JoinUtils.h>
 #include <Common/CacheLine.h>
+#include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
-#include <optional>
-#include <vector>
+#include <mutex>
 
 namespace DB
 {
@@ -27,7 +30,7 @@ struct HashJoinWaitingBlock
     HashJoin::StoredBlocksList::iterator block;
     size_t stream = 0;
     /// Empty when the arrival built the keys ahead (`hashed`, packed `String`): the insert then reads only `arrived.prebuilt_keys`.
-    std::vector<WaitingKeySource> key_sources;
+    VectorWithMemoryTracking<WaitingKeySource> key_sources;
     /// The null map merged from several `Nullable` keys, or the null map of keys built ahead. Otherwise the insert takes the
     /// null map of its key column again.
     ColumnPtr null_map_holder;
@@ -38,25 +41,26 @@ struct HashJoinWaitingBlock
     bool partly_inserted = false;
     /// The stored columns were copied to fit when the block arrived, so a round that shrinks does not copy them again.
     bool shrunk = false;
-    /// What all of the above allocates beyond the stored columns. It counts in `waiting_size`.
+    /// What all of the above allocates beyond the stored columns. It counts in `waiting_size` and `spill_budget`.
     size_t bytes = 0;
+
+    void clearMetadata(HashJoin & join);
 };
 
-/// The state of the two-phase build of a `HashJoin` with a spill budget, see `HashJoin::setSpillBudget`.
+/// The state of the two-phase build of a `HashJoin` with a spill budget, see `HashJoin::enableTwoPhaseBuild`.
 struct TwoPhaseBuild
 {
     struct alignas(CH_CACHE_LINE_SIZE) Stream
     {
-        /// Only the stream appends. A round takes the blocks at its open, while no block arrives.
+        /// Only the stream appends under shared `phase_mutex`. A round takes the blocks under exclusive `phase_mutex`.
         VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
         /// Written only by the stream. Created at its first block, and then published for the refresh.
         std::unique_ptr<JoinKeySketch> sketch;
         std::atomic<JoinKeySketch *> published{nullptr};
         /// The rows of the blocks the stream stored, raised only after the sketch took their keys.
         std::atomic<size_t> sketched_rows{0};
-        /// The stream stopped at a `break` limit, see `HashJoin::limitStopsStream`: the blocks it brings from now on are not
-        /// joined, and a round joins none of its blocks after `joins_up_to`. Only the one worker of a round that checks the
-        /// limits, or the close of a round, writes `joins_up_to`.
+        /// The stream stopped at a `break` limit: the blocks it brings from now on are not joined, and a round joins none of
+        /// its blocks after `joins_up_to`.
         std::atomic<bool> stopped{false};
         size_t joins_up_to = std::numeric_limits<size_t>::max();
 
@@ -81,7 +85,46 @@ struct TwoPhaseBuild
         return *stream_state.sketch;
     }
 
+    void latchFailure()
+    {
+        std::lock_guard lock(failure_mutex);
+        if (!failure)
+        {
+            failure = std::current_exception();
+            failed.store(true, std::memory_order_release);
+        }
+    }
+
+    void throwIfFailed() const
+    {
+        if (failed.load(std::memory_order_acquire))
+            std::rethrow_exception(failure);
+    }
+
+    /// Shared while blocks arrive; exclusive across an early round.
+    SharedMutex phase_mutex;
+
+    /// Coordinates arriving build streams that help an active multi-worker early round.
+    std::mutex early_mutex;
+    std::condition_variable early_cv;
+    std::shared_ptr<HashJoinRound> active_early_round;
+    std::atomic<bool> early_round_busy{false};
+    bool early_round_overflowed = false;
+    std::atomic<uint64_t> rounds_completed{0};
+
+    std::atomic<bool> failed{false};
+    std::exception_ptr failure;
+    std::mutex failure_mutex;
+
+    /// Final build wave state.
+    std::shared_ptr<HashJoinRound> build_wave;
+    std::mutex build_wave_mutex;
+    std::condition_variable build_wave_cv;
+    size_t build_wave_active_workers = 0;
+    bool build_wave_stopped = false;
+
     VectorWithMemoryTracking<Stream> streams;
+    std::atomic<size_t> finished_streams{0};
 
     /// The rows of the waiting blocks, and their count at the last refresh.
     std::atomic<size_t> waiting_rows{0};
@@ -102,16 +145,17 @@ struct TwoPhaseBuild
     JoinKeySketch::Union sketches;
     std::atomic<double> repeated_share{0};
 
-    /// What the round reserved and has not released yet: each slot releases what its buckets add to the held bytes.
-    std::atomic<size_t> round_reserved{0};
-    /// From the open of a round to its close. Set and cleared under the exclusive lock of the owner, and read by arrivals under the
-    /// shared one. An early round inserts while blocks arrive, so while it is set an arrival must not read the tables.
-    bool round_open = false;
+    /// Bytes currently acquired in `spill_budget` for hash table cells, post-build flags, and arenas.
+    std::atomic<size_t> maps_budget_bytes{0};
+    /// Pre-admitted hash table buffer growth not yet consumed by `accountInsertedMapBytes`.
+    std::atomic<size_t> unconsumed_table_reserve{0};
+    /// Cell-indexed `used_flags` bytes already included in `maps_budget_bytes`.
+    size_t cell_flags_reserved = 0;
 
     /// Set once a block came with the limits of the join to check.
     std::atomic<bool> checks_limits{false};
 
-    /// What is fixed for the join, read once, see `HashJoin::setSpillBudget`.
+    /// What is fixed for the join, read once, see `HashJoin::enableTwoPhaseBuild`.
     bool drops_blocks = false;
     bool flag_per_row = false;
     bool string_keys = false;
@@ -119,7 +163,7 @@ struct TwoPhaseBuild
     String right_condition_column;
     bool keeps_filtered_rows = false;
     SizeLimits limits;
-    /// See `HashJoin::setSpillBudget`.
+    /// See `HashJoin::enableTwoPhaseBuild`.
     bool limit_stops_each_stream = false;
     /// The last build of this join found that repeated keys dominate, see `HashJoin::repeatsDominate`. Its first block then gets
     /// an early round.
@@ -127,12 +171,6 @@ struct TwoPhaseBuild
     std::atomic<bool> first_block_round{false};
     /// Set by an arrival when an early round should insert the waiting blocks, and cleared by the round.
     std::atomic<bool> round_wanted{false};
-    /// Set with `round_wanted` when the waiting blocks could reach a limit of the join.
-    std::atomic<bool> limits_want_round{false};
-    /// While a round is open: the keys the tables hold at most once it closes, and the buffers they had at its open, because its
-    /// workers resize them. Set at its open, under the exclusive lock.
-    size_t round_keys_bound = 0;
-    HashJoin::TableBuffers round_buffers;
     /// The rows of the blocks that rounds and inserts on arrival took, kept or dropped, and of the blocks dropped unstored.
     std::atomic<size_t> rows_taken{0};
 
@@ -161,24 +199,20 @@ struct TwoPhaseBuild
     };
     KeysStoppedTest keys_stopped;
 
-    /// At the open of a round: what arrives from now on waits for the next round. The sketches keep counting the keys of all
-    /// the rounds.
+    /// Resets per-round waiting counters once `openRound` takes the waiting blocks.
     void startWaiting()
     {
         waiting_rows.store(0, std::memory_order_relaxed);
         rows_at_refresh.store(0, std::memory_order_relaxed);
         waiting_key_bytes.store(0, std::memory_order_relaxed);
-        /// The round reserved its tables, so the spill check of a block no longer adds them. The next refresh plans the next round.
         next_round_bytes.store(0, std::memory_order_relaxed);
         next_round_min_bytes.store(0, std::memory_order_relaxed);
         round_wanted.store(false, std::memory_order_relaxed);
-        limits_want_round.store(false, std::memory_order_relaxed);
         keys_stopped = {};
     }
 };
 
-/// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time. Dropping it
-/// releases what the round still holds, whether it closed or not.
+/// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time.
 struct HashJoinRound
 {
     explicit HashJoinRound(HashJoin & join_) : join(join_) {}
@@ -189,27 +223,23 @@ struct HashJoinRound
     enum class BlockState : uint8_t { Waiting, Kept, Dropped };
     /// Each worker writes the states of the blocks it takes.
     VectorWithMemoryTracking<BlockState> block_states;
-    /// The first waiting block of each build stream: the kept blocks of the earlier rounds come before it in its list.
-    VectorWithMemoryTracking<std::optional<HashJoin::StoredBlocksList::iterator>> first_waiting;
+    /// Number of kept blocks already at the front of each build stream's list before `blocks`.
+    VectorWithMemoryTracking<size_t> kept_before;
     std::atomic<size_t> next_block{0};
     std::atomic<size_t> workers{0};
+    /// Active helper threads in `helpEarlyRound`, guarded by `TwoPhaseBuild::early_mutex`.
+    size_t helpers = 0;
     std::atomic<bool> stop{false};
     std::atomic<bool> full{false};
     /// How many streams may insert: 1 when the limits are checked or the join has one slot.
     size_t max_workers = 1;
-    /// What the limits must not count, as an insert on arrival would not hold it: the blocks the round did not insert yet, and
-    /// what their arrival prepared. Only one worker checks the limits, so this needs no lock.
+    /// Uninserted block + metadata bytes excluded from per-block `SizeLimits` checks.
     size_t not_inserted_bytes = 0;
     bool checks_limits = false;
     bool checked = false;
     bool last = false;
-    /// `HashJoin::endRound` ran.
     bool closed = false;
-    /// Whether the join shrinks its blocks: each kept block of this round right after its own insert, unless it was shrunk on
-    /// arrival. The kept blocks of the earlier rounds shrink at the open of a round that checks the limits, or as soon as it
-    /// decides to shrink, and otherwise at the close.
     bool shrinks = false;
-    /// `HashJoin::shrinkEarlierRoundBlocks` ran.
     bool earlier_blocks_shrunk = false;
     QueryStatusPtr query_status;
     Stopwatch watch;

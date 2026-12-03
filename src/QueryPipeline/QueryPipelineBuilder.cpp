@@ -777,7 +777,9 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
         auto concurrent_right_filling_transform = [&](const OutputPortRawPtrs & outports)
         {
             Processors processors;
-            auto coordinator = join->buildsInSteps() ? std::make_shared<JoinBuildCoordinatorTransform>(join, outports.size()) : nullptr;
+            auto coordinator = join->hasBuildWaves() && outports.size() > 1
+                ? std::make_shared<JoinBuildCoordinatorTransform>(join, outports.size())
+                : nullptr;
             auto coordinator_output = coordinator ? coordinator->getOutputs().begin() : OutputPorts::iterator{};
             size_t next_stream = 0;
             for (const auto & outport : outports)
@@ -787,7 +789,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                 if (wire_seal_gates)
                     filling_transforms_for_seal.push_back(adding_joined.get());
                 if (coordinator)
-                    connect(*coordinator_output++, *adding_joined->addBuildStepPort());
+                    connect(*coordinator_output++, *adding_joined->addBuildWavePort());
                 if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);

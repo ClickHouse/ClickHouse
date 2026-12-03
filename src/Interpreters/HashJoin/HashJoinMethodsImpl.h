@@ -34,9 +34,8 @@ BuildResult HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::insertFromBlockImpl
     const auto add_bytes = [&](size_t bytes, bool buffers)
     {
         join.data->addBytes(join.data->bucket_bytes, bytes);
-        /// A round reserves the buffers of the tables, and admits the arena without reserving it.
-        if (arrived && buffers)
-            join.releaseRoundBytes(bytes);
+        if (arrived)
+            join.accountInsertedMapBytes(bytes, buffers);
     };
     return table.insert<MapsTemplate>(settings, rows, stream, add_bytes, arrived);
 }

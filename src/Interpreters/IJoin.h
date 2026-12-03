@@ -131,19 +131,6 @@ private:
     bool join_checks_limits;
 };
 
-/// A step at the end of a parallel build, see `IJoin::buildsInSteps`.
-class JoinBuildStep
-{
-public:
-    virtual ~JoinBuildStep() = default;
-    /// How many build streams run the step, at most.
-    [[nodiscard]] virtual size_t numWorkers() const = 0;
-    /// The share of build stream `stream`. The streams that get the step run it at the same time.
-    virtual void run(size_t stream) = 0;
-};
-
-using JoinBuildStepPtr = std::shared_ptr<JoinBuildStep>;
-
 class IJoin
 {
 public:
@@ -274,7 +261,7 @@ public:
     virtual void keepLeftPipelineInOrder() {}
 
     /// Called by `FillingRightJoinSideTransform` after all data is inserted in join, or by `JoinBuildCoordinatorTransform` for a
-    /// join that `buildsInSteps`.
+    /// join with `hasBuildWaves`.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.
@@ -284,23 +271,15 @@ public:
     virtual void onProbePhaseFinish(std::optional<size_t> /*matched_right_rows*/) { }
 
     /// Called by `FillingRightJoinSideTransform` after `onBuildPhaseFinish` if the join has
-    /// a post build optimization step, or by `JoinBuildCoordinatorTransform` for a join that `buildsInSteps`.
+    /// a post build optimization step.
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
 
-    /// Whether a parallel build ends in steps that the build streams run on their own threads, see `JoinBuildCoordinatorTransform`.
-    /// Once every stream ended its input, the coordinator calls `onBuildPhaseFinish`, then `nextBuildStep` until it returns null,
-    /// then `runPostBuildPhase` if `hasPostBuildPhase`. Up to `JoinBuildStep::numWorkers` streams run each step.
-    [[nodiscard]] virtual bool buildsInSteps() const { return false; }
-    /// Runs the serial part of a step while no stream runs anything, and returns the step the streams run next, or null once
-    /// the build is complete.
-    virtual JoinBuildStepPtr nextBuildStep() { return nullptr; }
-    /// A build stream stopped before the build was complete: the join will not be probed.
-    virtual void abandonBuildSteps() { }
-    /// `waiting` build streams ended their input and wait for a step. Called by the coordinator each time the number changes.
-    virtual void onBuildStreamsWaiting(size_t /*waiting*/) { }
-    /// A build stream ended its input: it helps the join with work that other streams started, before it waits for a step.
-    virtual void helpBuild(size_t /*stream*/) { }
+    virtual void onBuildStreamFinished(size_t /*stream*/) { }
+    [[nodiscard]] virtual bool hasBuildWaves() const { return false; }
+    [[nodiscard]] virtual size_t beginNextBuildWave() { return 0; }
+    virtual void runBuildWave(size_t /*stream*/) { }
+    virtual void cancelBuildWaves() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }

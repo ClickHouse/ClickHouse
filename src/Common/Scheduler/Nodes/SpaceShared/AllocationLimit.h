@@ -34,7 +34,7 @@ public:
     void approveIncrease() override;
     void approveDecrease() override;
     void propagateUpdate(ISpaceSharedNode & from_child, Update && update) override;
-    void updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit) override;
+    void updateMinMaxAllocated(ResourceCost new_value) override;
 
 private:
     bool setIncrease(IncreaseRequest * new_increase, bool reapply_constraint);
@@ -42,8 +42,6 @@ private:
 
     /// Must run without a queue mutex held. Pending decreases defer evaluation until their approval.
     void checkSoftLimit();
-    /// Passes the effective limits of this node and its parents to the child.
-    void updateChildLimits();
 
     ResourceCost max_allocated = default_max_allocated;
     ResourceCost soft_limit = default_max_allocated; /// Spill threshold; `>= max_allocated` means disabled.

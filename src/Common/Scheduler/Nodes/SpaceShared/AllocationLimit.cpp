@@ -35,7 +35,7 @@ void AllocationLimit::updateLimit(UInt64 new_max_allocated)
     // Propagate new effective limit to children
     if (!child)
         return;
-    updateChildLimits();
+    child->updateMinMaxAllocated(std::min(min_max_allocated, max_allocated));
     // WARNING: We do not force eviction here in cases there is no pending increase request to simplify logic.
     // WARNING: Eventually on the first increase request the limit will be applied.
     if (setIncrease(child->increase, true))
@@ -50,8 +50,6 @@ ResourceCost AllocationLimit::getLimit() const
 void AllocationLimit::updateSoftLimit(ResourceCost new_soft_limit)
 {
     soft_limit = new_soft_limit;
-    if (child)
-        updateChildLimits();
     // Lowering the soft limit below the current usage should take effect promptly, and raising it may end
     // an active spill episode. Re-evaluate now (we are on the scheduler thread, no queue mutex held).
     checkSoftLimit();
@@ -68,7 +66,7 @@ void AllocationLimit::attachChild(const std::shared_ptr<ISchedulerNode> & child_
 {
     child = std::static_pointer_cast<ISpaceSharedNode>(child_);
     child->setParentNode(this);
-    updateChildLimits();
+    child->updateMinMaxAllocated(std::min(min_max_allocated, max_allocated));
     propagateUpdate(*child, Update()
         .setAttached(child.get())
         .setIncrease(child->increase)
@@ -84,7 +82,7 @@ void AllocationLimit::removeChild(ISchedulerNode * child_)
         .setIncrease(nullptr)
         .setDecrease(nullptr));
     child->setParentNode(nullptr);
-    child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max(), std::numeric_limits<ResourceCost>::max());
+    child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
     child.reset();
 }
 
@@ -302,18 +300,11 @@ bool AllocationLimit::setDecrease(DecreaseRequest * new_decrease)
     return true;
 }
 
-void AllocationLimit::updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit)
+void AllocationLimit::updateMinMaxAllocated(ResourceCost new_value)
 {
     min_max_allocated = new_value;
-    min_soft_limit = new_soft_limit;
     if (child)
-        updateChildLimits();
-}
-
-void AllocationLimit::updateChildLimits()
-{
-    const ResourceCost own_soft_limit = soft_limit < max_allocated ? soft_limit : default_max_allocated;
-    child->updateMinMaxAllocated(std::min(min_max_allocated, max_allocated), std::min(min_soft_limit, own_soft_limit));
+        child->updateMinMaxAllocated(std::min(min_max_allocated, max_allocated));
 }
 
 }

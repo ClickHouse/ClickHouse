@@ -69,7 +69,7 @@ public:
     {
         child = std::static_pointer_cast<ISpaceSharedNode>(child_);
         child->setParentNode(this);
-        child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
+        child->updateMinMaxAllocated(min_max_allocated);
         propagateUpdate(*child, Update()
             .setAttached(child.get())
             .setIncrease(child->increase)
@@ -85,7 +85,7 @@ public:
             .setIncrease(nullptr)
             .setDecrease(nullptr));
         child->setParentNode(nullptr);
-        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max(), std::numeric_limits<ResourceCost>::max());
+        child->updateMinMaxAllocated(std::numeric_limits<ResourceCost>::max());
         child.reset();
     }
 
@@ -137,12 +137,11 @@ public:
         return nullptr;
     }
 
-    void updateMinMaxAllocated(ResourceCost new_value, ResourceCost new_soft_limit) override
+    void updateMinMaxAllocated(ResourceCost new_value) override
     {
         min_max_allocated = new_value;
-        min_soft_limit = new_soft_limit;
         if (child)
-            child->updateMinMaxAllocated(min_max_allocated, min_soft_limit);
+            child->updateMinMaxAllocated(min_max_allocated);
     }
 
 private:
