@@ -344,6 +344,13 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
     if (check_finite)
         checkPointsAreFinite(source);
 
+    /// A point is one part of one point in every row, so `get` only writes the coordinates of the row.
+    if (kind == GeometryKind::Point)
+    {
+        points.resize(1);
+        parts.push_back(Geo::Part{points.data(), 1, false});
+    }
+
     /// A constant is converted now: it is needed for every row.
     if (is_const)
         convert(0);

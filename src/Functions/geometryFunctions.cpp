@@ -891,6 +891,24 @@ public:
             state->beginBlock(block);
         }
 
+        /// A constant geometry is the same in every row: it is taken once, and the rows ask only for the other ones.
+        /// If it is NULL or of a type that the function does not work with, no row has a result.
+        VectorWithMemoryTracking<size_t> varying_geometry_positions;
+        varying_geometry_positions.reserve(geometry_positions.size());
+        for (const size_t position : geometry_positions)
+        {
+            if (input_rows_count == 0 || !isColumnConst(*arguments[position].column))
+            {
+                varying_geometry_positions.push_back(position);
+                continue;
+            }
+            if (always_null)
+                continue;
+            if (!geometry_arguments[position]->get(0, views[position]) || !(masks[position] & kindMask(views[position].type)))
+                always_null = true;
+            srids[position] = geometry_arguments[position]->getSRID();
+        }
+
         /// The result.
         const GeometryFunctionResult result_kind = overload.result;
         const bool nullable = result_type->isNullable();
@@ -994,9 +1012,9 @@ public:
             for (const size_t position : nullable_positions)
                 has_result &= !(*null_maps[position])[i];
 
-            for (size_t j = 0; has_result && j < geometry_positions.size(); ++j)
+            for (size_t j = 0; has_result && j < varying_geometry_positions.size(); ++j)
             {
-                const size_t position = geometry_positions[j];
+                const size_t position = varying_geometry_positions[j];
                 has_result = geometry_arguments[position]->get(i, views[position])
                     && (masks[position] & kindMask(views[position].type));
                 srids[position] = geometry_arguments[position]->getSRID();

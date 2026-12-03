@@ -87,7 +87,18 @@ public:
         if (is_const)
             row = 0;
         if (row != converted_row)
-            convert(row);
+        {
+            if (kind == GeometryKind::Point)
+            {
+                /// A point is the same part of one point in every row (see the constructor): only the coordinates change.
+                points[0] = Geo::Point(x[row], y[row]);
+                converted_row = row;
+            }
+            else
+            {
+                convert(row);
+            }
+        }
         return Geo::GeometryView{dimension, std::span<const Geo::Part>(parts.data(), parts.size()), kind};
     }
 
