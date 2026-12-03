@@ -60,11 +60,9 @@ struct AnalysisTableExpressionData
 
     bool hasColumn(std::string_view column_name) const;
 
-    /// Whether the name is the name of a subcolumn of a column of the table.
     bool isSubcolumnName(std::string_view column_name) const;
 
-    /// For a table or a table function: the nodes of the columns are built on request with the source `column_source_`,
-    /// and the expression of an ALIAS column is resolved by `alias_column_resolver` on the first request of this column.
+    /// For a table or a table function: the source of the column nodes, and the resolver of ALIAS column expressions.
     using AliasColumnResolver = std::function<void(const ColumnNodePtr &)>;
     void setTableColumnsSource(TableExpressionNodePtr column_source_, StorageSnapshotPtr storage_snapshot_, AliasColumnResolver alias_column_resolver);
 
@@ -138,7 +136,7 @@ private:
 
     /// The position of the first column with this name in `column_names_and_types`.
     mutable UnorderedMapWithMemoryTracking<std::string, size_t, StringTransparentHash, std::equal_to<>> column_name_to_position;
-    /// `Identifier(name).at(0)` of the column names with a dot.
+    /// `Identifier(name).at(0)` of the column names with a dot; for a name without a dot it is the name, which `hasColumn` answers.
     mutable UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>> compound_column_name_first_parts;
     mutable bool column_index_built = false;
     mutable std::optional<UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>>> subcolumn_names;

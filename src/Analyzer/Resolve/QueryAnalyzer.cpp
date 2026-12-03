@@ -6179,8 +6179,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
 
-        /// Subquery / union projection lists are typically small, so the nodes of all their
-        /// columns are built here, and the map is marked complete.
+        /// Subquery / union projection lists are typically small, so the nodes of all their columns are built here.
         auto & node_map = table_expression_data.emplaceColumnNodeMap();
         node_map.reserve(table_expression_data.column_names_and_types.size());
         for (const auto & column_name_and_type : table_expression_data.column_names_and_types)
@@ -6202,9 +6201,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     if (!inserted)
         return;
 
-    /// For the table / table-function path, the resolver of ALIAS column expressions is called
-    /// for each ALIAS column only if the query uses it. It captures the in-map `data` (its address
-    /// is stable across `unordered_map` rehashes) and a kept-alive `storage_snapshot`.
+    /// The resolver of ALIAS column expressions captures the in-map `data`, whose address is stable across `unordered_map` rehashes.
     if (table_node || table_function_node)
     {
         auto & data = data_it->second;

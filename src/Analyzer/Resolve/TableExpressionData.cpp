@@ -25,7 +25,6 @@ void AnalysisTableExpressionData::ensureColumnIndexIsBuilt() const
     {
         const auto & name = column_names_and_types[position].name;
         name_to_position.emplace(name, position);
-        /// For a name without a dot `Identifier(name).at(0)` is the name itself, which `hasColumn` answers.
         if (auto dot_position = name.find('.'); dot_position != std::string::npos)
             first_parts.emplace(name.substr(0, dot_position));
     }
