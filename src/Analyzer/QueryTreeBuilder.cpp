@@ -218,13 +218,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
     return query_node;
 }
 
-/// True if a setting other than `allow_push_predicate_ast_for_distributed_subqueries` has another value in `after` than in `before`.
 bool settingValuesDiffer(const Settings & before, const Settings & after)
 {
     for (const auto * settings : {&before, &after})
         for (const auto & change : settings->changes())
         {
-            /// It decides whether a filter is pushed, not what a pushed filter computes.
+            /// This setting decides whether a filter is pushed, not what a pushed filter computes.
             if (change.name == "allow_push_predicate_ast_for_distributed_subqueries")
                 continue;
             Field before_value;
@@ -295,7 +294,6 @@ void applyQueryLevelSettings(
     settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
     default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
 
-    /// Filters of the enclosing scopes were built with the settings before this clause.
     if (settingValuesDiffer(settings_before, updated_context->getSettingsRef()))
         updated_context->setSettingsDifferFromEnclosingScope(true);
 

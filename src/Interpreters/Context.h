@@ -696,8 +696,7 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
-    /// Set below a nested `SETTINGS` clause that changes a value: filters of the enclosing scopes were built with other settings.
-    /// It is a context field rather than a setting, so that no deeper `SETTINGS` clause can undo it.
+    /// Set below a nested `SETTINGS` clause that changes a value; unlike a setting, no deeper `SETTINGS` clause can undo it.
     bool settings_differ_from_enclosing_scope = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
