@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 
@@ -122,6 +123,12 @@ struct TopicResolution
     ErrorCode error = ErrorCode::NONE;
     String error_message;
 };
+
+/// The limit of the length of a topic name is the same as in Kafka.
+constexpr bool isValidTopicName(std::string_view name)
+{
+    return !name.empty() && name.size() <= 249;
+}
 
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context);
 

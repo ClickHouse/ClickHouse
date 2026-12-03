@@ -351,7 +351,7 @@ UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context)
 {
     TopicResolution res;
-    if (name.empty() || name.size() > 249)
+    if (!isValidTopicName(name))
     {
         res.error = ErrorCode::INVALID_TOPIC_EXCEPTION;
         res.error_message = "Invalid topic name";
@@ -653,7 +653,7 @@ bool readPartitions(
                 record.value = String(values.getNestedColumn().getDataAt(row));
 
             size_t record_bytes = 16 + (record.key ? record.key->size() : 0) + (record.value ? record.value->size() : 0);
-            for (size_t j = headers_offsets[static_cast<ssize_t>(row) - 1]; j < headers_offsets[row]; ++j)
+            for (size_t j = headers.getNestedColumn().getOffset(row); j < headers_offsets[row]; ++j)
             {
                 record.headers.emplace_back(String(header_keys.getDataAt(j)), String(header_values.getDataAt(j)));
                 record_bytes += 2 + record.headers.back().first.size() + record.headers.back().second->size();

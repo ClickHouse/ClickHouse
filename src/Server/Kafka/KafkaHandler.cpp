@@ -1536,7 +1536,15 @@ void KafkaHandler::createTopics(const RequestHeader & header, Reader & request, 
     auto context = session->sessionContext();
     for (auto & topic : topics)
     {
-        if (resolveTopic(topic.name, settings, context).error != ErrorCode::UNKNOWN_TOPIC_OR_PARTITION)
+        auto resolution = resolveTopic(topic.name, settings, context);
+        /// Only an existing table means that the topic exists: an invalid name or a lack of privileges are reported as they are.
+        if (!isValidTopicName(topic.name) || resolution.error == ErrorCode::TOPIC_AUTHORIZATION_FAILED)
+        {
+            topic.error = resolution.error;
+            topic.error_message = resolution.error_message;
+            continue;
+        }
+        if (resolution.error != ErrorCode::UNKNOWN_TOPIC_OR_PARTITION)
         {
             topic.error = ErrorCode::TOPIC_ALREADY_EXISTS;
             topic.error_message = fmt::format("Topic {} already exists", topic.name);
