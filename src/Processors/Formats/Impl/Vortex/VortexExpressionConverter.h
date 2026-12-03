@@ -59,7 +59,7 @@ public:
 
     /// Translates the subtree rooted at `node`, exactly or - in the positions where
     /// `allow_widening` permits - keeping at least every matching row. Returns null when the
-    /// subtree cannot be translated. Throws only on logical errors.
+    /// subtree cannot be translated. Throws on logical errors and on a failure in the library.
     [[nodiscard]] VortexExpressionPtr tryConvert(const RPNBuilderTreeNode & node, bool allow_widening) const;
 
 private:

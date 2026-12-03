@@ -155,6 +155,14 @@ void QueryDAG::appendExpression(const ActionsDAG & expression)
         dag = std::move(cloned);
 }
 
+void QueryDAG::appendDescription(const IQueryPlanStep & step)
+{
+    const auto step_description = step.getStepDescription();
+    if (step_description.empty())
+        return;
+    description = description.empty() ? String(step_description) : fmt::format("({} + {})", step_description, description);
+}
+
 static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::string & name, bool remove)
 {
     auto & outputs = dag.getOutputs();
@@ -227,6 +235,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*expression);
         return true;
     }
 
@@ -237,6 +246,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*filter);
 
         /// The projection read applies the filter in PREWHERE, so a stateful function below it would see fewer rows.
         if (hasRowDependentFunctions(*dag))
