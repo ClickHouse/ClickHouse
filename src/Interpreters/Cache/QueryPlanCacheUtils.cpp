@@ -41,6 +41,7 @@
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Planner/Utils.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -1516,21 +1517,15 @@ void checkAccessForQueryPlanCacheHit(const QueryPlanCacheEntry & entry, const Co
 
         /// No specific columns recorded and they are known (e.g. a `count()` over the table):
         /// require SELECT on at least one column, mirroring the access semantics of
-        /// `SELECT count()`.
-        auto storage = DatabaseCatalog::instance().tryGetTable(StorageID{dep.database, dep.table}, context);
+        /// `SELECT count()`. Use the same check as planning (`getColumnsSelectableByTrivialQuery`),
+        /// so that a grant on the exact name of a subcolumn is enough on a hit as it is on a miss.
+        StorageID storage_id{dep.database, dep.table};
+        auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
         if (!storage)
             continue;
         auto metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
-        auto access = context->getAccess();
-        bool any_column_granted = metadata->getColumns().empty();
-        for (const auto & column : metadata->getColumns())
-        {
-            if (access->isGranted(AccessType::SELECT, dep.database, dep.table, column.name))
-            {
-                any_column_granted = true;
-                break;
-            }
-        }
+        bool any_column_granted = metadata->getColumns().empty()
+            || !getColumnsSelectableByTrivialQuery(storage, storage_id, metadata->getColumns(), context).empty();
         if (!any_column_granted)
             throw Exception(
                 ErrorCodes::ACCESS_DENIED,
