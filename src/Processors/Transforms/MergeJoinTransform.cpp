@@ -344,6 +344,21 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
     values.resize_fill(values.size() + num, value);
 }
 
+/// The rows `left_rows` of the left block, followed by the right columns of `result_cols` (they start at the left block's column count).
+Chunk asofJoinResult(const Columns & left_columns, const ColumnUInt64 & left_rows, MutableColumns & result_cols)
+{
+    Columns columns;
+    columns.reserve(result_cols.size());
+    for (const auto & column : left_columns)
+        columns.push_back(column->index(left_rows, 0));
+    for (size_t i = left_columns.size(); i < result_cols.size(); ++i)
+    {
+        chassert(result_cols[i]->size() == left_rows.size());
+        columns.push_back(std::move(result_cols[i]));
+    }
+    return Chunk(std::move(columns), left_rows.size());
+}
+
 }
 
 JoinKeyRow::JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos)
@@ -861,12 +876,14 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
 
     MutableColumns result_cols = getEmptyResultColumns();
     const auto output_types = getOutputTypes();
+    const size_t num_left_columns = left_columns.size();
+    auto left_rows = ColumnUInt64::create();
+    auto & left_rows_data = left_rows->getData();
 
     while (left_cursor.isValid() && asof_join_state.hasMatch(left_cursor, asof_inequality))
     {
-        size_t i = 0;
-        for (const auto & col : left_columns)
-            result_cols[i++]->insertFrom(*col, left_cursor.getRow());
+        left_rows_data.push_back(left_cursor.getRow());
+        size_t i = num_left_columns;
         for (const auto & col : asof_join_state.value.getColumns())
             result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
         chassert(i == result_cols.size());
@@ -877,9 +894,8 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
     while (isLeft(kind) && left_cursor.isValid())
     {
         /// return row with default values at right side
-        size_t i = 0;
-        for (const auto & col : left_columns)
-            result_cols[i++]->insertFrom(*col, left_cursor.getRow());
+        left_rows_data.push_back(left_cursor.getRow());
+        size_t i = num_left_columns;
         for (; i < result_cols.size(); ++i)
             /// Type-aware default (Enum -> first member) rather than a raw zero.
             output_types[i]->insertDefaultInto(*result_cols[i]);
@@ -888,11 +904,9 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
         left_cursor.next();
     }
 
-    size_t result_rows = result_cols.empty() ? 0 : result_cols.front()->size();
-    if (result_rows)
-        return Status(Chunk(std::move(result_cols), result_rows));
-
-    return {};
+    if (left_rows->empty())
+        return {};
+    return Status(asofJoinResult(left_columns, *left_rows, result_cols));
 }
 
 
@@ -1195,6 +1209,9 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
 
     MutableColumns result_cols = getEmptyResultColumns();
     const auto output_types = getOutputTypes();
+    const size_t num_left_columns = left_columns.size();
+    auto left_rows = ColumnUInt64::create();
+    auto & left_rows_data = left_rows->getData();
 
     while (left_cursor.isValid() && right_cursor.isValid())
     {
@@ -1220,9 +1237,8 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
             {
                 /// First row in right table that is greater (or equal) than current row in left table
                 /// matches asof join condition the best
-                size_t i = 0;
-                for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
+                left_rows_data.push_back(lpos);
+                size_t i = num_left_columns;
                 for (const auto & col : right_columns)
                     result_cols[i++]->insertFrom(*col, rpos);
                 chassert(i == result_cols.size());
@@ -1253,9 +1269,8 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 /// Asof condition is not satisfied anymore, use last matched row from right table
                 if (asof_join_state.hasMatch(left_cursor, asof_inequality))
                 {
-                    size_t i = 0;
-                    for (const auto & col : left_columns)
-                        result_cols[i++]->insertFrom(*col, lpos);
+                    left_rows_data.push_back(lpos);
+                    size_t i = num_left_columns;
                     for (const auto & col : asof_join_state.value.getColumns())
                         result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
                     chassert(i == result_cols.size());
@@ -1267,9 +1282,8 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                     if (isLeft(kind))
                     {
                         /// return row with default values at right side
-                        size_t i = 0;
-                        for (const auto & col : left_columns)
-                            result_cols[i++]->insertFrom(*col, lpos);
+                        left_rows_data.push_back(lpos);
+                        size_t i = num_left_columns;
                         for (; i < result_cols.size(); ++i)
                             output_types[i]->insertDefaultInto(*result_cols[i]);
                         chassert(i == result_cols.size());
@@ -1285,9 +1299,8 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
         {
             if (asof_join_state.hasMatch(left_cursor, asof_inequality))
             {
-                size_t i = 0;
-                for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
+                left_rows_data.push_back(lpos);
+                size_t i = num_left_columns;
                 for (const auto & col : asof_join_state.value.getColumns())
                     result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
                 chassert(i == result_cols.size());
@@ -1305,9 +1318,8 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
             if (isLeft(kind) && num)
             {
                 /// return them with default values at right side
-                size_t i = 0;
-                for (const auto & col : left_columns)
-                    result_cols[i++]->insertRangeFrom(*col, lpos, num);
+                addRange(left_rows_data, lpos, lpos + num);
+                size_t i = num_left_columns;
                 for (; i < result_cols.size(); ++i)
                     output_types[i]->insertManyDefaultsInto(*result_cols[i], num);
                 chassert(i == result_cols.size());
@@ -1319,8 +1331,7 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
             nextDistinct(right_cursor);
         }
     }
-    size_t num_rows = result_cols.empty() ? 0 : result_cols.front()->size();
-    return Status(Chunk(std::move(result_cols), num_rows));
+    return Status(asofJoinResult(left_columns, *left_rows, result_cols));
 }
 
 
