@@ -44,14 +44,14 @@ public:
     public:
         explicit MessageInfo(const KafkaConsumer2 & kafka_consumer_);
 
-        String currentTopic() const;
-        int32_t currentPartition() const;
-        int64_t currentOffset() const;
-        String currentKey() const;
-        String currentPayload() const;
+        [[nodiscard]] String currentTopic() const;
+        [[nodiscard]] int32_t currentPartition() const;
+        [[nodiscard]] int64_t currentOffset() const;
+        [[nodiscard]] String currentKey() const;
+        [[nodiscard]] String currentPayload() const;
         /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
-        std::optional<int64_t> currentTimestampMs() const;
-        const std::vector<Kafka::RecordHeader> & currentHeaderList() const;
+        [[nodiscard]] std::optional<int64_t> currentTimestampMs() const;
+        [[nodiscard]] const std::vector<Kafka::RecordHeader> & currentHeaderList() const;
 
     private:
         const KafkaConsumer2 & kafka_consumer;

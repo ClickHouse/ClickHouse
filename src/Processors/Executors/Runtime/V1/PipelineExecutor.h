@@ -9,6 +9,7 @@
 
 #include <queue>
 #include <memory>
+#include <mutex>
 
 namespace DB
 {
@@ -45,6 +46,7 @@ public:
     void cancelReading() override;
     void setReadProgressCallback(ReadProgressCallbackPtr callback) override;
     void setStepProfiler(StepProfilerPtr step_profiler_) override;
+    void setExceptionCallback(std::function<void()> callback) override;
 
 private:
     /// Outlives graph registrations, including when construction fails.
@@ -64,7 +66,6 @@ private:
     bool profile_processors = false;
     /// system.opentelemetry_span_log
     bool trace_processors = false;
-    bool trace_cpu_scheduling = false;
 
     std::atomic<IProcessor::CancelReason> cancel_reason = IProcessor::CancelReason::NotCancelled;
     std::atomic_bool cancelled_reading = false;
@@ -73,10 +74,12 @@ private:
 
     ReadProgressCallbackPtr read_progress_callback;
     StepProfilerPtr step_profiler;
+    std::function<void()> exception_callback;
+    /// The exception that cancelled the execution, rethrown once the threads are joined.
+    std::once_flag cancel_exception_once;
+    std::exception_ptr cancel_exception;
 
-    /// This queue can grow a lot and lead to OOM, so it is allocated through a tracking
-    /// allocator that throws instead of overcommitting.
-    using Queue = DevectorQueueWithMemoryTracking<IProcessor *>;
+    using Queue = ExecutingGraph::Queue;
 
     void initializeExecution(size_t num_threads, bool concurrency_control); /// Initialize executor contexts and task_queue.
     void finalizeExecution(); /// Check all processors are finished.
@@ -87,6 +90,8 @@ private:
     void executeSingleThread(size_t thread_num, WorkloadResources && resources);
     void finish();
     void detachSpillables();
+    void cancelWithException(std::exception_ptr cause);
+    void logAndRethrowException();
 
     // Methods for CPU scheduling
     SlotAllocationPtr allocateCPU(size_t num_threads, bool concurrency_control, bool lazy_allocation);

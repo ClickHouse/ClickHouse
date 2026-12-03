@@ -135,7 +135,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserToken parser_opening_round_bracket(TokenType::OpeningRoundBracket);
     ParserToken parser_closing_round_bracket(TokenType::ClosingRoundBracket);
 
-    ParserCompoundIdentifier parser_name;
+    ParserCompoundIdentifier parser_name(/* table_name_with_optional_uuid = */ false, /* allow_query_parameter = */ true);
     ParserStringLiteral parser_string_literal;
     ParserStringAndSubstitution parser_string_and_substituion;
     ParserCompoundColumnDeclaration parser_col_decl(/* require_type = */ true, /* allow_null_modifiers = */ true);
@@ -1336,6 +1336,7 @@ These `ALTER` statements modify entities related to role-based access control:
 |---------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
 | [ALTER TABLE ... MODIFY COMMENT](/reference/statements/alter/comment)  | Adds, modifies, or removes comments to the table, regardless if it was set before or not. |
 | [ALTER DATABASE ... MODIFY COMMENT](/reference/statements/alter/database-comment) | Adds, modifies, or removes comments to the database, regardless if it was set before or not. |
+| [ALTER DATABASE ... MODIFY SETTING](/reference/statements/alter/database-setting) | Changes settings of a database engine. |
 | [ALTER NAMED COLLECTION](/reference/statements/alter/named-collection) | Modifies [Named Collections](/concepts/features/configuration/server-config/named-collections).                   |
 | [ALTER HANDLER](/reference/statements/create/handler#alter-handler) | Modifies a SQL-defined HTTP handler created by [CREATE HANDLER](/reference/statements/create/handler). |
 
@@ -1373,7 +1374,7 @@ Mutations are totally ordered by their creation order and are applied to each pa
 
 A mutation query returns immediately after the mutation entry is added (in case of replicated tables to ZooKeeper, for non-replicated tables - to the filesystem). The mutation itself executes asynchronously using the system profile settings. To track the progress of mutations you can use the [`system.mutations`](/reference/system-tables/mutations) table. A mutation that was successfully submitted will continue to execute even if ClickHouse servers are restarted. There is no way to roll back the mutation once it is submitted, but if the mutation is stuck for some reason it can be cancelled with the [`KILL MUTATION`](/reference/statements/kill#kill-mutation) query.
 
-Entries for finished mutations are not deleted right away (the number of preserved entries is determined by the `finished_mutations_to_keep` storage engine parameter). Older mutation entries are deleted.
+Entries for finished mutations are not deleted right away (the number of preserved entries is determined by the `finished_mutations_to_keep` storage engine parameter; if it is set to zero, no finished mutation entries are kept). Older mutation entries are deleted.
 
 ## Execution cost and completion {#execution-cost-and-completion}
 
@@ -1559,6 +1560,8 @@ Example:
 ```sql
 ALTER TABLE visits CLEAR COLUMN browser IN PARTITION tuple()
 ```
+
+For tables of the `MergeTree` family, `CLEAR COLUMN` also accepts the virtual columns [`_block_number` and `_block_offset`](/reference/engines/table-engines/mergetree-family/mergetree#virtual-columns). Either name clears both of them, so that a part returns its minimum block number as `_block_number` and `_part_offset` as `_block_offset`.
 
 ## COMMENT COLUMN {#comment-column}
 
@@ -1978,10 +1981,34 @@ Note that:
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table1` must be more granular, see [Tables with Different Partition Keys](#attach-partition-from-different-partition-keys).
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+### Tables with Different Partition Keys {#attach-partition-from-different-partition-keys}
+
+The partition key of `table1` can be different from the partition key of `table2` if it is more granular: all rows of a partition of `table1` belong to one partition of `table2`. For example, a partition of a table with `PARTITION BY toDate(time)` can be attached to a table with `PARTITION BY toYYYYMM(time)`, or to a table without a partition key. The data is not rewritten, as with the same partition key.
+
+In this case `partition_expr` is a partition of `table1`, and the partition of `table2` is determined by the data:
+
+```sql
+CREATE TABLE daily (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toDate(time) ORDER BY time;
+CREATE TABLE monthly (time DateTime, value UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(time) ORDER BY time;
+
+INSERT INTO daily VALUES ('2026-11-29 12:00:00', 1), ('2026-11-30 12:00:00', 2);
+
+-- The data is attached to the partition `202611` of the table `monthly`.
+ALTER TABLE monthly ATTACH PARTITION '2026-11-30' FROM daily;
+```
+
+ClickHouse does not read the data to find the partition of `table2`. It uses the minimum and maximum values of the columns of the partition key, which are stored in every data part. The query is executed if every expression of the partition key of `table2` is one of the following:
+
+- An expression of columns that have a single value in the partition of `table1`. It can have any functions. For example, `PARTITION BY date` in `table1` and `PARTITION BY toYYYYMM(date)` in `table2`, or `PARTITION BY (region, date)` in `table1` and `PARTITION BY cityHash64(region) % 16` in `table2`.
+- A column inside functions that are monotonic in the range of its values in the partition of `table1`, and that have the same value at both ends of the range. Examples of such functions are `toYYYYMM`, `toStartOfMonth`, `toDate` and `intDiv`. For example, `PARTITION BY toDate(time)` in `table1` and `PARTITION BY toYYYYMM(time)` in `table2`.
+
+Otherwise the query throws an exception, even if all rows of the partition belong to one partition of `table2`. In particular, the partition key of `table2` can use only the columns that the partition key of `table1` uses. These columns must be of an integer type, `Decimal`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, `Enum`, `String`, `FixedString`, `UUID`, `IPv4` or `IPv6`, possibly inside `LowCardinality`. Columns of floating-point and `Nullable` types are not supported.
 
 ## REPLACE PARTITION {#replace-partition}
 
@@ -2015,7 +2042,8 @@ This query moves the data partition from the `table_source` to `table_dest` with
 For the query to run successfully, the following conditions must be met:
 
 - Both tables must have the same structure.
-- Both tables must have the same partition key, the same order by key and the same primary key.
+- Both tables must have the same order by key and the same primary key.
+- Both tables must have the same partition key, or the partition key of `table_source` must be more granular. The conditions are the same as for [ATTACH PARTITION FROM](#attach-partition-from-different-partition-keys). For example, a partition of a table with `PARTITION BY toDate(time)` can be moved to a table with `PARTITION BY toYYYYMM(time)`.
 - Both tables must have the same storage policy.
 - Both tables must be the same engine family (replicated or non-replicated).
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
@@ -2198,6 +2226,8 @@ ALTER TABLE mt DELETE IN PARTITION ID '2' WHERE p = 2;
 ## REWRITE PARTS {#rewrite-parts}
 
 This will rewrite the parts from scratch, using all new settings. This makes sense because table-level settings like `use_const_adaptive_granularity` are applied only for newly written parts by default.
+
+The serialization kind of each column (`Sparse` or `Default`) is chosen again from the counts of default values stored in the part, as merges do. If the same mutation also changes the data or materializes an index, statistics or a projection, for example an `UPDATE`, a `MATERIALIZE INDEX` or a pending lightweight update, the part keeps its serialization kinds. A part without such counts, for example one written with `ratio_of_defaults_for_sparse_serialization = 1`, gets them from the first rewrite. A second rewrite then chooses its serialization kinds.
 
 ### Example {#example-rewrite-parts}
 
@@ -2631,11 +2661,11 @@ The following operations are available:
 
 ## ADD INDEX {#add-index}
 
-`ALTER TABLE [db.]table_name [ON CLUSTER cluster] ADD INDEX [IF NOT EXISTS] name expression TYPE type [GRANULARITY value] [FIRST|AFTER name]` - Adds index description to tables metadata.
+`ALTER TABLE [db.]table_name [ON CLUSTER cluster] ADD INDEX [IF NOT EXISTS] name expression TYPE type [GRANULARITY value] [FIRST|AFTER name]` - Adds index description to tables metadata. [`CREATE INDEX`](/reference/statements/create/skipping-index) adds an index with a standalone statement.
 
 ## DROP INDEX {#drop-index}
 
-`ALTER TABLE [db.]table_name [ON CLUSTER cluster] DROP INDEX [IF EXISTS] name` - Removes index description from tables metadata and deletes index files from disk. Implemented as a [mutation](/reference/statements/alter/index#mutations).
+`ALTER TABLE [db.]table_name [ON CLUSTER cluster] DROP INDEX [IF EXISTS] name` - Removes index description from tables metadata and deletes index files from disk. Implemented as a [mutation](/reference/statements/alter/index#mutations). [`DROP INDEX ... ON`](/reference/statements/drop#drop-index) is the standalone form.
 
 ## MATERIALIZE INDEX {#materialize-index}
 
@@ -2668,7 +2698,7 @@ ALTER TABLE [db.]table_name [ON CLUSTER cluster] MATERIALIZE INDEX [IF EXISTS] n
 ALTER TABLE [db.]table_name [ON CLUSTER cluster] CLEAR INDEX [IF EXISTS] name [IN PARTITION partition_name]
 )",
         .parent = "ALTER",
-        .related = {"ALTER", "CREATE TABLE", "HYPOTHETICAL INDEX", "ALTER TABLE ... PROJECTION"},
+        .related = {"ALTER", "CREATE TABLE", "CREATE INDEX", "HYPOTHETICAL INDEX", "ALTER TABLE ... PROJECTION"},
     };
 
     documentation["ALTER TABLE ... PROJECTION"] =
@@ -3135,8 +3165,6 @@ ALTER TABLE [db.]name [ON CLUSTER cluster] CLEAR PROJECTION [IF EXISTS] name [IN
     documentation["ALTER TABLE ... STATISTICS"] =
     {
         .description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 <CloudNotSupportedBadge/>
 
 The following operations are available:
@@ -3264,6 +3292,63 @@ ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY COMMENT 'Comment'
 )",
         .parent = "ALTER",
         .related = {"ALTER", "ALTER DATABASE ... MODIFY COMMENT", "CREATE TABLE", "SHOW"},
+    };
+
+    documentation["ALTER DATABASE ... MODIFY SETTING"] =
+    {
+        .description = R"DOCS_MD(
+Changes settings of a database engine. The settings that can be changed depend on the engine; not every engine or setting supports modification after database creation.
+
+This statement changes database engine settings, not session settings or defaults for tables in the database.
+
+## Syntax {#syntax}
+
+```sql
+ALTER DATABASE database_name [ON CLUSTER cluster]
+MODIFY SETTING setting_name = value [, ...]
+```
+
+Use `ON CLUSTER` to execute the statement on all hosts in the specified cluster.
+The statement requires the `ALTER DATABASE SETTINGS` privilege.
+
+## Supported settings {#supported-settings}
+
+Refer to the documentation for the database engine for its settings and restrictions. For example:
+
+- [`Atomic`](/reference/engines/database-engines/atomic) and [`Ordinary`](/reference/engines/database-engines/ordinary) support changing `max_tables`.
+- [`MaterializedPostgreSQL`](/reference/engines/database-engines/materialized-postgresql) supports changing selected replication settings, such as `materialized_postgresql_max_block_size`.
+- [`DataLakeCatalog`](/reference/engines/database-engines/datalake) supports changing selected catalog settings; the available settings depend on the catalog type.
+
+An unsupported engine or setting causes an exception.
+
+## Example {#example}
+
+Change the maximum number of tables in an `Atomic` database:
+
+```sql
+CREATE DATABASE example_database ENGINE = Atomic;
+
+ALTER DATABASE example_database MODIFY SETTING max_tables = 100;
+
+SHOW CREATE DATABASE example_database;
+```
+
+Set `max_tables` to `0` to remove this database-level limit:
+
+```sql
+ALTER DATABASE example_database MODIFY SETTING max_tables = 0;
+```
+
+## Related content {#related-content}
+
+- [Database engines](/reference/engines/database-engines)
+- [`ALTER TABLE ... MODIFY SETTING`](/reference/statements/alter/setting)
+)DOCS_MD",
+        .syntax = R"(
+ALTER DATABASE database_name [ON CLUSTER cluster] MODIFY SETTING setting_name = value [, ...]
+)",
+        .parent = "ALTER",
+        .related = {"ALTER", "ALTER DATABASE ... MODIFY COMMENT", "ALTER TABLE ... MODIFY SETTING", "CREATE DATABASE", "SHOW"},
     };
 
     documentation["ALTER DATABASE ... MODIFY COMMENT"] =
@@ -3619,6 +3704,10 @@ ALTER TABLE [db].name [ON CLUSTER cluster] APPLY DELETED MASK [IN PARTITION part
     documentation["ALTER TABLE ... APPLY PATCHES"] =
     {
         .description = R"DOCS_MD(
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge/>
+
 ```sql
 ALTER TABLE [db.]table [ON CLUSTER cluster] APPLY PATCHES [IN PARTITION partition_id]
 ```

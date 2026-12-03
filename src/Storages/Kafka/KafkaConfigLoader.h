@@ -13,6 +13,7 @@
 namespace DB
 {
 struct KafkaSettings;
+class NamedCollection;
 class VirtualColumnsDescription;
 class StorageKafka2;
 
@@ -81,5 +82,11 @@ struct KafkaConfigLoader
     /// properties is meaningful for the in-tree client; every other property
     /// found in the `<kafka>` sections is logged and ignored.
     static Kafka2Configuration getKafka2Configuration(StorageKafka2 & storage, const Kafka2ConfigParams & params);
+
+    /// Throws if a named collection created with SQL sets a librdkafka property that is not explicitly allowed.
+    /// The same check is done when the configuration of a consumer or a producer is loaded, because the named
+    /// collection can change while the table exists.
+    static void checkNamedCollection(const NamedCollection & collection);
+    static bool isSensitiveNamedCollectionKey(std::string_view key);
 };
 }
