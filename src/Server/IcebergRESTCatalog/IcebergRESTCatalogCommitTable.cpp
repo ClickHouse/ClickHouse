@@ -241,9 +241,18 @@ void checkSourceColumns(const Poco::JSON::Object & metadata)
     checkSourceColumnsExist(*sort_order, column_ids, "default sort order");
 }
 
+enum class SchemaColumnKind : uint8_t
+{
+    StructField,
+    ListElement,
+    MapKey,
+    MapValue,
+};
+
 /// A column of a schema: struct field, list element, map key, or map value.
 struct SchemaColumn
 {
+    SchemaColumnKind kind;
     /// Primitive type name. For a nested type: `struct`, `list` or `map`.
     String type;
     bool required = false;
@@ -257,17 +266,18 @@ using SchemaColumns = MapWithMemoryTracking<Int64, SchemaColumn>;
 void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent_id, SchemaColumns & columns)
 {
     /// Add one column, then columns inside it.
-    auto add_column = [&](const Poco::JSON::Object & column, const String & id_key, const String & type_key, bool required)
+    auto add_column = [&](
+        const Poco::JSON::Object & column, SchemaColumnKind column_kind, const String & id_key, const String & type_key, bool required)
     {
         const auto id = getInteger(column, id_key);
         if (column.isObject(type_key))
         {
             const auto nested_type = getObject(column, type_key);
-            columns[id] = {getString(*nested_type, f_type), required, parent_id};
+            columns[id] = {column_kind, getString(*nested_type, f_type), required, parent_id};
             collectColumns(*nested_type, id, columns);
         }
         else
-            columns[id] = {getString(column, type_key), required, parent_id};
+            columns[id] = {column_kind, getString(column, type_key), required, parent_id};
     };
 
     const auto kind = getString(type, f_type);
@@ -276,18 +286,18 @@ void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent
         for (const auto & element : *getArray(type, f_fields))
         {
             const auto & field = *element.extract<Poco::JSON::Object::Ptr>();
-            add_column(field, f_id, f_type, field.getValue<bool>(f_required));
+            add_column(field, SchemaColumnKind::StructField, f_id, f_type, field.getValue<bool>(f_required));
         }
     }
     else if (kind == f_list)
     {
-        add_column(type, f_element_id, f_element, type.getValue<bool>(f_element_required));
+        add_column(type, SchemaColumnKind::ListElement, f_element_id, f_element, type.getValue<bool>(f_element_required));
     }
     else if (kind == f_map)
     {
         /// Map key is always required.
-        add_column(type, f_key_id, f_key, true);
-        add_column(type, f_value_id, f_value, type.getValue<bool>(f_value_required));
+        add_column(type, SchemaColumnKind::MapKey, f_key_id, f_key, true);
+        add_column(type, SchemaColumnKind::MapValue, f_value_id, f_value, type.getValue<bool>(f_value_required));
     }
 }
 
@@ -306,11 +316,20 @@ void validateNewColumn(Int64 id, const SchemaColumn & column, const SchemaColumn
     if (id <= last_column_id)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Field id {} of a new column must be greater than last-column-id {}", id, last_column_id);
 
+    const bool is_inside_current_column = column.parent_id && current_columns.contains(*column.parent_id);
+
+    /// Data files store list elements, map keys and map values by field id, so these keep their field ids.
+    /// Only a struct can get a new column.
+    if (is_inside_current_column && column.kind != SchemaColumnKind::StructField)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot change field id of list element, map key or map value of column with field id {} to {}", *column.parent_id, id);
+
     /// Column must be optional, because existing rows read it as null.
     /// Inside a new nested column it can be required. Existing rows read whole nested column as null.
     /// TODO: with format version 3, allow a required column that has `initial-default`.
-    const bool is_inside_new_column = column.parent_id && !current_columns.contains(*column.parent_id);
-    if (column.required && !is_inside_new_column)
+    const bool is_top_level = !column.parent_id;
+    if (column.required && (is_top_level || is_inside_current_column))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "New column with field id {} must be optional", id);
 }
 
@@ -327,6 +346,10 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
     /// Data files store a nested column inside its parent, so a column cannot move to another parent.
     if (new_column.parent_id != current_column.parent_id)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot move column with field id {} to another parent column", id);
+
+    /// Data files store map keys and map values by field id, so a map cannot swap them.
+    if (new_column.kind != current_column.kind)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot swap map key and map value with field id {}", id);
 
     if (new_column.required && !current_column.required)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot change column with field id {} from optional to required", id);

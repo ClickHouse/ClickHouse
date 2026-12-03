@@ -2327,6 +2327,13 @@ def test_commit_schema_evolution(started_cluster):
     struct_with_name = {"id": 4, "name": "s", "required": False, "type": {"type": "struct", "fields": [name_column]}}
     assert_schema_rejected(schema_of(id_column, struct_with_name))
 
+    # Add list column `tags`. Its elements have field id 5.
+    tags_type = {"type": "list", "element-id": 5, "element-required": False, "element": "string"}
+    tags = {"id": 4, "name": "tags", "required": False, "type": tags_type}
+    commit_schema(schema_of(id_column, name_column, tags))
+    # Data files store elements of `tags` with field id 5, so the elements cannot get field id 6.
+    assert_schema_rejected(schema_of(id_column, name_column, tags | {"type": tags_type | {"element-id": 6}}))
+
     # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
     for schema_id in [-1, 5]:
         response = commit_table(ns, "events", [], [set_current_schema(schema_id)], expected_code=400)
