@@ -1809,7 +1809,8 @@ void AggregatingTransform::consume(Chunk chunk)
                 key_columns,
                 aggregate_columns,
                 no_more_keys,
-                adaptive_context.get()))
+                adaptive_context.get(),
+                &is_cancelled))
             is_consume_finished = true;
     }
 
