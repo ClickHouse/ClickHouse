@@ -265,6 +265,7 @@ static Plan getPlan(
     std::vector<ProcessedManifestFileEntryPtr> all_positional_delete_files;
     std::unordered_set<String> seen_position_delete_files;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, size_t> data_manifest_indexes;
+    std::unordered_map<Int64, std::unordered_set<String>> snapshot_id_to_live_files;
     for (const auto & snapshot : snapshots_info)
     {
         auto manifest_list = getManifestList(object_storage, persistent_table_components, context, snapshot.manifest_list_path, log);
@@ -283,14 +284,17 @@ static Plan getPlan(
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
                 new_data_manifest = &plan.data_manifests.emplace_back(ManifestFilePlan{.path = manifest_file.manifest_file_path});
+            auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
-                if (seen_position_delete_files
-                        .insert(persistent_table_components.path_resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key))
-                        .second)
+            {
+                auto identity = resolver.storageIdentity(pos_delete_file->parsed_entry->file_path_key);
+                live_files.insert(identity);
+                if (seen_position_delete_files.insert(std::move(identity)).second)
                 {
                     all_positional_delete_files.push_back(pos_delete_file);
                     plan.replaced_files.insert(resolver.resolve(pos_delete_file->parsed_entry->file_path_key));
                 }
+            }
 
             for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
             {
@@ -299,6 +303,7 @@ static Plan getPlan(
                     plan.partitions.push_back({});
 
                 plan.replaced_files.insert(resolver.resolve(data_file->parsed_entry->file_path_key));
+                live_files.insert(resolver.storageIdentity(data_file->parsed_entry->file_path_key));
                 IcebergDataObjectInfoPtr data_object_info = std::make_shared<IcebergDataObjectInfo>(
                     data_file,
                     resolver.resolve(data_file->parsed_entry->file_path_key),
@@ -335,6 +340,22 @@ static Plan getPlan(
                 plan.snapshot_id_to_data_files[snapshot.snapshot_id].push_back(data_file_ptr);
             }
         }
+    }
+
+    for (const auto & snapshot : snapshots_info)
+    {
+        const auto parent_live_files = snapshot_id_to_live_files.find(snapshot.parent_id);
+        if (parent_live_files == snapshot_id_to_live_files.end())
+            continue;
+        const auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
+        for (const auto & file : parent_live_files->second)
+            if (!live_files.contains(file))
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Iceberg compaction does not support a table history with a snapshot that removes files, such as `DROP PARTITION`: "
+                    "snapshot {} removes {}. The table is left unchanged.",
+                    snapshot.snapshot_id,
+                    file);
     }
 
     for (const auto & delete_file : all_positional_delete_files)
@@ -929,20 +950,9 @@ bool overwriteIsPositionDeleteOnly(const SnapshotSummaryUpdateOverwrite & update
     {
         case SnapshotSummaryOperation::APPEND:
             return summary->getUpdate<SnapshotSummaryUpdateAppend>();
-        case SnapshotSummaryOperation::DELETE: {
-            const auto update = summary->getUpdate<SnapshotSummaryUpdateDelete>();
-            if (update.deleted_data_files != 0 || update.removed_records != 0 || update.removed_position_delete_files != 0
-                || update.removed_equality_delete_files != 0)
-                throw DB::Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "Iceberg compaction does not support a table history with a snapshot that removes files, such as `DROP PARTITION`: "
-                    "snapshot {} removes {} data files and {} delete files. The table is left unchanged.",
-                    history_record.snapshot_id,
-                    update.deleted_data_files,
-                    update.removed_position_delete_files + update.removed_equality_delete_files);
+        case SnapshotSummaryOperation::DELETE:
             /// TODO: `TRUNCATE` writes an empty `delete` snapshot. Compaction drops it from the rewritten history. Support it before compaction leaves experimental.
             return std::nullopt;
-        }
         case SnapshotSummaryOperation::OVERWRITE: {
             if (overwriteIsPositionDeleteOnly(summary->getUpdate<Iceberg::SnapshotSummaryUpdateOverwrite>()))
                 return std::nullopt;

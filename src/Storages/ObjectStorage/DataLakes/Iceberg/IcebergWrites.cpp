@@ -970,10 +970,16 @@ bool IcebergWriteSession::initializeMetadata()
                         addInsertedFileEntries(manifest, partition_key, *writer, data_file_sort_order_id);
                     if (compaction_searcher)
                     {
-                        const auto merged = Iceberg::mergeManifests(
-                            manifest, compaction_searcher->getManifestsForMerge(partition_key), partition_key,
-                            static_cast<Int32>(current_schema_id), persistent_table_components, object_storage, context);
-                        for (const auto & merged_manifest : merged)
+                        const auto schema_id = static_cast<Int32>(current_schema_id);
+                        const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
+                            partition_key,
+                            [&](const ManifestFileCacheKey & candidate)
+                            {
+                                return Iceberg::canMergeManifest(
+                                    candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
+                            });
+                        Iceberg::mergeManifests(manifest, manifests_to_merge, schema_id, persistent_table_components, object_storage, context);
+                        for (const auto & merged_manifest : manifests_to_merge)
                             merged_manifests.insert(merged_manifest.manifest_file_path.serialize());
                     }
                     writeManifest(std::move(manifest), new_snapshot);

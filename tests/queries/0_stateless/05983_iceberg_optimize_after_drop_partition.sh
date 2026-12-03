@@ -28,6 +28,26 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO ${TABLE} VALUES (2, 3), (2, 4)"
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} DELETE WHERE v = 4"
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${TABLE} DROP PARTITION 1"
 
+# The removal metrics of a snapshot summary are optional, so publish the same metadata with only `operation` in the summary
+# of the snapshot of `DROP PARTITION`.
+python3 - "${TABLE_PATH}metadata" <<'PY'
+import json, os, re, sys
+metadata_dir = sys.argv[1]
+version = max(int(m.group(1)) for f in os.listdir(metadata_dir) if (m := re.fullmatch(r"v(\d+)\.metadata\.json", f)))
+with open(os.path.join(metadata_dir, f"v{version}.metadata.json")) as f:
+    metadata = json.load(f)
+for snapshot in metadata["snapshots"]:
+    if snapshot["snapshot-id"] == metadata["current-snapshot-id"]:
+        assert snapshot["summary"]["operation"] == "delete"
+        snapshot["summary"] = {"operation": "delete"}
+with open(os.path.join(metadata_dir, f"v{version + 1}.metadata.json"), "w") as f:
+    json.dump(metadata, f)
+hint = os.path.join(metadata_dir, "version-hint.text")
+if os.path.exists(hint):
+    with open(hint, "w") as f:
+        f.write(str(version + 1))
+PY
+
 echo "--- before OPTIMIZE"
 ${CLICKHOUSE_CLIENT} --query "SELECT p, v FROM ${TABLE} ORDER BY p, v"
 

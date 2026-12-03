@@ -4,6 +4,8 @@
 
 #if USE_AVRO
 
+#include <functional>
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
@@ -40,7 +42,7 @@ public:
 
     void addManifest(const ManifestFileCacheKey & manifest);
 
-    ManifestFileCacheKeys getManifestsForMerge(const Row & partition) const;
+    ManifestFileCacheKeys getManifestsForMerge(const Row & partition, const std::function<bool(const ManifestFileCacheKey &)> & can_merge) const;
 
 private:
     struct SinglePartitionManifest
@@ -55,10 +57,18 @@ private:
     std::vector<SinglePartitionManifest> manifests;
 };
 
-ManifestFileCacheKeys mergeManifests(
+bool canMergeManifest(
+    const ManifestFileCacheKey & manifest,
+    const Row & partition,
+    Int32 schema_id,
+    const String & file_format,
+    const PersistentTableComponents & persistent_table_components,
+    ObjectStoragePtr object_storage,
+    ContextPtr context);
+
+void mergeManifests(
     Manifest & target,
     const ManifestFileCacheKeys & manifests,
-    const Row & partition,
     Int32 schema_id,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,

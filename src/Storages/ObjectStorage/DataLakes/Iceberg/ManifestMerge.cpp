@@ -190,13 +190,16 @@ void ManifestCompactionSearcher::addManifest(const ManifestFileCacheKey & manife
         manifests.push_back({manifest, std::move(*partition)});
 }
 
-ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(const Row & partition) const
+ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(
+    const Row & partition, const std::function<bool(const ManifestFileCacheKey &)> & can_merge) const
 {
     ManifestFileCacheKeys result;
     size_t total_size = 0;
     for (auto it = manifests.rbegin(); it != manifests.rend(); ++it)
     {
         if (!isSamePartition(it->partition, partition))
+            continue;
+        if (!can_merge(it->manifest))
             continue;
         if (total_size + it->manifest.manifest_file_byte_size > settings.target_size_bytes)
             break;
@@ -208,40 +211,48 @@ ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(const Row
     return result;
 }
 
-ManifestFileCacheKeys mergeManifests(
+bool canMergeManifest(
+    const ManifestFileCacheKey & manifest,
+    const Row & partition,
+    Int32 schema_id,
+    const String & file_format,
+    const PersistentTableComponents & persistent_table_components,
+    ObjectStoragePtr object_storage,
+    ContextPtr context)
+{
+    auto log = getLogger("IcebergManifestMerge");
+    auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
+    if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
+        return false;
+    auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
+    const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
+    return std::none_of(
+        files.begin(),
+        files.end(),
+        [&](const auto & file)
+        {
+            return file->resolved_schema_id != schema_id || Poco::icompare(file->parsed_entry->file_format, file_format) != 0
+                || !isSamePartition(file->normalized_partition_key_value, partition);
+        });
+}
+
+void mergeManifests(
     Manifest & target,
     const ManifestFileCacheKeys & manifests,
-    const Row & partition,
     Int32 schema_id,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
     ContextPtr context)
 {
     auto log = getLogger("IcebergManifestMerge");
-    ManifestFileCacheKeys merged;
     for (const auto & manifest : manifests)
     {
-        auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
-        if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
-            continue;
-        auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
+        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, schema_id);
         const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
-        if (std::any_of(
-                files.begin(),
-                files.end(),
-                [&](const auto & file)
-                {
-                    return file->resolved_schema_id != schema_id || Poco::icompare(file->parsed_entry->file_format, target.getFormat()) != 0
-                        || !isSamePartition(file->normalized_partition_key_value, partition);
-                }))
-            continue;
-
         for (const auto & file : files)
             target.addEntry(makeExistingManifestEntry(*file, manifest));
-        merged.push_back(manifest);
         LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), files.size(), target.getPath().serialize());
     }
-    return merged;
 }
 
 }
