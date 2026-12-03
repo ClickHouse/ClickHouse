@@ -79,21 +79,14 @@ namespace
 
 size_t adjustIntraBufferOffset(size_t base_offset, const ReadBuffer & outer, const ReadBuffer & inner)
 {
-    if (outer.buffer().begin() != inner.buffer().begin())
+    const size_t outer_offset = outer.offset();
+    const size_t inner_offset = inner.offset();
+    if (outer_offset >= inner_offset)
     {
-        return base_offset;
-    }
-    if (inner.position() < inner.buffer().begin() || inner.position() > inner.buffer().end())
-    {
-        return base_offset;
+        return base_offset + (outer_offset - inner_offset);
     }
 
-    if (outer.position() >= inner.position())
-    {
-        return base_offset + static_cast<size_t>(outer.position() - inner.position());
-    }
-
-    const size_t rewind = static_cast<size_t>(inner.position() - outer.position());
+    const size_t rewind = inner_offset - outer_offset;
     return base_offset >= rewind ? base_offset - rewind : 0;
 }
 
@@ -107,13 +100,18 @@ std::pair<size_t, bool> getDataOffsetAndRawnessMaybeCompressed(const ReadBuffer 
     {
         const auto & wrapped = delegate->getWrappedReadBuffer();
         auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(wrapped);
-        if (is_raw && !delegate->buffer().empty() && delegate->buffer().begin() != wrapped.buffer().begin())
+        if (is_raw)
         {
-            offset += delegate->offset();
-        }
-        else if (is_raw)
-        {
-            offset = adjustIntraBufferOffset(offset, *delegate, wrapped);
+            const size_t delegate_buf_size = delegate->offset() + delegate->available();
+            const size_t wrapped_buf_size = wrapped.offset() + wrapped.available();
+            if (delegate_buf_size > 0 && wrapped_buf_size == 0)
+            {
+                offset += delegate->offset();
+            }
+            else if (delegate_buf_size == wrapped_buf_size && delegate_buf_size > 0)
+            {
+                offset = adjustIntraBufferOffset(offset, *delegate, wrapped);
+            }
         }
         return {offset, is_raw};
     }
