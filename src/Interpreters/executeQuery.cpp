@@ -3107,18 +3107,24 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskSecretsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
             /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            String masked_query = out_ast->formatForLogging();
 
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
             /// the query hide these values too.
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), out_ast->formatForLogging()));
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), masked_query));
+
+            maskSecretsInText(masked_query);
+            query_for_logging = wipeSensitiveDataAndCutToLength(std::move(masked_query), log_queries_cut_to_length, false);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            auto masked_query = maskSecretsInText(std::string_view(query));
+            query_for_logging = wipeSensitiveDataAndCutToLength(masked_query ? std::move(*masked_query) : query, log_queries_cut_to_length, true);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3132,7 +3138,8 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        auto masked_query = maskSecretsInText(std::string_view(query));
+        query_for_logging = wipeSensitiveDataAndCutToLength(masked_query ? std::move(*masked_query) : query, log_queries_cut_to_length, true);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);

@@ -26,6 +26,10 @@ SELECT 'exception_leaks', count()
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND exception LIKE '%SECRET\_06017\_%';
 
+SELECT 'query_leaks', count()
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query LIKE '%SECRET\_06017\_%';
+
 SELECT 'text_log_leaks', count()
 FROM system.text_log
 WHERE event_date >= yesterday()
