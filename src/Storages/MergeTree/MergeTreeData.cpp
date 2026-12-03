@@ -6024,7 +6024,7 @@ size_t MergeTreeData::clearEmptyParts()
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
-    if (!supportsLightweightUpdate() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
+    if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
@@ -15664,6 +15664,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
             .source_data_version = patch.source_data_version,
             .perform_alter_conversions = patch.perform_alter_conversions,
             .sorting_key = std::move(patch.sorting_key),
+            .sorted_by_identity_within_keys = patch.sorted_by_identity_within_keys,
             .stored_sorting_key_columns = std::move(patch.stored_sorting_key_columns),
         });
     }
@@ -15732,20 +15733,23 @@ PatchPartMetadata MergeTreeData::getPatchPartMetadata(const IMergeTreeDataPart &
     return patch_metadata;
 }
 
-std::shared_ptr<const KeyDescription> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const
+std::pair<std::shared_ptr<const KeyDescription>, bool> MergeTreeData::getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const
 {
     auto patch_metadata = getPatchPartMetadata(patch_part, getContext());
+    const auto & patch_sorting_key = patch_metadata.metadata->getSortingKey();
 
     std::lock_guard lock(patch_parts_sorting_keys_mutex);
     auto main_metadata = getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
-    size_t effective_key_size = getEffectivePatchSortingKeySize(patch_metadata.metadata->getSortingKey(), main_metadata);
+    size_t effective_key_size = getEffectivePatchSortingKeySize(patch_sorting_key, main_metadata);
 
     auto & sorting_key = patch_parts_sorting_keys_cache[effective_key_size];
 
     if (!sorting_key)
         sorting_key = getEffectivePatchSortingKey(effective_key_size, main_metadata);
 
-    return sorting_key;
+    /// A patch part is sorted by (<stored key>, _block_number, _block_offset).
+    bool sorted_by_identity_within_keys = effective_key_size + 2 == patch_sorting_key.column_names.size();
+    return {sorting_key, sorted_by_identity_within_keys};
 }
 
 MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
@@ -15756,7 +15760,7 @@ MergeTreeData::MergingParams MergeTreeData::getMergingParamsForPatchParts()
     return params;
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() const
 {
     /// TODO(unique-key): support lightweight updates.
     if (auto uk_metadata = getInMemoryMetadataPtr(getContext(), false); uk_metadata->hasUniqueKey())
@@ -15781,6 +15785,27 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
             "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
+
+    return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    const auto & columns = metadata->getColumns();
+    for (const auto & column : getAllPatchPartSystemColumns())
+    {
+        if (columns.has(column.name))
+            return std::unexpected(PreformattedMessage::create(
+                "Lightweight updates are not supported for tables with a column named {}, "
+                "because lightweight updates use the virtual column with this name. "
+                "Rename the column to use lightweight updates",
+                backQuote(column.name)));
+    }
 
     return {};
 }
