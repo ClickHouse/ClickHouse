@@ -103,7 +103,7 @@ public:
                 const IColumn & inner_column = assert_cast<const ColumnConst &>(*result.column).getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
+                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
                 node = make_intrusive<ASTLiteral>(out.str());
             }
         }
