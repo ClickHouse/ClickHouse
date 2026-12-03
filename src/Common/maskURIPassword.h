@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -64,8 +65,17 @@ bool maskPresignedURLParameters(std::string & url);
   * valid, is not masked.
   *
   * The argument must be one whole URL, not a URL embedded in a longer string: a parameter value ends at
-  * `&`, at `#` or at the end of the text.
+  * `&`, at `#` or at the end of the text. For free text use `maskSecretsInText`.
   */
 bool maskURICredentials(std::string & url);
+
+/** Hides credentials in free text, like an exception message or a log line, wherever the text came from:
+  *   - every URL in it with `maskURICredentials`. A URL starts at its scheme and ends at whitespace, a control
+  *     character, a quote, `<`, `>` or `\`, without a trailing `)`, `,`, `;`, `.` or `:`;
+  *   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators.
+  * Returns the masked text, or nothing when there was nothing to mask. Costs a few substring searches otherwise.
+  */
+std::optional<std::string> maskSecretsInText(std::string_view text);
+bool maskSecretsInText(std::string & text);
 
 }

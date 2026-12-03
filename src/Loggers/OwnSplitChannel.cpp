@@ -9,6 +9,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/setThreadName.h>
 
 #include <Poco/Message.h>
@@ -34,6 +35,20 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
+}
+
+/// Hides credentials with `maskSecretsInText`, then applies `query_masking_rules`.
+static void maskLogMessage(Poco::Message & msg)
+{
+    std::optional<std::string> text = maskSecretsInText(std::string_view(msg.getText()));
+    if (const auto & masker = SensitiveDataMasker::getInstance())
+    {
+        std::string wiped = text.value_or(msg.getText());
+        if (masker->wipeSensitiveDataThrow(wiped) > 0)
+            text = std::move(wiped);
+    }
+    if (text)
+        msg.setText(*text);
 }
 
 void OwnSplitChannel::open()
@@ -69,18 +84,7 @@ void OwnSplitChannel::log(Poco::Message && msg)
         && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
         return;
 
-    if (const auto & masker = SensitiveDataMasker::getInstance())
-    {
-        auto message_text = msg.getText();
-        auto matches = masker->wipeSensitiveDataThrow(message_text);
-        if (matches > 0)
-        {
-            msg.setText(message_text);
-            logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
-            return;
-        }
-    }
-
+    maskLogMessage(msg);
     logSplit(ExtendedLogMessage::getFrom(msg), logs_queue, getThreadName());
 }
 
@@ -151,9 +155,16 @@ void logToSystemTextLogQueue(
     elem.source_line = msg.getSourceLine();
     elem.message_format_string = msg.getFormatString();
 
+    /// The arguments are formatted into the message, so they are masked like it.
 #define SET_VALUE_IF_EXISTS(INDEX) \
-    if ((INDEX) <= msg.getFormatStringArgs().size()) \
-        (elem.value##INDEX) = msg.getFormatStringArgs()[(INDEX) - 1]
+    do \
+    { \
+        if ((INDEX) <= msg.getFormatStringArgs().size()) \
+        { \
+            (elem.value##INDEX) = msg.getFormatStringArgs()[(INDEX) - 1]; \
+            maskSecretsInText(elem.value##INDEX); \
+        } \
+    } while (false)
 
     SET_VALUE_IF_EXISTS(1);
     SET_VALUE_IF_EXISTS(2);
@@ -386,13 +397,7 @@ public:
         , msg_ext(ExtendedLogMessage::getFrom(msg))
         , msg_thread_name(getThreadName())
     {
-        if (const auto & masker = SensitiveDataMasker::getInstance())
-        {
-            auto message_text = msg.getText();
-            auto matches = masker->wipeSensitiveDataThrow(message_text);
-            if (matches > 0)
-                msg.setText(message_text);
-        }
+        maskLogMessage(msg);
     }
 
     Message msg; /// Need to keep a copy until we finish logging

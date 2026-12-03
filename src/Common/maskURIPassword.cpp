@@ -3,6 +3,9 @@
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 
+#include <algorithm>
+#include <array>
+
 /// Whether `authority` is `host [ ":" port ]` of RFC 3986, sections 3.2.2 and 3.2.3.
 static constexpr bool isURIHostAndPort(std::string_view authority)
 {
@@ -334,4 +337,121 @@ bool DB::maskURICredentials(std::string & url)
         masked = true;
     }
     return masked;
+}
+
+namespace
+{
+
+bool isEndOfURLInText(char c)
+{
+    return static_cast<unsigned char>(c) <= ' ' || c == '\x7f' || c == '\'' || c == '"' || c == '`' || c == '<' || c == '>' || c == '\\';
+}
+
+bool isSchemeCharacter(char c)
+{
+    return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
+}
+
+/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
+std::optional<std::string> maskURLsInText(std::string_view text)
+{
+    static constexpr std::string_view SEPARATOR = "://";
+
+    std::string result;
+    size_t copied = 0;
+    for (size_t separator = text.find(SEPARATOR); separator != std::string_view::npos; separator = text.find(SEPARATOR, separator + 1))
+    {
+        size_t begin = separator;
+        while (begin > copied && isSchemeCharacter(text[begin - 1]))
+            --begin;
+        while (begin < separator && !isAlphaASCII(text[begin]))
+            ++begin;
+        if (begin == separator)
+            continue;
+
+        size_t end = separator + SEPARATOR.size();
+        while (end < text.size() && !isEndOfURLInText(text[end]))
+            ++end;
+        while (end > separator + SEPARATOR.size() && std::string_view("),;.:").contains(text[end - 1]))
+            --end;
+
+        std::string url(text.substr(begin, end - begin));
+        if (DB::maskURICredentials(url))
+        {
+            result.append(text, copied, begin - copied);
+            result.append(url);
+            copied = end;
+            /// Continue after the URL. A URL that was not masked is searched for nested ones.
+            separator = end - 1;
+        }
+    }
+
+    if (copied == 0)
+        return std::nullopt;
+    result.append(text, copied);
+    return result;
+}
+
+/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none.
+std::optional<std::string> maskAzureSecretsInText(std::string_view text)
+{
+    static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey=", "SharedAccessSignature="};
+
+    std::string result;
+    size_t copied = 0;
+    for (size_t position = 0; position < text.size();)
+    {
+        size_t key_begin = std::string_view::npos;
+        size_t key_size = 0;
+        for (std::string_view key : secret_keys)
+        {
+            size_t found = text.find(key, position);
+            while (found != std::string_view::npos && found > 0 && isAlphaNumericASCII(text[found - 1]))
+                found = text.find(key, found + 1);
+            if (found < key_begin)
+            {
+                key_begin = found;
+                key_size = key.size();
+            }
+        }
+        if (key_begin == std::string_view::npos)
+            break;
+
+        size_t value_begin = key_begin + key_size;
+        size_t value_end = value_begin;
+        while (value_end < text.size() && text[value_end] != ';' && !isEndOfURLInText(text[value_end]))
+            ++value_end;
+
+        if (value_end > value_begin && text.substr(value_begin, value_end - value_begin) != DB::HIDDEN_SECRET)
+        {
+            result.append(text, copied, value_begin - copied);
+            result.append(DB::HIDDEN_SECRET);
+            copied = value_end;
+        }
+        position = value_end;
+    }
+
+    if (copied == 0)
+        return std::nullopt;
+    result.append(text, copied);
+    return result;
+}
+
+}
+
+std::optional<std::string> DB::maskSecretsInText(std::string_view text)
+{
+    std::optional<std::string> result = maskURLsInText(text);
+    if (auto without_azure_secrets = maskAzureSecretsInText(result ? std::string_view(*result) : text))
+        result = std::move(without_azure_secrets);
+    return result;
+}
+
+bool DB::maskSecretsInText(std::string & text)
+{
+    auto masked = maskSecretsInText(std::string_view(text));
+    if (!masked)
+        return false;
+    text = std::move(*masked);
+    return true;
 }
