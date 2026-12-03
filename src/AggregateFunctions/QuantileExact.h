@@ -303,8 +303,8 @@ struct QuantileExactInclusive : public QuantileExact<Value>
     {
         if (!array.empty())
         {
-            Float64 h = level * static_cast<Float64>(array.size() - 1) + 1;
-            auto n = static_cast<size_t>(h);
+            Float64 rank = level * static_cast<Float64>(array.size() - 1);
+            auto n = static_cast<size_t>(rank) + 1;
 
             if (n >= array.size())
                 return static_cast<Float64>(*std::max_element(array.begin(), array.end()));
@@ -313,7 +313,7 @@ struct QuantileExactInclusive : public QuantileExact<Value>
             ::nth_element(array.begin(), array.begin() + n - 1, array.end());
             auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-            return quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
+            return quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
         }
 
         return std::numeric_limits<Float64>::quiet_NaN();
@@ -328,8 +328,8 @@ struct QuantileExactInclusive : public QuantileExact<Value>
             {
                 auto level = levels[indices[i]];
 
-                Float64 h = level * static_cast<Float64>(array.size() - 1) + 1;
-                auto n = static_cast<size_t>(h);
+                Float64 rank = level * static_cast<Float64>(array.size() - 1);
+                auto n = static_cast<size_t>(rank) + 1;
 
                 if (n >= array.size())
                     result[indices[i]] = static_cast<Float64>(*std::max_element(array.begin(), array.end()));
@@ -340,7 +340,7 @@ struct QuantileExactInclusive : public QuantileExact<Value>
                     ::nth_element(array.begin() + prev_n, array.begin() + n - 1, array.end());
                     auto * nth_elem = std::min_element(array.begin() + n, array.end());
 
-                    result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, h - static_cast<Float64>(n));
+                    result[indices[i]] = quantileExactInterpolate(array[n - 1], *nth_elem, rank - static_cast<Float64>(n - 1));
                     prev_n = n - 1;
                 }
             }

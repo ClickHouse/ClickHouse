@@ -11,6 +11,9 @@ SELECT quantileExactInclusive(0.5)(x) FROM values('x Float64', -inf, -inf, 3);
 SELECT quantileExactInclusive(0)(x) FROM values('x Float64', -1.7e308, 1.7e308);
 SELECT quantilesExactInclusive(0, 0.5, 1)(x) FROM values('x Float64', -1.7e308, 1.7e308);
 SELECT quantilesExactInclusive(0.5, 0.25, 0.75)(x) FROM values('x Float64', 1, 2, inf);
+SELECT quantileExactInclusive(0.49999999999999994)(x) FROM values('x Float64', -inf, inf, inf);
+SELECT quantilesExactInclusive(0.49999999999999994)(x) FROM values('x Float64', -inf, inf, inf);
+SELECT quantileExactInclusive(0.49999999999999994)(x) < 0 FROM values('x Float64', -1, 0, 1);
 SELECT quantileExactExclusive(0.5)(x) FROM values('x Float64', 1, 2, inf);
 SELECT quantilesExactExclusive(0.25, 0.5)(x) FROM values('x Float64', -inf, -inf, 3);
 
