@@ -890,13 +890,17 @@ static String fillShapeTable(RandomGenerator & rg, const uint32_t i, const bool 
             return fmt::format("OPTIMIZE TABLE `default`.`shape{}`{};", i, rg.nextBool() ? " FINAL" : "");
         case 1:
             /// Masked rows, which every replica has to skip in the parts it reads
-            return fmt::format("DELETE FROM `default`.`shape{}` WHERE cityHash64(`k`) % 10 = {};", i, rg.randomInt<uint32_t>(0, 9));
+            /// Synchronous: the two runs of a compared query must read the same rows
+            return fmt::format(
+                "DELETE FROM `default`.`shape{}` WHERE cityHash64(`k`) % 10 = {} SETTINGS lightweight_deletes_sync = 2;",
+                i,
+                rg.randomInt<uint32_t>(0, 9));
         default:
             return fmt::format(
                 "INSERT INTO `default`.`shape{}` SELECT number, number % 7, toString(number % 100), if(number % 5 = 0, NULL, number), "
                 "range(number % 4), toDateTime('2026-01-01 00:00:00') + number * 600 FROM numbers({}, {}) "
-                /// Session settings the fuzzer sets that fail the insert
-                "SETTINGS make_distributed_plan = 0, function_range_max_elements_in_block = DEFAULT, max_rows_to_read = DEFAULT, "
+                /// Session settings the fuzzer sets that fail the insert, or let it return before its rows are visible
+                "SETTINGS async_insert = 0, make_distributed_plan = 0, function_range_max_elements_in_block = DEFAULT, max_rows_to_read = DEFAULT, "
                 "max_bytes_to_read = DEFAULT, max_execution_time = DEFAULT, max_partitions_per_insert_block = DEFAULT;",
                 i,
                 rg.randomInt<uint32_t>(0, 1000000),
@@ -971,8 +975,10 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     }
     if (compare)
     {
-        /// Session settings that cut the result short or reorder it, and the query cache, which would answer the second run
-        query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0";
+        /// Session settings that cut the result short or reorder it, the query cache, which would answer the second run,
+        /// and the strictness of joins written without one, which may be `ANY`
+        query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0, "
+                 "join_default_strictness = 'ALL'";
         for (const auto & mode :
              {"read_overflow_mode",
               "read_overflow_mode_leaf",
