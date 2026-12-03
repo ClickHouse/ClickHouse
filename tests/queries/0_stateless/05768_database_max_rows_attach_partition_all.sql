@@ -6,6 +6,9 @@
 -- fits, and the partitions that are already attached are not charged again.
 -- The source table lives in the current database, which has no limit.
 
+-- Disable force_primary_key_reverse_order: `CLONE AS` needs the same sorting key as the source table
+SET force_primary_key_reverse_order = 0;
+
 CREATE TABLE src (p UInt8, x UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY x;
 SYSTEM STOP MERGES src;
 INSERT INTO src SELECT intDiv(number, 20), number FROM numbers(40);
