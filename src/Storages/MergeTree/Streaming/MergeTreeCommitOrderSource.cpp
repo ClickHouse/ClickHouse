@@ -270,7 +270,15 @@ IProcessor::Status MergeTreeCommitOrderSource::handleEmitGlobalIdle()
 
 IProcessor::Status MergeTreeCommitOrderSource::prepare()
 {
-    const auto status = prepareImpl();
+    auto status = prepareImpl();
+
+    /// The next processor can finish the output concurrently, while `prepareImpl` runs, e.g. when another stream already
+    /// gave the row to a `DISTINCT` by constants. Then `prepareImpl` may see the output as not finished at first, and
+    /// finish later as soon as it sees it finished (see `handleReconfiguration`), e.g. with the round of this stream
+    /// built but not started yet. A bounded read for an incremental refresh still has to report its cursor then.
+    if (status == Status::Finished && needsFinalCursor() && outputs.front().isFinished())
+        status = handleShutdown();
+
     if (status == Status::Finished)
         pending_report.finish();
     return status;
