@@ -103,9 +103,6 @@ static Int64 getCurrentMemoryUsage()
     if (!current_thread)
         return 0;
 
-    /// The memory tracker of the thread is updated only when the untracked memory of the thread exceeds
-    /// `max_untracked_memory`, and that mostly happens in the other processors of the same thread (e.g. reading).
-    /// Without the untracked memory the growth of the aggregate states would be invisible to `max_block_bytes`.
     return current_thread->memory_tracker.get() + current_thread->untracked_memory.load();
 }
 
