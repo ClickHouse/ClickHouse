@@ -1066,16 +1066,32 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         const size_t parallel_streams = released_join->supportParallelJoin() ? released_join->getMaxBuildThreads() : 0;
         auto right_blocks = released_join->takeStoredBlocks();
 
+        /// The shares are concatenated up to the rows of the largest block split: a scattered `LowCardinality` column keeps the
+        /// whole dictionary of its block, and a concatenated one only the values it holds.
         VectorWithMemoryTracking<Block> kept_shares;
+        Blocks group;
+        size_t group_rows = 0;
+        size_t max_block_rows = 0;
+        auto flush_group = [&]
+        {
+            if (!group.empty())
+                kept_shares.emplace_back(concatenateBlocks(group));
+            group.clear();
+            group_rows = 0;
+        };
         auto scatter_share = [&](Block && block)
         {
             if (!block.rows())
                 return;
+            max_block_rows = std::max(max_block_rows, block.rows());
             Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size());
             flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
             if (!blocks[bucket_index].rows())
                 return;
-            kept_shares.emplace_back(std::move(blocks[bucket_index]));
+            group_rows += blocks[bucket_index].rows();
+            group.emplace_back(std::move(blocks[bucket_index]));
+            if (group_rows >= max_block_rows)
+                flush_group();
         };
 
         scatter_share(std::move(leftover));
@@ -1085,6 +1101,13 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             taken.splice(taken.end(), right_blocks, right_blocks.begin());
             scatter_share(released_join->materializeTakenBlock(std::move(taken)));
         }
+        /// A last share alone would keep its whole dictionary.
+        if (group.size() == 1 && !kept_shares.empty())
+        {
+            group.insert(group.begin(), std::move(kept_shares.back()));
+            kept_shares.pop_back();
+        }
+        flush_group();
 
         startInMemoryJoin(bucket_index, prev_keys_num / 2, parallel_streams);
         for (const auto & kept : kept_shares)

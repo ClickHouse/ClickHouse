@@ -226,6 +226,15 @@ LEFT SEMI JOIN (SELECT toString(number % 100) AS k FROM numbers(1000000)) AS r U
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000, max_bytes_before_external_join = 0,
     log_comment = 'spill_at_threshold_short_string_keys_no_threshold';
 
+-- A scattered `LowCardinality` column keeps the whole dictionary of its block. A split concatenates the rows the bucket
+-- keeps, so that their dictionary shrinks with them: otherwise the bucket splits until the query runs out of memory.
+SELECT 'LowCardinality keys spill', count(), sum(l.v), sum(r.v)
+FROM (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(5000)) AS l
+INNER JOIN (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(80000)) AS r
+    ON l.k = r.k
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 4096, max_bytes_before_external_join = 1500000,
+    max_memory_usage = 500000000;
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT

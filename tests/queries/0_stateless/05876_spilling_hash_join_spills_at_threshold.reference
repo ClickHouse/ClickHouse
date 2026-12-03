@@ -35,6 +35,7 @@ NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
 short String keys	1
 short String keys, no threshold	1
+LowCardinality keys spill	129374	170081251	170081251
 serial_fits	0	0
 serial_spills	1	1
 serial_fits_near	0	0
