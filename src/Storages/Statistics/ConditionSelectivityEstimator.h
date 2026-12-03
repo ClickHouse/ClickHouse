@@ -183,11 +183,14 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
-    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// Also assumes the values of long strings to be distinct, see `statistics_assume_distinct_strings_min_avg_length`.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator();
 
 private:
     bool has_data = false;
     ConditionSelectivityEstimatorPtr estimator;
+    /// `statistics_assume_distinct_strings_min_avg_length`
+    UInt64 min_avg_length_of_distinct_strings = 0;
 };
 
 }

@@ -218,7 +218,7 @@ public:
     [[nodiscard]] bool hasCardinality() const;
     [[nodiscard]] UInt64 estimateCardinality() const;
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
-    /// lake metadata).
+    /// lake metadata) or assumed (see `statistics_assume_distinct_strings_min_avg_length`).
     void setCardinality(UInt64 value) { external_cardinality = value; }
     [[nodiscard]] UInt64 estimateDefaults() const;
 

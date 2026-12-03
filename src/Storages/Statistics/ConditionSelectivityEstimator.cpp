@@ -41,6 +41,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsUInt64 statistics_max_set_size_for_exact_selectivity_estimation;
+    extern const SettingsUInt64 statistics_assume_distinct_strings_min_avg_length;
 }
 
 RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(const StorageMetadataPtr & metadata, const ActionsDAG::Node * filter, const ActionsDAG::Node * prewhere) const
@@ -691,6 +692,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
 
 ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_)
     : estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
+    , min_avg_length_of_distinct_strings(context_->getSettingsRef()[Setting::statistics_assume_distinct_strings_min_avg_length])
 {
 }
 
@@ -736,9 +738,33 @@ void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator()
 {
-    return has_data ? estimator : nullptr;
+    if (!has_data)
+        return nullptr;
+
+    /// The statistics are the estimator's own copy (see `addStatistics`), so they can be changed.
+    if (min_avg_length_of_distinct_strings)
+    {
+        for (auto & [_, column_estimator] : estimator->column_estimators)
+        {
+            auto & stats = *column_estimator.stats;
+            if (stats.hasCardinality() || !isString(removeNullable(stats.getDataType())))
+                continue;
+
+            /// The average length of the non-NULL values, known from `basic` statistics.
+            const auto avg_length = stats.getAvgStringBytes();
+            if (!avg_length || *avg_length < static_cast<Float64>(min_avg_length_of_distinct_strings) || stats.getNumRows() == 0)
+                continue;
+
+            /// Every non-NULL value of the relation is assumed to be distinct, not only those of the parts with statistics,
+            /// whose share of non-NULL values stands for the rest.
+            const Float64 non_null_share = static_cast<Float64>(stats.getNonNullRowCount()) / static_cast<Float64>(stats.getNumRows());
+            stats.setCardinality(static_cast<UInt64>(std::llround(non_null_share * static_cast<Float64>(estimator->total_rows))));
+        }
+    }
+
+    return estimator;
 }
 
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Selectivity::applyNot() const

@@ -2209,6 +2209,8 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
          {},
          false)},
     {"splitby_max_substrings_includes_remaining_string", trueOrFalseSettingNoOracle},
+    {"statistics_assume_distinct_strings_min_avg_length",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 256)); }, {"0", "1", "100"}, false)},
     {"stop_refreshable_materialized_views_on_startup", trueOrFalseSettingNoOracle},
     {"storage_file_read_method",
      CHSetting(
