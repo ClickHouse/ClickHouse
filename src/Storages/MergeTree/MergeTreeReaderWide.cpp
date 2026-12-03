@@ -1230,7 +1230,7 @@ void MergeTreeReaderWide::registerReadRanges()
 
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
     /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the ranges do not change.
-    read_ranges_registry->registerRanges(getReadRangesPartHash(), streams.getRangesRead());
+    read_ranges_registry->registerRanges(streams.getRangesRead());
 }
 
 bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) const

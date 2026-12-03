@@ -398,29 +398,38 @@ UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
     return hash.get64();
 }
 
-void ReadRangesRegistry::registerRanges(UInt64 part, std::span<FileRanges * const> files)
+void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
 {
-    auto & shard = shards[part % shards.size()];
-    size_t file_index = 0;
-    size_t range_index = 0;
-    while (file_index < files.size())
+    for (auto * file : files)
     {
-        /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
-        bool over_limit = false;
+        auto & file_ranges = file->ranges;
+        size_t range_index = 0;
+        while (range_index < file_ranges.size())
         {
-            std::lock_guard lock(shard.mutex);
-            auto & ranges = shard.ranges;
-            while (file_index < files.size() && !over_limit)
+            const size_t stretch = file_ranges[range_index].first >> stretch_bits;
+            const size_t stretch_end = (stretch + 1) << stretch_bits;
+            /// Consecutive stretches of a file go to different shards.
+            auto & shard = shards[(file->file + stretch * 0x9E3779B97F4A7C15ULL) % shards.size()];
+            /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
+            bool over_limit = false;
             {
-                auto * file = files[file_index];
-                while (range_index < file->ranges.size())
+                std::lock_guard lock(shard.mutex);
+                auto & ranges = shard.ranges;
+                while (range_index < file_ranges.size())
                 {
-                    const auto [begin, end] = file->ranges[range_index];
+                    auto & range = file_ranges[range_index];
+                    if ((range.first >> stretch_bits) != stretch)
+                        break;
+                    const UInt64 begin = range.first;
+                    const UInt64 end = std::min<UInt64>(range.second, stretch_end);
                     chassert(begin <= end);
+                    /// The rest of a range past the stretch goes to the shard of the next one.
+                    const bool split = end < range.second;
                     /// A file is mostly read on from where its last range ended, or, reading backwards, from where it
                     /// began. That range is extended in place while it is among the appended ones, which are in no
                     /// order. Whatever is there now is checked to be a range the new one touches, so a position a
-                    /// merge or a free made stale does no harm.
+                    /// merge or a free made stale, or one in another shard, does no harm.
+                    bool extended = false;
                     if (shard.merged <= file->last_range && file->last_range < ranges.size())
                     {
                         auto & last = ranges[file->last_range];
@@ -428,40 +437,41 @@ void ReadRangesRegistry::registerRanges(UInt64 part, std::span<FileRanges * cons
                         {
                             last.begin = std::min<UInt64>(last.begin, begin);
                             last.end = std::max<UInt64>(last.end, end);
-                            ++range_index;
-                            continue;
+                            extended = true;
                         }
                     }
-                    if (ranges.size() == ranges.capacity() && overLimit())
+                    if (!extended)
                     {
-                        over_limit = true;
+                        if (ranges.size() == ranges.capacity() && overLimit())
+                        {
+                            over_limit = true;
+                            break;
+                        }
+                        const size_t capacity_before = ranges.capacity();
+                        file->last_range = ranges.size();
+                        ranges.emplace_back(file->file, begin, end);
+                        /// Charged by the memory the ranges hold, which merging does not give back.
+                        if (ranges.capacity() != capacity_before)
+                            charge(ranges.capacity() - capacity_before);
+                    }
+                    if (split)
+                    {
+                        range.first = end;
                         break;
                     }
-                    const size_t capacity_before = ranges.capacity();
-                    file->last_range = ranges.size();
-                    ranges.emplace_back(file->file, begin, end);
                     ++range_index;
-                    /// Charged by the memory the ranges hold, which merging does not give back.
-                    if (ranges.capacity() != capacity_before)
-                        charge(ranges.capacity() - capacity_before);
                 }
-                if (!over_limit)
-                {
-                    ++file_index;
-                    range_index = 0;
-                }
+                /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
+                /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
+                /// the continuation of its range once, and these alone must not bring the next merge.
+                if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
+                    merge(ranges, shard.merged);
             }
-            /// Merged in bulk, once the appended ranges are twice as many as the merged ones, so that each merge is
-            /// paid for by the ranges appended since the last one. Not as many: after a merge every stream appends
-            /// the continuation of its range once, and these alone must not bring the next merge.
-            if (ranges.size() - shard.merged >= std::max<size_t>(2 * shard.merged, 64))
-                merge(ranges, shard.merged);
+            if (over_limit)
+                countAllAndFree();
         }
-        if (over_limit)
-            countAllAndFree();
+        file_ranges.clear();
     }
-    for (auto * file : files)
-        file->ranges.clear();
 }
 
 void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
