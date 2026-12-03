@@ -179,11 +179,15 @@ bool hasSessionOnlyEffects(const ASTPtr & ast)
         || (set_role && set_role->kind != ASTSetRoleQuery::Kind::SET_DEFAULT_ROLE))
         return true;
 
+    /// A `Memory` backup is kept in the session, and `RESTORE ALL` restores the temporary tables found in the backup.
+    if (const auto * backup_query = ast->as<ASTBackupQuery>())
+        return (backup_query->backup_name && backup_query->backup_name->name == "Memory")
+            || std::ranges::any_of(backup_query->elements, [&](const auto & element)
+                { return element.type == ASTBackupQuery::TEMPORARY_TABLE
+                    || (backup_query->kind == ASTBackupQuery::RESTORE && element.type == ASTBackupQuery::ALL); });
+
     const auto * table_query = dynamic_cast<const ASTQueryWithTableAndOutput *>(ast.get());
-    const auto * backup_query = ast->as<ASTBackupQuery>();
-    return (table_query && table_query->isTemporary())
-        || (backup_query && std::ranges::any_of(backup_query->elements,
-            [](const auto & element) { return element.type == ASTBackupQuery::TEMPORARY_TABLE; }));
+    return table_query && table_query->isTemporary();
 }
 
 /// True if the statement, or any statement it wraps, is an INSERT that takes its data from the client.
