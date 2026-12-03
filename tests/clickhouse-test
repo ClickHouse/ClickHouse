@@ -3979,7 +3979,6 @@ class TestCase:
             "ATTACH DATABASE",
             r"usr/bin/expect",
             "SYSTEM ENABLE FAILPOINT",
-            r"SYSTEM\s+DISABLE\s+ALL\s+FAILPOINTS\b",
             "SYSTEM FLUSH ASYNC INSERT QUEUE",
             "python3 "
         ]
