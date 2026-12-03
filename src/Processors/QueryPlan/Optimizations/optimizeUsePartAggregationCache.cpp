@@ -22,6 +22,7 @@
 #include <Processors/Sources/PartAggregationCacheSource.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <Core/Settings.h>
 
@@ -37,6 +38,11 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_rows_to_read_leaf;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 max_concurrent_queries;
 }
 
 namespace QueryPlanOptimizations
@@ -259,7 +265,38 @@ void optimizeUsePartAggregationCache(
     if (reading->getStorageMetadata()->hasUniqueKey())
         return;
 
-    const auto & parts = reading->getParts();
+    /// Run the index analysis before capturing the parts. Without it `getParts` returns the
+    /// prepared parts with ranges covering whole parts, so the populator would aggregate every mark
+    /// instead of the ranges selected by the primary key, partition pruning and skip indexes. The
+    /// analysis also applies read boundaries that are not visible in the prepared parts, such as the
+    /// quorum block numbers of `select_sequential_consistency`, so skipping it could aggregate parts
+    /// the normal read would exclude.
+    if (!reading->getAnalyzedResult())
+        reading->setAnalyzedResult(reading->selectRangesToRead());
+
+    auto analyzed_result = reading->getAnalyzedResult();
+    if (!analyzed_result)
+        return;
+
+    /// When all parts are cached the read step is removed from the plan, and when only some are, it
+    /// reads only the uncached ones, so `ReadFromMergeTree::initializePipeline` cannot be relied on
+    /// to enforce the admission checks of `AnalysisResult::checkLimits` for the whole read. The
+    /// populator also reads the uncached parts before the pipeline is built.
+    ///
+    /// `max_concurrent_queries` needs a per-table holder that lives as long as the query executes,
+    /// which this optimization cannot keep, so skip it in that case (fail-closed). Otherwise run the
+    /// checks here on the full analysis, before any warmup: this throws `TOO_MANY_PARTITIONS` for a
+    /// read over more than `max_partitions_to_read` partitions on both the cold and the warm path.
+    {
+        const auto data_settings = reading->getMergeTreeData().getSettings();
+        if ((*data_settings)[MergeTreeSetting::max_concurrent_queries] > 0)
+            return;
+
+        auto query_id_holder = analyzed_result->checkLimits(*context, reading->getMergeTreeData(), *data_settings);
+        chassert(!query_id_holder);
+    }
+
+    const auto & parts = analyzed_result->parts_with_ranges;
     if (parts.empty())
         return;
 
@@ -527,11 +564,19 @@ void optimizeUsePartAggregationCache(
         cached_source_node.step = std::make_unique<ReadFromPreparedSource>(std::move(cached_pipe));
         cached_source_node.children = {};
 
-        auto analyzed = reading->getAnalyzedResult();
-        if (!analyzed)
-            return;
-        auto new_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analyzed);
+        auto new_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analyzed_result);
         new_result->parts_with_ranges = std::move(uncached_parts);
+        new_result->selected_parts = 0;
+        new_result->selected_ranges = 0;
+        new_result->selected_marks = 0;
+        new_result->selected_rows = 0;
+        for (const auto & part : new_result->parts_with_ranges)
+        {
+            new_result->selected_parts += 1;
+            new_result->selected_ranges += part.ranges.size();
+            new_result->selected_marks += part.getMarksCount();
+            new_result->selected_rows += part.getRowsCount();
+        }
         reading->setAnalyzedResult(std::move(new_result));
 
         auto projection_step = aggregating->convertToAggregatingProjection(intermediate_header);
