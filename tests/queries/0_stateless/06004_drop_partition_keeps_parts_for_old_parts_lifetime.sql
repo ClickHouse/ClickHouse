@@ -80,3 +80,15 @@ SELECT k FROM t_replace ORDER BY k;
 DETACH TABLE t_replace;
 ATTACH TABLE t_replace;
 SELECT k FROM t_replace ORDER BY k;
+
+-- A table in the deprecated format gets no covering part on REPLACE PARTITION, so the replaced part is not kept.
+SET allow_deprecated_syntax_for_merge_tree = 1;
+CREATE TABLE t_replace_legacy (d Date, k UInt32) ENGINE = MergeTree(d, k, 8192);
+CREATE TABLE t_src_legacy (d Date, k UInt32) ENGINE = MergeTree(d, k, 8192);
+SYSTEM STOP MERGES t_replace_legacy;
+INSERT INTO t_replace_legacy VALUES ('2020-01-01', 1);
+INSERT INTO t_src_legacy VALUES ('2020-01-01', 2);
+ALTER TABLE t_replace_legacy REPLACE PARTITION 202001 FROM t_src_legacy;
+SELECT k FROM t_replace_legacy ORDER BY k;
+SELECT countIf(remove_time > toDateTime(0)) FROM system.parts
+WHERE database = currentDatabase() AND table = 't_replace_legacy' AND NOT active AND rows > 0;

@@ -6160,7 +6160,7 @@ If enabled, these queries remove the parts they drop from disk at once:
 - `DETACH PARTITION` and `DETACH PART`
 - `REPLACE PARTITION`
 
-This applies to non-replicated `MergeTree` tables. Replicated tables always remove the parts at once.
+This applies to non-replicated `MergeTree` tables. Replicated tables always remove the parts at once. So does `REPLACE PARTITION` of a table created with the deprecated `MergeTree(date_column, ...)` syntax.
 
 Otherwise the dropped parts become inactive and are removed after `old_parts_lifetime` seconds, like the source parts of a merge. Running queries and readers with a stale list of parts can still read them.
 

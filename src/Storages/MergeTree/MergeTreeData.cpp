@@ -9055,6 +9055,10 @@ MergeTreeData::PartsToRemoveFromZooKeeper MergeTreeData::removePartsInRangeFromW
         }
     };
 
+    /// Without a covering part or a transaction nothing hides the removed parts from the loader after a restart.
+    if (!txn && !empty_covering_part && !parts_to_remove.empty())
+        clear_without_timeout = true;
+
     /// FIXME refactor removePartsFromWorkingSet(...), do not remove parts twice
     removePartsFromWorkingSet(txn, parts_to_remove, clear_without_timeout, lock);
 
