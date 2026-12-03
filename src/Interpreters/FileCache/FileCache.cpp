@@ -1615,8 +1615,8 @@ void FileCache::requestFreeSpaceRatioKeepingRun()
     if (!isFreeSpaceRatioKeepingEnabled())
         return;
 
-    if (!free_space_keeping_run_requested.load(std::memory_order_relaxed)
-        && !free_space_keeping_run_requested.exchange(true, std::memory_order_relaxed))
+    if (free_space_keeping_wake_state.load(std::memory_order_relaxed) == FreeSpaceKeepingWakeState::Allowed
+        && free_space_keeping_wake_state.exchange(FreeSpaceKeepingWakeState::Requested, std::memory_order_relaxed) == FreeSpaceKeepingWakeState::Allowed)
         keep_up_free_space_ratio_task->schedule();
 }
 
@@ -1640,9 +1640,10 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
 
     /// The task must never throw out: otherwise it stops being rescheduled and background
     /// keeping dies for the lifetime of the cache.
+    size_t evicted_elements = 0;
     try
     {
-        freeSpaceRatioImpl(reschedule_ms);
+        evicted_elements = freeSpaceRatioImpl(reschedule_ms);
     }
     catch (...)
     {
@@ -1650,10 +1651,18 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
         tryLogCurrentException(log, "Error in free space ratio keeping thread");
     }
 
+    /// A requested run which evicted nothing blocks the wakes until the end of the next run.
+    /// Otherwise a full cache which this task cannot help would make it rerun without a pause.
+    const auto wake_state = free_space_keeping_wake_state.load(std::memory_order_relaxed);
+    if (evicted_elements || wake_state == FreeSpaceKeepingWakeState::BlockedUntilNextRun)
+        free_space_keeping_wake_state.store(FreeSpaceKeepingWakeState::Allowed, std::memory_order_relaxed);
+    else if (wake_state == FreeSpaceKeepingWakeState::Requested)
+        free_space_keeping_wake_state.store(FreeSpaceKeepingWakeState::BlockedUntilNextRun, std::memory_order_relaxed);
+
     watch.stop();
     ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, watch.elapsedMilliseconds());
 
-    /// Returns false if a settings reload has scheduled the task during this run; it then reruns at once.
+    /// Returns false if a settings reload or a reservation has scheduled the task during this run; it then reruns at once.
     keep_up_free_space_ratio_task->scheduleAfter(reschedule_ms);
 }
 
@@ -1689,7 +1698,7 @@ std::unique_ptr<EvictionInfo> FileCache::collectFreeSpaceEvictionInfo(
     return eviction_info;
 }
 
-void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
+size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 {
     /// First eviction info, collected against the live size (nothing in flight yet).
     /// Kept and reused for the first loop iteration below instead of being recomputed.
@@ -1700,14 +1709,14 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
         {
             ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts);
             reschedule_ms = free_space_keeping_retry_reschedule_ms;
-            return;
+            return 0;
         }
         eviction_info = collectFreeSpaceEvictionInfo(lock, 0, 0);
     }
     if (!eviction_info)
     {
         ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict);
-        return;
+        return 0;
     }
 
     ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun);
@@ -1920,15 +1929,11 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     finalize_removed(/* blocking */true);
     eviction_pool->wait();
 
-    /// Reservations may wake the task again only after it evicted something. Otherwise a full
-    /// cache which this task cannot help would make it rerun without a pause.
-    if (evicted_elements)
-        free_space_keeping_run_requested.store(false, std::memory_order_relaxed);
-
     LOG_TRACE(log, "Free space ratio keeping thread finished with status `{}`, evicted {} file segments ({} bytes)",
               status, evicted_elements, evicted_size);
 
     assertCacheCorrectness();
+    return evicted_elements;
 }
 
 void FileCache::runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
