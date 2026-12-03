@@ -43,9 +43,16 @@ ${CLICKHOUSE_CLIENT} --query "
 
 # The metric and system.merges are not read atomically, so a merge starting or ending between the two reads
 # can make one sample disagree; it is enough that one of 10 samples agrees.
-for _ in {1..10}; do
-    echo "SELECT (SELECT value FROM system.metrics WHERE name = 'MergeParts') = (SELECT sum(length(source_part_names)) FROM system.merges);"
-done | ${CLICKHOUSE_CLIENT} | awk '$1 == 1 { agreed = 1 } END { print agreed + 0 }'
+check_metric_matches_merges() {
+    for _ in {1..10}; do
+        echo "SELECT (SELECT value FROM system.metrics WHERE name = 'MergeParts') = (SELECT sum(length(source_part_names)) FROM system.merges);"
+    done | ${CLICKHOUSE_CLIENT} | awk '$1 == 1 { agreed = 1 } END { print agreed + 0 }'
+}
+
+check_metric_matches_merges
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT merge_task_projection_stage_pause"
 wait $optimize_pid
+
+# The finished merge is no longer listed, so its parts must be subtracted from the metric again.
+check_metric_matches_merges
