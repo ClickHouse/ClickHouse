@@ -3,7 +3,7 @@
 #include <Common/Exception.h>
 #include <base/types.h>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 enum class ErrorKind : UInt8

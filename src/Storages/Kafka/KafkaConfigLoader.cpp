@@ -1057,11 +1057,11 @@ Kafka::SecurityProtocol parseSecurityProtocol(const String & value)
     if (boost::iequals(value, "plaintext"))
         return Kafka::SecurityProtocol::Plaintext;
     if (boost::iequals(value, "ssl"))
-        return Kafka::SecurityProtocol::Ssl;
+        return Kafka::SecurityProtocol::SSL;
     if (boost::iequals(value, "sasl_plaintext"))
-        return Kafka::SecurityProtocol::SaslPlaintext;
+        return Kafka::SecurityProtocol::SASLPlaintext;
     if (boost::iequals(value, "sasl_ssl"))
-        return Kafka::SecurityProtocol::SaslSsl;
+        return Kafka::SecurityProtocol::SASLSSL;
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Kafka security protocol '{}'", value);
 }
 
@@ -1087,7 +1087,7 @@ KafkaConfigLoader::Kafka2Configuration KafkaConfigLoader::getKafka2Configuration
     String kerberos_service_name = "kafka";
     String kerberos_keytab;
     String kerberos_principal;
-    Kafka::TlsConfig tls;
+    Kafka::TLSConfig tls;
     bool has_tls_settings = false;
     std::optional<String> compression_codec;
     std::optional<Int64> compression_level;
@@ -1191,7 +1191,7 @@ KafkaConfigLoader::Kafka2Configuration KafkaConfigLoader::getKafka2Configuration
         if (!protocol_name.empty() && !boost::iequals(protocol_name, "sasl_ssl"))
             LOG_WARNING(
                 params.log, "kafka_security_protocol='{}' will be overridden to 'sasl_ssl' - AWS MSK IAM requires SASL_SSL.", protocol_name);
-        protocol = Kafka::SecurityProtocol::SaslSsl;
+        protocol = Kafka::SecurityProtocol::SASLSSL;
     }
     else if (!protocol_name.empty())
     {
@@ -1215,14 +1215,14 @@ KafkaConfigLoader::Kafka2Configuration KafkaConfigLoader::getKafka2Configuration
         auto shared_context = storage.ensureOAuthContext(candidate);
         if (shared_context != candidate)
             token_provider = AWSMSKIAMAuth::createTokenProvider(params.config, aws_region, brokers, params.log, shared_context);
-        client.sasl = Kafka::SaslOauthBearerConfig{.token_provider = std::move(token_provider)};
+        client.sasl = Kafka::SASLOAuthBearerConfig{.token_provider = std::move(token_provider)};
 #else
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "AWS MSK IAM authentication is not supported in this build. ClickHouse must be built with USE_AWS_S3=1");
 #endif
     }
-    else if (Kafka::usesSasl(protocol))
+    else if (Kafka::usesSASL(protocol))
     {
         if (mechanism_name.empty())
         {
@@ -1232,16 +1232,16 @@ KafkaConfigLoader::Kafka2Configuration KafkaConfigLoader::getKafka2Configuration
         }
 
         if (boost::iequals(mechanism_name, "PLAIN"))
-            client.sasl = Kafka::SaslPlainConfig{.username = sasl_username, .password = sasl_password, .authorization_id = {}};
+            client.sasl = Kafka::SASLPlainConfig{.username = sasl_username, .password = sasl_password, .authorization_id = {}};
         else if (boost::iequals(mechanism_name, "SCRAM-SHA-256"))
-            client.sasl = Kafka::SaslScramConfig{
-                .algorithm = Kafka::SaslScramConfig::Algorithm::Sha256, .username = sasl_username, .password = sasl_password};
+            client.sasl = Kafka::SASLSCRAMConfig{
+                .algorithm = Kafka::SASLSCRAMConfig::Algorithm::SHA256, .username = sasl_username, .password = sasl_password};
         else if (boost::iequals(mechanism_name, "SCRAM-SHA-512"))
-            client.sasl = Kafka::SaslScramConfig{
-                .algorithm = Kafka::SaslScramConfig::Algorithm::Sha512, .username = sasl_username, .password = sasl_password};
+            client.sasl = Kafka::SASLSCRAMConfig{
+                .algorithm = Kafka::SASLSCRAMConfig::Algorithm::SHA512, .username = sasl_username, .password = sasl_password};
         else if (boost::iequals(mechanism_name, "GSSAPI"))
         {
-            client.sasl = Kafka::SaslGssapiConfig{.service_name = kerberos_service_name, .principal = kerberos_principal};
+            client.sasl = Kafka::SASLGSSAPIConfig{.service_name = kerberos_service_name, .principal = kerberos_principal};
 #if USE_KRB5
             if (!kerberos_keytab.empty() && !kerberos_principal.empty())
             {

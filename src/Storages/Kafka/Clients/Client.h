@@ -9,7 +9,7 @@
 #include <optional>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 class Cluster;
@@ -36,7 +36,7 @@ struct PartitionMetadata
 struct TopicMetadata
 {
     String name;
-    Uuid topic_id;
+    TopicID topic_id;
     bool is_internal = false;
     std::vector<PartitionMetadata> partitions;
 };

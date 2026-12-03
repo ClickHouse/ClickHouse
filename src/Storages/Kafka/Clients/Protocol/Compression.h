@@ -9,7 +9,7 @@
 
 #include <string_view>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 /// True when the codec is available in this build (snappy is optional).

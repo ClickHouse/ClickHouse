@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 namespace
@@ -59,7 +59,7 @@ void Writer::writeVarlong(Int64 value)
     writeUnsignedVarlong(zz);
 }
 
-void Writer::writeUuid(const Uuid & id)
+void Writer::writeTopicID(const TopicID & id)
 {
     buf.append(reinterpret_cast<const char *>(id.data.data()), id.data.size());
 }
@@ -188,10 +188,10 @@ Int64 Reader::readVarlong()
     throwProtocol("Varlong too long");
 }
 
-Uuid Reader::readUuid()
+TopicID Reader::readTopicID()
 {
     need(16);
-    Uuid id;
+    TopicID id;
     for (size_t i = 0; i < 16; ++i)
         id.data[i] = static_cast<UInt8>(data[pos + i]);
     pos += 16;
@@ -203,7 +203,7 @@ String Reader::readString()
     const Int16 len = readInt16();
     if (len < 0)
         throwProtocol("Unexpected null STRING");
-    return readUtf8(static_cast<size_t>(len));
+    return readUTF8(static_cast<size_t>(len));
 }
 
 std::optional<String> Reader::readNullableString()
@@ -211,7 +211,7 @@ std::optional<String> Reader::readNullableString()
     const Int16 len = readInt16();
     if (len < 0)
         return std::nullopt;
-    return readUtf8(static_cast<size_t>(len));
+    return readUTF8(static_cast<size_t>(len));
 }
 
 String Reader::readCompactString()
@@ -219,7 +219,7 @@ String Reader::readCompactString()
     const UInt32 raw = readUnsignedVarint();
     if (raw == 0)
         throwProtocol("Unexpected null COMPACT_STRING");
-    return readUtf8(raw - 1);
+    return readUTF8(raw - 1);
 }
 
 std::optional<String> Reader::readCompactNullableString()
@@ -227,7 +227,7 @@ std::optional<String> Reader::readCompactNullableString()
     const UInt32 raw = readUnsignedVarint();
     if (raw == 0)
         return std::nullopt;
-    return readUtf8(raw - 1);
+    return readUTF8(raw - 1);
 }
 
 String Reader::readBytes()
@@ -235,7 +235,7 @@ String Reader::readBytes()
     const Int32 len = readInt32();
     if (len < 0)
         throwProtocol("Unexpected null BYTES");
-    return readUtf8(static_cast<size_t>(len));
+    return readUTF8(static_cast<size_t>(len));
 }
 
 std::optional<String> Reader::readNullableBytes()
@@ -243,7 +243,7 @@ std::optional<String> Reader::readNullableBytes()
     const Int32 len = readInt32();
     if (len < 0)
         return std::nullopt;
-    return readUtf8(static_cast<size_t>(len));
+    return readUTF8(static_cast<size_t>(len));
 }
 
 String Reader::readCompactBytes()
@@ -251,7 +251,7 @@ String Reader::readCompactBytes()
     const UInt32 raw = readUnsignedVarint();
     if (raw == 0)
         throwProtocol("Unexpected null COMPACT_BYTES");
-    return readUtf8(raw - 1);
+    return readUTF8(raw - 1);
 }
 
 std::optional<String> Reader::readCompactNullableBytes()
@@ -259,7 +259,7 @@ std::optional<String> Reader::readCompactNullableBytes()
     const UInt32 raw = readUnsignedVarint();
     if (raw == 0)
         return std::nullopt;
-    return readUtf8(raw - 1);
+    return readUTF8(raw - 1);
 }
 
 std::string_view Reader::readRaw(size_t n)
@@ -287,7 +287,7 @@ void Reader::skipTaggedFields()
     }
 }
 
-String Reader::readUtf8(size_t n)
+String Reader::readUTF8(size_t n)
 {
     need(n);
     String out(data.substr(pos, n));

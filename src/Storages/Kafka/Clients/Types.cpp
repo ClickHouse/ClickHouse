@@ -1,9 +1,9 @@
 #include <Storages/Kafka/Clients/Types.h>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
-String Uuid::toString() const
+String TopicID::toString() const
 {
     static constexpr char hex[] = "0123456789abcdef";
     String out;

@@ -4,16 +4,16 @@
 ///
 /// v8 is the batched-groups form; v6-v7 (first flexible versions, Kafka
 /// 2.4-2.8) carry a single group at the top level — the codec maps them onto
-/// groups[0] (require_stable exists from v7). v9 added MemberId/MemberEpoch
+/// groups[0] (require_stable exists from v7). v9 added MemberID/MemberEpoch
 /// (KIP-848); v8 omits them, which is exactly right for group-less usage.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct OffsetFetchTopic
@@ -75,7 +75,7 @@ struct OffsetFetchResponse
 struct OffsetFetchRequest
 {
     using Response = OffsetFetchResponse;
-    static constexpr ApiKey api_key = ApiKey::OffsetFetch;
+    static constexpr APIKey api_key = APIKey::OffsetFetch;
     static constexpr Int16 min_version = 6;
     static constexpr Int16 max_version = 8;
     static constexpr bool flexible(Int16) { return true; }

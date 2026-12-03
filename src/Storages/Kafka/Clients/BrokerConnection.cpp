@@ -1,16 +1,16 @@
 #include <Storages/Kafka/Clients/BrokerConnection.h>
 
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/Sasl.h>
-#include <Storages/Kafka/Clients/SaslAuthentication.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
+#include <Storages/Kafka/Clients/SASLAuthentication.h>
 
 #include <Common/config_version.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 namespace
@@ -35,9 +35,9 @@ void BrokerConnection::open(const String & host_, UInt16 port_, const Net::Deadl
     next_correlation_id = 1;
     broker_versions.clear();
     transport->connect(host_, port_, deadline);
-    handshakeApiVersions(deadline);
+    handshakeAPIVersions(deadline);
     if (options.sasl)
-        authenticateSasl(*options.sasl, deadline);
+        authenticateSASL(*options.sasl, deadline);
     LOG_DEBUG(options.log, "Connection {}:{}: opened ({} APIs advertised)", host, port, broker_versions.size());
 }
 
@@ -46,7 +46,7 @@ void BrokerConnection::close()
     transport->close();
 }
 
-Int16 BrokerConnection::negotiateVersion(Protocol::ApiKey api, Int16 min_version, Int16 max_version) const
+Int16 BrokerConnection::negotiateVersion(Protocol::APIKey api, Int16 min_version, Int16 max_version) const
 {
     const auto it = broker_versions.find(Protocol::toWire(api));
     if (it == broker_versions.end())
@@ -137,42 +137,42 @@ void BrokerConnection::readExact(char * data, size_t size, const Net::Deadline &
         got += transport->readSome(data + got, size - got, deadline);
 }
 
-void BrokerConnection::handshakeApiVersions(const Net::Deadline & deadline)
+void BrokerConnection::handshakeAPIVersions(const Net::Deadline & deadline)
 {
     /// Bootstrapping problem: the negotiation map does not exist yet, so the
     /// request is pinned (v3, supported by every 2.4+ broker).
     constexpr Int16 version = 3;
-    Protocol::ApiVersionsRequest request;
+    Protocol::APIVersionsRequest request;
     request.client_software_name = VERSION_NAME;
     request.client_software_version = VERSION_DESCRIBE;
 
     const std::string_view payload = roundTrip(
-        Protocol::toWire(Protocol::ApiKey::ApiVersions),
+        Protocol::toWire(Protocol::APIKey::APIVersions),
         version,
-        Protocol::ApiVersionsRequest::flexible(version),
+        Protocol::APIVersionsRequest::flexible(version),
         [&](Protocol::Writer & w) { request.encode(w, version); },
         deadline);
     Protocol::Reader r(payload);
-    Protocol::ResponseHeader::decode(r, Protocol::ApiVersionsRequest::responseHeaderFlexible(version));
-    const auto response = Protocol::ApiVersionsResponse::decode(r, version);
+    Protocol::ResponseHeader::decode(r, Protocol::APIVersionsRequest::responseHeaderFlexible(version));
+    const auto response = Protocol::APIVersionsResponse::decode(r, version);
 
     if (response.error_code == BrokerError::UNSUPPORTED_VERSION)
         throw Exception(
             ErrorKind::NotSupported,
-            "Broker rejected ApiVersions v3 — broker older than the Kafka 4.0 target of this client");
+            "Broker rejected APIVersions v3 — broker older than the Kafka 4.0 target of this client");
     if (response.error_code != BrokerError::NONE)
-        throw Exception(BrokerCode{response.error_code}, "ApiVersions failed");
+        throw Exception(BrokerCode{response.error_code}, "APIVersions failed");
 
     for (const auto & range : response.api_keys)
         broker_versions[range.api_key] = {range.min_version, range.max_version};
 }
 
-void BrokerConnection::authenticateSasl(const SaslConfig & sasl, const Net::Deadline & deadline)
+void BrokerConnection::authenticateSASL(const SASLConfig & sasl, const Net::Deadline & deadline)
 {
-    const auto mechanism = createSaslMechanism(sasl, host);
+    const auto mechanism = createSASLMechanism(sasl, host);
 
     {
-        Protocol::SaslHandshakeRequest handshake;
+        Protocol::SASLHandshakeRequest handshake;
         handshake.mechanism = mechanism->name();
         const auto response = call(handshake, deadline);
         if (response.error_code != BrokerError::NONE)
@@ -192,7 +192,7 @@ void BrokerConnection::authenticateSasl(const SaslConfig & sasl, const Net::Dead
     Int64 session_lifetime_ms = 0;
     while (to_send)
     {
-        Protocol::SaslAuthenticateRequest authenticate;
+        Protocol::SASLAuthenticateRequest authenticate;
         authenticate.auth_bytes = std::move(*to_send);
         const auto response = call(authenticate, deadline);
         if (response.error_code != BrokerError::NONE)

@@ -22,7 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 struct BrokerAddress
@@ -35,7 +35,7 @@ struct LeaderRef
 {
     Int32 node_id = -1;
     Int32 leader_epoch = -1;
-    Uuid topic_id;
+    TopicID topic_id;
     BrokerAddress address;
 };
 

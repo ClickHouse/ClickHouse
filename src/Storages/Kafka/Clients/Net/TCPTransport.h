@@ -6,7 +6,7 @@
 
 #include <memory>
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 /// TCP transport over a non-blocking Poco::Net::StreamSocket.

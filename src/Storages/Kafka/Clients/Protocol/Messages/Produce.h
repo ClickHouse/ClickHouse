@@ -6,14 +6,14 @@
 /// non-flexible forms that redpanda 26.x (max v7) and Kafka 2.4 (max v8)
 /// speak; the response gains record_errors/error_message at v8.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <string_view>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct ProducePartitionData
@@ -77,7 +77,7 @@ struct ProduceResponse
 struct ProduceRequest
 {
     using Response = ProduceResponse;
-    static constexpr ApiKey api_key = ApiKey::Produce;
+    static constexpr APIKey api_key = APIKey::Produce;
     static constexpr Int16 min_version = 7;
     static constexpr Int16 max_version = 9;
     static constexpr bool flexible(Int16 version) { return version >= 9; }

@@ -7,15 +7,15 @@
 
 #include <cstdint>
 
-using namespace Kafka::Protocol;
-using Kafka::Uuid;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::TopicID;
 
 namespace
 {
 
-Uuid uuidFromLowByte(UInt8 low)
+TopicID topicIDFromLowByte(UInt8 low)
 {
-    Uuid id;
+    TopicID id;
     id.data[15] = low;
     return id;
 }
@@ -27,7 +27,7 @@ TEST(KafkaClientMetadata, MetadataRequestRoundTripsAtEverySupportedVersion)
     for (Int16 version : {Int16{9}, Int16{10}, Int16{11}, Int16{12}})
     {
         MetadataRequest req;
-        req.topics = std::vector<MetadataRequestTopic>{{Uuid{}, std::optional<String>{"topic-a"}}};
+        req.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"topic-a"}}};
         req.allow_auto_topic_creation = true;
         req.include_topic_authorized_operations = false;
 
@@ -76,7 +76,7 @@ TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtV9ThroughV12)
         MetadataTopic topic;
         topic.error_code = 0;
         topic.name = "topic-a";
-        topic.topic_id = uuidFromLowByte(1);
+        topic.topic_id = topicIDFromLowByte(1);
         topic.is_internal = false;
         topic.partitions = {partition};
         topic.topic_authorized_operations = INT32_MIN;
@@ -91,7 +91,7 @@ TEST(KafkaClientMetadata, MetadataResponseRoundTripsAtV9ThroughV12)
         /// Below v10 the topic UUID is not on the wire, so it decodes as zero.
         MetadataResponse expected = resp;
         if (version < 10)
-            expected.topics[0].topic_id = Uuid{};
+            expected.topics[0].topic_id = TopicID{};
 
         Reader r(frame);
         const auto size = r.readInt32();
@@ -108,6 +108,6 @@ TEST(KafkaClientMetadata, MetadataCodecRejectsUnsupportedVersions)
 {
     MetadataRequest req;
     Writer w;
-    EXPECT_THROW(req.encode(w, 8), Kafka::Exception);
-    EXPECT_THROW(req.encode(w, 13), Kafka::Exception);
+    EXPECT_THROW(req.encode(w, 8), DB::Kafka::Exception);
+    EXPECT_THROW(req.encode(w, 13), DB::Kafka::Exception);
 }

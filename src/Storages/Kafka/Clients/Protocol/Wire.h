@@ -19,7 +19,7 @@
 #include <string_view>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 [[noreturn]] void throwProtocol(const String & message);
@@ -46,7 +46,7 @@ public:
     void writeVarint(Int32 value);
     void writeVarlong(Int64 value);
 
-    void writeUuid(const Uuid & id);
+    void writeTopicID(const TopicID & id);
 
     /// STRING: i16 length prefix.
     void writeString(std::string_view s);
@@ -188,7 +188,7 @@ public:
     Int32 readVarint();
     Int64 readVarlong();
 
-    Uuid readUuid();
+    TopicID readTopicID();
 
     String readString();
     std::optional<String> readNullableString();
@@ -327,7 +327,7 @@ private:
         return v;
     }
 
-    String readUtf8(size_t n);
+    String readUTF8(size_t n);
 
     std::string_view data;
     size_t pos = 0;

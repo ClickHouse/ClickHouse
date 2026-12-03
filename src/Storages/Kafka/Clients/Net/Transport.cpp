@@ -6,7 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 WakeupSource::WakeupSource()

@@ -16,13 +16,13 @@
 #include <string_view>
 #include <vector>
 
-using Kafka::Bytes;
-using Kafka::ErrorKind;
-using Kafka::Protocol::compress;
-using Kafka::Protocol::compressionSupported;
-using Kafka::Protocol::CompressionType;
-using Kafka::Protocol::compressionTypeName;
-using Kafka::Protocol::decompress;
+using DB::Kafka::Bytes;
+using DB::Kafka::ErrorKind;
+using DB::Kafka::Protocol::compress;
+using DB::Kafka::Protocol::compressionSupported;
+using DB::Kafka::Protocol::CompressionType;
+using DB::Kafka::Protocol::compressionTypeName;
+using DB::Kafka::Protocol::decompress;
 
 namespace
 {
@@ -58,9 +58,9 @@ void expectProtocolError(CompressionType type, std::string_view corrupt)
     try
     {
         decompress(type, corrupt);
-        FAIL() << "Expected Kafka::Exception for corrupt " << compressionTypeName(type) << " input";
+        FAIL() << "Expected DB::Kafka::Exception for corrupt " << compressionTypeName(type) << " input";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Protocol) << e.message();
     }

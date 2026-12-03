@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void ProduceRequest::encode(Writer & w, Int16 version) const

@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void FetchRequest::encode(Writer & w, Int16 version) const
@@ -18,7 +18,7 @@ void FetchRequest::encode(Writer & w, Int16 version) const
     w.writeArr(topics, flex, [flex, by_id, version](Writer & wr, const FetchTopic & topic)
     {
         if (by_id)
-            wr.writeUuid(topic.topic_id);
+            wr.writeTopicID(topic.topic_id);
         else
             wr.writeStr(topic.name, flex);
         wr.writeArr(topic.partitions, flex, [flex, version](Writer & wp, const FetchPartition & partition)
@@ -37,7 +37,7 @@ void FetchRequest::encode(Writer & w, Int16 version) const
     w.writeArr(forgotten_topics_data, flex, [flex, by_id](Writer & wr, const ForgottenTopic & topic)
     {
         if (by_id)
-            wr.writeUuid(topic.topic_id);
+            wr.writeTopicID(topic.topic_id);
         else
             wr.writeStr(topic.name, flex);
         wr.writeArr(topic.partitions, flex, [](Writer & wp, Int32 p) { wp.writeInt32(p); });
@@ -64,7 +64,7 @@ FetchRequest FetchRequest::decode(Reader & r, Int16 version)
     {
         FetchTopic topic;
         if (by_id)
-            topic.topic_id = rd.readUuid();
+            topic.topic_id = rd.readTopicID();
         else
             topic.name = rd.readStr(flex);
         topic.partitions = rd.readArr<FetchPartition>(flex, [flex, version](Reader & rp)
@@ -87,7 +87,7 @@ FetchRequest FetchRequest::decode(Reader & r, Int16 version)
     {
         ForgottenTopic topic;
         if (by_id)
-            topic.topic_id = rd.readUuid();
+            topic.topic_id = rd.readTopicID();
         else
             topic.name = rd.readStr(flex);
         topic.partitions = rd.readArr<Int32>(flex, [](Reader & rp) { return rp.readInt32(); });
@@ -110,7 +110,7 @@ void FetchResponse::encode(Writer & w, Int16 version) const
     w.writeArr(responses, flex, [flex, by_id](Writer & wr, const FetchTopicResponse & topic)
     {
         if (by_id)
-            wr.writeUuid(topic.topic_id);
+            wr.writeTopicID(topic.topic_id);
         else
             wr.writeStr(topic.name, flex);
         wr.writeArr(topic.partitions, flex, [flex](Writer & wp, const FetchPartitionResponse & partition)
@@ -148,7 +148,7 @@ FetchResponse FetchResponse::decode(Reader & r, Int16 version)
     {
         FetchTopicResponse topic;
         if (by_id)
-            topic.topic_id = rd.readUuid();
+            topic.topic_id = rd.readTopicID();
         else
             topic.name = rd.readStr(flex);
         topic.partitions = rd.readArr<FetchPartitionResponse>(flex, [flex](Reader & rp)

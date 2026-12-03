@@ -9,8 +9,8 @@
 #include <chrono>
 #include <thread>
 
-using namespace Kafka;
-using namespace Kafka::Net;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Net;
 using namespace std::chrono_literals;
 
 namespace
@@ -80,7 +80,7 @@ TEST(KafkaClientTCPTransport, ReadHonorsDeadline)
         transport.readSome(&byte, 1, Deadline::after(100ms));
         FAIL() << "expected a timeout";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
     }
@@ -124,7 +124,7 @@ TEST(KafkaClientTCPTransport, WakeupInterruptsBlockedRead)
         transport.readSome(&byte, 1, Deadline::after(30s));
         FAIL() << "expected a wakeup";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Wakeup);
     }
@@ -149,7 +149,7 @@ TEST(KafkaClientTCPTransport, ConnectToClosedPortFails)
         transport.connect("127.0.0.1", port, Deadline::after(5s));
         FAIL() << "expected a connection failure";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Connection);
     }

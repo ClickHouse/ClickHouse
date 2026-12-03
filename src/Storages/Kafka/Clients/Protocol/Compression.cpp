@@ -17,7 +17,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 namespace

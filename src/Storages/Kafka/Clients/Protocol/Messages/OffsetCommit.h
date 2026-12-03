@@ -7,13 +7,13 @@
 /// which is why the range spans both. Group-less commits (ClickHouse-managed
 /// assignment) send generation -1 and an empty member id.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct OffsetCommitPartition
@@ -64,7 +64,7 @@ struct OffsetCommitResponse
 struct OffsetCommitRequest
 {
     using Response = OffsetCommitResponse;
-    static constexpr ApiKey api_key = ApiKey::OffsetCommit;
+    static constexpr APIKey api_key = APIKey::OffsetCommit;
     static constexpr Int16 min_version = 8;
     static constexpr Int16 max_version = 9;
     static constexpr bool flexible(Int16) { return true; }

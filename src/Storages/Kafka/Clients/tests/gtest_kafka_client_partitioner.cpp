@@ -8,9 +8,9 @@
 
 #include <string_view>
 
-using Kafka::murmur2;
-using Kafka::partitionForKey;
-using Kafka::StickyPartitioner;
+using DB::Kafka::murmur2;
+using DB::Kafka::partitionForKey;
+using DB::Kafka::StickyPartitioner;
 
 TEST(KafkaClientPartitioner, Murmur2GoldenVectors)
 {
@@ -104,21 +104,21 @@ TEST(KafkaClientPartitioner, InvalidCountThrows)
     try
     {
         partitionForKey("key", 0);
-        FAIL() << "Expected Kafka::Exception for partition count 0";
+        FAIL() << "Expected DB::Kafka::Exception for partition count 0";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
-        EXPECT_EQ(e.getKind(), Kafka::ErrorKind::Config);
+        EXPECT_EQ(e.getKind(), DB::Kafka::ErrorKind::Config);
     }
 
     try
     {
         StickyPartitioner sticky;
         sticky.partition(-1);
-        FAIL() << "Expected Kafka::Exception for partition count -1";
+        FAIL() << "Expected DB::Kafka::Exception for partition count -1";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
-        EXPECT_EQ(e.getKind(), Kafka::ErrorKind::Config);
+        EXPECT_EQ(e.getKind(), DB::Kafka::ErrorKind::Config);
     }
 }

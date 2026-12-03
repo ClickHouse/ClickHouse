@@ -9,33 +9,33 @@
 #include <variant>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// Mirrors librdkafka's `security.protocol` values.
 enum class SecurityProtocol : UInt8
 {
     Plaintext,
-    Ssl,
-    SaslPlaintext,
-    SaslSsl,
+    SSL,
+    SASLPlaintext,
+    SASLSSL,
 };
 
 const char * securityProtocolName(SecurityProtocol protocol) noexcept;
 
 /// True when the protocol wraps the connection in TLS.
-constexpr bool usesTls(SecurityProtocol protocol)
+constexpr bool usesTLS(SecurityProtocol protocol)
 {
-    return protocol == SecurityProtocol::Ssl || protocol == SecurityProtocol::SaslSsl;
+    return protocol == SecurityProtocol::SSL || protocol == SecurityProtocol::SASLSSL;
 }
 
 /// True when the protocol authenticates with SASL.
-constexpr bool usesSasl(SecurityProtocol protocol)
+constexpr bool usesSASL(SecurityProtocol protocol)
 {
-    return protocol == SecurityProtocol::SaslPlaintext || protocol == SecurityProtocol::SaslSsl;
+    return protocol == SecurityProtocol::SASLPlaintext || protocol == SecurityProtocol::SASLSSL;
 }
 
-struct TlsConfig
+struct TLSConfig
 {
     /// PEM file or directory with the trusted CA certificates; empty = the
     /// system default store.
@@ -48,7 +48,7 @@ struct TlsConfig
     bool verify = true;
 };
 
-struct SaslPlainConfig
+struct SASLPlainConfig
 {
     String username;
     String password;
@@ -56,15 +56,15 @@ struct SaslPlainConfig
     String authorization_id;
 };
 
-struct SaslScramConfig
+struct SASLSCRAMConfig
 {
     enum class Algorithm : UInt8
     {
-        Sha256,
-        Sha512,
+        SHA256,
+        SHA512,
     };
 
-    Algorithm algorithm = Algorithm::Sha256;
+    Algorithm algorithm = Algorithm::SHA256;
     String username;
     String password;
 };
@@ -78,7 +78,7 @@ struct OAuthToken
     std::chrono::system_clock::time_point expiry;
 };
 
-struct SaslOauthBearerConfig
+struct SASLOAuthBearerConfig
 {
     /// Called on the connecting thread every time a connection authenticates
     /// (the client owns no threads, so there is no background refresh — a
@@ -90,7 +90,7 @@ struct SaslOauthBearerConfig
 /// Obtaining the ticket is the caller's job (ClickHouse runs `kerberosInit`
 /// with the configured keytab/principal); the mechanism reads the default
 /// credential cache.
-struct SaslGssapiConfig
+struct SASLGSSAPIConfig
 {
     /// The service part of the broker principal `<service>/<broker host>`
     /// (librdkafka's `sasl.kerberos.service.name`).
@@ -100,7 +100,7 @@ struct SaslGssapiConfig
     String principal;
 };
 
-using SaslConfig = std::variant<SaslPlainConfig, SaslScramConfig, SaslOauthBearerConfig, SaslGssapiConfig>;
+using SASLConfig = std::variant<SASLPlainConfig, SASLSCRAMConfig, SASLOAuthBearerConfig, SASLGSSAPIConfig>;
 
 /// Fetch isolation (KIP-98). Underlying type is not the wire type on purpose:
 /// enum bases must be standard integer types, and the wire field is written
@@ -120,11 +120,11 @@ struct ClientConfig
     String client_id = "ClickHouse";
 
     SecurityProtocol security_protocol = SecurityProtocol::Plaintext;
-    /// TLS settings for Ssl/SaslSsl; nullopt = defaults (system CA store,
+    /// TLS settings for SSL/SASLSSL; nullopt = defaults (system CA store,
     /// verification on).
-    std::optional<TlsConfig> tls;
-    /// Required for SaslPlaintext/SaslSsl, rejected otherwise.
-    std::optional<SaslConfig> sasl;
+    std::optional<TLSConfig> tls;
+    /// Required for SASLPlaintext/SASLSSL, rejected otherwise.
+    std::optional<SASLConfig> sasl;
 
     IsolationLevel isolation_level = IsolationLevel::ReadCommitted;
 

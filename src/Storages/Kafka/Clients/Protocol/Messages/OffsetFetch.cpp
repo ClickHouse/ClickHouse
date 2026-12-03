@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetFetch.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 namespace
@@ -66,7 +66,7 @@ void OffsetFetchRequest::encode(Writer & w, Int16 version) const
         w.writeCompactArray(groups, [](Writer & wr, const OffsetFetchGroup & group)
         {
             wr.writeCompactString(group.group_id);
-            /// v9 would emit MemberId + MemberEpoch here.
+            /// v9 would emit MemberID + MemberEpoch here.
             encodeTopics(wr, group.topics);
             wr.writeEmptyTaggedFields();
         });

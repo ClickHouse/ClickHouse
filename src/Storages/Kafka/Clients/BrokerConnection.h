@@ -1,7 +1,7 @@
 #pragma once
 
 /// One TCP connection to one broker: i32 size-prefix framing, correlation-id
-/// matching, ApiVersions-based version clamping, optional SASL/PLAIN.
+/// matching, APIVersions-based version clamping, optional SASL/PLAIN.
 ///
 /// One request in flight at a time (v1): every call() is a synchronous
 /// request/response round trip on the caller's thread. Depth-1 pipelining for
@@ -9,7 +9,7 @@
 
 #include <Storages/Kafka/Clients/Config.h>
 #include <Storages/Kafka/Clients/Net/Transport.h>
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
@@ -21,13 +21,13 @@
 #include <string_view>
 #include <unordered_map>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 struct ConnectionOptions
 {
     String client_id = "ClickHouse";
-    std::optional<SaslConfig> sasl;
+    std::optional<SASLConfig> sasl;
     /// Never null: the connection logs through it unconditionally.
     LoggerPtr log = getLogger("KafkaClient");
 };
@@ -37,7 +37,7 @@ class BrokerConnection
 public:
     BrokerConnection(std::unique_ptr<Net::Transport> transport_, ConnectionOptions options_);
 
-    /// Connect + ApiVersions handshake (+ SASL when configured).
+    /// Connect + APIVersions handshake (+ SASL when configured).
     void open(const String & host_, UInt16 port_, const Net::Deadline & deadline);
     void close();
     bool isOpen() const { return transport && transport->isOpen() && !poisoned; }
@@ -52,7 +52,7 @@ public:
 
     /// Highest version of [min,max] the broker also supports; throws
     /// NotSupported when the ranges are disjoint.
-    Int16 negotiateVersion(Protocol::ApiKey api, Int16 min_version, Int16 max_version) const;
+    Int16 negotiateVersion(Protocol::APIKey api, Int16 min_version, Int16 max_version) const;
 
     /// Fire-and-forget request (Produce with acks=0: the broker never
     /// responds). The correlation id is consumed; the connection stays usable.
@@ -213,8 +213,8 @@ private:
     std::string_view recvFrameResumable(const Net::Deadline & deadline);
     void readExact(char * data, size_t size, const Net::Deadline & deadline);
 
-    void handshakeApiVersions(const Net::Deadline & deadline);
-    void authenticateSasl(const SaslConfig & sasl, const Net::Deadline & deadline);
+    void handshakeAPIVersions(const Net::Deadline & deadline);
+    void authenticateSASL(const SASLConfig & sasl, const Net::Deadline & deadline);
 
     std::unique_ptr<Net::Transport> transport;
     ConnectionOptions options;

@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// Producer for one topic: routes records across partitions like the Java

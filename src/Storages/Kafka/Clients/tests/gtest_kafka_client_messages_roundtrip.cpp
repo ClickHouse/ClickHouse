@@ -9,23 +9,23 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetFetch.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/Sasl.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
 #include <gtest/gtest.h>
 
 #include <base/types.h>
 
-using namespace Kafka::Protocol;
-using Kafka::Bytes;
-using Kafka::Uuid;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Bytes;
+using DB::Kafka::TopicID;
 
 namespace
 {
 
-Uuid uuidFromLowByte(UInt8 low)
+TopicID topicIDFromLowByte(UInt8 low)
 {
-    Uuid id;
+    TopicID id;
     id.data[15] = low;
     return id;
 }
@@ -151,14 +151,14 @@ TEST(KafkaClientMessagesRoundtrip, FetchRoundTripsAtV11V12AndV13)
         partition.partition_max_bytes = 1'048'576;
         FetchTopic topic;
         if (by_id)
-            topic.topic_id = uuidFromLowByte(0xBE);
+            topic.topic_id = topicIDFromLowByte(0xBE);
         else
             topic.name = "topic-a";
         topic.partitions = {partition};
         req.topics = {topic};
         ForgottenTopic forgotten;
         if (by_id)
-            forgotten.topic_id = uuidFromLowByte(0xFA);
+            forgotten.topic_id = topicIDFromLowByte(0xFA);
         else
             forgotten.name = "topic-b";
         forgotten.partitions = {1, 2, 3};
@@ -184,7 +184,7 @@ TEST(KafkaClientMessagesRoundtrip, FetchRoundTripsAtV11V12AndV13)
         presp.records = blob;
         FetchTopicResponse topic_resp;
         if (by_id)
-            topic_resp.topic_id = uuidFromLowByte(0xBE);
+            topic_resp.topic_id = topicIDFromLowByte(0xBE);
         else
             topic_resp.name = "topic-a";
         topic_resp.partitions = {presp};
@@ -322,35 +322,35 @@ TEST(KafkaClientMessagesRoundtrip, ProduceRoundTripsAtV7V8AndV9WithARealRecordBa
     }
 }
 
-TEST(KafkaClientMessagesRoundtrip, SaslHandshakeV1UsesLegacyHeaders)
+TEST(KafkaClientMessagesRoundtrip, SASLHandshakeV1UsesLegacyHeaders)
 {
-    EXPECT_FALSE(SaslHandshakeRequest::flexible(1));
-    EXPECT_FALSE(SaslHandshakeRequest::responseHeaderFlexible(1));
+    EXPECT_FALSE(SASLHandshakeRequest::flexible(1));
+    EXPECT_FALSE(SASLHandshakeRequest::responseHeaderFlexible(1));
 
-    SaslHandshakeRequest req;
+    SASLHandshakeRequest req;
     req.mechanism = "PLAIN";
     EXPECT_EQ(requestRoundTrip(req, 1), req);
 
-    SaslHandshakeResponse resp;
+    SASLHandshakeResponse resp;
     resp.error_code = 0;
     resp.mechanisms = {"PLAIN", "SCRAM-SHA-256"};
-    EXPECT_EQ((responseRoundTrip<SaslHandshakeRequest, SaslHandshakeResponse>(resp, 1)), resp);
+    EXPECT_EQ((responseRoundTrip<SASLHandshakeRequest, SASLHandshakeResponse>(resp, 1)), resp);
 }
 
-/// Sasl authenticate round trips at v1 (non-flex) and v2.
-TEST(KafkaClientMessagesRoundtrip, SaslAuthenticateRoundTripsAtV1AndV2)
+/// SASL authenticate round trips at v1 (non-flex) and v2.
+TEST(KafkaClientMessagesRoundtrip, SASLAuthenticateRoundTripsAtV1AndV2)
 {
     for (Int16 version : {Int16{1}, Int16{2}})
     {
-        SaslAuthenticateRequest req;
+        SASLAuthenticateRequest req;
         req.auth_bytes = Bytes("\0user\0secret", 12);
         EXPECT_EQ(requestRoundTrip(req, version), req);
 
-        SaslAuthenticateResponse resp;
+        SASLAuthenticateResponse resp;
         resp.error_code = 0;
         resp.error_message = std::nullopt;
         resp.auth_bytes = {};
         resp.session_lifetime_ms = 0;
-        EXPECT_EQ((responseRoundTrip<SaslAuthenticateRequest, SaslAuthenticateResponse>(resp, version)), resp);
+        EXPECT_EQ((responseRoundTrip<SASLAuthenticateRequest, SASLAuthenticateResponse>(resp, version)), resp);
     }
 }

@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void RequestHeader::encode(Writer & w) const

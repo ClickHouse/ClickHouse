@@ -2,9 +2,9 @@
 
 #include <Storages/Kafka/Clients/BrokerConnection.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/Sasl.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 
 #include <Common/config_version.h>
 
@@ -16,9 +16,9 @@
 
 #include <unistd.h>
 
-using namespace Kafka;
-using namespace Kafka::Protocol;
-using Kafka::Tests::ScriptedTransport;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Tests::ScriptedTransport;
 
 namespace
 {
@@ -34,22 +34,22 @@ String frameResponse(Int32 correlation_id, bool flexible_header, const std::func
     });
 }
 
-ApiVersionsResponse defaultApiVersions()
+APIVersionsResponse defaultAPIVersions()
 {
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.error_code = 0;
     response.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 4},
-        {toWire(ApiKey::Metadata), 0, 13},
-        {toWire(ApiKey::Fetch), 4, 17},
-        {toWire(ApiKey::SaslHandshake), 0, 1},
-        {toWire(ApiKey::SaslAuthenticate), 0, 2},
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::Metadata), 0, 13},
+        {toWire(APIKey::Fetch), 4, 17},
+        {toWire(APIKey::SASLHandshake), 0, 1},
+        {toWire(APIKey::SASLAuthenticate), 0, 2},
     };
     return response;
 }
 
-/// correlation_id 1 is always the ApiVersions handshake (response header v0).
-String apiVersionsFrame(const ApiVersionsResponse & response = defaultApiVersions())
+/// correlation_id 1 is always the APIVersions handshake (response header v0).
+String apiVersionsFrame(const APIVersionsResponse & response = defaultAPIVersions())
 {
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
@@ -77,26 +77,26 @@ struct Rig
 
 }
 
-TEST(KafkaClientConnection, OpenPerformsApiVersionsHandshakeAndFillsNegotiationMap)
+TEST(KafkaClientConnection, OpenPerformsAPIVersionsHandshakeAndFillsNegotiationMap)
 {
     Rig rig;
     rig.transport->script(apiVersionsFrame());
     rig.connection.open("broker", 9092, forever);
 
-    EXPECT_EQ(rig.connection.negotiateVersion(ApiKey::Metadata, 12, 12), 12);
-    EXPECT_EQ(rig.connection.negotiateVersion(ApiKey::Fetch, 13, 13), 13);
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::Metadata, 12, 12), 12);
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::Fetch, 13, 13), 13);
 
-    /// The handshake request on the wire is a well-formed v3 ApiVersions
+    /// The handshake request on the wire is a well-formed v3 APIVersions
     /// request with a non-compact client_id.
     const auto frames = rig.transport->writtenFrames();
     ASSERT_EQ(frames.size(), 1);
     Reader r(frames[0]);
     const auto header = RequestHeader::decode(r, true);
-    EXPECT_EQ(header.api_key, toWire(ApiKey::ApiVersions));
+    EXPECT_EQ(header.api_key, toWire(APIKey::APIVersions));
     EXPECT_EQ(header.api_version, 3);
     EXPECT_EQ(header.correlation_id, 1);
     EXPECT_EQ(header.client_id, std::optional<String>{"ClickHouse"});
-    const auto request = ApiVersionsRequest::decode(r, 3);
+    const auto request = APIVersionsRequest::decode(r, 3);
     EXPECT_EQ(request.client_software_name, VERSION_NAME);
     EXPECT_TRUE(r.empty());
 }
@@ -115,7 +115,7 @@ TEST(KafkaClientConnection, CallClampsTheVersionAndRoundTripsAMetadataRequest)
     rig.transport->script(frameResponse(2, true, [&](Writer & w) { scripted.encode(w, 12); }));
 
     MetadataRequest request;
-    request.topics = std::vector<MetadataRequestTopic>{{Uuid{}, std::optional<String>{"t"}}};
+    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
     const auto response = rig.connection.call(request, forever);
     EXPECT_EQ(response, scripted);
 
@@ -123,7 +123,7 @@ TEST(KafkaClientConnection, CallClampsTheVersionAndRoundTripsAMetadataRequest)
     ASSERT_EQ(frames.size(), 2);
     Reader r(frames[1]);
     const auto header = RequestHeader::decode(r, true);
-    EXPECT_EQ(header.api_key, toWire(ApiKey::Metadata));
+    EXPECT_EQ(header.api_key, toWire(APIKey::Metadata));
     EXPECT_EQ(header.api_version, 12); // clamped: we [12,12], broker [0,13]
     EXPECT_EQ(header.correlation_id, 2);
     const auto got = MetadataRequest::decode(r, 12);
@@ -135,20 +135,20 @@ TEST(KafkaClientConnection, ResponsesFragmentedIntoSingleBytesStillParse)
     Rig rig;
     rig.transport->script(apiVersionsFrame(), 1);
     rig.connection.open("broker", 9092, forever);
-    EXPECT_EQ(rig.connection.negotiateVersion(ApiKey::Metadata, 12, 12), 12);
+    EXPECT_EQ(rig.connection.negotiateVersion(APIKey::Metadata, 12, 12), 12);
 }
 
 TEST(KafkaClientConnection, VersionNegotiationFailuresAreLoudDisjointRanges)
 {
     Rig rig;
-    auto response = defaultApiVersions();
-    response.api_keys[1] = {toWire(ApiKey::Metadata), 0, 11}; // below our min 12
+    auto response = defaultAPIVersions();
+    response.api_keys[1] = {toWire(APIKey::Metadata), 0, 11}; // below our min 12
     rig.transport->script(apiVersionsFrame(response));
     rig.connection.open("broker", 9092, forever);
 
     try
     {
-        rig.connection.negotiateVersion(ApiKey::Metadata, 12, 12);
+        rig.connection.negotiateVersion(APIKey::Metadata, 12, 12);
         FAIL() << "expected throw";
     }
     catch (const Exception & e)
@@ -159,21 +159,21 @@ TEST(KafkaClientConnection, VersionNegotiationFailuresAreLoudDisjointRanges)
     }
 }
 
-TEST(KafkaClientConnection, VersionNegotiationFailuresAreLoudApiNotAdvertisedAtAll)
+TEST(KafkaClientConnection, VersionNegotiationFailuresAreLoudAPINotAdvertisedAtAll)
 {
     Rig rig;
-    auto response = defaultApiVersions();
-    response.api_keys[1] = {toWire(ApiKey::Metadata), 0, 11}; // below our min 12
+    auto response = defaultAPIVersions();
+    response.api_keys[1] = {toWire(APIKey::Metadata), 0, 11}; // below our min 12
     rig.transport->script(apiVersionsFrame(response));
     rig.connection.open("broker", 9092, forever);
 
-    EXPECT_THROW(rig.connection.negotiateVersion(ApiKey::Produce, 9, 9), Exception);
+    EXPECT_THROW(rig.connection.negotiateVersion(APIKey::Produce, 9, 9), Exception);
 }
 
-TEST(KafkaClientConnection, CorrelationIdMismatchPoisonsTheConnection)
+TEST(KafkaClientConnection, CorrelationIDMismatchPoisonsTheConnection)
 {
     Rig rig;
-    rig.transport->script(frameResponse(99, false, [](Writer & w) { defaultApiVersions().encode(w, 3); }));
+    rig.transport->script(frameResponse(99, false, [](Writer & w) { defaultAPIVersions().encode(w, 3); }));
     try
     {
         rig.connection.open("broker", 9092, forever);
@@ -222,10 +222,10 @@ TEST(KafkaClientConnection, GarbageSizePrefixPointsAtANonPlaintextListener)
     }
 }
 
-TEST(KafkaClientConnection, BrokerRejectingApiVersionsV3YieldsAClearNotSupported)
+TEST(KafkaClientConnection, BrokerRejectingAPIVersionsV3YieldsAClearNotSupported)
 {
     Rig rig;
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.error_code = BrokerError::UNSUPPORTED_VERSION;
     rig.transport->script(apiVersionsFrame(response));
     try
@@ -240,20 +240,20 @@ TEST(KafkaClientConnection, BrokerRejectingApiVersionsV3YieldsAClearNotSupported
     }
 }
 
-TEST(KafkaClientConnection, SaslPlainAuthenticatesAfterTheHandshake)
+TEST(KafkaClientConnection, SASLPlainAuthenticatesAfterTheHandshake)
 {
     ConnectionOptions options;
     options.client_id = "c";
-    options.sasl = SaslPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
+    options.sasl = SASLPlainConfig{.username = "user", .password = "secret", .authorization_id = ""};
     Rig rig(std::move(options));
 
     rig.transport->script(apiVersionsFrame());
-    /// SaslHandshake v1 is non-flexible: response header v0.
-    SaslHandshakeResponse handshake;
+    /// SASLHandshake v1 is non-flexible: response header v0.
+    SASLHandshakeResponse handshake;
     handshake.error_code = 0;
     handshake.mechanisms = {"PLAIN"};
     rig.transport->script(frameResponse(2, false, [&](Writer & w) { handshake.encode(w, 1); }));
-    SaslAuthenticateResponse authenticate;
+    SASLAuthenticateResponse authenticate;
     authenticate.error_code = 0;
     rig.transport->script(frameResponse(3, true, [&](Writer & w) { authenticate.encode(w, 2); }));
 
@@ -265,8 +265,8 @@ TEST(KafkaClientConnection, SaslPlainAuthenticatesAfterTheHandshake)
     {
         Reader r(frames[1]);
         const auto header = RequestHeader::decode(r, false);
-        EXPECT_EQ(header.api_key, toWire(ApiKey::SaslHandshake));
-        const auto request = SaslHandshakeRequest::decode(r, 1);
+        EXPECT_EQ(header.api_key, toWire(APIKey::SASLHandshake));
+        const auto request = SASLHandshakeRequest::decode(r, 1);
         EXPECT_EQ(request.mechanism, "PLAIN");
         EXPECT_TRUE(r.empty());
     }
@@ -274,19 +274,19 @@ TEST(KafkaClientConnection, SaslPlainAuthenticatesAfterTheHandshake)
     {
         Reader r(frames[2]);
         RequestHeader::decode(r, true);
-        const auto request = SaslAuthenticateRequest::decode(r, 2);
+        const auto request = SASLAuthenticateRequest::decode(r, 2);
         EXPECT_EQ(request.auth_bytes, String("\0user\0secret", 12));
     }
 }
 
-TEST(KafkaClientConnection, SaslMechanismRejectionNamesTheBrokersOffer)
+TEST(KafkaClientConnection, SASLMechanismRejectionNamesTheBrokersOffer)
 {
     ConnectionOptions options;
-    options.sasl = SaslPlainConfig{.username = "u", .password = "p", .authorization_id = ""};
+    options.sasl = SASLPlainConfig{.username = "u", .password = "p", .authorization_id = ""};
     Rig rig(std::move(options));
 
     rig.transport->script(apiVersionsFrame());
-    SaslHandshakeResponse handshake;
+    SASLHandshakeResponse handshake;
     handshake.error_code = BrokerError::UNSUPPORTED_SASL_MECHANISM;
     handshake.mechanisms = {"SCRAM-SHA-256"};
     rig.transport->script(frameResponse(2, false, [&](Writer & w) { handshake.encode(w, 1); }));

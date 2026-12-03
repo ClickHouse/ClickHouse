@@ -6,12 +6,12 @@
 /// speaks (same fields, classic encodings). v7 only added the MAX_TIMESTAMP
 /// semantic for timestamp = -3 (KIP-734).
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 /// Sentinel timestamps defined by the protocol.
@@ -68,7 +68,7 @@ struct ListOffsetsResponse
 struct ListOffsetsRequest
 {
     using Response = ListOffsetsResponse;
-    static constexpr ApiKey api_key = ApiKey::ListOffsets;
+    static constexpr APIKey api_key = APIKey::ListOffsets;
     static constexpr Int16 min_version = 5;
     static constexpr Int16 max_version = 7;
     static constexpr bool flexible(Int16 version) { return version >= 6; }

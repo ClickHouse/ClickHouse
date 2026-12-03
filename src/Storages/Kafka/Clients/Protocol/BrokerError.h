@@ -8,7 +8,7 @@
 
 #include <base/types.h>
 
-namespace Kafka::BrokerError
+namespace DB::Kafka::BrokerError
 {
 
 inline constexpr Int16 NONE = 0;

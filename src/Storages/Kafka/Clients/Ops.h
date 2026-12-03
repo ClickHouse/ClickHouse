@@ -6,7 +6,7 @@
 #include <Storages/Kafka/Clients/Client.h>
 #include <Storages/Kafka/Clients/Cluster.h>
 
-namespace Kafka::Ops
+namespace DB::Kafka::Ops
 {
 
 FetchResult fetch(Cluster & cluster, const FetchSpec & spec, const Net::Deadline & deadline);

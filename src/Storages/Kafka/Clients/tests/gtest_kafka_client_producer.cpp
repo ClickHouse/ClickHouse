@@ -3,7 +3,7 @@
 #include <Storages/Kafka/Clients/Cluster.h>
 #include <Storages/Kafka/Clients/PartitionProducer.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
@@ -15,9 +15,9 @@
 #include <functional>
 #include <memory>
 
-using namespace Kafka;
-using namespace Kafka::Protocol;
-using Kafka::Tests::ScriptedTransport;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Tests::ScriptedTransport;
 
 namespace
 {
@@ -35,11 +35,11 @@ String frameResponse(Int32 correlation_id, bool flexible_header, const std::func
 
 String apiVersionsFrame()
 {
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 4},
-        {toWire(ApiKey::Metadata), 0, 13},
-        {toWire(ApiKey::Produce), 3, 12},
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::Metadata), 0, 13},
+        {toWire(APIKey::Produce), 3, 12},
     };
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
@@ -142,12 +142,12 @@ TEST(KafkaClientProducer, ProducerPipelinesSendsWithoutWaitingForAcks)
 
     /// Three produce frames are on the wire before any ack was read.
     const auto frames = rig.transports[1]->writtenFrames();
-    ASSERT_EQ(frames.size(), 4); // ApiVersions + 3 produce
+    ASSERT_EQ(frames.size(), 4); // APIVersions + 3 produce
     for (size_t i = 1; i < frames.size(); ++i)
     {
         Reader r(frames[i]);
         const auto header = RequestHeader::decode(r, true);
-        EXPECT_EQ(header.api_key, toWire(ApiKey::Produce));
+        EXPECT_EQ(header.api_key, toWire(APIKey::Produce));
         EXPECT_EQ(header.api_version, 9);
     }
 

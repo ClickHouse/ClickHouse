@@ -6,10 +6,10 @@
 
 #include <limits>
 
-using Kafka::Exception;
-using Kafka::ErrorKind;
-using Kafka::Protocol::Reader;
-using Kafka::Protocol::Writer;
+using DB::Kafka::Exception;
+using DB::Kafka::ErrorKind;
+using DB::Kafka::Protocol::Reader;
+using DB::Kafka::Protocol::Writer;
 
 namespace
 {
@@ -205,15 +205,15 @@ TEST(KafkaClientWire, UnderflowIsAProtocolError)
     }
 }
 
-TEST(KafkaClientWire, UuidRoundTrip)
+TEST(KafkaClientWire, TopicIDRoundTrip)
 {
-    Kafka::Uuid id;
+    DB::Kafka::TopicID id;
     for (size_t i = 0; i < 16; ++i)
         id.data[i] = static_cast<UInt8>(i + 1);
     Writer w;
-    w.writeUuid(id);
+    w.writeTopicID(id);
     Reader r(w.view());
-    EXPECT_EQ(r.readUuid(), id);
+    EXPECT_EQ(r.readTopicID(), id);
     EXPECT_EQ(id.toString(), "01020304-0506-0708-090a-0b0c0d0e0f10");
 }
 
@@ -249,7 +249,7 @@ TEST(KafkaClientWire, VersionGuardThrowsNotSupported)
 {
     try
     {
-        Kafka::Protocol::checkVersionSupported(7, 12, 13, "Metadata");
+        DB::Kafka::Protocol::checkVersionSupported(7, 12, 13, "Metadata");
         FAIL() << "expected throw";
     }
     catch (const Exception & e)

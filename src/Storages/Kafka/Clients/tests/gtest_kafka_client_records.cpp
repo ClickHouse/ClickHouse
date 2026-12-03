@@ -5,10 +5,10 @@
 
 #include <base/types.h>
 
-using namespace Kafka::Protocol;
-using Kafka::Bytes;
-using Kafka::ErrorKind;
-using Kafka::Exception;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Bytes;
+using DB::Kafka::ErrorKind;
+using DB::Kafka::Exception;
 
 TEST(KafkaClientRecords, RecordBatchRoundTripsWithASingleRecord)
 {
@@ -53,7 +53,7 @@ TEST(KafkaClientRecords, RecordBatchRoundTripsWithHeadersNullsAndEmptyValues)
     EXPECT_EQ(got, batch);
 }
 
-TEST(KafkaClientRecords, CrcMismatchIsRejected)
+TEST(KafkaClientRecords, CRCMismatchIsRejected)
 {
     BatchRecord record;
     record.key = Bytes{"k"};

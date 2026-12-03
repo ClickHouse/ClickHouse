@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void MetadataRequest::encode(Writer & w, Int16 version) const
@@ -10,7 +10,7 @@ void MetadataRequest::encode(Writer & w, Int16 version) const
     {
         if (version >= 10)
         {
-            wr.writeUuid(topic.topic_id);
+            wr.writeTopicID(topic.topic_id);
             wr.writeCompactNullableString(topic.name);
         }
         else
@@ -36,7 +36,7 @@ MetadataRequest MetadataRequest::decode(Reader & r, Int16 version)
         MetadataRequestTopic topic;
         if (version >= 10)
         {
-            topic.topic_id = rd.readUuid();
+            topic.topic_id = rd.readTopicID();
             topic.name = rd.readCompactNullableString();
         }
         else
@@ -76,7 +76,7 @@ void MetadataResponse::encode(Writer & w, Int16 version) const
         else
             wr.writeCompactString(topic.name.value_or(""));
         if (version >= 10)
-            wr.writeUuid(topic.topic_id);
+            wr.writeTopicID(topic.topic_id);
         wr.writeBool(topic.is_internal);
         wr.writeCompactArray(topic.partitions, [](Writer & wp, const MetadataPartition & partition)
         {
@@ -124,7 +124,7 @@ MetadataResponse MetadataResponse::decode(Reader & r, Int16 version)
         else
             topic.name = rd.readCompactString();
         if (version >= 10)
-            topic.topic_id = rd.readUuid();
+            topic.topic_id = rd.readTopicID();
         topic.is_internal = rd.readBool();
         topic.partitions = rd.readCompactArray<MetadataPartition>([](Reader & rp)
         {

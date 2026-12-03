@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 PartitionReader::PartitionReader(Client & client_, TopicPartition tp_, Int64 start_offset_)

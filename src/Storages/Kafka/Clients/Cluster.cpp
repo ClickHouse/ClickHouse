@@ -4,7 +4,7 @@
 #include <Storages/Kafka/Clients/Net/TLSTransport.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
-#include <Storages/Kafka/Clients/SaslAuthentication.h>
+#include <Storages/Kafka/Clients/SASLAuthentication.h>
 
 #include "config.h"
 
@@ -15,7 +15,7 @@
 
 #include <poll.h>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 BrokerAddress parseBrokerAddress(const String & entry)
@@ -52,10 +52,10 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
 
     /// Fail close on inconsistent security settings instead of silently
     /// downgrading (an ignored credential or TLS block hides a misconfiguration).
-    if (usesSasl(config.security_protocol) && !config.sasl)
+    if (usesSASL(config.security_protocol) && !config.sasl)
         throw Exception(
             ErrorKind::Config, "The security protocol '{}' requires SASL credentials", securityProtocolName(config.security_protocol));
-    if (!usesSasl(config.security_protocol) && config.sasl)
+    if (!usesSASL(config.security_protocol) && config.sasl)
         throw Exception(
             ErrorKind::Config,
             "SASL credentials are set, but the security protocol '{}' does not use SASL",
@@ -64,14 +64,14 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
     /// without krb5) and incomplete credentials at construction, not at the
     /// first connect.
     if (config.sasl)
-        checkSaslMechanismSupported(*config.sasl);
-    if (!usesTls(config.security_protocol) && config.tls)
+        checkSASLMechanismSupported(*config.sasl);
+    if (!usesTLS(config.security_protocol) && config.tls)
         throw Exception(
             ErrorKind::Config,
             "TLS settings are set, but the security protocol '{}' does not use TLS",
             securityProtocolName(config.security_protocol));
 #if !USE_SSL
-    if (usesTls(config.security_protocol))
+    if (usesTLS(config.security_protocol))
         throw Exception(
             ErrorKind::NotSupported,
             "The security protocol '{}' requires a build with SSL support",
@@ -81,10 +81,10 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
     if (!factory)
     {
         auto wakeup = std::shared_ptr<const Net::WakeupSource>(wakeup_source);
-        if (usesTls(config.security_protocol))
+        if (usesTLS(config.security_protocol))
         {
 #if USE_SSL
-            factory = [wakeup, tls = config.tls.value_or(TlsConfig{})]() -> std::unique_ptr<Net::Transport>
+            factory = [wakeup, tls = config.tls.value_or(TLSConfig{})]() -> std::unique_ptr<Net::Transport>
             { return std::make_unique<Net::TLSTransport>(wakeup, tls); };
 #endif
         }

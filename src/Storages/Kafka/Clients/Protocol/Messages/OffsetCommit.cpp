@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void OffsetCommitRequest::encode(Writer & w, Int16 version) const

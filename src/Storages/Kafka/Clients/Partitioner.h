@@ -4,7 +4,7 @@
 
 #include <string_view>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// MurmurHash2, bit-compatible with the Apache Kafka Java client's

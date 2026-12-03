@@ -1,12 +1,12 @@
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
-#include <Storages/Kafka/Clients/Protocol/Crc32c.h>
+#include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
 #include <algorithm>
 #include <unordered_set>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 namespace

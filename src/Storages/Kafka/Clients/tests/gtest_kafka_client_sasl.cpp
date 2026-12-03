@@ -1,5 +1,5 @@
 #include <Storages/Kafka/Clients/Error.h>
-#include <Storages/Kafka/Clients/SaslAuthentication.h>
+#include <Storages/Kafka/Clients/SASLAuthentication.h>
 
 #include "config.h"
 
@@ -10,50 +10,50 @@
 #include <memory>
 #include <optional>
 
-using Kafka::Bytes;
-using Kafka::createSaslMechanism;
-using Kafka::createScramMechanism;
-using Kafka::ErrorKind;
-using Kafka::Exception;
-using Kafka::OAuthToken;
-using Kafka::SaslConfig;
-using Kafka::SaslOauthBearerConfig;
-using Kafka::SaslPlainConfig;
-using Kafka::SaslScramConfig;
+using DB::Kafka::Bytes;
+using DB::Kafka::createSASLMechanism;
+using DB::Kafka::createSCRAMMechanism;
+using DB::Kafka::ErrorKind;
+using DB::Kafka::Exception;
+using DB::Kafka::OAuthToken;
+using DB::Kafka::SASLConfig;
+using DB::Kafka::SASLOAuthBearerConfig;
+using DB::Kafka::SASLPlainConfig;
+using DB::Kafka::SASLSCRAMConfig;
 
-TEST(KafkaClientSasl, PlainFirstMessageLayout)
+TEST(KafkaClientSASL, PlainFirstMessageLayout)
 {
-    auto mechanism = createSaslMechanism(SaslConfig{SaslPlainConfig{.username = "user", .password = "pass", .authorization_id = {}}}, "broker.test");
+    auto mechanism = createSASLMechanism(SASLConfig{SASLPlainConfig{.username = "user", .password = "pass", .authorization_id = {}}}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "PLAIN");
     EXPECT_EQ(mechanism->firstMessage(), Bytes("\0user\0pass", 10));
     /// PLAIN is one round: the server's response carries no data.
     EXPECT_EQ(mechanism->nextMessage({}), std::nullopt);
 }
 
-TEST(KafkaClientSasl, PlainFirstMessageLayoutWithAuthorizationId)
+TEST(KafkaClientSASL, PlainFirstMessageLayoutWithAuthorizationID)
 {
     auto mechanism
-        = createSaslMechanism(SaslConfig{SaslPlainConfig{.username = "user", .password = "pass", .authorization_id = "admin"}}, "broker.test");
+        = createSASLMechanism(SASLConfig{SASLPlainConfig{.username = "user", .password = "pass", .authorization_id = "admin"}}, "broker.test");
     EXPECT_EQ(mechanism->firstMessage(), Bytes("admin\0user\0pass", 15));
     EXPECT_EQ(mechanism->nextMessage({}), std::nullopt);
 }
 
-TEST(KafkaClientSasl, OauthBearerFirstMessageLayout)
+TEST(KafkaClientSASL, OAuthBearerFirstMessageLayout)
 {
-    SaslOauthBearerConfig config;
+    SASLOAuthBearerConfig config;
     config.token_provider = [] { return OAuthToken{.value = "tok123", .expiry = {}}; };
-    auto mechanism = createSaslMechanism(SaslConfig{config}, "broker.test");
+    auto mechanism = createSASLMechanism(SASLConfig{config}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "OAUTHBEARER");
     EXPECT_EQ(mechanism->firstMessage(), Bytes("n,,\x01" "auth=Bearer tok123" "\x01\x01"));
     /// An empty server response means success.
     EXPECT_EQ(mechanism->nextMessage({}), std::nullopt);
 }
 
-TEST(KafkaClientSasl, OauthBearerAnswersTheErrorChallengeWithADummyByte)
+TEST(KafkaClientSASL, OAuthBearerAnswersTheErrorChallengeWithADummyByte)
 {
-    SaslOauthBearerConfig config;
+    SASLOAuthBearerConfig config;
     config.token_provider = [] { return OAuthToken{.value = "tok123", .expiry = {}}; };
-    auto mechanism = createSaslMechanism(SaslConfig{config}, "broker.test");
+    auto mechanism = createSASLMechanism(SASLConfig{config}, "broker.test");
     mechanism->firstMessage();
 
     /// A non-empty response is the RFC 7628 JSON error challenge; the client
@@ -75,9 +75,9 @@ TEST(KafkaClientSasl, OauthBearerAnswersTheErrorChallengeWithADummyByte)
     }
 }
 
-TEST(KafkaClientSasl, OauthBearerRequiresATokenProviderAndANonEmptyToken)
+TEST(KafkaClientSASL, OAuthBearerRequiresATokenProviderAndANonEmptyToken)
 {
-    auto without_provider = createSaslMechanism(SaslConfig{SaslOauthBearerConfig{}}, "broker.test");
+    auto without_provider = createSASLMechanism(SASLConfig{SASLOAuthBearerConfig{}}, "broker.test");
     try
     {
         without_provider->firstMessage();
@@ -88,9 +88,9 @@ TEST(KafkaClientSasl, OauthBearerRequiresATokenProviderAndANonEmptyToken)
         EXPECT_EQ(e.getKind(), ErrorKind::Config);
     }
 
-    SaslOauthBearerConfig empty_token;
+    SASLOAuthBearerConfig empty_token;
     empty_token.token_provider = [] { return OAuthToken{}; };
-    auto with_empty_token = createSaslMechanism(SaslConfig{empty_token}, "broker.test");
+    auto with_empty_token = createSASLMechanism(SASLConfig{empty_token}, "broker.test");
     try
     {
         with_empty_token->firstMessage();
@@ -110,18 +110,18 @@ namespace
 constexpr auto rfc7677_server_first = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096";
 
 /// The SCRAM-SHA-256 example exchange of RFC 7677 section 3.
-std::unique_ptr<Kafka::SaslMechanism> makeRfc7677Mechanism()
+std::unique_ptr<DB::Kafka::SASLMechanism> makeRFC7677Mechanism()
 {
-    return createScramMechanism(
-        SaslScramConfig{.algorithm = SaslScramConfig::Algorithm::Sha256, .username = "user", .password = "pencil"},
+    return createSCRAMMechanism(
+        SASLSCRAMConfig{.algorithm = SASLSCRAMConfig::Algorithm::SHA256, .username = "user", .password = "pencil"},
         "rOprNGfwEbeRWgbNEkqO");
 }
 
 }
 
-TEST(KafkaClientSasl, ScramSha256MatchesTheRfc7677Example)
+TEST(KafkaClientSASL, SCRAMSHA256MatchesTheRFC7677Example)
 {
-    auto mechanism = makeRfc7677Mechanism();
+    auto mechanism = makeRFC7677Mechanism();
     EXPECT_STREQ(mechanism->name(), "SCRAM-SHA-256");
     EXPECT_EQ(mechanism->firstMessage(), "n,,n=user,r=rOprNGfwEbeRWgbNEkqO");
 
@@ -145,9 +145,9 @@ TEST(KafkaClientSasl, ScramSha256MatchesTheRfc7677Example)
     }
 }
 
-TEST(KafkaClientSasl, ScramSha256RejectsAWrongServerSignature)
+TEST(KafkaClientSASL, SCRAMSHA256RejectsAWrongServerSignature)
 {
-    auto mechanism = makeRfc7677Mechanism();
+    auto mechanism = makeRFC7677Mechanism();
     mechanism->firstMessage();
     mechanism->nextMessage(rfc7677_server_first);
     try
@@ -162,9 +162,9 @@ TEST(KafkaClientSasl, ScramSha256RejectsAWrongServerSignature)
     }
 }
 
-TEST(KafkaClientSasl, ScramSha256RejectsAServerNonceThatDoesNotExtendTheClientNonce)
+TEST(KafkaClientSASL, SCRAMSHA256RejectsAServerNonceThatDoesNotExtendTheClientNonce)
 {
-    auto mechanism = makeRfc7677Mechanism();
+    auto mechanism = makeRFC7677Mechanism();
     mechanism->firstMessage();
     try
     {
@@ -178,10 +178,10 @@ TEST(KafkaClientSasl, ScramSha256RejectsAServerNonceThatDoesNotExtendTheClientNo
     }
 }
 
-TEST(KafkaClientSasl, ScramSha256RejectsAMalformedServerFirstMessage)
+TEST(KafkaClientSASL, SCRAMSHA256RejectsAMalformedServerFirstMessage)
 {
     /// Attributes out of order.
-    auto out_of_order = makeRfc7677Mechanism();
+    auto out_of_order = makeRFC7677Mechanism();
     out_of_order->firstMessage();
     try
     {
@@ -194,7 +194,7 @@ TEST(KafkaClientSasl, ScramSha256RejectsAMalformedServerFirstMessage)
     }
 
     /// Non-numeric iteration count.
-    auto bad_iterations = makeRfc7677Mechanism();
+    auto bad_iterations = makeRFC7677Mechanism();
     bad_iterations->firstMessage();
     try
     {
@@ -207,46 +207,46 @@ TEST(KafkaClientSasl, ScramSha256RejectsAMalformedServerFirstMessage)
     }
 }
 
-TEST(KafkaClientSasl, ScramUsernameEscaping)
+TEST(KafkaClientSASL, SCRAMUsernameEscaping)
 {
-    auto mechanism = createScramMechanism(
-        SaslScramConfig{.algorithm = SaslScramConfig::Algorithm::Sha256, .username = "a,b=c", .password = "secret"}, "xyz");
+    auto mechanism = createSCRAMMechanism(
+        SASLSCRAMConfig{.algorithm = SASLSCRAMConfig::Algorithm::SHA256, .username = "a,b=c", .password = "secret"}, "xyz");
     EXPECT_EQ(mechanism->firstMessage(), "n,,n=a=2Cb=3Dc,r=xyz");
 }
 
-TEST(KafkaClientSasl, ScramSha512Name)
+TEST(KafkaClientSASL, SCRAMSHA512Name)
 {
-    auto mechanism = createScramMechanism(
-        SaslScramConfig{.algorithm = SaslScramConfig::Algorithm::Sha512, .username = "user", .password = "secret"}, "nonce");
+    auto mechanism = createSCRAMMechanism(
+        SASLSCRAMConfig{.algorithm = SASLSCRAMConfig::Algorithm::SHA512, .username = "user", .password = "secret"}, "nonce");
     EXPECT_STREQ(mechanism->name(), "SCRAM-SHA-512");
 }
 
 #endif
 
-TEST(KafkaClientSasl, GssapiSupportMatchesTheBuild)
+TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
 {
 #if USE_KRB5
-    auto mechanism = createSaslMechanism(SaslConfig{Kafka::SaslGssapiConfig{}}, "broker.test");
+    auto mechanism = createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "GSSAPI");
-    Kafka::checkSaslMechanismSupported(SaslConfig{Kafka::SaslGssapiConfig{}});
+    DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}});
     /// There is no KDC and no ticket in the test environment, so the first
     /// handshake step must fail with a Kafka exception (and must not crash).
     EXPECT_THROW(mechanism->firstMessage(), Exception);
 #else
-    EXPECT_THROW(createSaslMechanism(SaslConfig{Kafka::SaslGssapiConfig{}}, "broker.test"), Exception);
-    EXPECT_THROW(Kafka::checkSaslMechanismSupported(SaslConfig{Kafka::SaslGssapiConfig{}}), Exception);
+    EXPECT_THROW(createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test"), Exception);
+    EXPECT_THROW(DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}), Exception);
 #endif
 }
 
-TEST(KafkaClientSasl, CheckSaslMechanismSupportedValidatesCredentials)
+TEST(KafkaClientSASL, CheckSASLMechanismSupportedValidatesCredentials)
 {
     /// PLAIN is available in every build.
-    Kafka::checkSaslMechanismSupported(SaslConfig{SaslPlainConfig{.username = "u", .password = "p", .authorization_id = {}}});
+    DB::Kafka::checkSASLMechanismSupported(SASLConfig{SASLPlainConfig{.username = "u", .password = "p", .authorization_id = {}}});
 
     /// OAUTHBEARER without a token provider fails closed at validation time.
     try
     {
-        Kafka::checkSaslMechanismSupported(SaslConfig{SaslOauthBearerConfig{}});
+        DB::Kafka::checkSASLMechanismSupported(SASLConfig{SASLOAuthBearerConfig{}});
         FAIL() << "expected a configuration error";
     }
     catch (const Exception & e)
@@ -257,5 +257,5 @@ TEST(KafkaClientSasl, CheckSaslMechanismSupportedValidatesCredentials)
     /// GSSAPI with an empty service name is invalid in krb5 builds and
     /// unsupported otherwise; either way it must throw.
     EXPECT_THROW(
-        Kafka::checkSaslMechanismSupported(SaslConfig{Kafka::SaslGssapiConfig{.service_name = "", .principal = {}}}), Exception);
+        DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "", .principal = {}}}), Exception);
 }

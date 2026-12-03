@@ -1,4 +1,4 @@
-#include <Storages/Kafka/Clients/SaslAuthentication.h>
+#include <Storages/Kafka/Clients/SASLAuthentication.h>
 
 #include <Storages/Kafka/Clients/Error.h>
 
@@ -28,17 +28,17 @@
 #include <variant>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 namespace
 {
 
 /// PLAIN (RFC 4616): a single message, a single round trip.
-class PlainMechanism : public SaslMechanism
+class PlainMechanism : public SASLMechanism
 {
 public:
-    explicit PlainMechanism(SaslPlainConfig config_) : config(std::move(config_)) { }
+    explicit PlainMechanism(SASLPlainConfig config_) : config(std::move(config_)) { }
 
     const char * name() const override { return "PLAIN"; }
 
@@ -59,7 +59,7 @@ public:
     std::optional<Bytes> nextMessage(const Bytes &) override { return std::nullopt; }
 
 private:
-    const SaslPlainConfig config;
+    const SASLPlainConfig config;
 };
 
 #if USE_SSL
@@ -111,7 +111,7 @@ String digestOf(const EVP_MD * md, const String & data)
 /// Splits a SCRAM message into single-letter attribute/value pairs
 /// ("r=abc,i=4096" -> {{'r', "abc"}, {'i', "4096"}}). Values never contain
 /// commas by the RFC 5802 grammar, so splitting on commas is exact.
-std::vector<std::pair<char, String>> parseScramAttributes(const String & message)
+std::vector<std::pair<char, String>> parseSCRAMAttributes(const String & message)
 {
     std::vector<std::pair<char, String>> attributes;
     size_t pos = 0;
@@ -131,10 +131,10 @@ std::vector<std::pair<char, String>> parseScramAttributes(const String & message
 
 /// SCRAM (RFC 5802; the SHA-256/512 parameters come from RFC 7677).
 /// Three client messages at most: client-first, client-final, done.
-class ScramMechanism : public SaslMechanism
+class SCRAMMechanism : public SASLMechanism
 {
 public:
-    ScramMechanism(SaslScramConfig config_, String client_nonce_)
+    SCRAMMechanism(SASLSCRAMConfig config_, String client_nonce_)
         : config(std::move(config_))
         , client_nonce(std::move(client_nonce_))
     {
@@ -142,7 +142,7 @@ public:
 
     const char * name() const override
     {
-        return config.algorithm == SaslScramConfig::Algorithm::Sha256 ? "SCRAM-SHA-256" : "SCRAM-SHA-512";
+        return config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? "SCRAM-SHA-256" : "SCRAM-SHA-512";
     }
 
     Bytes firstMessage() override
@@ -179,14 +179,14 @@ private:
 
     const EVP_MD * messageDigest() const
     {
-        return config.algorithm == SaslScramConfig::Algorithm::Sha256 ? EVP_sha256() : EVP_sha512();
+        return config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? EVP_sha256() : EVP_sha512();
     }
 
     /// server-first-message = "r=" nonce ",s=" base64-salt ",i=" posit-number
     /// ["," extensions]; extensions after i are ignored per the RFC.
     Bytes respondToServerFirst(const String & server_first)
     {
-        const auto attributes = parseScramAttributes(server_first);
+        const auto attributes = parseSCRAMAttributes(server_first);
         if (attributes.size() < 3 || attributes[0].first != 'r' || attributes[1].first != 's' || attributes[2].first != 'i')
             throw Exception(
                 ErrorKind::Protocol,
@@ -268,7 +268,7 @@ private:
                 "Server signature mismatch — the broker does not know the password or the exchange was tampered with");
     }
 
-    const SaslScramConfig config;
+    const SASLSCRAMConfig config;
     const String client_nonce;
     State state = State::AwaitServerFirst;
     /// client-first-message-bare, kept for the AuthMessage.
@@ -283,10 +283,10 @@ private:
 /// the server sends a JSON error challenge, the client answers with a single
 /// 0x01 byte, and the server fails the authentication with an error code
 /// (which the connection layer reports as an ErrorKind::Broker exception).
-class OauthBearerMechanism : public SaslMechanism
+class OAuthBearerMechanism : public SASLMechanism
 {
 public:
-    explicit OauthBearerMechanism(SaslOauthBearerConfig config_) : config(std::move(config_)) { }
+    explicit OAuthBearerMechanism(SASLOAuthBearerConfig config_) : config(std::move(config_)) { }
 
     const char * name() const override { return "OAUTHBEARER"; }
 
@@ -316,7 +316,7 @@ public:
     }
 
 private:
-    const SaslOauthBearerConfig config;
+    const SASLOAuthBearerConfig config;
     std::optional<String> error_challenge;
 };
 
@@ -366,22 +366,22 @@ String gssStatusToString(OM_uint32 major, OM_uint32 minor)
     return messages;
 }
 
-/// GSSAPI/Kerberos (RFC 4752) over SaslHandshake/SaslAuthenticate:
+/// GSSAPI/Kerberos (RFC 4752) over SASLHandshake/SASLAuthenticate:
 ///  1. gss_init_sec_context rounds establish the context (mutual auth);
 ///  2. the server sends a wrapped security-layer offer (1 byte of layer bits +
 ///     3 bytes of max message size);
 ///  3. the client answers with a wrapped choice — no security layer (the
 ///     Kafka SASL framing never uses one) — and the broker reports success.
-class GssapiMechanism : public SaslMechanism
+class GSSAPIMechanism : public SASLMechanism
 {
 public:
-    GssapiMechanism(SaslGssapiConfig config_, String broker_host_)
+    GSSAPIMechanism(SASLGSSAPIConfig config_, String broker_host_)
         : config(std::move(config_))
         , broker_host(std::move(broker_host_))
     {
     }
 
-    ~GssapiMechanism() override
+    ~GSSAPIMechanism() override
     {
         std::lock_guard lock(gss_mutex);
         OM_uint32 minor = 0;
@@ -471,7 +471,7 @@ private:
 
     /// One gss_init_sec_context round. Returns the token to send; an empty
     /// token is only valid when the context completed (the driver then sends
-    /// an empty SaslAuthenticate to receive the security-layer offer).
+    /// an empty SASLAuthenticate to receive the security-layer offer).
     Bytes step(const Bytes & input)
     {
         /// The buffer is read-only for GSSAPI; the struct just lacks const.
@@ -554,7 +554,7 @@ private:
         return gssBufferToString(wrapped_choice);
     }
 
-    const SaslGssapiConfig config;
+    const SASLGSSAPIConfig config;
     const String broker_host;
     State state = State::Negotiating;
     gss_ctx_id_t context = GSS_C_NO_CONTEXT;
@@ -568,68 +568,68 @@ private:
 
 #if USE_SSL
 
-std::unique_ptr<SaslMechanism> createScramMechanism(const SaslScramConfig & config, String client_nonce)
+std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce)
 {
-    return std::make_unique<ScramMechanism>(config, std::move(client_nonce));
+    return std::make_unique<SCRAMMechanism>(config, std::move(client_nonce));
 }
 
 #else
 
-std::unique_ptr<SaslMechanism> createScramMechanism(const SaslScramConfig & config, String /*client_nonce*/)
+std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String /*client_nonce*/)
 {
     throw Exception(
         ErrorKind::NotSupported,
         "SCRAM-SHA-{} requires a build with SSL support",
-        config.algorithm == SaslScramConfig::Algorithm::Sha256 ? 256 : 512);
+        config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? 256 : 512);
 }
 
 #endif
 
-std::unique_ptr<SaslMechanism> createSaslMechanism(const SaslConfig & config, const String & broker_host)
+std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, const String & broker_host)
 {
     return std::visit(
-        [&broker_host](const auto & mechanism_config) -> std::unique_ptr<SaslMechanism>
+        [&broker_host](const auto & mechanism_config) -> std::unique_ptr<SASLMechanism>
         {
             using T = std::decay_t<decltype(mechanism_config)>;
-            if constexpr (std::is_same_v<T, SaslPlainConfig>)
+            if constexpr (std::is_same_v<T, SASLPlainConfig>)
                 return std::make_unique<PlainMechanism>(mechanism_config);
-            else if constexpr (std::is_same_v<T, SaslScramConfig>)
-                return createScramMechanism(mechanism_config, DB::getRandomASCIIString(24));
-            else if constexpr (std::is_same_v<T, SaslGssapiConfig>)
+            else if constexpr (std::is_same_v<T, SASLSCRAMConfig>)
+                return createSCRAMMechanism(mechanism_config, DB::getRandomASCIIString(24));
+            else if constexpr (std::is_same_v<T, SASLGSSAPIConfig>)
             {
 #if USE_KRB5
-                return std::make_unique<GssapiMechanism>(mechanism_config, broker_host);
+                return std::make_unique<GSSAPIMechanism>(mechanism_config, broker_host);
 #else
                 throw Exception(ErrorKind::NotSupported, "SASL/GSSAPI requires a build with krb5 support");
 #endif
             }
             else
-                return std::make_unique<OauthBearerMechanism>(mechanism_config);
+                return std::make_unique<OAuthBearerMechanism>(mechanism_config);
         },
         config);
 }
 
-void checkSaslMechanismSupported(const SaslConfig & config)
+void checkSASLMechanismSupported(const SASLConfig & config)
 {
     std::visit(
         []([[maybe_unused]] const auto & mechanism_config)
         {
             using T = std::decay_t<decltype(mechanism_config)>;
-            if constexpr (std::is_same_v<T, SaslScramConfig>)
+            if constexpr (std::is_same_v<T, SASLSCRAMConfig>)
             {
 #if !USE_SSL
                 throw Exception(
                     ErrorKind::NotSupported,
                     "SCRAM-SHA-{} requires a build with SSL support",
-                    mechanism_config.algorithm == SaslScramConfig::Algorithm::Sha256 ? 256 : 512);
+                    mechanism_config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? 256 : 512);
 #endif
             }
-            else if constexpr (std::is_same_v<T, SaslOauthBearerConfig>)
+            else if constexpr (std::is_same_v<T, SASLOAuthBearerConfig>)
             {
                 if (!mechanism_config.token_provider)
                     throw Exception(ErrorKind::Config, "SASL/OAUTHBEARER requires a token provider");
             }
-            else if constexpr (std::is_same_v<T, SaslGssapiConfig>)
+            else if constexpr (std::is_same_v<T, SASLGSSAPIConfig>)
             {
 #if USE_KRB5
                 if (mechanism_config.service_name.empty())

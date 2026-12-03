@@ -4,7 +4,7 @@
 
 /// TLSTransport.{h,cpp} always exist so the cmake source glob stays stable;
 /// without USE_SSL this header contributes nothing (Cluster rejects the
-/// Ssl/SaslSsl protocols with ErrorKind::NotSupported in that case).
+/// SSL/SASLSSL protocols with ErrorKind::NotSupported in that case).
 
 #if USE_SSL
 
@@ -16,7 +16,7 @@
 
 #include <optional>
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 /// TLS transport: TCPTransport provides connect, the poll-with-deadline-and-
@@ -27,7 +27,7 @@ namespace Kafka::Net
 class TLSTransport : public TCPTransport
 {
 public:
-    TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TlsConfig tls_config_);
+    TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_);
 
     void connect(const String & host, UInt16 port, const Deadline & deadline) override;
     size_t readSome(char * data, size_t size, const Deadline & deadline) override;
@@ -40,7 +40,7 @@ private:
     /// Client SSL context built from tls_config.
     Poco::Net::Context::Ptr makeContext() const;
 
-    TlsConfig tls_config;
+    TLSConfig tls_config;
 
     /// Engaged by a successful attach in connect(), disengaged by close();
     /// engagement doubles as the "attached" flag. Deliberately an optional

@@ -17,7 +17,7 @@
 
 #include <poll.h>
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 namespace
@@ -40,7 +40,7 @@ int keyPasswordCallback(char * buf, int size, int /*rwflag*/, void * userdata)
 /// process-global SSLManager event machinery, and this Poco fork has neither
 /// Poco::Crypto::EVPPKey nor Context::usePrivateKey/useCertificate, so the
 /// OpenSSL API is used directly on the context.
-void loadCertificateWithPassphrase(Poco::Net::Context & context, const TlsConfig & tls_config)
+void loadCertificateWithPassphrase(Poco::Net::Context & context, const TLSConfig & tls_config)
 {
     SSL_CTX * ssl_context = context.sslContext();
 
@@ -71,7 +71,7 @@ void loadCertificateWithPassphrase(Poco::Net::Context & context, const TlsConfig
 
 }
 
-TLSTransport::TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TlsConfig tls_config_)
+TLSTransport::TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_)
     : TCPTransport(std::move(wakeup))
     , tls_config(std::move(tls_config_))
 {

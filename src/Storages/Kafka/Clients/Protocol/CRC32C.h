@@ -7,7 +7,7 @@
 
 #include <string_view>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 UInt32 crc32c(std::string_view data);

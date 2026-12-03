@@ -6,7 +6,7 @@
 ///   * Non-flexible API -> request header v1, response header v0.
 ///   * Flexible API     -> request header v2, response header v1.
 ///
-/// Special case: the response to ApiVersions uses header v0 regardless of
+/// Special case: the response to APIVersions uses header v0 regardless of
 /// api_version — the broker replies before it knows which version the client
 /// speaks, so the header cannot grow tagged fields.
 
@@ -14,7 +14,7 @@
 
 #include <optional>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct RequestHeader

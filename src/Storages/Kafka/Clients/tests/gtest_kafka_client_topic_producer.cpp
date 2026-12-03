@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Cluster.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
@@ -18,9 +18,9 @@
 #include <memory>
 #include <optional>
 
-using namespace Kafka;
-using namespace Kafka::Protocol;
-using Kafka::Tests::ScriptedTransport;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Tests::ScriptedTransport;
 
 namespace
 {
@@ -38,11 +38,11 @@ String frameResponse(Int32 correlation_id, bool flexible_header, const std::func
 
 String apiVersionsFrame()
 {
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 4},
-        {toWire(ApiKey::Metadata), 0, 13},
-        {toWire(ApiKey::Produce), 3, 12},
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::Metadata), 0, 13},
+        {toWire(APIKey::Produce), 3, 12},
     };
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
@@ -246,7 +246,7 @@ TEST(KafkaClientTopicProducer, UnkeyedRecordsStickToOnePartition)
     EXPECT_GE(sent[0].partition, 0);
     EXPECT_LT(sent[0].partition, partition_count);
     EXPECT_EQ(sent[0].values.size(), records.size());
-    EXPECT_EQ(used[0]->writtenFrames().size(), 2u); // ApiVersions + one produce
+    EXPECT_EQ(used[0]->writtenFrames().size(), 2u); // APIVersions + one produce
 
     used[0]->script(produceAckFrame(2, sent[0].partition, 42));
     const auto acks = producer.flush(short_timeout);

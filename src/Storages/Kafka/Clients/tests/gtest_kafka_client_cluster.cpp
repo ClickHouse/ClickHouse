@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Ops.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
@@ -16,9 +16,9 @@
 #include <functional>
 #include <memory>
 
-using namespace Kafka;
-using namespace Kafka::Protocol;
-using Kafka::Tests::ScriptedTransport;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Tests::ScriptedTransport;
 
 namespace
 {
@@ -36,23 +36,23 @@ String frameResponse(Int32 correlation_id, bool flexible_header, const std::func
 
 String apiVersionsFrame()
 {
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 4},
-        {toWire(ApiKey::Metadata), 0, 13},
-        {toWire(ApiKey::Fetch), 4, 17},
-        {toWire(ApiKey::ListOffsets), 0, 9},
-        {toWire(ApiKey::Produce), 3, 12},
-        {toWire(ApiKey::FindCoordinator), 0, 6},
-        {toWire(ApiKey::OffsetCommit), 2, 9},
-        {toWire(ApiKey::OffsetFetch), 1, 9},
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::Metadata), 0, 13},
+        {toWire(APIKey::Fetch), 4, 17},
+        {toWire(APIKey::ListOffsets), 0, 9},
+        {toWire(APIKey::Produce), 3, 12},
+        {toWire(APIKey::FindCoordinator), 0, 6},
+        {toWire(APIKey::OffsetCommit), 2, 9},
+        {toWire(APIKey::OffsetFetch), 1, 9},
     };
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
 
-Uuid topicUuid()
+TopicID topicID()
 {
-    Uuid id;
+    TopicID id;
     id.data[15] = 0xAB;
     return id;
 }
@@ -65,7 +65,7 @@ MetadataResponse metadataResponse(Int32 leader_id, size_t partition_count = 1)
     response.controller_id = 1;
     MetadataTopic topic;
     topic.name = "t";
-    topic.topic_id = topicUuid();
+    topic.topic_id = topicID();
     for (size_t i = 0; i < partition_count; ++i)
     {
         MetadataPartition partition;
@@ -108,7 +108,7 @@ String fetchFrame(Int32 correlation_id, Int16 partition_error, Int64 base_offset
     }
     partition.records = blob;
     FetchTopicResponse topic;
-    topic.topic_id = topicUuid();
+    topic.topic_id = topicID();
     topic.partitions = {partition};
     response.responses = {topic};
     return frameResponse(correlation_id, true, [&](Writer & w) { response.encode(w, 13); });
@@ -203,7 +203,7 @@ TEST(KafkaClientCluster, FetchRoutesToThePartitionLeaderAndFlattensRecords)
     RequestHeader::decode(r, true);
     const auto request = FetchRequest::decode(r, 13);
     ASSERT_EQ(request.topics.size(), 1);
-    EXPECT_EQ(request.topics[0].topic_id, topicUuid());
+    EXPECT_EQ(request.topics[0].topic_id, topicID());
     EXPECT_EQ(request.topics[0].partitions[0].fetch_offset, 5);
     EXPECT_EQ(request.topics[0].partitions[0].current_leader_epoch, 5);
 }
@@ -298,19 +298,19 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameAgainstPre31Brokers)
 {
     /// Kafka 2.4-era ranges: Metadata max 9 (no topic UUIDs), Fetch max 11
     /// (non-flexible, name-routed), Produce max 8.
-    ApiVersionsResponse old_broker;
+    APIVersionsResponse old_broker;
     old_broker.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 3},
-        {toWire(ApiKey::Metadata), 0, 9},
-        {toWire(ApiKey::Fetch), 4, 11},
-        {toWire(ApiKey::ListOffsets), 0, 5},
-        {toWire(ApiKey::Produce), 3, 8},
+        {toWire(APIKey::APIVersions), 0, 3},
+        {toWire(APIKey::Metadata), 0, 9},
+        {toWire(APIKey::Fetch), 4, 11},
+        {toWire(APIKey::ListOffsets), 0, 5},
+        {toWire(APIKey::Produce), 3, 8},
     };
     const String old_api_versions = frameResponse(1, false, [&](Writer & w) { old_broker.encode(w, 3); });
 
     /// Metadata negotiates v9; the scripted response must match.
     auto md = metadataResponse(1);
-    md.topics[0].topic_id = Uuid{}; // not on the wire below v10 anyway
+    md.topics[0].topic_id = TopicID{}; // not on the wire below v10 anyway
 
     /// Fetch negotiates v11: name-routed, response header v0 (non-flexible).
     FetchResponse fetch_response;

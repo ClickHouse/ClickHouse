@@ -7,7 +7,7 @@
 #include <map>
 #include <utility>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 using Net::Deadline;

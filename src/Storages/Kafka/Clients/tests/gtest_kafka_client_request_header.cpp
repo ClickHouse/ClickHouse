@@ -4,11 +4,11 @@
 
 #include <base/types.h>
 
-using Kafka::Protocol::buildFrame;
-using Kafka::Protocol::Reader;
-using Kafka::Protocol::RequestHeader;
-using Kafka::Protocol::ResponseHeader;
-using Kafka::Protocol::Writer;
+using DB::Kafka::Protocol::buildFrame;
+using DB::Kafka::Protocol::Reader;
+using DB::Kafka::Protocol::RequestHeader;
+using DB::Kafka::Protocol::ResponseHeader;
+using DB::Kafka::Protocol::Writer;
 
 namespace
 {

@@ -1,6 +1,6 @@
 #pragma once
 
-/// SASL mechanisms over the SaslHandshake/SaslAuthenticate request pair.
+/// SASL mechanisms over the SASLHandshake/SASLAuthenticate request pair.
 /// A mechanism is a pure challenge-response state machine: the connection
 /// layer moves the byte blobs over the wire, the mechanism computes them.
 ///
@@ -16,18 +16,18 @@
 #include <memory>
 #include <optional>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
-class SaslMechanism
+class SASLMechanism
 {
 public:
-    virtual ~SaslMechanism() = default;
+    virtual ~SASLMechanism() = default;
 
-    /// Wire name sent in SaslHandshake ("PLAIN", "SCRAM-SHA-256", ...).
+    /// Wire name sent in SASLHandshake ("PLAIN", "SCRAM-SHA-256", ...).
     virtual const char * name() const = 0;
 
-    /// The initial client message (auth_bytes of the first SaslAuthenticate).
+    /// The initial client message (auth_bytes of the first SASLAuthenticate).
     virtual Bytes firstMessage() = 0;
 
     /// Consume the server's auth_bytes and produce the next client message;
@@ -41,15 +41,15 @@ public:
 /// principal `<service>/<broker_host>`; the other mechanisms ignore it).
 /// Throws Exception(ErrorKind::NotSupported) for mechanisms the build lacks
 /// (SCRAM without SSL support, GSSAPI without krb5 support).
-std::unique_ptr<SaslMechanism> createSaslMechanism(const SaslConfig & config, const String & broker_host);
+std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, const String & broker_host);
 
 /// Fail-close configuration check without constructing a mechanism (and
 /// without side effects like calling token providers): throws
 /// Exception(ErrorKind::NotSupported) when the build lacks the mechanism and
 /// Exception(ErrorKind::Config) for incomplete credentials.
-void checkSaslMechanismSupported(const SaslConfig & config);
+void checkSASLMechanismSupported(const SASLConfig & config);
 
 /// Test hook: a fixed client nonce makes the SCRAM exchange deterministic.
-std::unique_ptr<SaslMechanism> createScramMechanism(const SaslScramConfig & config, String client_nonce);
+std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce);
 
 }

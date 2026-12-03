@@ -15,7 +15,7 @@
 #include <variant>
 #include <vector>
 
-namespace Kafka::Tests
+namespace DB::Kafka::Tests
 {
 
 class ScriptedTransport final : public Net::Transport

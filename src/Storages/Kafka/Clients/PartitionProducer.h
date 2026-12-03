@@ -6,7 +6,7 @@
 #include <memory>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// Pipelined ("async") producer for one topic-partition — zero threads, like

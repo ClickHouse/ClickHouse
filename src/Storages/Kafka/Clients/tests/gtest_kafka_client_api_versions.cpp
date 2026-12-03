@@ -1,11 +1,11 @@
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 
 #include <gtest/gtest.h>
 
 #include <base/types.h>
 
-using namespace Kafka::Protocol;
+using namespace DB::Kafka::Protocol;
 
 namespace
 {
@@ -20,9 +20,9 @@ String bytes(std::initializer_list<UInt8> list)
 
 }
 
-TEST(KafkaClientApiVersions, ApiVersionsRequestEncodesByteExactAtV3)
+TEST(KafkaClientAPIVersions, APIVersionsRequestEncodesByteExactAtV3)
 {
-    ApiVersionsRequest req;
+    APIVersionsRequest req;
     req.client_software_name = "libafka";
     req.client_software_version = "0.1";
 
@@ -37,18 +37,18 @@ TEST(KafkaClientApiVersions, ApiVersionsRequestEncodesByteExactAtV3)
         }));
 }
 
-TEST(KafkaClientApiVersions, ApiVersionsRequestRoundTripsThroughAFullFrame)
+TEST(KafkaClientAPIVersions, APIVersionsRequestRoundTripsThroughAFullFrame)
 {
-    ApiVersionsRequest req;
+    APIVersionsRequest req;
     req.client_software_name = "libafka";
     req.client_software_version = "0.0.1";
 
     RequestHeader header;
-    header.api_key = toWire(ApiVersionsRequest::api_key);
+    header.api_key = toWire(APIVersionsRequest::api_key);
     header.api_version = 3;
     header.correlation_id = 1;
     header.client_id = "test-client";
-    header.flexible = ApiVersionsRequest::flexible(3);
+    header.flexible = APIVersionsRequest::flexible(3);
 
     const String frame = buildFrame([&](Writer & w)
     {
@@ -63,23 +63,23 @@ TEST(KafkaClientApiVersions, ApiVersionsRequestRoundTripsThroughAFullFrame)
     EXPECT_EQ(got_header.api_key, 18);
     EXPECT_EQ(got_header.api_version, 3);
     EXPECT_EQ(got_header.client_id, std::optional<String>{"test-client"});
-    const auto got = ApiVersionsRequest::decode(r, 3);
+    const auto got = APIVersionsRequest::decode(r, 3);
     EXPECT_EQ(got, req);
     EXPECT_TRUE(r.empty());
 }
 
-TEST(KafkaClientApiVersions, ApiVersionsResponseUsesResponseHeaderV0)
+TEST(KafkaClientAPIVersions, APIVersionsResponseUsesResponseHeaderV0)
 {
-    EXPECT_FALSE(ApiVersionsRequest::responseHeaderFlexible(3));
+    EXPECT_FALSE(APIVersionsRequest::responseHeaderFlexible(3));
 
-    ApiVersionsResponse resp;
+    APIVersionsResponse resp;
     resp.error_code = 0;
     resp.api_keys = {{18, 0, 3}};
     resp.throttle_time_ms = 5;
 
     const String frame = buildFrame([&](Writer & w)
     {
-        ResponseHeader{7}.encode(w, ApiVersionsRequest::responseHeaderFlexible(3));
+        ResponseHeader{7}.encode(w, APIVersionsRequest::responseHeaderFlexible(3));
         resp.encode(w, 3);
     });
 
@@ -88,12 +88,12 @@ TEST(KafkaClientApiVersions, ApiVersionsResponseUsesResponseHeaderV0)
     EXPECT_EQ(static_cast<size_t>(size), r.remaining());
     const auto header = ResponseHeader::decode(r, false);
     EXPECT_EQ(header.correlation_id, 7);
-    const auto got = ApiVersionsResponse::decode(r, 3);
+    const auto got = APIVersionsResponse::decode(r, 3);
     EXPECT_EQ(got, resp);
     EXPECT_TRUE(r.empty());
 }
 
-TEST(KafkaClientApiVersions, ApiVersionsResponseDecodeSurvivesUnknownTaggedFields)
+TEST(KafkaClientAPIVersions, APIVersionsResponseDecodeSurvivesUnknownTaggedFields)
 {
     // Simulate a broker that appends a tagged field at the response top level.
     Writer w;
@@ -115,7 +115,7 @@ TEST(KafkaClientApiVersions, ApiVersionsResponseDecodeSurvivesUnknownTaggedField
     proper.writeRaw(bytes({0x01, 0x02, 0x03}));  // opaque tag payload
 
     Reader r(proper.view());
-    const auto got = ApiVersionsResponse::decode(r, 3);
+    const auto got = APIVersionsResponse::decode(r, 3);
     EXPECT_EQ(got.api_keys.size(), 1);
     EXPECT_EQ(got.api_keys[0].api_key, 1);
     EXPECT_EQ(got.api_keys[0].min_version, 4);

@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void FindCoordinatorRequest::encode(Writer & w, Int16 version) const

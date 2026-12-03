@@ -14,7 +14,7 @@
 #include <optional>
 #include <string_view>
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 /// Absolute point in time an operation must finish by (steady clock).

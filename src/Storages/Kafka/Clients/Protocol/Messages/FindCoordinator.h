@@ -8,13 +8,13 @@
 /// single-element coordinators vector (with the key left empty — v3 responses
 /// do not echo it) on the way in.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 /// key_type values defined by the protocol.
@@ -47,7 +47,7 @@ struct FindCoordinatorResponse
 struct FindCoordinatorRequest
 {
     using Response = FindCoordinatorResponse;
-    static constexpr ApiKey api_key = ApiKey::FindCoordinator;
+    static constexpr APIKey api_key = APIKey::FindCoordinator;
     static constexpr Int16 min_version = 3;
     static constexpr Int16 max_version = 4;
     static constexpr bool flexible(Int16) { return true; }

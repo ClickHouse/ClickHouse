@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <map>
 
-namespace Kafka::Ops
+namespace DB::Kafka::Ops
 {
 
 using Net::Deadline;
@@ -63,7 +63,7 @@ FetchResult fetch(Cluster & cluster, const FetchSpec & spec, const Deadline & de
         /// v13+ routes by topic UUID, v11-v12 by name. Decide once per call so
         /// the response matcher agrees with the request shape.
         const Int16 fetch_version = lease->negotiateVersion(
-            Protocol::ApiKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
+            Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
         const bool by_id = Protocol::FetchRequest::usesTopicIds(fetch_version);
         if (by_id && leader.topic_id.isZero())
             throw Exception(ErrorKind::Protocol, "Broker speaks Fetch v13+ but metadata carried no topic id for '{}'", spec.topic);

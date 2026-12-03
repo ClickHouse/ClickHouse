@@ -7,18 +7,18 @@
 /// request topic name is non-nullable below v10 and the response topic name
 /// non-nullable below v12.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct MetadataRequestTopic
 {
-    Uuid topic_id; /// zero UUID = look up by name
+    TopicID topic_id; /// zero UUID = look up by name
     std::optional<String> name;
 
     bool operator==(const MetadataRequestTopic &) const = default;
@@ -51,7 +51,7 @@ struct MetadataTopic
 {
     Int16 error_code = 0;
     std::optional<String> name;
-    Uuid topic_id;
+    TopicID topic_id;
     bool is_internal = false;
     std::vector<MetadataPartition> partitions;
     Int32 topic_authorized_operations = 0;
@@ -76,7 +76,7 @@ struct MetadataResponse
 struct MetadataRequest
 {
     using Response = MetadataResponse;
-    static constexpr ApiKey api_key = ApiKey::Metadata;
+    static constexpr APIKey api_key = APIKey::Metadata;
     static constexpr Int16 min_version = 9;
     static constexpr Int16 max_version = 12;
     static constexpr bool flexible(Int16) { return true; }

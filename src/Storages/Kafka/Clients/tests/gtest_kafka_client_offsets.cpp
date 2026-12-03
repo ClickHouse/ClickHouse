@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Ops.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
-#include <Storages/Kafka/Clients/Protocol/Messages/ApiVersions.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetCommit.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/OffsetFetch.h>
@@ -14,9 +14,9 @@
 #include <functional>
 #include <memory>
 
-using namespace Kafka;
-using namespace Kafka::Protocol;
-using Kafka::Tests::ScriptedTransport;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Protocol;
+using DB::Kafka::Tests::ScriptedTransport;
 
 namespace
 {
@@ -34,12 +34,12 @@ String frameResponse(Int32 correlation_id, bool flexible_header, const std::func
 
 String apiVersionsFrame()
 {
-    ApiVersionsResponse response;
+    APIVersionsResponse response;
     response.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 4},
-        {toWire(ApiKey::FindCoordinator), 0, 6},
-        {toWire(ApiKey::OffsetCommit), 2, 9},
-        {toWire(ApiKey::OffsetFetch), 1, 9},
+        {toWire(APIKey::APIVersions), 0, 4},
+        {toWire(APIKey::FindCoordinator), 0, 6},
+        {toWire(APIKey::OffsetCommit), 2, 9},
+        {toWire(APIKey::OffsetFetch), 1, 9},
     };
     return frameResponse(1, false, [&](Writer & w) { response.encode(w, 3); });
 }
@@ -193,14 +193,14 @@ TEST(KafkaClientOffsets, FetchCommittedOffsetsMapsResponsesBackToTheRequestOrder
 TEST(KafkaClientOffsets, OffsetsWorkAgainstPre30Brokers)
 {
     /// Pre-3.0 ranges: FindCoordinator v3, OffsetFetch v6.
-    ApiVersionsResponse old_broker;
+    APIVersionsResponse old_broker;
     old_broker.api_keys = {
-        {toWire(ApiKey::ApiVersions), 0, 3},
-        {toWire(ApiKey::FindCoordinator), 0, 3},
-        {toWire(ApiKey::OffsetCommit), 2, 8},
-        {toWire(ApiKey::OffsetFetch), 1, 6},
+        {toWire(APIKey::APIVersions), 0, 3},
+        {toWire(APIKey::FindCoordinator), 0, 3},
+        {toWire(APIKey::OffsetCommit), 2, 8},
+        {toWire(APIKey::OffsetFetch), 1, 6},
     };
-    const auto oldApiVersionsFrame = [&] { return frameResponse(1, false, [&](Writer & w) { old_broker.encode(w, 3); }); };
+    const auto oldAPIVersionsFrame = [&] { return frameResponse(1, false, [&](Writer & w) { old_broker.encode(w, 3); }); };
 
     /// FindCoordinator v3 response: flat, no key echo.
     FindCoordinatorResponse coordinator_response;
@@ -213,8 +213,8 @@ TEST(KafkaClientOffsets, OffsetsWorkAgainstPre30Brokers)
     fetch_response.groups = {group};
 
     Rig rig({
-        {oldApiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { coordinator_response.encode(w, 3); })},
-        {oldApiVersionsFrame(),
+        {oldAPIVersionsFrame(), frameResponse(2, true, [&](Writer & w) { coordinator_response.encode(w, 3); })},
+        {oldAPIVersionsFrame(),
          commitFrame(2, 0),
          frameResponse(3, true, [&](Writer & w) { fetch_response.encode(w, 6); })},
     });

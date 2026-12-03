@@ -1,24 +1,24 @@
-#include <Storages/Kafka/Clients/Protocol/Crc32c.h>
+#include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
 #include <gtest/gtest.h>
 
 #include <base/types.h>
 
-using Kafka::Protocol::crc32c;
+using DB::Kafka::Protocol::crc32c;
 
-TEST(KafkaClientCrc32c, Crc32cKnownVectors)
+TEST(KafkaClientCRC32C, CRC32CKnownVectors)
 {
     // "123456789" is the canonical CRC32C check value.
     EXPECT_EQ(crc32c(""), 0x00000000);
     EXPECT_EQ(crc32c("123456789"), 0xE3069283);
 }
 
-TEST(KafkaClientCrc32c, Crc32cIsOrderDependent)
+TEST(KafkaClientCRC32C, CRC32CIsOrderDependent)
 {
     EXPECT_NE(crc32c("abc"), crc32c("cba"));
 }
 
-TEST(KafkaClientCrc32c, Crc32cHandlesEmbeddedZeroBytes)
+TEST(KafkaClientCRC32C, CRC32CHandlesEmbeddedZeroBytes)
 {
     const String with_zeros("a\0b\0c", 5);
     const String without_zeros("abc", 3);

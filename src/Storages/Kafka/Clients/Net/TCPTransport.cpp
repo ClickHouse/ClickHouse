@@ -15,7 +15,7 @@
 #define MSG_NOSIGNAL 0
 #endif
 
-namespace Kafka::Net
+namespace DB::Kafka::Net
 {
 
 namespace

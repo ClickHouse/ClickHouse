@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Ops.h>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 using Net::Deadline;

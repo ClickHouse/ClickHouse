@@ -20,8 +20,8 @@
 #include <thread>
 #include <vector>
 
-using namespace Kafka;
-using namespace Kafka::Net;
+using namespace DB::Kafka;
+using namespace DB::Kafka::Net;
 using namespace std::chrono_literals;
 
 namespace
@@ -117,10 +117,10 @@ protected:
 
     UInt16 port() const { return server->address().port(); }
 
-    /// The client TlsConfig that trusts the self-signed server certificate.
-    TlsConfig trustedConfig() const
+    /// The client TLSConfig that trusts the self-signed server certificate.
+    TLSConfig trustedConfig() const
     {
-        TlsConfig tls;
+        TLSConfig tls;
         tls.ca_location = cert_file.path();
         tls.verify = true;
         return tls;
@@ -194,14 +194,14 @@ TEST_F(KafkaClientTLSTransport, RejectsUnknownCertificate)
 
     /// Defaults: verify = true, empty ca_location = the system store, which
     /// does not contain the self-signed server certificate.
-    TlsConfig tls;
+    TLSConfig tls;
     TLSTransport transport(nullptr, tls);
     try
     {
         transport.connect("127.0.0.1", port(), Deadline::after(5s));
         FAIL() << "expected a TLS verification failure";
     }
-    catch (const Kafka::Exception & e)
+    catch (const DB::Kafka::Exception & e)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Connection);
     }
@@ -214,7 +214,7 @@ TEST_F(KafkaClientTLSTransport, NoVerificationConnects)
 {
     auto echo = echoThread(4);
 
-    TlsConfig tls;
+    TLSConfig tls;
     tls.verify = false;
     TLSTransport transport(nullptr, tls);
     transport.connect("127.0.0.1", port(), Deadline::after(5s));
@@ -231,7 +231,7 @@ TEST_F(KafkaClientTLSTransport, NoVerificationConnects)
     transport.close();
 }
 
-TEST_F(KafkaClientTLSTransport, ReadableSeesSslBufferedData)
+TEST_F(KafkaClientTLSTransport, ReadableSeesSSLBufferedData)
 {
     /// Trigger byte, then a single two-byte TLS record in response: after the
     /// first byte is consumed, the second stays decrypted inside OpenSSL

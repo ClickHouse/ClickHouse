@@ -13,7 +13,7 @@ namespace DB::ErrorCodes
     extern const int TIMEOUT_EXCEEDED;
 }
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 const char * brokerErrorName(Int16 code) noexcept

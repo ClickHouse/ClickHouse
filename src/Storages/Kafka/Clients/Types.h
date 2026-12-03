@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// Owned byte buffer. Kafka keys/values/payloads are raw bytes; String is
@@ -14,12 +14,12 @@ namespace Kafka
 using Bytes = String;
 
 /// Kafka topic UUID (RFC 4122 byte order). Used by Metadata v10+ and Fetch v13+.
-struct Uuid
+struct TopicID
 {
     std::array<UInt8, 16> data{};
 
-    bool operator==(const Uuid &) const = default;
-    bool isZero() const { return *this == Uuid{}; }
+    bool operator==(const TopicID &) const = default;
+    bool isZero() const { return *this == TopicID{}; }
 
     /// Hyphenated lowercase hex: 8-4-4-4-12.
     String toString() const;

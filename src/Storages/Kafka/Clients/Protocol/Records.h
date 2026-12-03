@@ -28,7 +28,7 @@
 #include <string_view>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 inline constexpr Int8 record_magic_v2 = 2;

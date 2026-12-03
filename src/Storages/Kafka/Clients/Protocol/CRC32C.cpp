@@ -1,8 +1,8 @@
-#include <Storages/Kafka/Clients/Protocol/Crc32c.h>
+#include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
 #include <crc32c/crc32c.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 UInt32 crc32c(std::string_view data)

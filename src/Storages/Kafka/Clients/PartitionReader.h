@@ -5,7 +5,7 @@
 #include <chrono>
 #include <vector>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 /// Stateful convenience over Client::fetch for one topic-partition: tracks the

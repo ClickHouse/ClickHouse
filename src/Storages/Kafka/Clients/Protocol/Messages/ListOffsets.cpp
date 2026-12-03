@@ -1,6 +1,6 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 void ListOffsetsRequest::encode(Writer & w, Int16 version) const

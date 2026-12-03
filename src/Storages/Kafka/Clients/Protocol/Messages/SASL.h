@@ -1,34 +1,34 @@
 #pragma once
 
-/// SaslHandshake (api_key 17) v1 — NON-flexible (classic strings, no tagged
+/// SASLHandshake (api_key 17) v1 — NON-flexible (classic strings, no tagged
 /// fields; this API never went flexible).
-/// SaslAuthenticate (api_key 36) v1-v2 — v2 is flexible, v1 (Kafka 2.4 max)
+/// SASLAuthenticate (api_key 36) v1-v2 — v2 is flexible, v1 (Kafka 2.4 max)
 /// is the non-flexible form with the same fields.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
-struct SaslHandshakeResponse
+struct SASLHandshakeResponse
 {
     Int16 error_code = 0;
     std::vector<String> mechanisms;
 
-    bool operator==(const SaslHandshakeResponse &) const = default;
+    bool operator==(const SASLHandshakeResponse &) const = default;
 
-    static SaslHandshakeResponse decode(Reader & r, Int16 version);
+    static SASLHandshakeResponse decode(Reader & r, Int16 version);
     void encode(Writer & w, Int16 version) const;
 };
 
-struct SaslHandshakeRequest
+struct SASLHandshakeRequest
 {
-    using Response = SaslHandshakeResponse;
-    static constexpr ApiKey api_key = ApiKey::SaslHandshake;
+    using Response = SASLHandshakeResponse;
+    static constexpr APIKey api_key = APIKey::SASLHandshake;
     static constexpr Int16 min_version = 1;
     static constexpr Int16 max_version = 1;
     static constexpr bool flexible(Int16) { return false; }
@@ -36,29 +36,29 @@ struct SaslHandshakeRequest
 
     String mechanism;
 
-    bool operator==(const SaslHandshakeRequest &) const = default;
+    bool operator==(const SASLHandshakeRequest &) const = default;
 
     void encode(Writer & w, Int16 version) const;
-    static SaslHandshakeRequest decode(Reader & r, Int16 version);
+    static SASLHandshakeRequest decode(Reader & r, Int16 version);
 };
 
-struct SaslAuthenticateResponse
+struct SASLAuthenticateResponse
 {
     Int16 error_code = 0;
     std::optional<String> error_message;
     Bytes auth_bytes;
     Int64 session_lifetime_ms = 0;
 
-    bool operator==(const SaslAuthenticateResponse &) const = default;
+    bool operator==(const SASLAuthenticateResponse &) const = default;
 
-    static SaslAuthenticateResponse decode(Reader & r, Int16 version);
+    static SASLAuthenticateResponse decode(Reader & r, Int16 version);
     void encode(Writer & w, Int16 version) const;
 };
 
-struct SaslAuthenticateRequest
+struct SASLAuthenticateRequest
 {
-    using Response = SaslAuthenticateResponse;
-    static constexpr ApiKey api_key = ApiKey::SaslAuthenticate;
+    using Response = SASLAuthenticateResponse;
+    static constexpr APIKey api_key = APIKey::SASLAuthenticate;
     static constexpr Int16 min_version = 1;
     static constexpr Int16 max_version = 2;
     static constexpr bool flexible(Int16 version) { return version >= 2; }
@@ -66,10 +66,10 @@ struct SaslAuthenticateRequest
 
     Bytes auth_bytes;
 
-    bool operator==(const SaslAuthenticateRequest &) const = default;
+    bool operator==(const SASLAuthenticateRequest &) const = default;
 
     void encode(Writer & w, Int16 version) const;
-    static SaslAuthenticateRequest decode(Reader & r, Int16 version);
+    static SASLAuthenticateRequest decode(Reader & r, Int16 version);
 };
 
 }

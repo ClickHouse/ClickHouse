@@ -7,14 +7,14 @@
 /// 2.4-3.0 brokers speak. The request carries replica_id = -1 for ordinary
 /// consumers. last_fetched_epoch exists from v12 on.
 
-#include <Storages/Kafka/Clients/Protocol/ApiKey.h>
+#include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
 #include <optional>
 #include <string_view>
 #include <vector>
 
-namespace Kafka::Protocol
+namespace DB::Kafka::Protocol
 {
 
 struct FetchPartition
@@ -32,7 +32,7 @@ struct FetchPartition
 struct FetchTopic
 {
     /// Used by v13+; fill both name and id so the codec can emit either.
-    Uuid topic_id;
+    TopicID topic_id;
     /// Used by v11-v12.
     String name;
     std::vector<FetchPartition> partitions;
@@ -42,7 +42,7 @@ struct FetchTopic
 
 struct ForgottenTopic
 {
-    Uuid topic_id;
+    TopicID topic_id;
     String name;
     std::vector<Int32> partitions;
 
@@ -76,7 +76,7 @@ struct FetchPartitionResponse
 
 struct FetchTopicResponse
 {
-    Uuid topic_id; /// v13+
+    TopicID topic_id; /// v13+
     String name; /// v11-v12
     std::vector<FetchPartitionResponse> partitions;
 
@@ -99,7 +99,7 @@ struct FetchResponse
 struct FetchRequest
 {
     using Response = FetchResponse;
-    static constexpr ApiKey api_key = ApiKey::Fetch;
+    static constexpr APIKey api_key = APIKey::Fetch;
     static constexpr Int16 min_version = 11;
     static constexpr Int16 max_version = 13;
     static constexpr bool flexible(Int16 version) { return version >= 12; }

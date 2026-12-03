@@ -7,7 +7,7 @@
 #include <cstring>
 #include <random>
 
-namespace Kafka
+namespace DB::Kafka
 {
 
 UInt32 murmur2(std::string_view data)
