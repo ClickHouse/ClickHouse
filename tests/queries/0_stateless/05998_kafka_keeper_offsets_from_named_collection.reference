@@ -1,6 +1,0 @@
-kafka_a	Kafka(`NAME_a`)
-kafka_b	Kafka(`NAME_b`) SETTINGS kafka_num_consumers = 1
-kafka_c_renamed	Kafka(`NAME_c`) SETTINGS kafka_keeper_path = '/clickhouse/test/NAME/c/DB/kafka_c'
-kafka_d	Kafka(`NAME_d`)
-BAD_ARGUMENTS
-0

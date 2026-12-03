@@ -1,24 +1,16 @@
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/getLeastSupertype.h>
-#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
-
-#include <optional>
+#include <Interpreters/castColumn.h>
 
 
 namespace DB
@@ -26,76 +18,40 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
-    extern const SettingsBool allow_lossy_numeric_supertype;
 }
 
 /// array(c1, c2, ...) - create an array.
-class FunctionArray final : public IFunction
+class FunctionArray : public IFunction
 {
 public:
     static constexpr auto name = "array";
 
-    explicit FunctionArray(bool use_variant_as_common_type_ = false, bool allow_lossy_numeric_supertype_ = false)
-        : use_variant_as_common_type(use_variant_as_common_type_)
-        , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
-    {}
+    explicit FunctionArray(bool use_variant_as_common_type_ = false) : use_variant_as_common_type(use_variant_as_common_type_) {}
 
     static FunctionPtr create(ContextPtr context)
     {
-        const auto & settings = context->getSettingsRef();
-        return std::make_shared<FunctionArray>(
-            settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+        return std::make_shared<FunctionArray>(context->getSettingsRef()[Setting::use_variant_as_common_type]);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForNulls() const override { return false; }
     /// array(..., Nothing, ...) -> Array(..., Nothing, ...)
-    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    bool useDefaultImplementationForNothing() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    /// `array(x1, x2, ..., xN)` — N=0 yields `Array(Nothing)` (empty array literal);
-    /// non-empty yields `Array(leastSupertype{,OrVariant}(x1, ..., xN))`. The
-    /// `leastSupertypeOrVariant` branch is selected when `use_variant_as_common_type`
-    /// is enabled (the default).
-    [[nodiscard]] String getSignatureString() const override
-    {
-        /// The zero-arg overload can't be folded into the variadic form: with
-        /// `[T1], ...` the "skip optional" branch leaves `T1` unbound and the
-        /// return expression `leastSupertype(T1, ...)` fails as "T1 was not
-        /// captured." Keep the two alternatives separate.
-        if (use_variant_as_common_type)
-            return "() -> Array(Nothing) OR (T1, ...) -> Array(leastSupertypeOrVariant(T1, ...))";
-        return "() -> Array(Nothing) OR (T1, ...) -> Array(leastSupertype(T1, ...))";
-    }
-
-    /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
-    /// type explicitly, mirroring the legacy implementation. Otherwise the signature stays authoritative.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        if (!allow_lossy_numeric_supertype)
-            return IFunction::getReturnTypeImpl(arguments);
-
-        DataTypes types;
-        types.reserve(arguments.size());
-        for (const auto & arg : arguments)
-            types.push_back(arg.type);
-        return getReturnTypeImpl(types);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (use_variant_as_common_type)
-            return std::make_shared<DataTypeArray>(getLeastSupertypeOrVariant(arguments, allow_lossy_numeric_supertype));
+            return std::make_shared<DataTypeArray>(getLeastSupertypeOrVariant(arguments));
 
-        return std::make_shared<DataTypeArray>(getLeastSupertype(arguments, allow_lossy_numeric_supertype));
+        return std::make_shared<DataTypeArray>(getLeastSupertype(arguments));
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const size_t num_elements = arguments.size();
 
@@ -113,15 +69,6 @@ public:
             *  then convert them to full columns.
             */
 
-        /// `CAST` wrappers read the `FunctionCast` that created them, so both are kept until the end of the call.
-        struct PreparedCast
-        {
-            FunctionBasePtr function;
-            ExecutableFunctionPtr executable;
-        };
-        UnorderedMapWithMemoryTracking<String, PreparedCast> casts;
-        std::optional<ColumnWithTypeAndName> elem_type_name;
-
         Columns columns_holder(num_elements);
         ColumnRawPtrs column_ptrs(num_elements);
         for (size_t i = 0; i < num_elements; ++i)
@@ -131,22 +78,7 @@ public:
             ColumnPtr preprocessed_column = arg.column;
 
             if (!arg.type->equals(*elem_type))
-            {
-                if (!elem_type_name)
-                    elem_type_name.emplace(
-                        DataTypeString().createColumnConst(input_rows_count, elem_type->getName()), std::make_shared<DataTypeString>(), "");
-
-                ColumnsWithTypeAndName cast_arguments{arg, *elem_type_name};
-                PreparedCast & cast = casts[arg.type->getName()];
-                if (!cast.executable)
-                {
-                    cast.function = createInternalCast(arg, elem_type, CastType::nonAccurate, {}, nullptr);
-                    cast.executable = cast.function->prepare(cast_arguments);
-                }
-                preprocessed_column = cast.executable->execute(cast_arguments, elem_type, input_rows_count, /* dry_run = */ false);
-            }
-            else if (!haveSameAggregateStateVersions(*arg.type, *elem_type))
-                preprocessed_column = relabelAggregateStateVersions(preprocessed_column, elem_type);
+                preprocessed_column = castColumn(arg, elem_type);
 
             preprocessed_column = preprocessed_column->convertToFullColumnIfConst();
 
@@ -154,11 +86,10 @@ public:
             column_ptrs[i] = columns_holder[i].get();
         }
 
-        /// Fill the nested column and the offsets, and only then create the result array.
-        auto out_data_column = elem_type->createColumn();
-        auto out_offsets_column = ColumnArray::ColumnOffsets::create();
-        IColumn & out_data = *out_data_column;
-        IColumn::Offsets & out_offsets = out_offsets_column->getData();
+        /// Create and fill the result array.
+        auto out = ColumnArray::create(elem_type->createColumn());
+        IColumn & out_data = out->getData();
+        IColumn::Offsets & out_offsets = out->getOffsets();
 
         /// Fill out_offsets
         out_offsets.resize_exact(input_rows_count);
@@ -175,7 +106,7 @@ public:
             out_data.insertRangeFrom(*column_ptrs[0], 0, input_rows_count);
         else
             execute(column_ptrs, out_data, input_rows_count);
-        return ColumnArray::create(std::move(out_data_column), std::move(out_offsets_column));
+        return out;
     }
 
 private:
@@ -201,7 +132,7 @@ private:
     bool executeNumber(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
         using Container = ColumnVectorOrDecimal<T>::Container;
-        VectorWithMemoryTracking<const Container *> containers(columns.size(), nullptr);
+        std::vector<const Container *> containers(columns.size(), nullptr);
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const ColumnVectorOrDecimal<T> * concrete_column = checkAndGetColumn<ColumnVectorOrDecimal<T>>(columns[i]);
@@ -215,19 +146,11 @@ private:
         Container & out_container = concrete_out_data.getData();
         out_container.resize_exact(columns.size() * input_rows_count);
 
-        /// `containers` has an element for every column, so the loop below indexes it without checks.
-        const Container * const * containers_data = containers.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             const size_t base = row_i * columns.size();
-            /// At x86-64-v3 the loop and SLP vectorizers widen the per-column scatter into AVX2 gathers / packed stores
-            /// for typical small `columns.size()` (1-4), which regresses array literal construction by 10-20% vs scalar
-            /// stores. Disabling unrolling and vectorization keeps the simple per-element copy.
-#if defined(__clang__) && defined(__AVX2__)
-#pragma clang loop unroll(disable) vectorize(disable)
-#endif
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
-                out_container[base + col_i] = (*containers_data[col_i])[row_i];
+                out_container[base + col_i] = (*containers[col_i])[row_i];
         }
         return true;
     }
@@ -235,7 +158,7 @@ private:
     bool executeString(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
         size_t total_bytes = 0;
-        VectorWithMemoryTracking<const ColumnString *> concrete_columns(columns.size(), nullptr);
+        std::vector<const ColumnString *> concrete_columns(columns.size(), nullptr);
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const ColumnString * concrete_column = checkAndGetColumn<ColumnString>(columns[i]);
@@ -253,13 +176,12 @@ private:
         out_offsets.resize_exact(input_rows_count * columns.size());
 
         size_t cur_out_offset = 0;
-        const ColumnString * const * concrete_columns_data = concrete_columns.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             const size_t base = row_i * columns.size();
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
             {
-                std::string_view ref = concrete_columns_data[col_i]->getDataAt(row_i);
+                std::string_view ref = concrete_columns[col_i]->getDataAt(row_i);
                 memcpySmallAllowReadWriteOverflow15(&out_chars[cur_out_offset], ref.data(), ref.size());
                 cur_out_offset += ref.size();
                 out_offsets[base + col_i] = cur_out_offset;
@@ -270,7 +192,7 @@ private:
 
     bool executeFixedString(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
-        VectorWithMemoryTracking<const ColumnFixedString *> concrete_columns(columns.size(), nullptr);
+        std::vector<const ColumnFixedString *> concrete_columns(columns.size(), nullptr);
         for (size_t i = 0; i < columns.size(); ++i)
         {
             const ColumnFixedString * concrete_column = checkAndGetColumn<ColumnFixedString>(columns[i]);
@@ -288,12 +210,11 @@ private:
         out_chars.resize_exact(total_bytes);
 
         size_t curr_out_offset = 0;
-        const ColumnFixedString * const * concrete_columns_data = concrete_columns.data();
         for (size_t row_i = 0; row_i < input_rows_count; ++row_i)
         {
             for (size_t col_i = 0; col_i < columns.size(); ++col_i)
             {
-                std::string_view ref = concrete_columns_data[col_i]->getDataAt(row_i);
+                std::string_view ref = concrete_columns[col_i]->getDataAt(row_i);
                 memcpySmallAllowReadWriteOverflow15(&out_chars[curr_out_offset], ref.data(), n);
                 curr_out_offset += n;
             }
@@ -353,118 +274,19 @@ private:
 
     bool executeGeneric(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count) const
     {
-        if (executeArrays(columns, out_data, input_rows_count))
-            return true;
-
         for (size_t i = 0; i < input_rows_count; ++i)
             for (const auto * column : columns)
                 out_data.insertFrom(*column, i);
         return true;
     }
 
-    /// Elements that are arrays: fill the offsets directly and copy the nested data by ranges, with one virtual
-    /// call per element instead of two (`ColumnArray::insertFrom` and the `insertRangeFrom` of its data).
-    static bool executeArrays(const ColumnRawPtrs & columns, IColumn & out_data, size_t input_rows_count)
-    {
-        auto * out_array = typeid_cast<ColumnArray *>(&out_data);
-        if (!out_array)
-            return false;
 
-        VectorWithMemoryTracking<const ColumnArray *> arrays;
-        arrays.reserve(columns.size());
-        for (const auto * column : columns)
-        {
-            const auto * array = typeid_cast<const ColumnArray *>(column);
-            if (!array)
-                return false;
-            arrays.push_back(array);
-        }
-
-        auto & out_offsets = out_array->getOffsets();
-        auto & out_nested = out_array->getData();
-        out_offsets.reserve(out_offsets.size() + input_rows_count * arrays.size());
-
-        /// When only one argument has elements, the nested column of the result consists of all its elements in order.
-        const ColumnArray * only_array_with_elements = nullptr;
-        size_t arrays_with_elements = 0;
-        for (const auto * array : arrays)
-        {
-            if (!array->getData().empty())
-            {
-                ++arrays_with_elements;
-                only_array_with_elements = array;
-            }
-        }
-
-        if (arrays_with_elements == 1 && out_nested.empty())
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                for (const auto * array : arrays)
-                {
-                    const auto & offsets = array->getOffsets();
-                    out_offsets.push_back(out_offsets.back() + offsets[i] - offsets[ssize_t(i) - 1]);
-                }
-            }
-            out_array->getDataPtr() = only_array_with_elements->getDataPtr();
-            return true;
-        }
-
-        /// Above this average number of bytes per array, the elements are copied with one `insertRangeFrom` per array: its
-        /// virtual call is cheap compared with the copy, and it does not fill the result with defaults first.
-        static constexpr size_t max_average_bytes_to_copy_raw = 128;
-        size_t source_elements = 0;
-        for (const auto * array : arrays)
-            source_elements += array->getData().size();
-
-        if (out_nested.isFixedAndContiguous()
-            && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)
-        {
-            const size_t value_size = out_nested.sizeOfValueIfFixed();
-            VectorWithMemoryTracking<const char *> sources(arrays.size());
-            for (size_t k = 0; k < arrays.size(); ++k)
-                sources[k] = arrays[k]->getData().getRawData().data();
-
-            const size_t old_size = out_nested.size();
-            out_nested.insertManyDefaults(source_elements);
-            char * out = const_cast<char *>(out_nested.getRawData().data()) + old_size * value_size;
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                for (size_t k = 0; k < arrays.size(); ++k)
-                {
-                    const auto & offsets = arrays[k]->getOffsets();
-                    const size_t offset = offsets[ssize_t(i) - 1];
-                    const size_t bytes = (offsets[i] - offset) * value_size;
-                    memcpy(out, sources[k] + offset * value_size, bytes);
-                    out += bytes;
-                    out_offsets.push_back(out_offsets.back() + offsets[i] - offset);
-                }
-            }
-            return true;
-        }
-
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            for (const auto * array : arrays)
-            {
-                const auto & offsets = array->getOffsets();
-                const size_t offset = offsets[ssize_t(i) - 1];
-                const size_t size = offsets[i] - offset;
-                out_nested.insertRangeFrom(array->getData(), offset, size);
-                out_offsets.push_back(out_offsets.back() + size);
-            }
-        }
-        return true;
-    }
-
-
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
     bool use_variant_as_common_type = false;
-    bool allow_lossy_numeric_supertype = false;
 };
 
 
@@ -497,9 +319,9 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
     )",
 R"(
-┌─a───────────────────────────┬─toTypeName(a)─────────────────────────┐
-│ [5,'1998-06-16 00:00:00',5] │ Array(Variant(DateTime, Int32, Int8)) │
-└─────────────────────────────┴───────────────────────────────────────┘
+Received exception from server (version 25.4.3):
+Code: 386. DB::Exception: Received from localhost:9000. DB::Exception:
+There is no supertype for types Int32, DateTime, Int8 ...
     )"}};
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Array;
