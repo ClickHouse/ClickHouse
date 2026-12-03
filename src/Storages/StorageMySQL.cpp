@@ -165,7 +165,7 @@ void StorageMySQL::readImpl(
         /// reject any outer filter under external_table_strict_query.
         rejectOuterFilterForQueryBackedExternalSourceIfStrict(
             query_info, storage_snapshot->metadata->getColumns().getAllPhysical(), context_, getStorageID(), local_only_columns);
-        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQL);
+        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQLRemote);
     }
     else
         /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote table
@@ -175,7 +175,7 @@ void StorageMySQL::readImpl(
             query_info,
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
-            IdentifierQuotingStyle::BackticksMySQL,
+            IdentifierQuotingStyle::BackticksMySQLRemote,
             LiteralEscapingStyle::Regular,
             remote_database_name,
             remote_table_or_query.getTableName(),
@@ -237,20 +237,13 @@ public:
     {
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
         auto blocks = splitBlocks(block, max_batch_rows);
+        /// If something fails, the transaction is rolled back by its destructor. An error of the rollback itself
+        /// (if the connection is lost, the rollback cannot be sent, and the server has done it already)
+        /// does not replace the error which has caused it.
         mysqlxx::Transaction trans(entry);
-        try
-        {
-            for (const Block & batch_data : blocks)
-            {
-                writeBlockData(batch_data);
-            }
-            trans.commit();
-        }
-        catch (...)
-        {
-            trans.rollback();
-            throw;
-        }
+        for (const Block & batch_data : blocks)
+            writeBlockData(batch_data);
+        trans.commit();
     }
 
     void writeBlockData(const Block & block)
@@ -591,7 +584,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQL, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {

@@ -12,6 +12,9 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cctype>
+#include <optional>
+#include <ranges>
 #include <unistd.h>
 
 
@@ -20,6 +23,22 @@ namespace mysqlxx
 
 namespace
 {
+
+/// An error which the server has answered with, unlike an error of the client itself, such as a lost connection.
+/// It is shown under the name of `Exception`: the class only lets the client tell the two kinds apart.
+struct ErrorFromServer : public Exception
+{
+    ErrorFromServer(const std::string & msg, int code) : Exception(msg, code) {}
+
+    [[nodiscard]] ErrorFromServer * clone() const override { return new ErrorFromServer(*this); }
+    void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
+};
+
+std::string toUpper(std::string value)
+{
+    std::ranges::transform(value, value.begin(), [](unsigned char c) { return std::toupper(c); });
+    return value;
+}
 
 /// The largest packet the client agrees to read before the server has authenticated it:
 /// the handshake and the messages of the authentication are short.
@@ -163,7 +182,7 @@ void Connection::connect(
     const SSLParams & ssl_params,
     unsigned timeout,
     unsigned rw_timeout,
-    bool opt_reconnect,
+    bool /* opt_reconnect */,
     bool enable_compression)
 {
     if (is_connected)
@@ -178,7 +197,6 @@ void Connection::connect(
     parameters.ssl_params = ssl_params;
     parameters.connect_timeout = timeout;
     parameters.rw_timeout = rw_timeout;
-    parameters.opt_reconnect = opt_reconnect;
     parameters.enable_compression = enable_compression;
 
     /// The key can also come in one PEM together with the certificate, given as `ssl_cert` / `ssl_cert_pem`.
@@ -236,7 +254,8 @@ void Connection::abandon() noexcept
 {
     transport->close();
     state = State::Ready;
-    /// Whether a transaction was open is remembered: it decides if the connection may be opened again by itself.
+    /// Whether a transaction was open is remembered: `ping` tells it to the caller, who would otherwise connect anew
+    /// and go on with the rest of the transaction outside of it.
     server_status &= ServerStatus::IN_TRANS;
 }
 
@@ -269,7 +288,7 @@ void Connection::throwServerError(std::string_view packet)
     /// The SQLSTATE is absent in the errors which the server sends before the handshake.
     if (!reader.empty() && reader.peek() == '#')
         reader.skip(std::min<size_t>(reader.available(), 6));
-    throw Exception(std::string(reader.readRest()), code);
+    throw ErrorFromServer(std::string(reader.readRest()), code);
 }
 
 void Connection::readOK(std::string_view packet)
@@ -409,10 +428,6 @@ void Connection::establish()
     channel->resetState();
     fields.clear();
     insert_id = 0;
-
-    /// A connection which breaks while it is being opened is not opened once more from inside.
-    is_establishing = true;
-    SCOPE_EXIT(is_establishing = false);
 
     if (parameters.port > 65535)
         throw Exception(fmt::format("Invalid port {}", parameters.port), CR_CONNECTION_ERROR);
@@ -578,90 +593,123 @@ void Connection::establish()
     sendQuery("SET NAMES utf8mb4");
     skipResult();
 
-    /// Generated queries escape string literals with backslashes, so `NO_BACKSLASH_ESCAPES` must be off: with it, a quote
-    /// escaped as `\'` ends the literal. This runs on every connect, including automatic reconnects.
-    sendQuery("SET sql_mode = TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','))");
-    skipResult();
+    disableNoBackslashEscapes();
 }
 
-void Connection::reconnect()
+std::optional<std::string> Connection::querySingleValue(std::string_view query)
 {
-    /// A transaction is lost together with its connection: its remaining queries must not run outside of it.
-    if (!parameters.opt_reconnect || !is_connected || is_establishing || (server_status & ServerStatus::IN_TRANS))
+    try
     {
-        /// Allow to reconnect the next time.
-        server_status &= ~ServerStatus::IN_TRANS;
-        throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
+        sendQuery(query);
+    }
+    catch (const ErrorFromServer &)
+    {
+        return {};
+    }
+
+    if (!hasResult())
+        return {};
+
+    /// The rows are read one by one, so a large answer is not kept in memory. What is left of it is of no interest.
+    SCOPE_EXIT(skipResult());
+
+    if (fields.size() != 1)
+        return {};
+
+    DB::VectorWithMemoryTracking<const char *> values;
+    DB::VectorWithMemoryTracking<size_t> lengths;
+    try
+    {
+        if (!fetchRow(values, lengths))
+            return {};
+
+        std::string value = values[0] ? std::string(values[0], lengths[0]) : std::string();
+        if (fetchRow(values, lengths))
+            return {};
+        return value;
+    }
+    catch (const ErrorFromServer &)
+    {
+        return {};
+    }
+}
+
+void Connection::disableNoBackslashEscapes()
+{
+    static constexpr std::string_view no_backslash_escapes = "NO_BACKSLASH_ESCAPES";
+    const std::string error_message = "Cannot turn off NO_BACKSLASH_ESCAPES in sql_mode of the MySQL session";
+    const auto reports_no_backslash_escapes = [&] { return (server_status & ServerStatus::NO_BACKSLASH_ESCAPES) != 0; };
+
+    std::optional<std::string> mode = querySingleValue("SELECT @@sql_mode");
+    if (!mode)
+    {
+        if (reports_no_backslash_escapes())
+            throw Exception(error_message + ": cannot read sql_mode");
+        return;
+    }
+
+    mode = toUpper(*mode);
+    if (!mode->contains(no_backslash_escapes) && !reports_no_backslash_escapes())
+        return;
+
+    /// Only names of modes can be written into the literal as they are.
+    if (!std::ranges::all_of(*mode, [](unsigned char c) { return std::isalnum(c) || c == '_' || c == ','; }))
+        throw Exception(error_message + ": unexpected sql_mode '" + *mode + "'");
+
+    std::string new_mode;
+    for (auto name : *mode | std::views::split(','))
+    {
+        std::string_view name_view(name.begin(), name.end());
+        if (name_view.empty() || name_view == no_backslash_escapes)
+            continue;
+        if (!new_mode.empty())
+            new_mode += ',';
+        new_mode += name_view;
     }
 
     try
     {
-        establish();
+        sendQuery("SET sql_mode = '" + new_mode + "'");
+        skipResult();
     }
-    catch (...)
+    catch (const Exception & e)
     {
-        abandon();
-        throw;
+        throw Exception(error_message + ": " + e.message(), e.code());
     }
+
+    std::optional<std::string> new_session_mode = querySingleValue("SELECT @@sql_mode");
+    if (!new_session_mode || toUpper(*new_session_mode).contains(no_backslash_escapes) || reports_no_backslash_escapes())
+        throw Exception(error_message);
 }
 
 void Connection::sendCommand(uint8_t command, std::string_view argument)
 {
-    /// The server sends nothing on its own, so if there is something to read, it is the end of the stream:
-    /// the server has closed the connection while it was idle.
-    if (parameters.opt_reconnect && transport->isOpen() && transport->hasPendingInput())
-        abandon();
-
+    /// The connection is not opened again by itself: the caller would get a session which it has not prepared,
+    /// in the middle of a transaction, for example. A lost connection is opened again with `connect`,
+    /// by `Pool` when the ping before its use fails.
     if (!transport->isOpen())
-        reconnect();
+        throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
 
     if (state != State::Ready)
         throw Exception("Commands out of sync; you can't run this command now", CR_COMMANDS_OUT_OF_SYNC);
 
     const char command_byte = static_cast<char>(command);
-    auto send = [&]
+    try
     {
         channel->startCommand();
         channel->writePacket({&command_byte, 1}, argument);
         channel->flush();
-    };
-
-    bool is_sent = false;
-    try
-    {
-        send();
-        is_sent = true;
     }
     catch (const TransportError &)
     {
-        /// The server could close the connection after it was checked. Nothing of the command has been processed.
         abandon();
+        throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
     }
     catch (...)
     {
         /// A part of the command could have been sent.
         abandon();
         throw;
-    }
-
-    if (!is_sent)
-    {
-        reconnect();
-
-        try
-        {
-            send();
-        }
-        catch (const TransportError &)
-        {
-            abandon();
-            throw Exception("Server has gone away", CR_SERVER_GONE_ERROR);
-        }
-        catch (...)
-        {
-            abandon();
-            throw;
-        }
     }
 
     state = State::ReadingResponse;
@@ -856,7 +904,7 @@ bool Connection::ping()
     if (!is_connected)
         return false;
 
-    /// If the server has closed the connection, the ping opens it again, so it can last as long as a connection attempt.
+    /// A ping can wait for the network like a connect.
     transport->setCancellable(true);
     SCOPE_EXIT(transport->setCancellable(false));
 

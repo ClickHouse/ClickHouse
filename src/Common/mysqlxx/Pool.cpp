@@ -364,7 +364,7 @@ bool Pool::Entry::tryForceConnected() const
     const auto prev_connection_id = data->conn.getConnectionID();
 
     LOG_TRACE(pool->log, "Entry(connection {}): sending PING to check if it is alive.", prev_connection_id);
-    if (data->conn.ping())  /// Attempts to reestablish lost connection
+    if (data->conn.ping())
     {
         const auto current_connection_id = data->conn.getConnectionID();
         if (prev_connection_id != current_connection_id)

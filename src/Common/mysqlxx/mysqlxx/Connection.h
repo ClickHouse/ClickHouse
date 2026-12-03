@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -18,7 +19,8 @@
 #define MYSQLXX_DEFAULT_TIMEOUT 60
 #define MYSQLXX_DEFAULT_RW_TIMEOUT 1800
 /// NOLINTEND(modernize-macro-to-enum)
-/// Whether a connection which the server has closed while it was idle is opened again by the next command.
+/// Ignored: the connection is never opened again by itself, because the caller would get a session which it has
+/// not prepared. A lost connection is opened again with `connect` by `Pool`.
 #define MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT true
 
 
@@ -87,8 +89,7 @@ public:
     /// Disconnect from MySQL.
     void disconnect();
 
-    /// Checks that the server answers. Tries to reconnect if connection was lost and reconnection is allowed.
-    /// Is true if connection is established after call.
+    /// Checks that the connection is alive. Does not reconnect: a lost connection is opened again with `connect`.
     /// Throws `ConnectionLost` if the connection was lost while a transaction was open: the caller must not
     /// go on with the transaction in a new session.
     bool ping();
@@ -96,7 +97,7 @@ public:
     /// Creates query. It can be set with query string or later.
     Query query(const std::string & str);
 
-    /// The identifier of the connection on the server, the one that `KILL QUERY` takes. It changes after a reconnection.
+    /// The identifier of the connection on the server, the one that `KILL QUERY` takes.
     [[nodiscard]] uint64_t getConnectionID() const { return connection_id; }
 
     /// The status flags (`SERVER_STATUS_*`) of the session, as the server reported them last.
@@ -149,16 +150,27 @@ private:
         SSLParams ssl_params;
         unsigned connect_timeout = MYSQLXX_DEFAULT_TIMEOUT;
         unsigned rw_timeout = MYSQLXX_DEFAULT_RW_TIMEOUT;
-        bool opt_reconnect = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT;
         bool enable_compression = false;
     };
 
-    /// Opens the connection with `parameters`: connects, authenticates and sets the character set.
+    /// Opens the connection with `parameters`: connects, authenticates, sets the character set and checks `sql_mode`.
     void establish();
     void authenticate(std::string method, std::string scramble);
     [[nodiscard]] std::string makeAuthenticationResponse(std::string_view method, std::string_view scramble) const;
-    /// Opens the connection again if that is allowed, otherwise throws `Exception` saying that the server has gone away.
-    void reconnect();
+
+    /// The value of the result of `query` with one row and one column, or nothing if the server has answered with
+    /// an error or with something else. An error of the client, like a lost connection, is thrown.
+    std::optional<std::string> querySingleValue(std::string_view query);
+
+    /// Generated queries escape string literals with backslashes, so the session must not use `NO_BACKSLASH_ESCAPES`:
+    /// with it, a quote escaped as `\'` ends the literal, and the rest of the value is read as SQL. This runs on every
+    /// connection, because the mode of a new session can differ from the previous one.
+    ///
+    /// The mode is read and written back as a plain literal, without an expression, to support servers which speak the
+    /// MySQL protocol but are not MySQL, like StarRocks, Doris and Manticore: they reject `SET` with an expression, and
+    /// some MySQL-like servers have no system variables at all. Such a server is accepted only if its session does not
+    /// use `NO_BACKSLASH_ESCAPES`, as far as the session tells.
+    void disableNoBackslashEscapes();
 
     void sendCommand(uint8_t command, std::string_view argument);
     /// Reads a packet of the opening of a connection. `stage` is what the error says if the connection is lost.
@@ -181,7 +193,6 @@ private:
 
     /// True after a successful `connect` and until `disconnect`, even if the server has closed the connection since.
     bool is_connected = false;
-    bool is_establishing = false;
     State state = State::Ready;
 
     uint64_t connection_id = 0;

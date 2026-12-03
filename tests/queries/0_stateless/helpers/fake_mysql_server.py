@@ -398,6 +398,9 @@ def serve(sock, connection_id, mode):
                 query = packet[1:].decode()
                 if query.startswith("SET NAMES") or query.startswith("SET sql_mode"):
                     connection.ok()
+                elif query == "SELECT @@sql_mode":
+                    # The check of the session which the client does on every connection.
+                    connection.result([b"@@sql_mode"], [[b"STRICT_TRANS_TABLES"]])
                 else:
                     handle_query(connection, scenario, query)
             else:

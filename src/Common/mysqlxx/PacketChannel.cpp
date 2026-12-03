@@ -13,8 +13,8 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int CANNOT_DECOMPRESS;
     extern const int CANNOT_READ_ALL_DATA;
-    extern const int ZLIB_INFLATE_FAILED;
 }
 
 namespace mysqlxx
@@ -69,7 +69,7 @@ void inflate(const char * from, size_t from_size, char * to, size_t to_size)
     catch (const DB::Exception & e)
     {
         /// Only what means that the data is not a valid zlib stream of the declared size.
-        if (e.code() != DB::ErrorCodes::ZLIB_INFLATE_FAILED && e.code() != DB::ErrorCodes::CANNOT_READ_ALL_DATA)
+        if (e.code() != DB::ErrorCodes::CANNOT_DECOMPRESS && e.code() != DB::ErrorCodes::CANNOT_READ_ALL_DATA)
             throw;
         throw Exception("Error while uncompressing packet: " + e.message(), CR_ERR_NET_UNCOMPRESS);
     }
