@@ -46,7 +46,8 @@ void createTimeSeriesInnerTable(
     boost::intrusive_ptr<ASTStorage> inner_storage_def,
     const StorageID & time_series_storage_id,
     UInt64 version,
-    ContextPtr context)
+    ContextPtr context,
+    bool is_restore_from_backup)
 {
     auto create_context = Context::createCopy(context);
     /// The generated codecs of the samples and recent samples tables are declared for the elements
@@ -60,6 +61,8 @@ void createTimeSeriesInnerTable(
 
     InterpreterCreateQuery create_interpreter(manual_create_query, create_context);
     create_interpreter.setInternal(true);
+    /// The inner definition comes from the backup too, so it is restored like the table itself.
+    create_interpreter.setIsRestoreFromBackup(is_restore_from_backup);
     create_interpreter.execute();
 }
 

@@ -351,6 +351,11 @@ bool canAggregateOnDevice(
     /// `CudfGroupBy` combines `min` and `max` of strings from per-batch partial results, which `avg` cannot be.
     return !(averages && extremes_of_strings);
 }
+
+bool canGroupOnDevice(const IDataType * argument_type, const IDataType & result_type, GPUAggregationKind aggregation)
+{
+    return canAggregateOnDevice(argument_type, result_type, aggregation, /*grouped=*/true);
+}
 }
 
 #endif
