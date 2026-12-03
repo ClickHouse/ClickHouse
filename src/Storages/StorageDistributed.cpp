@@ -1080,12 +1080,17 @@ bool rewriteJoinToGlobalJoinIfNeeded(QueryTreeNodePtr join_tree)
 void castDriftedIdentifiers(
     ASTPtr & ast, const DriftedColumnTypes & types, const ColumnsDescription & declared_columns, const NameSet & lambda_parameters = {})
 {
-    if (const auto * identifier = ast->as<ASTIdentifier>())
+    if (auto * identifier = ast->as<ASTIdentifier>())
     {
         if (lambda_parameters.contains(identifier->name_parts.front()))
             return;
+        /// The alias of the identifier names the cast value.
+        const String alias = identifier->tryGetAlias();
         if (auto it = types.find(identifier->name()); it != types.end())
+        {
+            identifier->setAlias({});
             ast = makeASTFunction("_CAST", ast, make_intrusive<ASTLiteral>(it->second.second->getName()));
+        }
         else if (auto subcolumn = findSubcolumnOfDeclaredType(identifier->name(), types, declared_columns))
         {
             const auto & [drifted, subcolumn_name] = *subcolumn;
@@ -1094,6 +1099,10 @@ void castDriftedIdentifiers(
                 makeASTFunction("_CAST", make_intrusive<ASTIdentifier>(drifted->first), make_intrusive<ASTLiteral>(drifted->second.second->getName())),
                 make_intrusive<ASTLiteral>(subcolumn_name));
         }
+        else
+            return;
+        if (!alias.empty())
+            ast->setAlias(alias);
         return;
     }
     if (ast->as<ASTSelectWithUnionQuery>())

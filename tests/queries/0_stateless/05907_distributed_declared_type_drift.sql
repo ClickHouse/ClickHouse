@@ -52,6 +52,14 @@ SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'bitNot(n
 SELECT count() FROM d2 SETTINGS additional_table_filters = {'d2': 'dec / 3 > 0.333 AND dec / 3 < 0.5'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(x -> bitNot(n) > x, [65533])'};
 SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': 'arrayExists(n -> bitNot(n) = 254, [toUInt8(k)])'};
+SELECT k FROM d1 ORDER BY k SETTINGS additional_table_filters = {'d1': '(n AS x) > 0 AND bitNot(x) > 65533'};
+
+SELECT 'argument names';
+SELECT k, formatRowNoNewline('TSKV', n, bitNot(n)), tupleElement(tuple(n), 'n') FROM d1 ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
+SELECT formatRowNoNewline('TSKV', n) AS f, count() FROM d2 GROUP BY f ORDER BY f;
+SELECT k, bitNot(n) AS n FROM d1 ORDER BY k;
+SELECT k, arrayMap(n -> n + d1.n, [1]) FROM d1 ORDER BY k;
+SELECT k, arrayMap(x -> formatRowNoNewline('TSKV', n, x), [7]) FROM d1 ORDER BY k;
 
 SELECT 'aggregates';
 -- The aggregate states of the shards are those of the declared types.
@@ -110,6 +118,7 @@ SELECT k, n.null FROM d_arr WHERE n.null = 1 OR k = 2 ORDER BY k;
 SELECT n.null, count() FROM d_arr GROUP BY ROLLUP(n.null) ORDER BY n.null SETTINGS group_by_use_nulls = 1;
 SELECT k FROM d_arr ORDER BY k SETTINGS additional_table_filters = {'d_arr': 'n.null = 1 OR k = 2'};
 SELECT t_r.k, d_arr.n.null FROM d_arr RIGHT JOIN t_r ON d_arr.k = t_r.k ORDER BY t_r.k SETTINGS join_use_nulls = 1;
+SELECT k, formatRowNoNewline('TSKV', n.null), t.n FROM d_arr ARRAY JOIN [tuple(n)] AS t ORDER BY k SETTINGS enable_named_columns_in_function_tuple = 1;
 -- A column named like the subcolumn is read as stored; a dotted column is cast like any other.
 CREATE TABLE t_s (k UInt32, n UInt8, `n.null` UInt8, `p.q` UInt8) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_s VALUES (1, 1, 7, 1), (2, 2, 8, 2);

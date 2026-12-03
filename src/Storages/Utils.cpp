@@ -6,8 +6,10 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/JoinNode.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
@@ -259,8 +261,11 @@ void collectUsingKeyColumns(
     }
 }
 
+using NamedCasts = VectorWithMemoryTracking<std::pair<String, QueryTreeNodePtr>>;
+
 /// Wraps every reference to a column of `table_expression` named in `types` into a cast to its declared type, and every reference
-/// to a column of `using_key_columns` into a cast to the type of its key. Subqueries are other scopes.
+/// to a column of `using_key_columns` into a cast to the type of its key, and adds the casts to `named_casts` with the names of
+/// their columns, unless it is null. Subqueries are other scopes.
 void castColumnsToTypes(
     QueryTreeNodePtr & node,
     const TableExpressionNodePtr & table_expression,
@@ -269,7 +274,8 @@ void castColumnsToTypes(
     const ContextPtr & context,
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts,
     bool keep_nullable,
-    const VectorWithMemoryTracking<UsingKeyColumn> & using_key_columns)
+    const VectorWithMemoryTracking<UsingKeyColumn> & using_key_columns,
+    NamedCasts * named_casts)
 {
     if (casts.contains(node.get()))
         return;
@@ -280,7 +286,7 @@ void castColumnsToTypes(
         /// An `ARRAY JOIN` column holds the expression it expands.
         if (source && source->getNodeType() == QueryTreeNodeType::ARRAY_JOIN && column->hasExpression())
             castColumnsToTypes(
-                column->getExpressionOrThrow(), table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
+                column->getExpressionOrThrow(), table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns, named_casts);
 
         auto it = source == table_expression ? types.find(column->getColumnName()) : types.end();
         /// A reference of another type comes from a storage that reads this one through its own types.
@@ -295,6 +301,8 @@ void castColumnsToTypes(
                                                                                              : declared_type,
                 context);
             casts.insert(node.get());
+            if (named_casts)
+                named_casts->emplace_back(it->first, node);
         }
         else if (auto subcolumn = it == types.end() && source == table_expression
                      ? findSubcolumnOfDeclaredType(column->getColumnName(), types, declared_columns)
@@ -308,6 +316,8 @@ void castColumnsToTypes(
                 node = buildSubcolumnOfCast(
                     subcolumn->first, subcolumn->second, table_expression, context, keep_nullable && !type->equals(*subcolumn_type));
                 casts.insert(node.get());
+                if (named_casts)
+                    named_casts->emplace_back(column->getColumnName(), node);
             }
         }
         else if (auto key_column = std::ranges::find_if(
@@ -326,13 +336,49 @@ void castColumnsToTypes(
                                                                                                        : key_type,
                 context);
             casts.insert(node.get());
+            if (named_casts)
+                named_casts->emplace_back(key_column->name, node);
         }
         return;
     }
 
+    const auto * lambda = node->as<LambdaNode>();
+    NamedCasts lambda_casts;
+    auto * child_named_casts = lambda && named_casts ? &lambda_casts : named_casts;
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
-            castColumnsToTypes(child, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
+            castColumnsToTypes(child, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns, child_named_casts);
+
+    /// An alias in a lambda must not have the name of its argument.
+    if (lambda && named_casts)
+        for (auto & named_cast : lambda_casts)
+            if (!std::ranges::contains(lambda->getArguments().getNames(), named_cast.first))
+                named_casts->push_back(std::move(named_cast));
+}
+
+/// A shard re-analyzes the query and names function arguments (`formatRow`, a named `tuple`) by their text. A cast gets the name
+/// of its column as an alias, unless the query has another expression with that name.
+void nameCastsLikeColumns(const QueryNode & query_node, const NamedCasts & named_casts)
+{
+    UnorderedMapWithMemoryTracking<std::string_view, const IQueryTreeNode *> expressions;
+    UnorderedSetWithMemoryTracking<std::string_view> conflicting;
+    auto add = [&](std::string_view name, const IQueryTreeNode & expression)
+    {
+        if (auto [it, inserted] = expressions.emplace(name, &expression); !inserted && !it->second->isEqual(expression))
+            conflicting.insert(name);
+    };
+
+    for (const auto & [name, cast] : named_casts)
+        add(name, *cast);
+    const auto & projection = query_node.getProjection().getNodes();
+    const auto & projection_columns = query_node.getProjectionColumns();
+    for (size_t i = 0; i < projection.size() && i < projection_columns.size(); ++i)
+        if (expressions.contains(projection_columns[i].name))
+            add(projection_columns[i].name, *projection[i]);
+
+    for (const auto & [name, cast] : named_casts)
+        if (!conflicting.contains(name))
+            cast->setAlias(name);
 }
 
 }
@@ -384,7 +430,9 @@ void castDriftedColumns(
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
     bool keep_nullable = false;
     VectorWithMemoryTracking<UsingKeyColumn> using_key_columns;
-    if (const auto * query_node = query_tree->as<QueryNode>())
+    NamedCasts named_casts;
+    const auto * query_node = query_tree->as<QueryNode>();
+    if (query_node)
     {
         const bool join_use_nulls = query_node->getContext()->getSettingsRef()[Setting::join_use_nulls];
         const auto & join_tree = query_node->getJoinTreeNode();
@@ -399,7 +447,9 @@ void castDriftedColumns(
         if (query_node->hasPrewhere())
             keepNumberComparisons(query_node->getPrewhere(), table_expression, types, declared_columns, outside_filters, casts);
     }
-    castColumnsToTypes(query_tree, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns);
+    castColumnsToTypes(query_tree, table_expression, types, declared_columns, context, casts, keep_nullable, using_key_columns, &named_casts);
+    if (query_node)
+        nameCastsLikeColumns(*query_node, named_casts);
 }
 
 }

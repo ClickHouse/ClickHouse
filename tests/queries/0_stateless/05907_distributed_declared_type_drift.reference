@@ -27,6 +27,18 @@ additional_table_filters
 2
 1
 1
+1
+argument names
+1	n=1\tbitNot(n)=65534	1
+2	n=2\tbitNot(n)=65533	2
+n=1	2
+n=2	2
+1	65534
+2	65533
+1	[2]
+2	[3]
+1	['n=1\tx=7']
+2	['n=2\tx=7']
 aggregates
 2	262134	1.9998
 2	262134
@@ -97,6 +109,8 @@ ARRAY JOIN and a subcolumn of the declared type
 1	0
 2	0
 3	\N
+1	n.null=0	1
+2	n.null=0	2
 2	8	65533	65533
 2
 1
