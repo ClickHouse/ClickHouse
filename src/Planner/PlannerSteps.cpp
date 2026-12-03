@@ -301,7 +301,6 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         if (all_inputs_present)
         {
             auto filter_dag = post_filter->clone();
-            // filter_dag.appendInputsForUnusedColumns(header);
             String filter_column_name = filter_dag.getOutputs().at(0)->result_name;
             auto filter_step = std::make_unique<FilterStep>(
                 result_query_plan.getCurrentHeader(),
@@ -1709,6 +1708,9 @@ void addPreliminarySortOrDistinctOrLimitStepsIfNeeded(
         return;
     }
 
+    /// The second-stage DISTINCT needs all distinct rows of each shard for an exact `rows_before_limit_at_least`.
+    if (query_node.isDistinct() && settings[Setting::exact_rows_before_limit])
+        return;
 
     /// Note: Preliminary Limits mustn't be added if there is a fractional limit/offset
     /// because in order to correctly calculate the number of rows to be produced
