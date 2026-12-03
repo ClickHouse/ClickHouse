@@ -26,6 +26,7 @@ bool ASTTTLElement::hasSecretParts() const
     auto has_secret_parts = [](const ASTPtr & ast) { return ast->hasSecretParts(); };
     return std::ranges::any_of(group_by_key, has_secret_parts)
         || std::ranges::any_of(group_by_assignments, has_secret_parts)
+        || (recompression_codec && recompression_codec->hasSecretParts())
         || childrenHaveSecretParts();
 }
 
