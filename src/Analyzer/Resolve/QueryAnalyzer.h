@@ -172,8 +172,6 @@ private:
 
     static void validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope);
 
-    void validateJoinTableExpressionWithoutAlias(const QueryTreeNodePtr & join_node, const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope) const;
-
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
     static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
@@ -259,6 +257,22 @@ private:
 
     QueryTreeNodesWithNames resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
+    /// A matched column before the column transformers replaced it.
+    struct MatchedColumnBeforeTransformers
+    {
+        QueryTreeNodePtr node;
+        /// The projection name of the matched column itself.
+        String name;
+        /// Whether the projection name of the transformed result depends on the name of the matched column.
+        bool projection_name_derived_from_column = true;
+    };
+
+    static void validateMatchedColumnsFromJoinCanBeQualified(
+        const QueryTreeNodePtr & matcher_node,
+        const std::vector<MatchedColumnBeforeTransformers> & matched_columns,
+        const ProjectionNames & matched_projection_names,
+        const IdentifierResolveScope & scope);
+
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
@@ -288,6 +302,10 @@ private:
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
+
+    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
+    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
+    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
