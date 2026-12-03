@@ -8,7 +8,6 @@ runs `fast_test_darwin.sh`, returns `ci/tmp` to the host for praktika to report,
 import os
 import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -69,8 +68,9 @@ def main():
     guest.start()
     host_ns = subprocess.check_output("scutil --dns | awk '/nameserver\\[0\\]/ {print $3; exit}'", shell=True, text=True).strip()
     darwin_tart.log(f"host resolver: {host_ns}")
-    return guest.ssh(PROBE.replace("HOST_NS", host_ns), check=False)
+    rc = guest.ssh(PROBE.replace("HOST_NS", host_ns), check=False)
+    Result.create_from(status=rc == 0, info=f"probe exit code {rc}, samples in job.log").complete_job()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
