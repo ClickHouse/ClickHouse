@@ -288,6 +288,11 @@ public:
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS is not supported: the agent is built without SSL");
 #endif
 
+        /// `Poco::URI` keeps an empty path for a URL like `https://host:8443`, and the request target
+        /// would then start with `?`, while HTTP requires it to start with `/`.
+        if (uri.getPath().empty())
+            uri.setPath("/");
+
         /// Settings already present in the URL take precedence.
         auto params = uri.getQueryParameters();
         auto has_param = [&](const std::string & name)
