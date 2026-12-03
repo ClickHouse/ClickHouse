@@ -26,6 +26,22 @@ a lightweight update is in progress. Try again later. (CANNOT_ASSIGN_ALTER)
 this replica has not got the patch part
 -- then its patch part has to be applied
 there are 1 unapplied patch parts
+-- ReplicatedMergeTree: a lightweight update that starts while the keys are being changed waits and is refused
+the update is refused
+t_modify_key_lwu_wait_r1	b
+t_modify_key_lwu_wait_r2	b
+1	30	0
+2	20	0
+3	10	0
+0
+-- the same without update_sequential_consistency
+the update is refused
+t_modify_key_lwu_nowait_r1	b
+t_modify_key_lwu_nowait_r2	b
+1	30	0
+2	20	0
+3	10	0
+0
 -- ReplicatedMergeTree: a replica refuses a lightweight update until it has applied the change of the keys
 t_modify_key_lwu_r1	a
 t_modify_key_lwu_r2	b

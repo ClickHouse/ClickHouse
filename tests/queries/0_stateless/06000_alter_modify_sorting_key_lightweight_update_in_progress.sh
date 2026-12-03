@@ -19,18 +19,28 @@ FAILPOINT_BEFORE="mt_lightweight_update_pause_before_block_allocation"
 FAILPOINT_AFTER="mt_lightweight_update_pause_after_block_allocation"
 FAILPOINT_AFTER_REPLICATED="rmt_lightweight_update_pause_after_block_allocation"
 FAILPOINT_ALTER="mt_alter_pause_before_sorting_key_change"
+FAILPOINT_ALTER_REPLICATED="rmt_alter_pause_before_sorting_key_change"
 
 CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_modify_sorting_key 1 --insert_keeper_fault_injection_probability 0"
 
 function cleanup()
 {
-    for failpoint in $FAILPOINT_BEFORE $FAILPOINT_AFTER $FAILPOINT_AFTER_REPLICATED $FAILPOINT_ALTER
+    for failpoint in $FAILPOINT_BEFORE $FAILPOINT_AFTER $FAILPOINT_AFTER_REPLICATED $FAILPOINT_ALTER $FAILPOINT_ALTER_REPLICATED
     do
         $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null
     done
     wait
 }
 trap cleanup EXIT
+
+function wait_for()
+{
+    for _ in {1..600}; do
+        [ "$($CLICKHOUSE_CLIENT -q "$1")" == "$2" ] && return
+        sleep 0.1
+    done
+    echo "timed out waiting for: $1"
+}
 
 TABLE_SETTINGS="enable_block_number_column = 1, enable_block_offset_column = 1, merge_parts_with_previous_sorting_key = 0"
 
@@ -40,6 +50,10 @@ $CLIENT -q "
     DROP TABLE IF EXISTS t_modify_key_lwu_alter;
     DROP TABLE IF EXISTS t_modify_key_lwu_r1 SYNC;
     DROP TABLE IF EXISTS t_modify_key_lwu_r2 SYNC;
+    DROP TABLE IF EXISTS t_modify_key_lwu_wait_r1 SYNC;
+    DROP TABLE IF EXISTS t_modify_key_lwu_wait_r2 SYNC;
+    DROP TABLE IF EXISTS t_modify_key_lwu_nowait_r1 SYNC;
+    DROP TABLE IF EXISTS t_modify_key_lwu_nowait_r2 SYNC;
 
     CREATE TABLE t_modify_key_lwu_progress (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
     CREATE TABLE t_modify_key_lwu_late (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
@@ -56,6 +70,50 @@ $CLIENT -q "
     INSERT INTO t_modify_key_lwu_r1 VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     SYSTEM SYNC REPLICA t_modify_key_lwu_r2;
 "
+
+for name in wait nowait
+do
+    $CLIENT -q "
+        CREATE TABLE t_modify_key_lwu_${name}_r1 (a UInt64, b UInt64, v UInt64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_modify_key_lwu_${name}', 'r1') ORDER BY a SETTINGS $TABLE_SETTINGS;
+        CREATE TABLE t_modify_key_lwu_${name}_r2 (a UInt64, b UInt64, v UInt64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_modify_key_lwu_${name}', 'r2') ORDER BY a SETTINGS $TABLE_SETTINGS;
+
+        INSERT INTO t_modify_key_lwu_${name}_r1 VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
+        SYSTEM SYNC REPLICA t_modify_key_lwu_${name}_r2;
+    "
+done
+
+# ALTER on one replica is paused when it has checked everything and is about to write the new keys to Keeper.
+# A lightweight update that starts on the other replica at this moment gets its block number, waits until the keys
+# are changed, and is refused. $1: the tables; $2: the value of update_sequential_consistency for the update.
+function run_update_during_alter()
+{
+    local r1="t_modify_key_lwu_${1}_r1"
+    local r2="t_modify_key_lwu_${1}_r2"
+
+    $CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT_ALTER_REPLICATED"
+    $CLIENT -q "ALTER TABLE $r1 MODIFY ORDER BY b SETTINGS alter_sync = 2" &
+    $CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT_ALTER_REPLICATED PAUSE"
+
+    $CLIENT --update_sequential_consistency "$2" -q "UPDATE $r2 SET v = v + 1 WHERE 1" 2>&1 \
+        | grep -o -m1 "CANNOT_ASSIGN_ALTER\|NOT_IMPLEMENTED" | sed 's/CANNOT_ASSIGN_ALTER\|NOT_IMPLEMENTED/the update is refused/' &
+
+    # The block number of ALTER and the block number of the update.
+    wait_for "
+        SELECT count() FROM system.zookeeper
+        WHERE path = (SELECT zookeeper_path || '/block_numbers/all' FROM system.replicas WHERE database = currentDatabase() AND table = '$r1')
+            AND startsWith(name, 'block-')" 2
+
+    $CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT_ALTER_REPLICATED"
+    wait
+
+    $CLIENT -q "
+        SELECT name, sorting_key FROM system.tables WHERE database = currentDatabase() AND name IN ('$r1', '$r2') ORDER BY name;
+        SELECT a, b, v FROM $r2 ORDER BY a;
+        SELECT count() FROM system.parts WHERE database = currentDatabase() AND table IN ('$r1', '$r2') AND startsWith(name, 'patch');
+    "
+}
 
 echo "-- MergeTree: the keys are not changed while a lightweight update has a block number and no patch part"
 $CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT_AFTER"
@@ -118,6 +176,12 @@ $CLIENT -q "SYSTEM SYNC REPLICA t_modify_key_lwu_r2"
 $CLIENT -q "ALTER TABLE t_modify_key_lwu_r2 MODIFY ORDER BY b" 2>&1 | grep -o -m1 "there are 1 unapplied patch parts"
 $CLIENT -q "ALTER TABLE t_modify_key_lwu_r1 APPLY PATCHES SETTINGS mutations_sync = 2"
 
+echo "-- ReplicatedMergeTree: a lightweight update that starts while the keys are being changed waits and is refused"
+run_update_during_alter wait 1
+
+echo "-- the same without update_sequential_consistency"
+run_update_during_alter nowait 0
+
 echo "-- ReplicatedMergeTree: a replica refuses a lightweight update until it has applied the change of the keys"
 $CLIENT -q "
     SYSTEM STOP REPLICATION QUEUES t_modify_key_lwu_r1;
@@ -140,4 +204,8 @@ $CLIENT -q "
     DROP TABLE t_modify_key_lwu_alter;
     DROP TABLE t_modify_key_lwu_r1 SYNC;
     DROP TABLE t_modify_key_lwu_r2 SYNC;
+    DROP TABLE t_modify_key_lwu_wait_r1 SYNC;
+    DROP TABLE t_modify_key_lwu_wait_r2 SYNC;
+    DROP TABLE t_modify_key_lwu_nowait_r1 SYNC;
+    DROP TABLE t_modify_key_lwu_nowait_r2 SYNC;
 "

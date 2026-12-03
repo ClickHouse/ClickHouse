@@ -87,6 +87,7 @@ namespace DB
     ONCE(smt_merge_task_sleep_in_prepare) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(rmt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(rmt_alter_pause_before_sorting_key_change) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
     ONCE(merge_tree_refresh_parts_commit_throw_once) \
