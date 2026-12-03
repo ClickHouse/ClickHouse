@@ -2,7 +2,7 @@
 title: 'GridPin and ClickHouse'
 sidebarTitle: 'GridPin'
 slug: /integrations/gridpin
-description: 'Geocode addresses in SQL with an executable user-defined function that runs the offline GridPin geocoder on the server.'
+description: 'Geocode addresses in SQL with an executable user-defined function that runs GridPin, a free, open-source geocoder, on the server.'
 doc_type: 'guide'
 keywords: ['GridPin', 'geocoding', 'address', 'executable UDF', 'ClickHouse']
 ---
@@ -11,7 +11,7 @@ import { CommunityMaintainedBadge } from '/snippets/components/CommunityMaintain
 
 <CommunityMaintainedBadge />
 
-[GridPin](https://gridpin.dev) is an offline geocoder: one file per country, read from local disk, with no API key and no network call per address. This page adds a SQL function `geocode(address)` to a self-managed ClickHouse server. The function is an [executable user-defined function](/sql-reference/functions/udf#executable-user-defined-functions) that keeps a pool of `gridpin batch` processes and sends them one address per row. It returns the top answer as a JSON string.
+[GridPin](https://gridpin.dev) is a free, open-source geocoder you run yourself, an offline alternative to a geocoding API: one file per country, read from local disk, with no API key and no network call per address. This page adds a SQL function `geocode(address)` to a self-managed ClickHouse server. The function is an [executable user-defined function](/sql-reference/functions/udf#executable-user-defined-functions) that keeps a pool of `gridpin batch` processes and sends them one address per row. It returns the top answer as a JSON string.
 
 ## Prerequisites {#prerequisites}
 
