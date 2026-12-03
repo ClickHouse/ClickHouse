@@ -1137,7 +1137,7 @@ MERGE_MANIFESTS_SETTINGS = {
 }
 
 
-def create_merge_manifests_table(started_cluster, node, test_ref, properties={}):
+def create_merge_manifests_table(started_cluster, node, test_ref):
     table_name = f"{test_ref}_table"
     root_namespace = f"{test_ref}_namespace"
     catalog = load_catalog_impl(started_cluster)
@@ -1147,7 +1147,6 @@ def create_merge_manifests_table(started_cluster, node, test_ref, properties={})
         schema=MERGE_MANIFESTS_SCHEMA,
         location=f"s3://warehouse-rest/{table_name}",
         partition_spec=MERGE_MANIFESTS_PARTITION_SPEC,
-        properties=properties,
     )
     create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
     return catalog, f"{root_namespace}.{table_name}", f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
@@ -1199,37 +1198,6 @@ def test_insert_merge_manifests_with_catalog(started_cluster):
         )
         == "1\n2\n"
     )
-
-
-def test_insert_merge_manifests_catalog_table_properties(started_cluster):
-    # The table properties the catalog holds take precedence over the settings.
-    node = started_cluster.instances["node1"]
-    settings = {**MERGE_MANIFESTS_SETTINGS, "iceberg_insert_manifest_min_count_to_merge": 100}
-
-    catalog, identifier, table_ref = create_merge_manifests_table(
-        started_cluster,
-        node,
-        f"test_merge_manifests_min_count_property_{uuid.uuid4()}",
-        properties={"commit.manifest.min-count-to-merge": "2"},
-    )
-    for v in range(3):
-        node.query(f"INSERT INTO {table_ref} VALUES (1, {v})", settings=settings)
-    _, manifest_list = catalog_current_manifest_list(started_cluster, catalog, identifier)
-    assert len(manifest_list) == 1
-    assert (manifest_list[0]["added_files_count"], manifest_list[0]["existing_files_count"]) == (1, 2)
-    assert node.query(f"SELECT v FROM {table_ref} ORDER BY v") == "0\n1\n2\n"
-
-    catalog, identifier, table_ref = create_merge_manifests_table(
-        started_cluster,
-        node,
-        f"test_merge_manifests_disabled_property_{uuid.uuid4()}",
-        properties={"commit.manifest-merge.enabled": "false"},
-    )
-    for v in range(3):
-        node.query(f"INSERT INTO {table_ref} VALUES (1, {v})", settings=MERGE_MANIFESTS_SETTINGS)
-    _, manifest_list = catalog_current_manifest_list(started_cluster, catalog, identifier)
-    assert len(manifest_list) == 3
-    assert node.query(f"SELECT v FROM {table_ref} ORDER BY v") == "0\n1\n2\n"
 
 
 def test_insert_merge_manifests_catalog_commit_conflict(started_cluster):

@@ -5,9 +5,7 @@
 #include <algorithm>
 
 #include <Core/Settings.h>
-#include <Core/SettingsFieldsConversionHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
@@ -154,21 +152,9 @@ std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::
     if (metadata->getValue<Int32>(f_format_version) != 2)
         return std::nullopt;
 
-    ManifestMergeSettings result{
+    return ManifestMergeSettings{
         .min_count_to_merge = settings[Setting::iceberg_insert_manifest_min_count_to_merge],
         .target_size_bytes = settings[Setting::iceberg_insert_manifest_target_size_bytes]};
-
-    if (const auto properties = metadata->has(f_properties) ? metadata->getObject(f_properties) : nullptr)
-    {
-        if (properties->has("commit.manifest-merge.enabled")
-            && !stringToBoolSettingValue(properties->getValue<String>("commit.manifest-merge.enabled")))
-            return std::nullopt;
-        if (properties->has("commit.manifest.min-count-to-merge"))
-            result.min_count_to_merge = parse<UInt64>(properties->getValue<String>("commit.manifest.min-count-to-merge"));
-        if (properties->has("commit.manifest.target-size-bytes"))
-            result.target_size_bytes = parse<UInt64>(properties->getValue<String>("commit.manifest.target-size-bytes"));
-    }
-    return result;
 }
 
 ManifestCompactionSearcher::ManifestCompactionSearcher(ManifestMergeSettings settings_, Int32 partition_spec_id_, DataTypes partition_types_)
