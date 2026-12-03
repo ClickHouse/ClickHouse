@@ -121,8 +121,8 @@ namespace
         else if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
         {
             const Float64 value = const_column->getFloat64(0);
-            for (size_t row_num = 0; row_num < results.size(); ++row_num)
-                results[row_num] += weight * value;
+            for (Float64 & result : results)
+                result += weight * value;
         }
         else
         {
