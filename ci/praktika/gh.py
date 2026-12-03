@@ -2544,8 +2544,9 @@ if __name__ == "__main__":
         if not title:
             print(f"ERROR: Empty title in {args.title_file}")
             sys.exit(1)
-        # The URL must not continue past its end: a link to `pull/420` is not one to `pull/42`.
-        if args.related and not re.search(re.escape(args.related) + r"(?![\w-])", body):
+        # Only a line of its own counts: GitHub does not link a URL in code, and `pull/420` is not `pull/42`.
+        related_line = r"^Related: " + re.escape(args.related or "") + r"[ \t]*$"
+        if args.related and not re.search(related_line, body, re.MULTILINE):
             body = body.rstrip() + f"\n\nRelated: {args.related}\n"
         # `create_issue` truncates a longer body, which can cut the `Related:` line.
         if len(body) > 65536:
