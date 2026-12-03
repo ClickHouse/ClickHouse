@@ -280,6 +280,7 @@ directories_to_lint_std_containers_usages=(
     src/Daemon
     src/Dictionaries
     src/Examples
+    src/Formats
     src/Functions
     src/IO
     src/Loggers
@@ -545,6 +546,15 @@ if [ -n "$result" ]; then
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
 fi
 } > "$O.21" 2>&1 &
+
+# 22: No Boost.Geometry. The geometry is in `src/Common/Geometry` (namespace `DB::Geo`): it gives the same results,
+# works on the data in place and is several times faster. Including Boost.Geometry again would bring back
+# its compile time and two implementations whose results have to agree.
+{
+xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"]boost/geometry' |
+    grep . &&
+    echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
+} > "$O.22" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 
