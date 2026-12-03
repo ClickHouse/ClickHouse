@@ -1096,15 +1096,14 @@ bool isOnlyReplicatedEngineAllowed(LoadingStrictnessLevel mode, const DatabasePt
                     "are allowed in a Replicated database");
 }
 
-}
-
-void InterpreterCreateQuery::throwIfEngineIsUnknownAndNotGranted(
-    const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & local_context)
+/// `TABLE ENGINE ON <name>` cannot be granted for an unregistered name, so it is reported as unknown if that is the first missing grant.
+void throwIfEngineIsUnknownAndNotGranted(
+    const String & engine_name, bool is_database_engine, const AccessRightsElements & required_before, const ContextPtr & context)
 {
     if (is_database_engine ? DatabaseFactory::instance().getDatabaseEngines().contains(engine_name)
                            : StorageFactory::instance().getAllStorages().contains(engine_name))
         return;
-    const auto access = local_context->getAccess();
+    const auto access = context->getAccess();
     if (access->isGranted(AccessType::TABLE_ENGINE, engine_name) || !access->isGranted(required_before))
         return;
     if (is_database_engine)
@@ -1114,6 +1113,7 @@ void InterpreterCreateQuery::throwIfEngineIsUnknownAndNotGranted(
                     engine_name, StorageFactory::instance().getHintsMessage(engine_name));
 }
 
+}
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
 {

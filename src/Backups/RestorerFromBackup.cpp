@@ -388,15 +388,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     AccessRightsElements required_access;
     AccessRights required_access_rights;
 
-    /// Under `ON CLUSTER` only a setting in the query reaches every host, and an older host skips no database, so none is skipped here.
-    const bool replace_external_engines_to_null = context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]
-        && (mode != Mode::CHECK_ACCESS_ONLY
-            || restore_settings.core_settings.tryGet("restore_replace_external_engines_to_null") != nullptr);
-    auto is_database_skipped = [&](const ASTPtr & create_database_query)
-    {
-        return mode != Mode::CHECK_ACCESS_ONLY && !getSkippedDatabaseEngine(create_database_query, context).empty();
-    };
-
     {
         std::lock_guard lock{mutex};
         for (const auto & [database_name, database_info] : database_infos)
@@ -409,7 +400,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             if (restore_settings.create_database != RestoreDatabaseCreationMode::kMustExist)
             {
                 flags |= AccessType::CREATE_DATABASE;
-                const bool database_skipped = is_database_skipped(database_info.create_database_query);
 
                 /// The last point on this path that still runs as the real user. An existing local
                 /// database means nothing is created here, and `create_fn` authorizes it if it is
@@ -513,7 +503,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             /// nothing, so settings that send the data elsewhere are authorized here, as for `CREATE`.
             /// An external engine replaced by `Null` sends nothing, but temporary tables keep their engine.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist
-                && (is_temporary || !replace_external_engines_to_null))
+                && (is_temporary || !context->getSettingsRef()[Setting::restore_replace_external_engines_to_null]))
                 required_access.append_range(StorageFactory::instance().getExportAccess(create));
 
             /// Engines with creation grants are never replaced by `Null`.
@@ -530,7 +520,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             /// A skipped database creates none of its tables, so their targets are never written to.
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
-                && is_database_skipped(database_it->second.create_database_query);
+                && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)
@@ -543,10 +533,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                             AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
                 }
             }
-
-            /// `ATTACH ... FROM '<path>'` reads a directory in `user_files` as the table data and moves it away, as for `CREATE`.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.has_attach_from_path && !database_skipped)
-                required_access.emplace_back(AccessType::READ | AccessType::WRITE, toStringSource(AccessTypeObjects::Source::FILE));
 
             if (is_temporary)
             {

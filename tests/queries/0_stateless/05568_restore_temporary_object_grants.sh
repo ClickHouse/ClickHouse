@@ -71,7 +71,8 @@ check "${user_table}" "CREATE TEMPORARY TABLE t (x UInt8)" --default_temporary_t
 echo '--- and when the table is restored'
 check "${user_table}" "RESTORE TEMPORARY TABLE tt_merge_tree FROM ${bk_merge_tree} SETTINGS structure_only = 1 FORMAT Null"
 echo '--- a restore of a database together with that table is refused before anything is created'
-${CLICKHOUSE_CLIENT} -q "GRANT CREATE DATABASE ON ${db}_restored.* TO ${user_table}"
+# The wildcard is the only spelling that grants the `Atomic` engine of the restored database.
+${CLICKHOUSE_CLIENT} -q "GRANT CREATE DATABASE ON ${db}_restored.* TO ${user_table}; GRANT TABLE ENGINE ON * TO ${user_table}"
 check "${user_table}" "RESTORE DATABASE ${db}_src AS ${db}_restored, TEMPORARY TABLE tt_merge_tree
     FROM ${bk_database} SETTINGS structure_only = 1 FORMAT Null"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.databases WHERE name = '${db}_restored'"
