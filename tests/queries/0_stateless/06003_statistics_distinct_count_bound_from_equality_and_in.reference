@@ -41,9 +41,17 @@ Join: t_dim[1000] ⋈ a[100]
 -- self join on x after x IN (1, 2, 3)
 Join: t1[300] ⋈ t2[300]
 ResultRows: 30000
+-- an equality on keys with the guess: 1 value on each side
+Join: f[100] ⋈ d[10]
+ResultRows: 1000
+-- IN with 2 values on keys with the guess: 2 values on each side
+Join: f[200] ⋈ d[20]
+ResultRows: 2000
 -- the true groups and rows
 3
 1
 1
 2
 30000
+400000
+800000

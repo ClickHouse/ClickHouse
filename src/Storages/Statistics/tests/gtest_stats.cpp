@@ -37,6 +37,7 @@
 #include <Storages/Statistics/StatisticsMinMax.h>
 #include <Storages/StatisticsDescription.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/Statistics/StatisticsTDigest.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Parsers/parseQuery.h>
@@ -370,6 +371,88 @@ TEST(Statistics, ColumnStatsOriginsTransformationsAndPartialCoverage)
     EXPECT_TRUE(filtered.ndv_provenance.has(RowSubset));
     EXPECT_TRUE(filtered.range_provenance.has(RowSubset));
     EXPECT_TRUE(filtered.ndv_provenance.has(EstimatedRowCountClamp));
+}
+
+TEST(Statistics, DistinctCountBoundOfFilterIsMeasured)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    /// 100 rows of `String` with the values '0'..'4', and an estimator of `relation_rows` rows over their statistics. With
+    /// `basic` statistics alone the distinct count is the guess of 10.
+    const auto string_type = std::make_shared<DataTypeString>();
+    auto make_estimator = [&](const std::vector<StatisticsType> & types, UInt64 relation_rows)
+    {
+        MutableColumnPtr column = string_type->createColumn();
+        for (size_t i = 0; i < 100; ++i)
+            column->insert(Field(std::to_string(i % 5)));
+        auto stats = createTestStats(types, string_type);
+        stats->build(std::move(column));
+        ConditionSelectivityEstimatorBuilder builder(getContext().context);
+        builder.addStatistics("s", stats);
+        builder.incrementRowCount(relation_rows);
+        return builder.getEstimator();
+    };
+    const auto estimator = make_estimator({StatisticsType::Basic}, 100);
+
+    /// The filter bounds the distinct count only with the metadata, which tells that the atoms are on columns.
+    StorageInMemoryMetadata metadata;
+    metadata.setColumns(ColumnsDescription(NamesAndTypesList{{"s", string_type}}));
+    const StorageMetadataPtr metadata_ptr = std::make_shared<StorageInMemoryMetadata>(metadata);
+    auto stats_after = [&](const auto & column_estimator, const String & expression)
+    {
+        ContextPtr context = getContext().context;
+        ParserExpressionWithOptionalAlias parser(false);
+        ASTPtr ast = parseQuery(parser, expression, 10000, 10000, 10000);
+        auto syntax_result = TreeRewriter(context).analyze(ast, NamesAndTypesList{{"s", string_type}});
+        ActionsDAG dag = ExpressionAnalyzer(ast, syntax_result, context).getActionsDAG(/*add_aliases=*/false, /*remove_unused_result=*/false);
+        return column_estimator->estimateRelationProfile(metadata_ptr, &dag.findInOutputs(ast->getColumnName())).column_stats.at("s");
+    };
+
+    const auto unfiltered = estimator->estimateRelationProfile(metadata_ptr).column_stats.at("s");
+    EXPECT_EQ(unfiltered.num_distinct_values, 10u);
+    EXPECT_EQ(unfiltered.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+
+    /// A bound below the guess is the distinct count, a fact about the rows rather than a guess, and an upper bound for
+    /// the consumers that ask for one.
+    const auto equal = stats_after(estimator, "s = '1'");
+    EXPECT_EQ(equal.num_distinct_values, 1u);
+    EXPECT_EQ(equal.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+    EXPECT_TRUE(equal.ndv_provenance.has(RowSubset));
+    EXPECT_EQ(equal.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1));
+    const auto three = stats_after(estimator, "s = '0' OR s = '1' OR s = '2'");
+    EXPECT_EQ(three.num_distinct_values, 3u);
+    EXPECT_EQ(three.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+    EXPECT_EQ(three.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(3));
+
+    /// A bound above the guess leaves the guess.
+    const auto twelve = stats_after(
+        estimator,
+        "s = '0' OR s = '1' OR s = '2' OR s = '3' OR s = '4' OR s = '5' OR s = '6' OR s = '7' OR s = '8' OR s = '9' OR s = '10' OR s = '11'");
+    EXPECT_EQ(twelve.num_distinct_values, 10u);
+    EXPECT_EQ(twelve.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+    EXPECT_FALSE(twelve.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
+
+    /// So does a filter without a bound.
+    const auto not_equal = stats_after(estimator, "s != '1'");
+    EXPECT_EQ(not_equal.num_distinct_values, 10u);
+    EXPECT_EQ(not_equal.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+
+    /// Statistics of 100 of 200 rows cover them partially, but the bound holds for every row: the distinct count drops
+    /// `PartialStatisticsCoverage`, while the value range keeps it. Also for a distinct count measured by `uniq`.
+    for (const auto & types : {std::vector<StatisticsType>{StatisticsType::Basic}, std::vector<StatisticsType>{StatisticsType::Basic, StatisticsType::Uniq}})
+    {
+        const auto partial_estimator = make_estimator(types, 200);
+        const auto partial_equal = stats_after(partial_estimator, "s = '1'");
+        EXPECT_EQ(partial_equal.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+        EXPECT_FALSE(partial_equal.ndv_provenance.has(PartialStatisticsCoverage));
+        EXPECT_TRUE(partial_equal.range_provenance.has(PartialStatisticsCoverage));
+        EXPECT_EQ(partial_equal.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1));
+
+        const auto partial_not_equal = stats_after(partial_estimator, "s != '1'");
+        EXPECT_TRUE(partial_not_equal.ndv_provenance.has(PartialStatisticsCoverage));
+        EXPECT_FALSE(partial_not_equal.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
+    }
 }
 
 TEST(Statistics, SummaryWithoutBoundsMakesRangePartial)

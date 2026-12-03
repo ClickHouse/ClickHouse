@@ -307,12 +307,26 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
         /// intersection such as `x = 1 AND x = 2`, makes the filter FALSE on every row, so the rows are 0 as well; it is
         /// raised to 1 to keep a distinct value wherever an inexact selectivity leaves rows.
         UInt64 upper_bound = estimator.estimateCardinality();
+        bool bounded_by_filter = false;
         if (auto it = distinct_count_bounds.find(column_name);
             it != distinct_count_bounds.end() && canBoundDistinctCountByEquality(estimator.stats->getDataType()))
-            upper_bound = std::min(upper_bound, std::max<UInt64>(it->second, 1));
+        {
+            const UInt64 filter_bound = std::max<UInt64>(it->second, 1);
+            bounded_by_filter = filter_bound <= upper_bound;
+            upper_bound = std::min(upper_bound, filter_bound);
+        }
 
         const UInt64 cardinality = std::min(result.rows, upper_bound);
         auto column_stats = makeColumnStats(cardinality, estimator.stats, described_rows);
+        /// A distinct count set by the filter is a fact about every row of the read: neither the guess of
+        /// `default_cardinality_ratio` of the rows without a distinct-count statistic, nor limited to the rows that the
+        /// statistics count. So it is labeled as measured, without `PartialStatisticsCoverage`, for the consumers that ask
+        /// for the provenance of the distinct count (see `ColumnStats::distinctCount`). The value range keeps its label.
+        if (bounded_by_filter)
+        {
+            column_stats.ndv_provenance.origin = ColumnStatsOrigin::MeasuredStatistics;
+            column_stats.ndv_provenance.remove(PartialStatisticsCoverage);
+        }
         column_stats.addTransformation(RowSubset);
         /// Only the clamp to the estimated rows can make the distinct count smaller than the true one.
         if (result.rows < upper_bound)

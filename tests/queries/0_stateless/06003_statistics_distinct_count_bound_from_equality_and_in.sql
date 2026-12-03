@@ -20,6 +20,8 @@ SET statistics_max_set_size_for_exact_selectivity_estimation = 10000;
 
 DROP TABLE IF EXISTS t_bound;
 DROP TABLE IF EXISTS t_dim;
+DROP TABLE IF EXISTS t_guess_fact;
+DROP TABLE IF EXISTS t_guess_dim;
 
 -- 10000 rows: 100 distinct values of `x` and of `n`, 40 of `y`, and `f` is `x` with both `0.0` and `-0.0` for 0.
 -- `uniq_v2` is exact up to 128 distinct values. An equality on `x` is estimated at 100 rows.
@@ -259,12 +261,43 @@ SELECT trimLeft(explain) FROM
 )
 WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
 
+-- `String` keys with `basic` statistics alone have the guess of 10% of the rows as their distinct count, which the join
+-- order does not take: the join of two tables of known sizes keeps the rows of the larger side. A bound of the filter is
+-- a fact about the rows, which the join order takes: after `s = '1'`, propagated to both sides, the keys have 1 value
+-- each, and the join of the estimated 100 and 10 rows keeps 100 * 10 rows, rather than 100.
+CREATE TABLE t_guess_fact (id UInt64, s String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic';
+INSERT INTO t_guess_fact SELECT number, toString(number % 5) FROM numbers(10000);
+CREATE TABLE t_guess_dim (id UInt64, s String) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic';
+INSERT INTO t_guess_dim SELECT number, toString(number % 5) FROM numbers(1000);
+OPTIMIZE TABLE t_guess_fact FINAL;
+OPTIMIZE TABLE t_guess_dim FINAL;
+
+SELECT '-- an equality on keys with the guess: 1 value on each side';
+SELECT trimLeft(explain) FROM
+(
+    EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT * FROM t_guess_fact AS f JOIN t_guess_dim AS d ON f.s = d.s WHERE f.s = '1'
+)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+
+SELECT '-- IN with 2 values on keys with the guess: 2 values on each side';
+SELECT trimLeft(explain) FROM
+(
+    EXPLAIN keep_logical_steps = 1, actions = 1
+    SELECT * FROM t_guess_fact AS f JOIN t_guess_dim AS d ON f.s = d.s WHERE f.s IN ('1', '2')
+)
+WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+
 SELECT '-- the true groups and rows';
 SELECT count() FROM (SELECT x FROM t_bound WHERE x IN (1, 2, 3) GROUP BY x);
 SELECT count() FROM (SELECT f FROM t_bound WHERE f = 0 GROUP BY f);
 SELECT count() FROM (SELECT n FROM t_bound WHERE n IN (1, NULL) GROUP BY n);
 SELECT count() FROM (SELECT n FROM t_bound WHERE n IN (1, NULL) GROUP BY n) SETTINGS transform_null_in = 1;
 SELECT count() FROM t_bound AS t1 JOIN t_bound AS t2 ON t1.x = t2.x WHERE t1.x IN (1, 2, 3);
+SELECT count() FROM t_guess_fact AS f JOIN t_guess_dim AS d ON f.s = d.s WHERE f.s = '1';
+SELECT count() FROM t_guess_fact AS f JOIN t_guess_dim AS d ON f.s = d.s WHERE f.s IN ('1', '2');
 
 DROP TABLE t_bound;
 DROP TABLE t_dim;
+DROP TABLE t_guess_fact;
+DROP TABLE t_guess_dim;
