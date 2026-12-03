@@ -21,16 +21,10 @@
 #include <utility>
 #include <vector>
 
-/// The keys of a batch are packed into one integer, of 4 bytes or of 8, the key of a slot of a cuco set, and the slot's index
-/// is the row of its aggregates in an array beside the set: the count of its rows, then a word of 8 bytes for each state, a
-/// sum or a minimum or a maximum, that the aggregates take. A key with the bits of the empty slot, such as `-1` of an `Int32`,
-/// has a row of its own after the slots.
-///
-/// A warp takes 32 rows at a time. The rows of a key among them are added to its row by the first of them, which finds the
-/// slot, or makes it: it makes it only within the load of the table, counted by a reservation, and otherwise keeps the rows
-/// aside, in a list of row numbers of the batch. The host learns of them when it comes to the next batch of the stream, by
-/// then usually done: it grows the table on its own stream, which every stream waits for before its next batch, and adds
-/// the rows kept aside again.
+/// The keys are packed into one integer of 4 or 8 bytes, the key of a slot of a cuco set, and the index of the slot is the row
+/// of its states in an array beside the set. A key with the bits of the empty slot has a row of its own after the slots.
+/// The first row of a key among the 32 of a warp adds them all. A key past the load of the table is kept aside, and the host
+/// grows the table and adds it at the next batch of its stream.
 
 namespace DB::GPU
 {
@@ -42,12 +36,10 @@ constexpr uint32_t max_keys = 8;
 constexpr uint32_t max_states = 16;
 constexpr uint32_t max_results = 16;
 
-/// Of the slots, at most this share holds keys: the probes of linear probing grow fast past it. With 0.5 instead, the 20M
-/// groups of TPC-H A17 went in 3% faster, and the 150M of A18 ran out of the 24 GB of an A10G while the table grew.
+/// Linear probing slows down fast past it. With 0.5, TPC-H A17 was 3% faster, and A18 ran out of the 24 GB of an A10G.
 constexpr double max_load = 0.7;
 constexpr size_t initial_capacity = 1UL << 20;
-/// The table grows at least this many times at once: each growth waits for the streams, and moves every group. While it
-/// grows, both tables are on the device: growing 4 times at once, A18 asked for 15 GB.
+/// Each growth waits for the streams and moves every group, with both tables on the device: by 4 times, A18 took 15 GB.
 constexpr size_t min_growth = 2;
 
 constexpr unsigned threads_per_block = 256;
@@ -71,7 +63,6 @@ struct Column
     GPUElementType type = GPUElementType::UInt8;
 };
 
-/// What a kernel reads of a batch: its keys, and the column of each state.
 struct BatchArgs
 {
     Column keys[max_keys];
@@ -79,10 +70,10 @@ struct BatchArgs
     Column states[max_states];
     Op ops[max_states];
     uint32_t num_states = 0;
-    /// Of the rows, the bits of those kept, or none for all.
+    /// The bits of the kept rows, or none for all.
     const uint32_t * kept = nullptr;
     size_t rows = 0;
-    /// The rows kept aside of an earlier pass, which this pass takes, or none for every row.
+    /// The rows kept aside by an earlier pass, or none for every row.
     const uint32_t * indices = nullptr;
 };
 
@@ -92,7 +83,6 @@ struct StateOps
     uint32_t num_states = 0;
 };
 
-/// Where `finalizeKernel` writes the groups: a column per key and per aggregate.
 struct OutputArgs
 {
     char * keys[max_keys];
@@ -100,17 +90,16 @@ struct OutputArgs
     uint32_t num_keys = 0;
     char * results[max_results];
     GPUAggregationKind kinds[max_results];
-    /// The word of the state of each result, 0 for a `count`.
+    /// The state word of each result, 0 for a `count`.
     uint32_t words[max_results];
     Op ops[max_results];
     uint32_t result_bytes[max_results];
     uint32_t num_results = 0;
 };
 
-/// The counters of a table on the device.
 enum Counter : uint32_t
 {
-    /// Slots taken or tried to be taken: at most `limit` keys go in.
+    /// At most `limit` keys go in.
     Reserved = 0,
     Inserted = 1,
     /// Whether a key has the bits of the empty slot.
@@ -151,7 +140,6 @@ __device__ inline int64_t signedValue(const Column & column, size_t row)
     }
 }
 
-/// The word that the value of a row adds to a state.
 __device__ inline unsigned long long stateValue(const Column & column, Op op, size_t row)
 {
     switch (op)
@@ -266,7 +254,7 @@ __global__ void initAggregatesKernel(unsigned long long * aggregates, size_t row
     }
 }
 
-/// The rows of a batch into the table; those whose key finds no slot within the limit go to `kept_aside`.
+/// Rows whose key finds no slot within the limit go to `kept_aside`.
 template <typename Key, typename Ref>
 __global__ void addRowsKernel(
     Ref ref,
@@ -295,7 +283,7 @@ __global__ void addRowsKernel(
         const unsigned peers = __match_any_sync(full_warp, key) & (valid ? valid_lanes : ~valid_lanes);
         const int leader = __ffs(peers) - 1;
 
-        /// The row of aggregates of the key, found by the leader: none if the rows are kept aside, or are not kept.
+        /// Found by the leader; none for rows kept aside or filtered out.
         long long target = -1;
         if (valid && static_cast<int>(lane) == leader)
         {
@@ -347,7 +335,6 @@ __global__ void addRowsKernel(
     }
 }
 
-/// The groups of a table into a larger one, whose keys they are the only ones of.
 template <typename Key, typename Ref>
 __global__ void rehashKernel(
     Ref ref, const Key * slots, const Key * old_slots, size_t old_capacity, const unsigned long long * old_aggregates,
@@ -376,7 +363,7 @@ __device__ inline void store(char * column, uint32_t bytes, size_t row, unsigned
     }
 }
 
-/// Each group of the table, the slots then the row of the empty key, into a row of the columns of the keys and results.
+/// The slots, then the row of the empty key.
 template <typename Key>
 __global__ void finalizeKernel(
     const Key * slots, size_t capacity, const unsigned long long * aggregates, uint32_t words, bool has_empty_key, OutputArgs output,
@@ -444,7 +431,6 @@ __host__ void checkLaunch(const char * what)
     checkCuda(cudaGetLastError(), what);
 }
 
-/// A CUDA event, which a stream records and others wait for.
 class Event
 {
 public:
@@ -470,7 +456,7 @@ private:
 namespace cuco_group_by
 {
 
-/// What the aggregates take: a state for each distinct aggregation of a column, `avg` as `sum` and the count of the rows.
+/// A state per distinct aggregation of a column: `avg` is a `sum` and the count.
 struct Layout
 {
     std::vector<GPUElementType> keys;
@@ -478,7 +464,7 @@ struct Layout
     std::vector<GPUGroupByAggregate> aggregates;
     std::vector<Op> ops;
     std::vector<uint32_t> state_columns;
-    /// The word of each aggregate: 0, the count, for a `count`, else 1 + its state.
+    /// 0, the count, for a `count`, else 1 + its state.
     std::vector<uint32_t> words_of;
 
     __host__ uint32_t words() const { return 1 + static_cast<uint32_t>(ops.size()); }
@@ -564,8 +550,7 @@ public:
 
     __host__ ~GroupByOf() override
     {
-        /// Of a stream that was not finished, as when the query was cancelled: its work done, and its buffers freed on the
-        /// stream of the table, as the stream itself may be gone.
+        /// Of a stream not finished, as on a cancel: freed on the stream of the table, as the stream may be gone.
         for (auto & [_, state] : streams)
         {
             cudaEventSynchronize(state->done.get());
@@ -683,7 +668,6 @@ public:
                 static_cast<unsigned long long *>(position.data()));
             checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
         }
-        /// The table goes once the groups are gathered, in the order of the stream.
         table.reset();
         return num_groups;
     }
@@ -721,7 +705,7 @@ private:
         unsigned long long limit;
     };
 
-    /// Of a stream: its last batch, whose rows kept aside are added when the stream comes next, and when its work is done.
+    /// Its last batch, whose rows kept aside are added when the stream comes next.
     struct BatchState
     {
         BatchState(cuda::stream_ref batch_stream_, unsigned long long * host_kept_aside_)
@@ -790,7 +774,6 @@ private:
         return *state;
     }
 
-    /// The rows of `state.batch`, or those of it kept aside in `indices`, into the table on `batch_stream`.
     __host__ void launch(BatchState & state, cuda::stream_ref batch_stream, const uint32_t * indices = nullptr, size_t rows = 0)
     {
         BatchArgs batch = *state.batch;
@@ -824,13 +807,12 @@ private:
             cudaMemcpyAsync(
                 state.host_kept_aside, state.num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost, batch_stream.get()),
             "Cannot copy the count of the rows a `GROUP BY` keeps aside");
-        /// Read by the next pass of the stream: freed after it, in its order.
+        /// Read by the next pass of the stream, freed after it.
         state.kept_aside = std::move(kept_aside);
         state.generation = generation;
         state.done.record(batch_stream);
     }
 
-    /// Until none is left: the rows of the last batch of the stream kept aside, into a grown table.
     __host__ void resolve(BatchState & state)
     {
         if (!state.batch)
@@ -844,15 +826,13 @@ private:
                 break;
             if (state.generation == generation)
                 grow(rows);
-            /// Freed after the pass that reads it, in the order of the stream.
             rmm::device_buffer indices = std::move(state.kept_aside);
             launch(state, batch_stream, static_cast<const uint32_t *>(indices.data()), rows);
         }
         state.batch.reset();
     }
 
-    /// A table for at least `rows` more keys than the limit of this one, with the groups of this one, on the stream of the
-    /// table once every stream's batches so far are in.
+    /// Once every stream's batches so far are in: room for at least `rows` more keys than the limit.
     __host__ void grow(size_t rows)
     {
         for (auto & [_, state] : streams)
@@ -882,7 +862,6 @@ private:
                 device_counters + Reserved, device_counters + Inserted, sizeof(unsigned long long), cudaMemcpyDeviceToDevice, stream.get()),
             "Cannot reset the reservations of a `GROUP BY`");
 
-        /// Freed in the order of the table's stream, after the copy.
         table = std::move(grown_table);
         ++generation;
         grown.record(stream);
