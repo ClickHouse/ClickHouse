@@ -97,8 +97,8 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
 
 SelectQueryInfo buildSelectQueryInfo(const QueryTreeNodePtr & query_tree, const PlannerContextPtr & planner_context);
 
-/// Names of `table_expression` columns referenced from `node`, with ALIAS columns under their own name:
-/// their expressions are not entered, because a grant on the alias name is sufficient to use it.
+/// Names of `table_expression` columns referenced from `node`, and of their subcolumns read through `getSubcolumn`, with
+/// ALIAS columns under their own name: their expressions are not entered, because a grant on the alias name is sufficient.
 NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression);
 
 /// `getSubcolumn(column, 'name')` over a column of a table or table function reads its subcolumn `column.name`

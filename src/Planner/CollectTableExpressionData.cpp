@@ -2,6 +2,8 @@
 
 #include <unordered_set>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
+
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageSnapshot.h>
@@ -275,7 +277,7 @@ private:
     /// read through `getSubcolumn`, on the outer table expression.
     void markCorrelatedColumnsForAccessCheck(const QueryTreeNodePtr & subquery_node, const ListNode & correlated_columns)
     {
-        std::unordered_set<const IQueryTreeNode *> processed_sources;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> processed_sources;
         for (const auto & correlated_column : correlated_columns.getNodes())
         {
             const auto * column_node = correlated_column->as<ColumnNode>();

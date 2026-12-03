@@ -79,7 +79,7 @@ check "role: GRANT table, REVOKE(p)"
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`p.s\`) ON $t TO $role; GRANT $role TO $user"
 check "role: GRANT(p.s)"
 
-# The same rule holds on storages that read a subcolumn through its column, and for every way of reading a subcolumn.
+# The same rule holds on storages that read a subcolumn through its column, and for `getSubcolumn`, an alias of its column, filters and correlated subqueries.
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE t_mergetree (k UInt8, p Tuple(a Tuple(secret UInt64, visible UInt64), outside UInt64)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t_stripelog (k UInt8, p Tuple(a Tuple(secret UInt64, visible UInt64), outside UInt64)) ENGINE = StripeLog;
@@ -87,27 +87,15 @@ CREATE TABLE t_join (k UInt8, p Tuple(a Tuple(secret UInt64, visible UInt64), ou
 INSERT INTO t_mergetree VALUES (1, ((424242, 7), 9));
 INSERT INTO t_stripelog VALUES (1, ((424242, 7), 9));
 INSERT INTO t_join VALUES (1, ((424242, 7), 9));
+CREATE VIEW t_pv AS SELECT p FROM t_mergetree WHERE {x:UInt8} = 1;
 "
 
-# Prints `+` or `-` for each way of reading from table `$1` by the user. A `Join` table joins only with its own kind and
-# strictness, so it has no `outer_join` probe.
-check_table()
+# Prints the line `$1` followed by `<label>+` or `<label>-` for each `<label>|<query>` argument run by the user.
+print_probes()
 {
-    local table="$1" line="$2 $1:" out label query
-    local queries=(
-        "p|SELECT p FROM $table"
-        "p.a|SELECT p.a FROM $table"
-        "p.a.secret|SELECT p.a.secret FROM $table"
-        "p.a.visible|SELECT p.a.visible FROM $table"
-        "getSubcolumn|SELECT getSubcolumn(p, 'a.secret') FROM $table"
-        "alias|SELECT p AS q, q.a.secret FROM $table"
-        "filter|SELECT count() FROM $table SETTINGS additional_table_filters = {'$table': 'p.a.secret >= p.a.visible'}"
-        "correlated|SELECT count() FROM $table AS x WHERE EXISTS (SELECT 1 WHERE x.p.a.secret >= x.p.a.visible)"
-    )
-    if [ "$table" != "t_join" ]; then
-        queries+=("outer_join|SELECT y.p.a.secret FROM (SELECT toUInt8(1) AS k) AS x LEFT JOIN $table AS y ON x.k = y.k SETTINGS join_use_nulls = 1")
-    fi
-    for entry in "${queries[@]}"; do
+    local line="$1" out label query entry
+    shift
+    for entry in "$@"; do
         label="${entry%%|*}"
         query="${entry#*|}"
         if out=$($CLICKHOUSE_CLIENT --user "$user" -q "$query FORMAT Null" 2>&1); then
@@ -121,6 +109,30 @@ check_table()
     echo "$line"
 }
 
+# Prints `+` or `-` for each way of reading from table `$1` by the user. A `Join` table joins only with its own kind and
+# strictness, so it has no `outer_join` probe, and only `MergeTree` supports PREWHERE.
+check_table()
+{
+    local table="$1"
+    local queries=(
+        "p|SELECT p FROM $table"
+        "p.a|SELECT p.a FROM $table"
+        "p.a.secret|SELECT p.a.secret FROM $table"
+        "p.a.visible|SELECT p.a.visible FROM $table"
+        "getSubcolumn|SELECT getSubcolumn(p, 'a.secret') FROM $table"
+        "alias|SELECT p AS q, q.a.secret FROM $table"
+        "filter|SELECT count() FROM $table SETTINGS additional_table_filters = {'$table': 'p.a.secret >= p.a.visible'}"
+        "correlated|SELECT count() FROM $table AS x WHERE EXISTS (SELECT 1 WHERE x.p.a.secret >= x.p.a.visible)"
+    )
+    if [ "$table" != "t_join" ]; then
+        queries+=("outer_join|SELECT y.p.a.secret FROM (SELECT toUInt8(1) AS k) AS x LEFT JOIN $table AS y ON x.k = y.k SETTINGS join_use_nulls = 1")
+    fi
+    if [ "$table" = "t_mergetree" ]; then
+        queries+=("prewhere|SELECT count() FROM $table PREWHERE getSubcolumn(p, 'a.secret') >= 0")
+    fi
+    print_probes "$2 $table:" "${queries[@]}"
+}
+
 for table in t_mergetree t_stripelog t_join; do
     reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.$table TO $user; REVOKE SELECT(\`p.a.secret\`) ON ${CLICKHOUSE_DATABASE}.$table FROM $user"
     check_table "$table" "GRANT table, REVOKE(p.a.secret)"
@@ -129,7 +141,20 @@ for table in t_mergetree t_stripelog t_join; do
     check_table "$table" "GRANT(k, p), REVOKE(p.a.secret)"
 done
 
+# A parameterized view runs the same check. It reads subcolumns itself, so only `getSubcolumn` reads one through its column.
+pv_queries=(
+    "p|SELECT p FROM t_pv(x = 1)"
+    "p.a.secret|SELECT p.a.secret FROM t_pv(x = 1)"
+    "getSubcolumn|SELECT getSubcolumn(p, 'a.secret') FROM t_pv(x = 1)"
+)
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_mergetree TO $user; GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_pv TO $user; REVOKE SELECT(\`p.a.secret\`) ON ${CLICKHOUSE_DATABASE}.t_pv FROM $user"
+print_probes "GRANT table, REVOKE(p.a.secret) t_pv:" "${pv_queries[@]}"
+
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_mergetree TO $user; GRANT SELECT(p) ON ${CLICKHOUSE_DATABASE}.t_pv TO $user; REVOKE SELECT(\`p.a.secret\`) ON ${CLICKHOUSE_DATABASE}.t_pv FROM $user"
+print_probes "GRANT(p), REVOKE(p.a.secret) t_pv:" "${pv_queries[@]}"
+
 $CLICKHOUSE_CLIENT -q "
+DROP VIEW t_pv;
 DROP TABLE t_mergetree;
 DROP TABLE t_stripelog;
 DROP TABLE t_join;
