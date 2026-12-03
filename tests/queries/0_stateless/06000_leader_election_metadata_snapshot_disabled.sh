@@ -19,21 +19,29 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 endpoint="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/"
 disk_args="type = s3_plain_rewritable, endpoint = '${endpoint}', access_key_id = clickhouse, secret_access_key = clickhouse"
 
-# The first byte of the snapshot file.
+# The first byte of the snapshot file. A read fails when the file is replaced meanwhile
+# (`S3_OBJECT_CHANGED_DURING_READ`), and a server replaces the file after every change: the read is repeated then.
 function snapshot_format_version()
 {
-    $CLICKHOUSE_CLIENT -q "
-        SELECT reinterpretAsUInt8(substring(data, 1, 1))
-        FROM s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB', 'data String')" 2>/dev/null
+    local version=''
+    while clickhouse_test_time_left; do
+        version=$($CLICKHOUSE_CLIENT -q "
+            SELECT reinterpretAsUInt8(substring(data, 1, 1))
+            FROM s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB', 'data String')" 2>/dev/null) && break
+        sleep 0.5
+    done
+    echo "${version}"
 }
 
 function wait_for_snapshot_format_version()
 {
+    local version=''
     while clickhouse_test_time_left; do
-        [[ $(snapshot_format_version) == "$1" ]] && break
+        version=$(snapshot_format_version)
+        [[ "${version}" == "$1" ]] && break
         sleep 0.5
     done
-    echo "snapshot format version $2: $(snapshot_format_version)"
+    echo "snapshot format version $2: ${version}"
 }
 
 # The server-side AST fuzzer clones a CREATE TABLE as `<name>__fuzz_N`: such a table would write to the same disk.

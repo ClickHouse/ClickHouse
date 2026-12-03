@@ -36,6 +36,7 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/getRandomASCIIString.h>
+#include <Common/randomSeed.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <Common/thread_local_rng.h>
@@ -201,6 +202,14 @@ constexpr int SNAPSHOT_RELIST_PAUSE_FACTOR = 10;
 
 /// The pause between such listings is doubled while they keep being needed, up to this one.
 constexpr std::chrono::steady_clock::duration SNAPSHOT_RELIST_MAX_PAUSE = std::chrono::hours(1);
+
+/// The token of a snapshot writer, see `SnapshotBase`. It has a generator of its own: `thread_local_rng` gives the
+/// names of the directories in the object storage, and the token of a new storage must not change which names follow.
+std::string generateSnapshotWriterToken()
+{
+    pcg64 rng(randomSeed());
+    return getRandomASCIIString(32, rng);
+}
 
 /// Whether the current exception is the object storage refusing a conditional write because the object is not the
 /// expected one. It only tells an expected outcome from a failure in the log: both are handled in the same way.
@@ -1680,7 +1689,7 @@ MetadataStorageFromPlainRewritableObjectStorage::MetadataStorageFromPlainRewrita
     , snapshot_role(chooseSnapshotRole())
     , fs(metrics->directory_map_size, metrics->file_count)
     , layout(std::make_shared<PlainRewritableLayout>(object_storage->getCommonKeyPrefix()))
-    , snapshot_writer_token(getRandomASCIIString(32))
+    , snapshot_writer_token(generateSnapshotWriterToken())
 {
     auto context = Context::getGlobalContextInstance();
     if (isSnapshotWriter() && !context)

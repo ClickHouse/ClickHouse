@@ -17,15 +17,16 @@ disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 disk="disk(name = '${disk_name}', type = s3_plain_rewritable, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
 
 # The old parts are kept, so that the files of a mutated part and of its source exist at the same time.
+# The parts are wide and are not packed into one file, so that a mutation links the files that it does not change.
 $CLICKHOUSE_CLIENT -m -q "
 DROP TABLE IF EXISTS elected;
 DROP TABLE IF EXISTS plain;
 
 CREATE TABLE elected (key Int32, value String, extra UInt64) ENGINE = MergeTree ORDER BY key PARTITION BY key % 2
-SETTINGS disk = ${disk}, leader_election = 1, min_bytes_for_wide_part = 0, old_parts_lifetime = 600;
+SETTINGS disk = ${disk}, leader_election = 1, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, old_parts_lifetime = 600;
 
 CREATE TABLE plain (key Int32, value String, extra UInt64) ENGINE = MergeTree ORDER BY key PARTITION BY key % 2
-SETTINGS disk = ${disk}, min_bytes_for_wide_part = 0, old_parts_lifetime = 600;
+SETTINGS disk = ${disk}, min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, old_parts_lifetime = 600;
 "
 
 # Wait until the only node of the table becomes the leader.

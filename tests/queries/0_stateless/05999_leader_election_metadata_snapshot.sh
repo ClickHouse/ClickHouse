@@ -33,21 +33,33 @@ while clickhouse_test_time_left; do
     sleep 1
 done
 
+# The result of a query that reads the snapshot file as one string, `data`. A read fails while there is no file, and
+# also when the file is replaced meanwhile (`S3_OBJECT_CHANGED_DURING_READ`): the table replaces the file after every
+# change. So the read is repeated until it succeeds.
+function read_snapshot()
+{
+    local result=''
+    while clickhouse_test_time_left; do
+        result=$($CLICKHOUSE_CLIENT -q "
+            SELECT $1 FROM s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB', 'data String')" 2>/dev/null) && break
+        sleep 0.5
+    done
+    echo "${result}"
+}
+
 function snapshot_exists()
 {
-    $CLICKHOUSE_CLIENT -q "SELECT count() FROM s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB')" 2>/dev/null
+    read_snapshot "count()"
 }
 
 # The snapshot is written in the background after a change.
-while clickhouse_test_time_left; do
-    [[ $(snapshot_exists) == 1 ]] && break
-    sleep 0.5
-done
 echo "snapshot exists: $(snapshot_exists)"
 
+# No merges after the mutation: then the table changes the storage, and so writes the snapshot, only with its inserts.
 $CLICKHOUSE_CLIENT -m -q "
 INSERT INTO writer SELECT number, toString(number) FROM numbers(100, 100);
 ALTER TABLE writer UPDATE value = concat(value, '!') WHERE key % 2 = 0 SETTINGS mutations_sync = 1;
+SYSTEM STOP MERGES writer;
 "
 expected=$($CLICKHOUSE_CLIENT -q "SELECT count(), sum(key), countIf(endsWith(value, '!')) FROM writer")
 echo "writer: ${expected}"
@@ -76,18 +88,16 @@ done
 echo "reader: ${actual}"
 echo "snapshot exists: $(snapshot_exists)"
 
+# The first byte of the snapshot file.
 function snapshot_format_version()
 {
-    $CLICKHOUSE_CLIENT -q "
-        SELECT reinterpretAsUInt8(substring(data, 1, 1))
-        FROM s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB', 'data String')" 2>/dev/null
+    read_snapshot "reinterpretAsUInt8(substring(data, 1, 1))"
 }
 
 # Another server that could not write its changes to the snapshot replaces it with a file without the state: the format
 # version 0 and a random string. Do the same by hand. A read-only disk lists the object storage then, as if there were
-# no snapshot. No merges meanwhile, so that the table does not write the snapshot before its next insert.
+# no snapshot. The table does not write the snapshot before its next insert.
 $CLICKHOUSE_CLIENT -m -q "
-SYSTEM STOP MERGES writer;
 INSERT INTO FUNCTION s3('${endpoint}__meta/snapshot.bin', 'clickhouse', 'clickhouse', 'RawBLOB', 'data String')
 SETTINGS s3_truncate_on_insert = 1
 SELECT concat('\0', randomPrintableASCII(32));
@@ -101,11 +111,13 @@ echo "reader without the state in the snapshot: $(read_with_new_disk "${readers}
 $CLICKHOUSE_CLIENT -q "INSERT INTO writer SELECT number, toString(number) FROM numbers(200, 100)"
 expected=$($CLICKHOUSE_CLIENT -q "SELECT count(), sum(key), countIf(endsWith(value, '!')) FROM writer")
 
+version=''
 while clickhouse_test_time_left; do
-    [[ $(snapshot_format_version) == 1 ]] && break
+    version=$(snapshot_format_version)
+    [[ "${version}" == 1 ]] && break
     sleep 0.5
 done
-echo "snapshot format version: $(snapshot_format_version)"
+echo "snapshot format version: ${version}"
 
 actual=''
 while clickhouse_test_time_left; do
