@@ -16,7 +16,9 @@ READER_USER_NAME="u_sigv4_reader_${CLICKHOUSE_DATABASE}"
 NO_GRANTS_USER_NAME="u_sigv4_no_grants_${CLICKHOUSE_DATABASE}"
 PROFILE_NAME="p_sigv4_${CLICKHOUSE_DATABASE}"
 
+# The rows of the tables are read without `ORDER BY`, in the order of the primary key, which must not be reversed.
 ${CLICKHOUSE_CLIENT} --query "
+    SET force_primary_key_reverse_order = 0;
     DROP USER IF EXISTS ${USER_NAME}, ${HASHED_USER_NAME}, ${MIXED_GRANTS_USER_NAME}, ${MIXED_EXPIRED_USER_NAME}, ${READER_USER_NAME}, ${NO_GRANTS_USER_NAME};
     DROP SETTINGS PROFILE IF EXISTS ${PROFILE_NAME};
     CREATE USER ${USER_NAME} IDENTIFIED WITH plaintext_password BY 'secret';
@@ -42,6 +44,8 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${CLICKHOUSE_DATABASE}.query (s String) ENGINE = MergeTree ORDER BY s;
     INSERT INTO ${CLICKHOUSE_DATABASE}.query VALUES ('table');
     GRANT SELECT ON ${CLICKHOUSE_DATABASE}.query TO ${USER_NAME};
+    GRANT CREATE TEMPORARY TABLE ON *.*, TABLE ENGINE ON * TO ${USER_NAME};
+    GRANT CREATE TABLE, INSERT, SELECT ON ${CLICKHOUSE_DATABASE}.created TO ${USER_NAME};
 "
 
 python3 - "${CLICKHOUSE_HOST}" "${CLICKHOUSE_PORT_HTTP}" "${CLICKHOUSE_DATABASE}" "${USER_NAME}" "${HASHED_USER_NAME}" \
@@ -345,6 +349,20 @@ show("POST with a deferred 100 Continue", signed_request("POST", "/", body=b"17,
      params=[("query", f"INSERT INTO {database}.t FORMAT CSV")], headers={"X-ClickHouse-100-Continue": "defer"},
      transport=send_expect_continue))
 show("GET after PUT", signed_request("GET", table_path, params=[("order", "x")]))
+# The table of a signed upload is resolved as by the generated `INSERT`: a temporary table of the session goes first.
+session = [("session_id", f"sigv4_{database}")]
+show("create a temporary table", signed_request("POST", "/", params=session,
+     body=b"CREATE TEMPORARY TABLE tmp_sigv4 (x UInt32) ENGINE = Memory"))
+show("PUT into a temporary table", signed_request("PUT", "/tmp_sigv4.CSV", params=session, body=b"1\n"))
+show("PUT presigned into a temporary table", send("PUT", "/tmp_sigv4.CSV", presigned_params("PUT", "/tmp_sigv4.CSV", session), body=b"2\n"))
+show("SELECT from a temporary table", signed_request("POST", "/", params=session, body=b"SELECT x FROM tmp_sigv4 ORDER BY x"))
+# A signed upload into a missing table creates it with `http_put_create_table_with_inferred_schema_if_not_exists`.
+create = [("http_put_create_table_with_inferred_schema_if_not_exists", "1")]
+created_path = f"/{database}/created.CSV"
+show("PUT without grants creating a table", signed_request("PUT", created_path, params=create, body=b"1,\"a\"\n", access_key=no_grants_user))
+show("PUT creating a table", signed_request("PUT", created_path, params=create, body=b"1,\"a\"\n"))
+show("PUT into a created table", signed_request("PUT", created_path, params=create, body=b"2,\"b\"\n"))
+show("GET after PUT creating a table", signed_request("GET", f"/{database}/created.TSV", params=[("order", "c1")]))
 EOF
 
 ${CLICKHOUSE_CLIENT} --query "
