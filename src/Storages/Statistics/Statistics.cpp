@@ -528,11 +528,6 @@ ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() con
     return CardinalitySource::Unknown;
 }
 
-bool ColumnStatistics::hasCardinality() const
-{
-    return getCardinalitySource() == CardinalitySource::Counted;
-}
-
 std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
 {
     switch (getCardinalitySource())

@@ -221,8 +221,6 @@ public:
     };
     [[nodiscard]] CardinalitySource getCardinalitySource() const;
 
-    /// True iff the cardinality is `CardinalitySource::Counted`, not assumed.
-    [[nodiscard]] bool hasCardinality() const;
     /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
     [[nodiscard]] UInt64 estimateCardinality() const;
     [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;

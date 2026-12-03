@@ -1669,7 +1669,6 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
         EXPECT_EQ(stats->tryEstimateCardinality(), 1000u);
         EXPECT_EQ(stats->estimateCardinality(), 1000u);
-        EXPECT_FALSE(stats->hasCardinality());
 
         auto equal = stats->estimateEqual(Field(Float64(10)));
         ASSERT_TRUE(equal.has_value());
