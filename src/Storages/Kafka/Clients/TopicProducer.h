@@ -41,8 +41,9 @@ public:
         int compression_level = -1; /// -1 = the codec's default
         PartitionerType partitioner = PartitionerType::Murmur2Random;
         /// How long a record may stay undelivered before the producer gives up
-        /// on it (`message.timeout.ms` of librdkafka).
-        std::chrono::milliseconds delivery_timeout{300'000};
+        /// on it (`message.timeout.ms` of librdkafka). Not set: no limit, a record waits for the brokers
+        /// for as long as its producer lives (`message.timeout.ms = 0`).
+        std::optional<std::chrono::milliseconds> delivery_timeout{std::chrono::milliseconds{300'000}};
         /// The pause before records are sent again.
         std::chrono::milliseconds retry_backoff{100};
         /// How many times the records that were on the wire and were not

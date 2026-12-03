@@ -130,13 +130,13 @@ struct TopicProducer::Impl
         while (partition_count == 0)
         {
             const auto now = Clock::now();
-            if (now - unrouted_since >= options.delivery_timeout)
+            if (options.delivery_timeout && now - unrouted_since >= *options.delivery_timeout)
                 throw Exception(
                     ErrorKind::Connection,
                     "Cannot deliver {} record(s) to topic '{}' in {} ms{}",
                     dropUnrouted(),
                     topic,
-                    options.delivery_timeout.count(),
+                    options.delivery_timeout->count(),
                     last_error.empty() ? String{} : ": " + last_error);
 
             if (now < retry_at)

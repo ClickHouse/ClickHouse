@@ -175,8 +175,8 @@ struct PartitionProducer::Impl
                 oldest = entry.batch.accepted_at;
 
         String reason;
-        if (oldest && Clock::now() - *oldest >= options.delivery_timeout)
-            reason = fmt::format("in {} ms", options.delivery_timeout.count());
+        if (oldest && options.delivery_timeout && Clock::now() - *oldest >= *options.delivery_timeout)
+            reason = fmt::format("in {} ms", options.delivery_timeout->count());
         else if (std::ranges::any_of(unsent, [&](const Batch & batch) { return batch.failed_attempts > options.max_retries; }))
             reason = fmt::format("in {} attempt(s)", options.max_retries + 1);
         else

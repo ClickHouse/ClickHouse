@@ -373,6 +373,35 @@ TEST(KafkaClientProducer, ATimeoutLosesNothingAndTheDeliveryTimeoutIsFinal)
     EXPECT_EQ(producer.queued(), 0);
 }
 
+TEST(KafkaClientProducer, WithoutADeliveryTimeoutABatchIsNotGivenUp)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame()}, // the acknowledgement never comes
+        },
+        /*leader_readable=*/false);
+
+    /// `message.timeout.ms = 0` of librdkafka: no limit.
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = std::nullopt});
+    producer.send(makeRecords(5), short_timeout);
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        try
+        {
+            producer.flush(std::chrono::milliseconds{1});
+            FAIL() << "expected a timeout";
+        }
+        catch (const Exception & e)
+        {
+            /// Only the time of the call is over.
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+        }
+        EXPECT_EQ(producer.inFlight(), 1);
+    }
+}
+
 TEST(KafkaClientProducer, RecordsAreSplitIntoBatchesUnderMaxBatchBytes)
 {
     Rig rig(

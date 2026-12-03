@@ -420,6 +420,33 @@ TEST(KafkaClientTopicProducer, TheDeliveryTimeoutIsFinalForTheRecordsThatWaitFor
     EXPECT_EQ(producer.queued(), 0u);
 }
 
+TEST(KafkaClientTopicProducer, WithoutADeliveryTimeoutTheRecordsWaitForTheBrokers)
+{
+    /// No broker is reachable.
+    Rig rig(std::vector<std::vector<String>>{});
+    /// `message.timeout.ms = 0` of librdkafka: no limit.
+    TopicProducer producer(rig.cluster, "t", {.delivery_timeout = std::nullopt, .retry_backoff = std::chrono::milliseconds{1}});
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        try
+        {
+            if (i == 0)
+                producer.send(makeUnkeyedRecords(2), std::chrono::milliseconds{10});
+            else
+                producer.pump(std::chrono::milliseconds{10});
+            FAIL() << "expected a timeout";
+        }
+        catch (const Exception & e)
+        {
+            /// Only the time of the call is over: the records are not given up.
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+        }
+        /// The records that wait for the partitions of the topic are counted as one batch.
+        EXPECT_EQ(producer.queued(), 1u);
+    }
+}
+
 TEST(KafkaClientTopicProducer, TheDefaultPartitionerOfLibrdkafkaRoutesByCRC32)
 {
     constexpr Int32 partition_count = 3;

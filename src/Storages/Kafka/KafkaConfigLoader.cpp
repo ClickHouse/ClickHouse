@@ -1758,7 +1758,10 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
     {
         const Int64 message_timeout = properties.getInt("message.timeout.ms", 0);
         /// Zero is no limit.
-        options.delivery_timeout = message_timeout ? std::chrono::milliseconds(message_timeout) : std::chrono::milliseconds::max() / 4;
+        if (message_timeout)
+            options.delivery_timeout = std::chrono::milliseconds(message_timeout);
+        else
+            options.delivery_timeout.reset();
     }
     setMilliseconds(options.retry_backoff, properties, "retry.backoff.ms");
     /// How long a broker waits for the acknowledgements of the replicas.
