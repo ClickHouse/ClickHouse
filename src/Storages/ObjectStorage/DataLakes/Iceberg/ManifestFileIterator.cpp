@@ -896,7 +896,6 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     auto entry = std::make_shared<ProcessedManifestFileEntry>(
         parsed_entry, common_partition_specification, resolved_sequence_number, resolved_schema_id);
     entry->matched_by_unconfirmed_names = read_with_legacy_schema && !legacy_schema_scope->namesAreConfirmedByMapping();
-    entry->write_schema_unknown = resolved_snapshot_id != inherited_snapshot_id || resolved_schema_id != manifest_schema_id;
 
     /// Decode the partition values once, against the schema of the manifest that wrote them, so that
     /// pruning, identity-column projection, delete matching, compaction and `system.iceberg_files` all

@@ -37,6 +37,7 @@
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
@@ -234,6 +235,24 @@ std::vector<Int32> getSourceIdsWithMismatchedNullOrder(const Poco::JSON::Object:
         return result;
     }
     return {};
+}
+
+/// Source ids of the default sort order's `truncate` fields over a `long` column of `schema`.
+VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
+    auto sort_fields = getDefaultSortOrderFields(metadata_object);
+    VectorWithMemoryTracking<Int32> result;
+    for (UInt32 i = 0; sort_fields && i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = parseTransformAndArgument(field->getValue<String>(f_transform));
+        auto type = types.find(field->getValue<Int64>(f_source_id));
+        if (transform && transform->transform_name == "icebergTruncate" && type != types.end()
+            && (type->second == f_long || type->second == f_bigint))
+            result.push_back(field->getValue<Int32>(f_source_id));
+    }
+    return result;
 }
 
 }
@@ -1728,7 +1747,10 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
     const auto & schema_processor = *persistent_components.schema_processor;
     UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids;
-    UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids_if_long_was_int;
+    /// Iceberg truncates an `int` in 32 bits, so a file written before its column was promoted to `long` is in another order.
+    /// Its bounds keep the width of the type it was written with: 8 bytes for a `long`, 4 for an `int`.
+    const auto truncate_over_long_source_ids
+        = getSourceIdsOfTruncateOverLong(metadata_object, schema_processor.getIcebergTableSchemaById(table_state_snapshot->schema_id));
 
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
     {
@@ -1747,20 +1769,27 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
                 return false;
 
             /// A tagged file is in Iceberg's order of the sort key over the types it was written with, which is ClickHouse's order only for some types and transforms.
-            auto & ordered = file->write_schema_unknown ? ordered_schema_ids_if_long_was_int : ordered_schema_ids;
-            if (!ordered.contains(file->resolved_schema_id))
+            if (!ordered_schema_ids.contains(file->resolved_schema_id))
             {
                 if (!schema_processor.hasClickHouseTableSchemaById(file->resolved_schema_id)
-                    || !isDefaultSortOrderOrderedAsInIceberg(
-                        metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id), file->write_schema_unknown))
+                    || !isDefaultSortOrderOrderedAsInIceberg(metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id)))
                     return false;
-                ordered.insert(file->resolved_schema_id);
+                ordered_schema_ids.insert(file->resolved_schema_id);
             }
 
             for (Int32 source_id : mismatched_null_order_source_ids)
             {
                 auto info = file->parsed_entry->columns_infos.find(source_id);
                 if (info == file->parsed_entry->columns_infos.end() || info->second.nulls_count.value_or(1) != 0)
+                    return false;
+            }
+
+            for (Int32 source_id : truncate_over_long_source_ids)
+            {
+                auto bounds = file->parsed_entry->value_bounds.find(source_id);
+                String lower_bound;
+                if (bounds == file->parsed_entry->value_bounds.end() || !bounds->second.first.tryGet(lower_bound)
+                    || lower_bound.size() != sizeof(Int64))
                     return false;
             }
         }

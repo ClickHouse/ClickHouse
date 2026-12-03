@@ -265,10 +265,8 @@ FileCategory inspectFileCategory(const String & relative_path);
 /// The fields of the table's default sort order; null if it has none.
 Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr & metadata_object);
 
-/// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform;
-/// with `long_may_have_been_int`, also if a `long` source was the `int` it may have been promoted from.
-bool isDefaultSortOrderOrderedAsInIceberg(
-    const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema, bool long_may_have_been_int = false);
+/// Whether ClickHouse orders every field of the default sort order as Iceberg does, by its source type in `schema` and its transform.
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema);
 
 /// If `sort_description` is set, it receives the order over the key columns `sortBlockByKeyDescription` appends, NULLs placed per `null-order`.
 KeyDescription getSortingKeyDescriptionFromMetadata(
