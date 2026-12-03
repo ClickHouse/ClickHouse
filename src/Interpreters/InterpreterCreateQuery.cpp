@@ -1155,7 +1155,7 @@ Names getColumnsOfTableInExpression(const String & database, const String & tabl
     if (!join_get_arguments)
         return columns.getNamesOfPhysical();
 
-    const auto * storage_join = typeid_cast<const StorageJoin *>(storage.get());
+    const auto storage_join = castStorage<StorageJoin>(storage, DeferredTable::Load);
     const auto * attribute = join_get_arguments->size() > 1 ? (*join_get_arguments)[1]->as<ASTLiteral>() : nullptr;
     if (!storage_join || !attribute || attribute->value.getType() != Field::Types::String)
         return {};
