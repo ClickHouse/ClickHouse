@@ -402,6 +402,10 @@ void joinReadWithSubquery(const Chain & chain, std::unique_ptr<QueryPlan> subque
     /// `LEFT SEMI JOIN`.
     JoinSettings join_settings(context_settings, read.getContext()->getJoinAnalyzeMode());
     join_settings.join_algorithms = {JoinAlgorithm::HASH};
+    /// The limits of the user's joins: they would drop rows of the result (`break`) or fail a query without a join (`throw`).
+    join_settings.max_rows_in_join = 0;
+    join_settings.max_bytes_in_join = 0;
+    join_settings.join_overflow_mode = OverflowMode::THROW;
     auto join = std::make_unique<JoinStepLogical>(
         left_header,
         right_header,

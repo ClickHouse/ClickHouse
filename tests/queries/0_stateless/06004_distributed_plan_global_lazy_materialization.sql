@@ -150,6 +150,18 @@ SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0;
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
 FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 18446744073709551615 OFFSET 1 SETTINGS make_distributed_plan = 1);
 
+SELECT '-- join limits';
+-- The limits of the user's joins do not apply to the join of the rewrite: `break` would drop rows of the result, and `throw`
+-- would fail a query without a join.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT payload FROM t_dp_glm ORDER BY k, id LIMIT 100
+    SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, join_overflow_mode = 'break');
+SELECT 'local', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100);
+SELECT 'distributed break', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1, join_overflow_mode = 'break';
+SELECT 'distributed throw', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1, join_overflow_mode = 'throw';
+
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
 -- global row indexes of the table are 0 to 59999, whatever its parts are.

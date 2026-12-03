@@ -34,6 +34,11 @@ distributed on the fly	100
 1	2
 distributed conversion	0	7
 0
+-- join limits
+1
+local	100	18309388905845865655
+distributed break	100	18309388905845865655
+distributed throw	100	18309388905845865655
 -- part starting offsets
 local	60000	60000	0	59999	1799970000
 distributed	60000	60000	0	59999	1799970000
