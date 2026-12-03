@@ -52,6 +52,7 @@ namespace DB
   *   and the other replicas compare their results with it and fetch the part if the result differs;
   * - `DROP PARTITION` and similar queries replace the nodes of the removed parts with a node of a special type
   *   (a marker) that covers the removed range of blocks. Every replica removes the covered local parts.
+  *   A marker is removed when all replicas have done it, and a replica processes the markers in the order of their creation.
   *
   * The structure in Keeper (the names in braces are placeholders):
   *
@@ -810,6 +811,8 @@ private:
 
     /// Replace all parts of the partitions in the common set with the markers of the removed ranges.
     /// If `detach` is set, the replicas copy the removed parts to the `detached` directory.
+    /// The markers of the earlier removals are not touched: a marker is removed only when all replicas have processed it,
+    /// see `clearProcessedDropMarkers`, and that is what `waitForDropMarkersOnReplicas` relies on.
     void dropPartsInPartitions(const std::vector<String> & partition_ids, bool detach, ContextPtr query_context);
     void dropPartImpl(const String & part_name, bool detach, bool throw_if_noop, ContextPtr query_context);
     void removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos);

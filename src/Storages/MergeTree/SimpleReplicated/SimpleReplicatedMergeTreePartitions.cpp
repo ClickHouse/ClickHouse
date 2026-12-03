@@ -11,6 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -1056,6 +1057,10 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
     Strings markers;
     std::vector<MergeTreePartInfo> marker_infos;
 
+    /// The markers of the earlier removals in these partitions that are not processed by all replicas yet.
+    Strings earlier_markers;
+    std::vector<MergeTreePartInfo> earlier_marker_infos;
+
     PartEntry entry;
     entry.type = PartEntry::Type::Drop;
     entry.create_time = time(nullptr);
@@ -1075,6 +1080,8 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
         {
             markers.clear();
             marker_infos.clear();
+            earlier_markers.clear();
+            earlier_marker_infos.clear();
 
             for (const auto & partition_id : partition_ids)
             {
@@ -1085,12 +1092,33 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
                 if (code != Coordination::Error::ZOK)
                     throw Coordination::Exception::fromPath(code, getPartitionPath(partition_id));
 
+                /// The markers of the earlier removals stay: a marker is removed only when all replicas have processed it.
+                /// A replica that has not done it yet processes the markers in the order of their creation, so it does
+                /// what every query has requested (the parts of a `DETACH` query are copied to the `detached` directory
+                /// even if the partition is dropped after that), and the queries that wait for these markers continue to wait.
+                bool has_parts = false;
+                for (const auto & name : names)
+                {
+                    auto info = MergeTreePartInfo::fromPartName(name, format_version);
+                    if (isDropMarker(info))
+                    {
+                        earlier_marker_infos.push_back(std::move(info));
+                        earlier_markers.push_back(name);
+                        continue;
+                    }
+
+                    ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, name), -1));
+                    has_parts = true;
+                }
+
+                /// All parts of the partition are already removed by the earlier queries.
+                if (!has_parts)
+                    continue;
+
                 /// The marker covers all blocks of the partition that are allocated to this moment.
                 MergeTreePartInfo marker_info(partition_id, 0, block_number, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
                 String marker = getDropMarkerName(marker_info);
 
-                for (const auto & name : names)
-                    ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(partition_id, name), -1));
                 ops.emplace_back(zkutil::makeCreateRequest(getPartPath(partition_id, marker), entry.toString(), zkutil::CreateMode::Persistent));
 
                 marker_infos.push_back(std::move(marker_info));
@@ -1112,25 +1140,33 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
             throw Coordination::Exception::fromMessage(code, "Cannot remove parts from the common set of parts");
     }
 
-    /// There was nothing to remove.
-    if (markers.empty())
-        return;
-
-    LOG_INFO(log, "Removed all parts in partitions {} from the common set of parts", fmt::join(partition_ids, ", "));
-
-    removeBlocksOfRemovedParts(zookeeper, marker_infos);
-
-    /// Remove the parts from this replica.
+    /// Otherwise there was nothing to remove.
+    if (!markers.empty())
     {
-        std::lock_guard lock(changes_in_keeper->mutex);
-        for (const auto & info : marker_infos)
-            changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+        LOG_INFO(log, "Removed all parts in partitions {} from the common set of parts", fmt::join(partition_ids, ", "));
+
+        removeBlocksOfRemovedParts(zookeeper, marker_infos);
+
+        /// Remove the parts from this replica.
+        {
+            std::lock_guard lock(changes_in_keeper->mutex);
+            for (const auto & info : marker_infos)
+                changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+        }
+        syncWithKeeper(zookeeper);
     }
-    syncWithKeeper(zookeeper);
 
     const UInt64 alter_sync = query_context->getSettingsRef()[Setting::alter_sync];
     if (alter_sync >= 2)
-        waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, /*only_active=*/ alter_sync == 3, query_context);
+    {
+        /// The query returns when the replicas do not have the data of the partitions,
+        /// so they have to process the earlier removals in these partitions as well.
+        marker_infos.insert(marker_infos.end(), earlier_marker_infos.begin(), earlier_marker_infos.end());
+        markers.insert(markers.end(), earlier_markers.begin(), earlier_markers.end());
+
+        if (!markers.empty())
+            waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, /*only_active=*/ alter_sync == 3, query_context);
+    }
 }
 
 void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
@@ -1238,10 +1274,19 @@ void StorageSimpleReplicatedMergeTree::processDropMarkers(const zkutil::ZooKeepe
 
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
 
+    /// The markers are processed in the order of their creation: if a part was dropped and then its partition was detached,
+    /// the part must not be copied to the `detached` directory, and if a partition was detached and then dropped, its parts must be copied.
+    /// A marker that intersects with an earlier marker has a greater maximum block number: the marker of a partition is created
+    /// with a new block number, and the marker of a part covers the blocks of a part that is in the common set at that moment,
+    /// so it intersects with an earlier marker only if the part is a result of a merge of the parts around a removed part.
+    VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> sorted_markers;
+    sorted_markers.reserve(markers.size());
     for (const auto & marker : markers)
-    {
-        const auto marker_info = MergeTreePartInfo::fromPartName(marker, format_version);
+        sorted_markers.emplace_back(MergeTreePartInfo::fromPartName(marker, format_version), marker);
+    std::ranges::stable_sort(sorted_markers, {}, [](const auto & elem) { return elem.first.max_block; });
 
+    for (const auto & [marker_info, marker] : sorted_markers)
+    {
         String data;
         if (!zookeeper->tryGet(getPartPath(marker_info, marker), data))
             continue;
