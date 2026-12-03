@@ -23,7 +23,7 @@ GroupByModifierTransform::GroupByModifierTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_)
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
@@ -188,7 +188,7 @@ RollupTransform::RollupTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_)
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
     : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {}

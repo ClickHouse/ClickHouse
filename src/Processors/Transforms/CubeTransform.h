@@ -17,7 +17,7 @@ public:
         SharedHeader header,
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {});
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
     String getName() const override { return "CubeTransform"; }
 
 protected:

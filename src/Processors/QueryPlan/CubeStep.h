@@ -21,7 +21,7 @@ public:
         Aggregator::Params params_,
         bool final_,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {});
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
     [[nodiscard]] String getName() const override { return "Cube"; }
 
@@ -44,7 +44,7 @@ private:
     bool use_nulls;
     /// Removable constant GROUP BY keys (kept by the planner for CUBE so the grouping levels
     /// survive) and their values, for the empty-input synthesis in the transform.
-    std::unordered_map<String, Field> constant_key_values;
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 };
 
 }

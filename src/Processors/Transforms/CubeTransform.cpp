@@ -14,7 +14,7 @@ CubeTransform::CubeTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_)
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
     : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {

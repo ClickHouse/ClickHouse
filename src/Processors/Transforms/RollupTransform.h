@@ -19,7 +19,7 @@ struct GroupByModifierTransform : public IAccumulatingTransform
         SharedHeader header,
         AggregatingTransformParamsPtr params_,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {});
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 protected:
     void consume(Chunk chunk) override;
@@ -63,8 +63,8 @@ protected:
     /// The removable constant grouping keys and their values, indexed by position in `keys`
     /// (empty when the key is not a removable constant), and by column position in
     /// `intermediate_header`.
-    std::vector<std::optional<Field>> constant_key_values;
-    std::vector<std::optional<Field>> constant_key_values_by_column;
+    std::vector<std::optional<Field>> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    std::vector<std::optional<Field>> constant_key_values_by_column; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 };
 
 /// Takes blocks after grouping, with non-finalized aggregate functions.
@@ -76,7 +76,7 @@ public:
         SharedHeader header,
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
-        std::unordered_map<String, Field> constant_key_values_ = {});
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
     String getName() const override { return "RollupTransform"; }
 
 protected:

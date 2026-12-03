@@ -63,7 +63,7 @@ RollupStep::RollupStep(
     Aggregator::Params params_,
     bool final_,
     bool use_nulls_,
-    std::unordered_map<String, Field> constant_key_values_)
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
     : ITransformingStep(input_header_, std::make_shared<const Block>(generateOutputHeader(params_.getHeader(*input_header_, final_), params_.keys, use_nulls_)), getTraits())
     , params(std::move(params_))
     , keys_size(params.keys_size)
@@ -158,14 +158,14 @@ void RollupStep::serialize(Serialization & ctx) const
     if (has_constant_key_values)
     {
         /// In `params.keys` order, so the stream does not depend on the hash map layout.
-        std::vector<UInt64> key_indexes;
+        std::vector<UInt64> key_indexes; // STYLE_CHECK_ALLOW_STD_CONTAINERS
         for (size_t i = 0; i < params.keys.size(); ++i)
             if (constant_key_values.contains(params.keys[i]))
                 key_indexes.push_back(i);
 
         writeVarUInt(key_indexes.size(), ctx.out);
         const Block & input_header = *input_headers.front();
-        FormatSettings format_settings;
+        DB::FormatSettings format_settings;
         for (const auto key_index : key_indexes)
         {
             writeVarUInt(key_index, ctx.out);
@@ -211,7 +211,7 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
     checkDeserializedGroupByModifierInput(keys, aggregates, final, *ctx.input_headers.front());
 
-    std::unordered_map<String, Field> constant_key_values;
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     if (has_constant_key_values)
     {
         if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS)
@@ -225,7 +225,7 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
                 "RollupStep declares {} constant keys for {} GROUP BY keys", num_constant_keys, keys.size());
 
         const Block & input_header = *ctx.input_headers.front();
-        FormatSettings format_settings;
+        DB::FormatSettings format_settings;
         for (UInt64 i = 0; i < num_constant_keys; ++i)
         {
             UInt64 key_index = 0;
