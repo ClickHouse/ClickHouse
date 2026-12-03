@@ -72,7 +72,7 @@ extern const int LOGICAL_ERROR;
 
 }
 
-/// In-source filtering for the TopN threshold, the row-level security filter and PREWHERE.
+/// In-source filtering for the row-level security filter, PREWHERE and the TopN threshold.
 /// The steps are applied to every stored block one after another, and each step reads its columns
 /// only for the rows that passed the previous steps. A conjunction in PREWHERE is split into several
 /// steps, like `MergeTreeSelectProcessor` does with `enable_multiple_prewhere_read_steps`, with the
@@ -107,7 +107,7 @@ struct MemorySourceFilter
     /// evaluating the steps on them. There are two conditions:
     /// - PREWHERE, which the source evaluates itself. No row passing the steps is the same as no row
     ///   satisfying PREWHERE only if no other step (the row-level security filter, the TopN threshold)
-    ///   has removed rows before it, so only then the source writes the entries.
+    ///   has removed rows, so only then the source writes the entries.
     /// - The filter of the query pushed down to the read (`filter_actions_dag`), the same key as for
     ///   `MergeTree`. Its entries are written by the `FilterTransform` of the `WHERE` filter, from the
     ///   `MarkRangesInfo` of the chunks, which the source attaches when it has removed no rows itself.
@@ -1193,8 +1193,7 @@ std::unique_ptr<LazilyReadFromMemoryStorage> ReadFromMemoryStorageStep::keepOnly
 
 MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAndTypesList & physical_columns) const
 {
-    /// The threshold filter runs first and shrinks the block before the other steps, which then see
-    /// a different set of rows. `tryOptimizeTopK` checks that the filters do not depend on that, but
+    /// `tryOptimizeTopK` checks that the filters do not depend on the set of rows they see, but
     /// `optimizePrewhere` may have moved such a condition into PREWHERE after it.
     const bool filters_depend_on_row_set
         = (query_info.row_level_filter && query_info.row_level_filter->actions.hasNonDeterministicOrStatefulFunctions())
@@ -1215,35 +1214,6 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
             .remove_filter_column = row_level_filter.do_remove_column,
             .input_columns = {},
         });
-    }
-
-    /// Drop the rows that cannot enter the top-K heap of the query. The comparison is cheap and, once
-    /// the threshold is set, usually the most selective of the filters, so it goes right after the
-    /// row-level security filter: the columns of the later steps are then read only for the few remaining
-    /// rows, and a block where no row is within the threshold is skipped after reading only the sort column.
-    if (use_top_k_filter)
-    {
-        const auto sort_column = physical_columns.tryGetByName(top_k_filter->column_name);
-        if (!sort_column)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The sort column '{}' of the TopN filter is not read", top_k_filter->column_name);
-
-        ActionsDAG dag({*sort_column});
-        const auto * input_node = dag.getInputs().front();
-        const auto & filter_node = dag.addFunction(
-            createInternalFunctionTopKFilterResolver(top_k_filter->threshold_tracker), {input_node}, {});
-        dag.getOutputs() = {input_node, &filter_node};
-
-        /// The steps find columns in the block by name.
-        if (!physical_columns.contains(filter_node.result_name) && !output_header->has(filter_node.result_name))
-        {
-            String filter_column_name = filter_node.result_name;
-            result->steps.push_back({
-                .actions = std::make_shared<ExpressionActions>(std::move(dag), actions_settings),
-                .filter_column_name = std::move(filter_column_name),
-                .remove_filter_column = true,
-                .input_columns = {},
-            });
-        }
     }
 
     if (query_info.prewhere_info)
@@ -1281,6 +1251,33 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
                 .actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone(), actions_settings),
                 .filter_column_name = prewhere_info.prewhere_column_name,
                 .remove_filter_column = prewhere_info.remove_prewhere_column,
+                .input_columns = {},
+            });
+        }
+    }
+
+    /// Drop the rows that cannot enter the top-K heap of the query. It goes after PREWHERE, because reading
+    /// the sort column converted to the current type can fail on a row that PREWHERE drops.
+    if (use_top_k_filter)
+    {
+        const auto sort_column = physical_columns.tryGetByName(top_k_filter->column_name);
+        if (!sort_column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The sort column '{}' of the TopN filter is not read", top_k_filter->column_name);
+
+        ActionsDAG dag({*sort_column});
+        const auto * input_node = dag.getInputs().front();
+        const auto & filter_node = dag.addFunction(
+            createInternalFunctionTopKFilterResolver(top_k_filter->threshold_tracker), {input_node}, {});
+        dag.getOutputs() = {input_node, &filter_node};
+
+        /// The steps find columns in the block by name.
+        if (!physical_columns.contains(filter_node.result_name) && !output_header->has(filter_node.result_name))
+        {
+            String filter_column_name = filter_node.result_name;
+            result->steps.push_back({
+                .actions = std::make_shared<ExpressionActions>(std::move(dag), actions_settings),
+                .filter_column_name = std::move(filter_column_name),
+                .remove_filter_column = true,
                 .input_columns = {},
             });
         }

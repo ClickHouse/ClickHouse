@@ -24,6 +24,8 @@ SELECT 'prewhere';
 SELECT k, v, w FROM t_memory_cast PREWHERE k = 1;
 SELECT k, w FROM t_memory_cast PREWHERE k = 1;
 SELECT k, v FROM t_memory_cast_compressed PREWHERE k = 1;
+SELECT k, v FROM t_memory_cast PREWHERE k = 1 ORDER BY v LIMIT 1 SETTINGS use_top_k_dynamic_filtering = 1;
+SELECT k, v FROM t_memory_cast_compressed PREWHERE k = 1 ORDER BY v LIMIT 1 SETTINGS use_top_k_dynamic_filtering = 1;
 SELECT k, v FROM t_memory_cast PREWHERE k = 2; -- { serverError CANNOT_PARSE_TEXT }
 
 CREATE ROW POLICY policy_05978 ON t_memory_cast FOR SELECT USING k = 1 TO CURRENT_USER;
