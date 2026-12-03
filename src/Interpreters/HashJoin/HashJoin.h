@@ -509,7 +509,6 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        /// Only a two-level map has a Robin Hood mode.
         void create(Type which, RobinHoodMode robin_hood_mode, HashTableGrowthBudget * growth_budget)
         {
             visit(
@@ -882,7 +881,7 @@ public:
     };
     Halving estimateHalvingHashTables() const;
 
-    /// Rebuilds in the Robin Hood mode, in half their cells, the buckets whose keys fit there. It takes buckets from
+    /// Rebuilds each bucket in the Robin Hood mode in half its cells, if its keys fit there. It takes buckets from
     /// `next_bucket` until none are left, so the threads that call it with the same `next_bucket` share the work. A halved bucket
     /// doubles at its next growth, and every other bucket switches in place. Call it while no build thread inserts.
     void halveHashTables(std::atomic<size_t> & next_bucket);

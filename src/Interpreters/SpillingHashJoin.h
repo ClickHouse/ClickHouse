@@ -146,9 +146,9 @@ private:
     /// instead of holding all of it in bucket 0 until the next spill request (MergeJoin always
     /// puts the drained blocks on disk right away).
     void switchToExternalJoin(JoinBuildContext context, bool spill_immediately = false);
-    /// If the hash tables of `hash_join` switch to the Robin Hood mode under memory pressure, halves them when that fits in memory
-    /// and makes `too_many_bytes` false for the bytes of the join. Returns whether the join can go on in memory.
-    bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes);
+    /// Halves the hash tables of `hash_join` if that makes `reaches_threshold` false for the bytes of the join and the new
+    /// bucket buffers fit in memory. Returns whether the join can stay in memory.
+    bool stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold);
     /// If another thread has opened a halving round, halves buckets with it if it halves, and waits until the round closes.
     /// Must be called without `switch_mutex`, which that thread holds exclusively until then.
     void takePartInHalving();

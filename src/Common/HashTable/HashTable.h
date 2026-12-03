@@ -340,14 +340,14 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   *
   * For large hash tables, random memory access is the main bottleneck, not the computations.
   * When the buffer reaches 2^robin_hood_size_degree cells, the grower switches the hash table to the Robin Hood mode
-  * (in the mode `RobinHoodMode::Always`):
+  * (with `RobinHoodMode::Always`):
   * the max load factor is increased from 0.5 to robin_hood_max_load_factor_percent / 100 (the hash table becomes up to two times smaller),
   * and the elements inside collision resolution chains are ordered by their optimal positions,
   * so a lookup of a missing key can stop early instead of walking to the end of the chain.
   *
-  * In the mode `RobinHoodMode::OnMemoryPressure` the hash table stays out of the Robin Hood mode until a `HashTableGrowthBudget`
-  * says that the next growth would cost too much memory. Then it switches in place, at any size where that mode holds more
-  * elements. `halveInRobinHoodMode` also moves it into the mode.
+  * With `RobinHoodMode::OnMemoryPressure` the hash table stays out of the Robin Hood mode until a `HashTableGrowthBudget`
+  * says that the next growth would cost too much memory. Then it switches in place, at any size where the Robin Hood mode
+  * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
   *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
@@ -370,8 +370,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
 
-    /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell, so in the Robin Hood mode
-    /// at most all cells but two are filled before the hash table grows.
+    /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell. So in the Robin Hood mode
+    /// the hash table holds at most all cells but two, and an insert that overflows it leaves a cell empty.
     static constexpr size_t maxFill(UInt8 size_degree_, bool robin_hood_)
     {
         const size_t cells = 1ULL << size_degree_;
@@ -389,19 +389,19 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
         precalculated_max_fill = maxFill(size_degree, robin_hood);
     }
 
-    /// The smallest size, not below `size_degree_`, that holds `num_elems` elements in the Robin Hood mode.
-    static size_t sizeDegreeInRobinHoodMode(size_t num_elems, size_t size_degree_)
+    /// The smallest size that holds `num_elems` elements in the Robin Hood mode.
+    static UInt8 sizeDegreeInRobinHoodMode(size_t num_elems)
     {
-        while (maxFill(static_cast<UInt8>(size_degree_), true) < num_elems)
-            ++size_degree_;
-        return size_degree_;
+        UInt8 result = initial_size_degree;
+        while (maxFill(result, true) < num_elems)
+            ++result;
+        return result;
     }
 
 public:
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
-    /// When the hash table switches to the Robin Hood mode.
     /// The mode `OnMemoryPressure` needs a `budget`, which must outlive every growth of the hash table.
     void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget_)
     {
@@ -410,11 +410,11 @@ public:
         budget = budget_;
     }
 
-    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing if the hash table is
-    /// in the Robin Hood mode already, has its initial size, or `num_elems` do not fit half the cells.
+    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
+    /// `OnMemoryPressure`, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
     bool halveInRobinHoodMode(size_t num_elems)
     {
-        if (robin_hood || size_degree <= initial_size_degree)
+        if (robin_hood_mode != RobinHoodMode::OnMemoryPressure || robin_hood || size_degree <= initial_size_degree)
             return false;
         const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
         if (num_elems > maxFill(half_size_degree, true))
@@ -457,7 +457,6 @@ public:
         {
             if (robin_hood_mode == RobinHoodMode::Always)
                 in_place = size_degree >= robin_hood_size_degree;
-            /// The smallest hash tables hold no more elements in the Robin Hood mode, so they grow.
             else if (robin_hood_mode == RobinHoodMode::OnMemoryPressure && maxFill(size_degree, true) > maxFill(size_degree, false))
                 in_place = budget->preferSmallerTable(bufSize() * ((1ULL << step) - 1), bufSize());
         }
@@ -469,15 +468,13 @@ public:
     }
 
     /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table
-    /// and to size it up front. In the mode `OnMemoryPressure`, if the Robin Hood mode needs fewer cells, the budget is asked
-    /// about growing to the size without it.
+    /// and to size it up front. Like `increaseSize`, it may ask the budget.
     void set(size_t num_elems)
     {
         size_t plain_size_degree = initial_size_degree;
         if (num_elems > 1)
             plain_size_degree = std::max(plain_size_degree, static_cast<size_t>(log2(num_elems - 1)) + 2);
 
-        size_t first_size_degree = robin_hood_size_degree;
         bool robin_hood_size = false;
         if (robin_hood_mode == RobinHoodMode::Always)
         {
@@ -486,10 +483,9 @@ public:
         /// Lookups are slower in the Robin Hood mode, so it is taken only when it needs fewer cells.
         else if (
             robin_hood_mode == RobinHoodMode::OnMemoryPressure && (1ULL << plain_size_degree) > bufSize()
-            && sizeDegreeInRobinHoodMode(num_elems, initial_size_degree) < plain_size_degree)
+            && sizeDegreeInRobinHoodMode(num_elems) < plain_size_degree)
         {
             robin_hood_size = budget->preferSmallerTable((1ULL << plain_size_degree) - bufSize(), bufSize());
-            first_size_degree = initial_size_degree;
         }
 
         if (!robin_hood_size)
@@ -498,7 +494,7 @@ public:
             return;
         }
 
-        setSizeDegree(static_cast<UInt8>(sizeDegreeInRobinHoodMode(num_elems, first_size_degree)), true);
+        setSizeDegree(sizeDegreeInRobinHoodMode(num_elems), true);
     }
 
     void setBufSize(size_t buf_size_)

@@ -15,7 +15,6 @@
 #include <absl/functional/function_ref.h>
 
 #include <any>
-#include <atomic>
 #include <functional>
 #include <optional>
 #include <span>
@@ -408,15 +407,9 @@ public:
     /// `schedule` must run them before the table is destroyed.
     void clearInParallel(size_t num_jobs, absl::FunctionRef<void(std::function<void()>)> schedule);
 
-    /// What `halveBucket` on every bucket would do now: the bytes it would free, and the size of the largest new bucket buffer.
-    /// `halveBucket` allocates that buffer before it frees the old one. Only the buckets of a two-level map with the Robin Hood
-    /// grower are halved, see `HashTable::halveInRobinHoodMode`.
-    struct Halving
-    {
-        size_t freed_bytes = 0;
-        size_t largest_new_bucket_bytes = 0;
-    };
-    Halving estimateHalving() const;
+    /// The bytes that `halveBucket` would free now. Only the buckets of a two-level map with the Robin Hood grower are halved,
+    /// see `HashTable::halveInRobinHoodMode`.
+    size_t bytesFreedByHalvingBucket(size_t bucket) const;
 
     /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
     size_t halveBucket(size_t bucket);

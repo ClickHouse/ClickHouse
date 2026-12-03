@@ -19,7 +19,7 @@ namespace DB
   * at about the same time. So a bucket judges the growth of all the buckets that have not grown from its size yet.
   * A yes is kept: every later bucket of the build also takes the smaller table. The buckets that already grew are not
   * counted again: their growth joins the byte counts when their insert ends. The hash tables of a join with several
-  * disjuncts grow at their own rates, so a hash table counts only once one of its buckets has reached that size: a hash
+  * disjuncts grow at their own rates, so a hash table counts only once one of its buckets has reached that size. A hash
   * table that grows with this one has reached it when half full, and one whose keys stay few stays at the size it was
   * reserved at.
   *
@@ -45,7 +45,6 @@ public:
         return join_bytes * SPILL_THRESHOLD_DIVISOR >= max_bytes_before_external_join;
     }
 
-    /// The budget of the buckets of one hash table of the join.
     class Table final : public HashTableGrowthBudget
     {
     public:
@@ -57,7 +56,7 @@ public:
         friend class JoinGrowthBudget;
 
         JoinGrowthBudget & join;
-        /// log2 of the cells of the largest bucket that asked or was told to grow.
+        /// The largest size degree, log2 of the cells, that a bucket asked to grow from or was told to grow to.
         std::atomic<size_t> largest_size_degree = 0;
         /// How many buckets were told to grow from each size, indexed by log2 of their cells.
         std::array<std::atomic<size_t>, 64> grown_from_size{};
@@ -67,7 +66,7 @@ public:
     Table & addTable() { return tables.emplace_back(*this); }
 
     /// The budget keeps a pointer to `total_bytes`, the byte count of the join, and reads it during the build. `buckets` is the
-    /// number of buckets of each hash table, `cell_size` the size of their cells, `num_slots` the number of build slots.
+    /// number of buckets of each hash table.
     ///
     /// `expected_rows` is the number of right rows that the hash table statistics of an earlier run give, 0 if unknown.
     /// Such a join sizes its hash tables at the first insert, when most of the right blocks are still to come. The spill check

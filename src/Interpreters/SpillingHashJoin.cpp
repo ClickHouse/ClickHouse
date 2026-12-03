@@ -241,7 +241,7 @@ bool fitsInMemory(size_t bytes)
 
 }
 
-bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too_many_bytes)
+bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold)
 {
     {
         std::unique_lock halving_lock(halving_mutex);
@@ -249,7 +249,7 @@ bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too
         {
             halving_lock.unlock();
             takePartInHalving();
-            return state.load(std::memory_order_acquire) == State::COLLECTING && !too_many_bytes(hash_join->getTotalByteCount());
+            return state.load(std::memory_order_acquire) == State::COLLECTING && !reaches_threshold(hash_join->getTotalByteCount());
         }
         halving_open = true;
         halving_next_bucket = 0;
@@ -266,11 +266,11 @@ bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> too
 
     const size_t total_bytes = hash_join->getTotalByteCount();
     /// Another thread may have halved the hash tables meanwhile.
-    if (!too_many_bytes(total_bytes))
+    if (!reaches_threshold(total_bytes))
         return true;
 
     const auto halving = hash_join->estimateHalvingHashTables();
-    if (!halving.freed_bytes || too_many_bytes(total_bytes - halving.freed_bytes) || !fitsInMemory(halving.peak_bytes))
+    if (!halving.freed_bytes || reaches_threshold(total_bytes - halving.freed_bytes) || !fitsInMemory(halving.peak_bytes))
         return false;
 
     Stopwatch watch;
@@ -439,9 +439,9 @@ void SpillingHashJoin::onBuildPhaseFinish()
         /// Safety net for the terminal block: the proactive pre-insert check in `addBlockToJoin`
         /// fires only on subsequent calls. If the very last block pushed total bytes past
         /// `max_bytes_before_external_join` without a follow-up insert to trigger the switch,
-        /// halve the hash tables here if that is enough, or switch to `GraceHashJoin`, so the configured cap is honored.
-        const auto exceeds_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
-        if (exceeds_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(exceeds_threshold))
+        /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
+        const auto reaches_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
+        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold))
         {
             switchToExternalJoin(JoinBuildContext::serial());
         }

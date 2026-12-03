@@ -513,23 +513,12 @@ void HashJoinTable::clearInParallel(size_t num_jobs, absl::FunctionRef<void(std:
     });
 }
 
-HashJoinTable::Halving HashJoinTable::estimateHalving() const
+size_t HashJoinTable::bytesFreedByHalvingBucket(size_t bucket) const
 {
-    Halving halving;
+    size_t freed = 0;
     visitMapWithRobinHoodBuckets(
-        maps,
-        key_type,
-        [&]<typename Table>(const Table & map)
-        {
-            for (const auto & bucket : map.impls)
-            {
-                /// The new buffer has half the cells, so it is as large as the bytes freed.
-                const size_t freed = bucket.bytesFreedByHalving();
-                halving.freed_bytes += freed;
-                halving.largest_new_bucket_bytes = std::max(halving.largest_new_bucket_bytes, freed);
-            }
-        });
-    return halving;
+        maps, key_type, [&]<typename Table>(const Table & table) { freed = table.impls[bucket].bytesFreedByHalving(); });
+    return freed;
 }
 
 size_t HashJoinTable::halveBucket(size_t bucket)

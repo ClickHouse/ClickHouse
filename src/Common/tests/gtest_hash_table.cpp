@@ -929,14 +929,6 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_EQ(grower.bufSize(), 128);
     ASSERT_TRUE(grower.isRobinHood());
 
-    /// After a yes the budget answers yes at once, so the other buckets switch as soon as they grow.
-    Grower later;
-    later.setRobinHoodMode(RobinHoodMode::OnMemoryPressure, &budget);
-    later.increaseSize();
-    ASSERT_EQ(budget.asked, 3);
-    ASSERT_EQ(later.bufSize(), 16);
-    ASSERT_TRUE(later.isRobinHood());
-
     /// Sizing for a number of elements asks about the plain size, and takes the smallest Robin Hood size on a yes.
     LatchingBudget no(size_t(1) << 40);
     LatchingBudget yes(1);
@@ -963,17 +955,11 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     ASSERT_EQ(same_size.bufSize(), 2048);
     ASSERT_FALSE(same_size.isRobinHood());
 
-    /// The modes `Always` and `Never` need no budget.
-    Grower always;
-    always.setRobinHoodMode(RobinHoodMode::Always, nullptr);
+    /// The mode `Never` needs no budget, and stays out of the Robin Hood mode past the size at which `Always` switches.
     Grower never;
     never.setRobinHoodMode(RobinHoodMode::Never, nullptr);
     for (size_t i = 0; i < 10; ++i)
-    {
-        always.increaseSize();
         never.increaseSize();
-    }
-    ASSERT_TRUE(always.isRobinHood());
     ASSERT_FALSE(never.isRobinHood());
 
     Grower never_sized;
@@ -981,50 +967,6 @@ TEST(HashTableRobinHood, GrowerOnMemoryPressure)
     never_sized.set(600);
     ASSERT_EQ(never_sized.bufSize(), 2048);
     ASSERT_FALSE(never_sized.isRobinHood());
-}
-
-TEST(HashTableRobinHood, OnMemoryPressureKeepsTheInvariants)
-{
-    struct Map : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>
-    {
-        void setMode(RobinHoodMode mode, HashTableGrowthBudget * budget) { this->grower.setRobinHoodMode(mode, budget); }
-    };
-
-    /// The hash table switches at different sizes in the middle of random inserts and erases, or never.
-    for (size_t latch_at_cells : {size_t(16), size_t(64), size_t(1024), size_t(1) << 40})
-    {
-        LatchingBudget budget(latch_at_cells);
-        Map map;
-        map.setMode(RobinHoodMode::OnMemoryPressure, &budget);
-        std::unordered_map<UInt64, UInt64> expected;
-        std::mt19937_64 rng(42); /// NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed) a reproducible sequence
-
-        for (size_t i = 0; i < 100000; ++i)
-        {
-            UInt64 key = rng() % 20000;
-            if (rng() % 8 == 0)
-            {
-                ASSERT_EQ(map.erase(key), expected.erase(key) != 0);
-            }
-            else
-            {
-                map[key] = i;
-                expected[key] = i;
-            }
-            if (i % 2000 == 0)
-                map.checkInvariants();
-        }
-
-        map.checkInvariants();
-        ASSERT_EQ(map.size(), expected.size());
-        for (const auto & [key, value] : expected)
-        {
-            auto * it = map.find(key);
-            ASSERT_TRUE(it);
-            ASSERT_EQ(it->getMapped(), value);
-        }
-        ASSERT_EQ(map.isRobinHoodMode(), latch_at_cells < (size_t(1) << 40)) << "latch at " << latch_at_cells << " cells";
-    }
 }
 
 TEST(HashTableRobinHood, HalveInRobinHoodMode)

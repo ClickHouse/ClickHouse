@@ -7,13 +7,16 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # By default a hash join that reaches the spill threshold rebuilds its hash tables in the Robin Hood mode in half their cells
 # when that is enough to stay in memory.
 # `enable_robin_hood_hash_for_joins = 1` does not halve, and switches only hash tables much larger than these, so a join
-# with `1` spills.
+# with `1` spills. So does a join with `enable_robin_hood_hash_under_memory_pressure = 0`, which `compatibility` below
+# 26.12 sets.
 
-# Prints whether the query with that label switched to `GraceHashJoin` and whether it halved hash tables.
+# Prints whether the query with that label switched to `GraceHashJoin`, switched its hash tables to the Robin Hood mode,
+# and halved them.
 events()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
     $CLICKHOUSE_CLIENT --query "SELECT 'spilled ' || toString(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'])
+        || ', switched ' || toString(ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0)
         || ', halved ' || toString(ProfileEvents['JoinRobinHoodHalvedBuckets'] > 0)
         FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${CLICKHOUSE_TEST_UNIQUE_NAME}_$1'
         AND type = 'QueryFinish'"
@@ -47,6 +50,12 @@ do
     echo "mode $mode: $([ "$result" = "$EXPECTED" ] && echo 'the same result' || echo "$result")"
     echo "mode $mode: $(events "threshold_$mode")"
 done
+result=$($CLICKHOUSE_CLIENT --query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_threshold_off" --query "$QUERY SETTINGS $SETTINGS,
+    enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 0,
+    max_bytes_before_external_join = $THRESHOLD")
+echo "enable_robin_hood_hash_under_memory_pressure = 0: $([ "$result" = "$EXPECTED" ] && echo 'the same result' || echo "$result")"
+echo "enable_robin_hood_hash_under_memory_pressure = 0: $(events threshold_off)"
+$CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"
 
 echo "--- the last block takes the join over the spill threshold"
 # The right table has two blocks: 1.5 million keys, then the same keys with long strings. The hash tables stop growing in

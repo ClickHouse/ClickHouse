@@ -19,6 +19,7 @@ declare -A BASE_SETTINGS=(
     [hash_join_layout]="'parallel'"
     [parallel_hash_join_threshold]=0
     [query_plan_join_swap_table]=0
+    [query_plan_optimize_join_order_randomize]=0
     [enable_join_runtime_filters]=0
     [max_threads]=4
     [max_block_size]=65409
@@ -92,8 +93,7 @@ done
 flush_logs
 echo "mode 0: switched $(logged memory_0 "ProfileEvents['JoinRobinHoodSwitchesOnMemoryPressure'] > 0")"
 
-# With room for the growth the join must not switch. A bucket that already grew is in the memory usage, so the check must not
-# count its growth again for the buckets that ask after it.
+# With room for the growth the join must not switch.
 echo "--- max_memory_usage is at 1.15 of the peak memory"
 echo "mode 0: $(compare "$(run headroom enable_robin_hood_hash_for_joins=0 max_memory_usage=$((PEAK * 115 / 100)))")"
 flush_logs

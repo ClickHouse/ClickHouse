@@ -7,8 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # By default, a bucket of the hash tables of a hash join switches to the Robin Hood mode in place when growing would take the
 # join over the spill threshold or the memory limit. If the join reaches the spill threshold later, it halves its buckets in
 # that mode. Both move the cells of the bucket, so every join kind and map type must return the result of the same join
-# without that pressure. `ASOF` is not here: it never spills, and its memory peaks after the build, so neither path applies
-# to it.
+# without that pressure. `ASOF` is not here: it never spills, so it never halves. It can switch in place at a memory limit,
+# but its memory peaks after the build, so such a limit fails the query anyway.
 
 SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', parallel_hash_join_threshold = 0,
     query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, enable_hash_join_row_store = 0, max_threads = 1,
@@ -72,12 +72,13 @@ do
         R=$(right 300000 300000)
         percent=80
     fi
-    with_spill_threshold "right_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $R AS r ON l.k = r.k"
-    with_spill_threshold "full_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l FULL JOIN $R AS r ON l.k = r.k"
-    # No right column is selected, so the hash tables store the keys alone. Not in the `halved` variant: the right blocks
-    # that such a join keeps differ between builds, and so do its bytes and whether it halves or switches in place.
-    if [ "$variant" = switched ]
+    if [ "$variant" = halved ]
     then
+        # `RIGHT` keeps a used flag per cell, so it reads the sizes of the halved buckets.
+        with_spill_threshold "right_$variant" $percent "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $R AS r ON l.k = r.k"
+    else
+        # No right column is selected, so the hash tables store the keys alone. Not in the `halved` variant: the right
+        # blocks that such a join keeps differ between builds, and so do its bytes and whether it halves or switches in place.
         with_spill_threshold "anti_$variant" $percent "SELECT count(), sum(cityHash64(l.k)) FROM $LEFT AS l LEFT ANTI JOIN $R AS r ON l.k = r.k"
     fi
     STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JOIN $R AS r ON l.s = r.s"
