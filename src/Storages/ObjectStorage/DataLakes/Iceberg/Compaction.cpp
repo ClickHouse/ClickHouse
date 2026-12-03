@@ -283,7 +283,7 @@ static Plan getPlan(
 
             ManifestFilePlan * new_data_manifest = nullptr;
             if (data_manifest_indexes.emplace(manifest_file.manifest_file_path, plan.data_manifests.size()).second)
-                new_data_manifest = &plan.data_manifests.emplace_back(ManifestFilePlan{.path = manifest_file.manifest_file_path});
+                new_data_manifest = &plan.data_manifests.emplace_back(ManifestFilePlan{.path = manifest_file.manifest_file_path, .entries = {}});
             auto & live_files = snapshot_id_to_live_files[snapshot.snapshot_id];
             for (const auto & pos_delete_file : files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE))
             {
