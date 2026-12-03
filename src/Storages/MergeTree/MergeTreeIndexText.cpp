@@ -587,15 +587,14 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
 /// The walk of one automaton over the sparse index, kept across windows.
 struct AutomatonBlockWalk
 {
-    explicit AutomatonBlockWalk(const TextIndexDictionaryDFA & automaton_) : automaton(automaton_), cursor(automaton_) {}
+    explicit AutomatonBlockWalk(const TextIndexDictionaryDFA & automaton) : cursor(automaton) {}
 
-    const TextIndexDictionaryDFA & automaton;
     TextIndexDictionaryDFA::Cursor cursor;
     /// The first block not walked yet; the end once no further token can match.
     size_t next_block = 0;
 };
 
-/// Marks the blocks in [`range_begin`, `range_end`) that can hold a token accepted by `walk.automaton`.
+/// Marks the blocks in [`range_begin`, `range_end`) that can hold a matching token.
 void markBlocksAcceptedByAutomaton(
     const DictionarySparseIndex & sparse_index,
     AutomatonBlockWalk & walk,
@@ -620,7 +619,7 @@ void markBlocksAcceptedByAutomaton(
         if (block_idx + 1 < sparse_index.size())
             next_block_token = sparse_index.getToken(block_idx + 1);
 
-        if (walk.automaton.acceptsInRange(sparse_index.getToken(block_idx), next_block_token))
+        if (walk.cursor.acceptsInRange(sparse_index.getToken(block_idx), next_block_token))
         {
             accepted_blocks[block_idx - window_begin] = 1;
             ++block_idx;

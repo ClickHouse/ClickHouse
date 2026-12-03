@@ -215,83 +215,25 @@ size_t TextIndexDictionaryDFA::memoryUsage() const
     return bytes;
 }
 
-/// The constructor prunes dead states, so a state is live iff it is accepting or has a transition.
-bool TextIndexDictionaryDFA::acceptsAtOrAbove(StateID state, std::string_view bound) const
+size_t TextIndexDictionaryDFA::Cursor::advance(std::string_view token)
 {
-    for (char c : bound)
+    if (path.empty())
+        path.push_back(0);
+    /// Adjacent dictionary tokens share long prefixes. Reuse their states, including
+    /// across block boundaries, but never reuse a byte after a rejected transition.
+    const size_t common_limit = std::min({token.size(), previous_token.size(), path.size() - 1});
+    size_t position = static_cast<size_t>(std::mismatch(token.data(), token.data() + common_limit, previous_token.data()).first - token.data());
+    path.resize(position + 1);
+    previous_token.resize(position);
+    previous_token.append(token.substr(position));
+    for (; position < token.size(); ++position)
     {
-        const unsigned byte = static_cast<uint8_t>(c);
-        if (nextTransition(state, byte + 1))
-            return true;
-        state = step(state, static_cast<uint8_t>(byte));
-        if (state == dead)
-            return false;
+        StateID next_state = automaton.step(path.back(), static_cast<uint8_t>(token[position]));
+        if (next_state == dead)
+            break;
+        path.push_back(next_state);
     }
-    return states[state].accepting || !states[state].transitions.empty();
-}
-
-bool TextIndexDictionaryDFA::acceptsBelow(StateID state, std::string_view bound) const
-{
-    for (char c : bound)
-    {
-        const unsigned byte = static_cast<uint8_t>(c);
-        /// A string ending here is a proper prefix of `bound`.
-        if (states[state].accepting)
-            return true;
-        const auto * smallest = nextTransition(state, 0);
-        if (smallest && smallest->first < byte)
-            return true;
-        state = step(state, static_cast<uint8_t>(byte));
-        if (state == dead)
-            return false;
-    }
-    return false;
-}
-
-/// A string in [`begin`, `end`) is their common prefix followed by nothing (if that is `begin`), `begin`'s next byte, a byte in between, or `end`'s next byte.
-bool TextIndexDictionaryDFA::acceptsInRange(std::string_view begin, std::optional<std::string_view> end) const
-{
-    if (!end)
-        return acceptsAtOrAbove(0, begin);
-    if (*end <= begin)
-        return false;
-
-    size_t common = 0;
-    while (common < begin.size() && begin[common] == (*end)[common])
-        ++common;
-    chassert(common < end->size());
-
-    StateID state = 0;
-    for (size_t i = 0; i < common; ++i)
-    {
-        state = step(state, static_cast<uint8_t>(begin[i]));
-        if (state == dead)
-            return false;
-    }
-
-    const unsigned end_byte = static_cast<uint8_t>((*end)[common]);
-    unsigned first_free_byte = 0;
-    if (common == begin.size())
-    {
-        if (states[state].accepting)
-            return true;
-    }
-    else
-    {
-        const unsigned begin_byte = static_cast<uint8_t>(begin[common]);
-        StateID next = step(state, static_cast<uint8_t>(begin_byte));
-        if (next != dead && acceptsAtOrAbove(next, begin.substr(common + 1)))
-            return true;
-        first_free_byte = begin_byte + 1;
-    }
-
-    /// Any live transition on a byte in [`first_free_byte`, `end_byte`) leads into the range.
-    const auto * free_transition = nextTransition(state, first_free_byte);
-    if (free_transition && std::max<unsigned>(free_transition->first, first_free_byte) < end_byte)
-        return true;
-
-    StateID next = step(state, static_cast<uint8_t>(end_byte));
-    return next != dead && acceptsBelow(next, end->substr(common + 1));
+    return position;
 }
 
 /// Reads `token` with the DFA. If `token` is rejected, computes the smallest string greater than `token` which is still
@@ -310,23 +252,7 @@ bool TextIndexDictionaryDFA::acceptsInRange(std::string_view begin, std::optiona
 ///    `lower_bound` = `token[0, position)` + that byte. If there is none even at position 0 -> `Exhausted`.
 TextIndexDictionaryDFA::Cursor::Result TextIndexDictionaryDFA::Cursor::next(std::string_view token, std::string & lower_bound)
 {
-    if (path.empty())
-        path.push_back(0);
-    /// Adjacent dictionary tokens share long prefixes. Reuse their states, including
-    /// across block boundaries, but never reuse a byte after a rejected transition.
-    size_t position = 0;
-    const size_t common_limit = std::min({token.size(), previous_token.size(), path.size() - 1});
-    while (position < common_limit && token[position] == previous_token[position])
-        ++position;
-    path.resize(position + 1);
-    previous_token.assign(token);
-    for (; position < token.size(); ++position)
-    {
-        StateID next_state = automaton.step(path.back(), static_cast<uint8_t>(token[position]));
-        if (next_state == dead)
-            break;
-        path.push_back(next_state);
-    }
+    size_t position = advance(token);
     if (position == token.size())
     {
         if (automaton.states[path.back()].accepting)
@@ -358,6 +284,76 @@ TextIndexDictionaryDFA::Cursor::Result TextIndexDictionaryDFA::Cursor::next(std:
             return Result::Exhausted;
         --position;
     }
+}
+
+/// The constructor prunes dead states, so a state is live iff it is accepting or has a transition.
+bool TextIndexDictionaryDFA::Cursor::acceptsAtOrAbove(std::string_view token, size_t position) const
+{
+    const size_t read = path.size() - 1;
+    for (; position < token.size(); ++position)
+    {
+        if (automaton.nextTransition(path[position], static_cast<uint8_t>(token[position]) + 1U))
+            return true;
+        if (position == read)
+            return false;
+    }
+    const auto & state = automaton.states[path[position]];
+    return state.accepting || !state.transitions.empty();
+}
+
+bool TextIndexDictionaryDFA::Cursor::acceptsBelow(std::string_view token, size_t position) const
+{
+    const size_t read = path.size() - 1;
+    for (; position < token.size(); ++position)
+    {
+        /// A string ending here is a proper prefix of `token`.
+        if (automaton.states[path[position]].accepting)
+            return true;
+        const auto * smallest = automaton.nextTransition(path[position], 0);
+        if (smallest && smallest->first < static_cast<uint8_t>(token[position]))
+            return true;
+        if (position == read)
+            return false;
+    }
+    return false;
+}
+
+/// A string in [`begin`, `end`) is their common prefix followed by nothing (if that is `begin`), `begin`'s next byte, a byte in between, or `end`'s next byte.
+bool TextIndexDictionaryDFA::Cursor::acceptsInRange(std::string_view begin, std::optional<std::string_view> end)
+{
+    if (end && *end <= begin)
+        return false;
+    const size_t begin_read = advance(begin);
+    if (!end)
+        return acceptsAtOrAbove(begin, 0);
+
+    const size_t common = static_cast<size_t>(
+        std::mismatch(begin.data(), begin.data() + begin.size(), end->data(), end->data() + end->size()).first - begin.data());
+    chassert(common < end->size());
+    if (begin_read < common)
+        return false;
+
+    const StateID state = path[common];
+    const unsigned end_byte = static_cast<uint8_t>((*end)[common]);
+    unsigned first_free_byte = 0;
+    if (common == begin.size())
+    {
+        if (automaton.states[state].accepting)
+            return true;
+    }
+    else
+    {
+        if (begin_read > common && acceptsAtOrAbove(begin, common + 1))
+            return true;
+        first_free_byte = static_cast<uint8_t>(begin[common]) + 1U;
+    }
+
+    /// Any live transition on a byte in [`first_free_byte`, `end_byte`) leads into the range.
+    const auto * free_transition = automaton.nextTransition(state, first_free_byte);
+    if (free_transition && std::max<unsigned>(free_transition->first, first_free_byte) < end_byte)
+        return true;
+
+    return advance(*end) > common && acceptsBelow(*end, common + 1);
 }
 
 }

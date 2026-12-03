@@ -54,7 +54,7 @@ namespace DB
 ///   - `ac`:    rejected at the 2nd byte. State 1 has no transition for a byte > 'c' and state 0 has none for a byte
 ///              > 'a', so no token after `ac` can match -> stop. `b` and `ca` are never read.
 ///
-/// `MergeTreeIndexGranuleText::analyzeDictionaryForPatterns` selects the dictionary blocks of each window with `acceptsInRange` before reading them.
+/// The DFA also tells which dictionary blocks can hold a matching token, so only those are read.
 class TextIndexDictionaryDFA
 {
 public:
@@ -120,9 +120,6 @@ public:
     /// Memory used by the states and transitions.
     [[nodiscard]] size_t memoryUsage() const;
 
-    /// Whether the DFA accepts some string in [`begin`, `end`), or in [`begin`, +inf) without `end`.
-    [[nodiscard]] bool acceptsInRange(std::string_view begin, std::optional<std::string_view> end) const;
-
     /// Intersects the DFA with a sorted sequence of tokens, i.e. a dictionary. The DFA itself is immutable: it is built
     /// once per query and shared by the dictionary scans of all parts. Every scan uses its own `Cursor`, which remembers
     /// the states visited for the previous token. Adjacent dictionary tokens usually share a long prefix, and the states
@@ -159,7 +156,17 @@ public:
         /// The result depends only on `token`. The previously tested tokens are only used to compute it faster.
         Result next(std::string_view token, std::string & lower_bound);
 
+        /// Whether some string in [`begin`, `end`) matches; no `end` means no upper bound. Leaves the cursor at `end`.
+        [[nodiscard]] bool acceptsInRange(std::string_view begin, std::optional<std::string_view> end);
+
     private:
+        /// Reads `token` into `path` and returns how many bytes were read.
+        size_t advance(std::string_view token);
+        /// Whether some string >= `token.substr(position)` matches from `path[position]`.
+        [[nodiscard]] bool acceptsAtOrAbove(std::string_view token, size_t position) const;
+        /// Whether some string < `token.substr(position)` matches from `path[position]`.
+        [[nodiscard]] bool acceptsBelow(std::string_view token, size_t position) const;
+
         const TextIndexDictionaryDFA & automaton;
         /// `path[i]` is the state after reading the first `i` bytes of `previous_token`. It ends where the previous
         /// token was rejected, so `path.size() - 1` is the number of bytes of `previous_token` which the DFA has read.
@@ -172,10 +179,6 @@ private:
     static constexpr StateID dead = UINT32_MAX;
     [[nodiscard]] StateID step(StateID state, uint8_t byte) const;
     [[nodiscard]] const Transition * nextTransition(StateID state, unsigned byte) const;
-    /// Whether some string >= `bound` leads from `state` to an accepting state.
-    [[nodiscard]] bool acceptsAtOrAbove(StateID state, std::string_view bound) const;
-    /// Whether some string < `bound` leads from `state` to an accepting state.
-    [[nodiscard]] bool acceptsBelow(StateID state, std::string_view bound) const;
     /// Indexed by `StateID`, state 0 is the start state.
     std::vector<State> states;
 };

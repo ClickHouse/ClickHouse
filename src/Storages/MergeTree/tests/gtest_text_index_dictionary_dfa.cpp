@@ -158,18 +158,20 @@ TEST(TextIndexDictionaryDFA, AcceptsInRangeIsExact)
     std::vector<std::string> bounds;
     std::copy_if(strings.begin(), strings.end(), std::back_inserter(bounds), [](const auto & s) { return s.size() <= 3; });
 
+    /// One cursor for all ranges, to check the reuse of states too.
     auto check = [&](const DFA & automaton, const auto & accepts)
     {
+        DFA::Cursor cursor(automaton);
         std::vector<std::string> accepted;
         std::copy_if(strings.begin(), strings.end(), std::back_inserter(accepted), accepts);
         for (const auto & begin : bounds)
         {
             auto first_accepted = std::lower_bound(accepted.begin(), accepted.end(), begin);
-            EXPECT_EQ(automaton.acceptsInRange(begin, std::nullopt), first_accepted != accepted.end()) << begin;
+            EXPECT_EQ(cursor.acceptsInRange(begin, std::nullopt), first_accepted != accepted.end()) << begin;
             for (const auto & end : bounds)
             {
                 const bool expected = first_accepted != accepted.end() && *first_accepted < end;
-                EXPECT_EQ(automaton.acceptsInRange(begin, end), expected) << "[" << begin << ", " << end << ")";
+                EXPECT_EQ(cursor.acceptsInRange(begin, end), expected) << "[" << begin << ", " << end << ")";
             }
         }
     };
@@ -193,12 +195,14 @@ TEST(TextIndexDictionaryDFA, AcceptsInRangeIsExact)
 
     /// Bytes compare as unsigned, as in the dictionary.
     auto high = DFA::literal("a\xff", true);
-    EXPECT_TRUE(high->acceptsInRange("a\xff", "b"));
-    EXPECT_TRUE(high->acceptsInRange(std::string("a\0", 2), "b"));
-    EXPECT_FALSE(high->acceptsInRange("a", "a\xff"));
-    EXPECT_FALSE(high->acceptsInRange("a\xff\x01", "a\xff\x01"));
+    DFA::Cursor high_cursor(*high);
+    EXPECT_TRUE(high_cursor.acceptsInRange("a\xff", "b"));
+    EXPECT_TRUE(high_cursor.acceptsInRange(std::string("a\0", 2), "b"));
+    EXPECT_FALSE(high_cursor.acceptsInRange("a", "a\xff"));
+    EXPECT_FALSE(high_cursor.acceptsInRange("a\xff\x01", "a\xff\x01"));
 
     DFA empty({{false, {{0, 255, 0}}}});
-    EXPECT_FALSE(empty.acceptsInRange("", std::nullopt));
-    EXPECT_FALSE(empty.acceptsInRange("", "b"));
+    DFA::Cursor empty_cursor(empty);
+    EXPECT_FALSE(empty_cursor.acceptsInRange("", std::nullopt));
+    EXPECT_FALSE(empty_cursor.acceptsInRange("", "b"));
 }
