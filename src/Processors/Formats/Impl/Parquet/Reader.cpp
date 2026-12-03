@@ -3473,11 +3473,14 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     /// subgroup that is a whole chunk is served the cached column itself, or written to the cache as
     /// decoded, without a copy. The chunk is read whole even if the block size settings ask for less,
     /// since the cache holds those rows anyway (but see below), and never together with another chunk.
-    /// The requested rows of lazy materialization, cached under their set (see `lookUpFilteredColumns`), are read in the
-    /// chunks as well, so that repeated reads of these rows cut them into the same subgroups.
-    const bool requested_rows_cached = rows_to_read && filtered_columns_cache_possible;
+    /// So is a row group with a column taken from the cache by the set of rows a read decodes (see `lookUpFilteredColumns`),
+    /// whatever is cached or written now: such an entry is keyed by its subgroup, so repeated reads of these rows must cut
+    /// them into the same subgroups.
+    bool filtered_lookups = false;
+    for (size_t i = 0; i < primitive_columns.size() && filtered_columns_cache_possible && !filtered_lookups; ++i)
+        filtered_lookups = !row_group.columns.at(i).served_from_cache && canCacheFilteredColumn(i);
     const bool aligned_with_columns_cache = !row_group.cached_columns.empty() || !row_group.columns_cache_writes.empty()
-        || requested_rows_cached;
+        || filtered_lookups;
     if (aligned_with_columns_cache)
     {
         /// Unless a whole chunk of the columns would take a large part of the memory the query may use, while the block
@@ -3523,7 +3526,8 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
         /// costs a copy, but a chunk served whole is a single block, processed by a single thread. E.g. a file of wide
         /// rows that fits in one chunk was processed by one thread from the cache, but by all of them when decoded.
         const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
-        const bool serve_requested_blocks = row_group.columns_cache_writes.empty() && 2 * rows_per_subgroup < chunk_rows;
+        const bool serve_requested_blocks = row_group.columns_cache_writes.empty() && !filtered_lookups
+            && 2 * rows_per_subgroup < chunk_rows;
         if (chunk_too_large)
             row_group.columns_cache_writes.clear();
         else if (!serve_requested_blocks)
@@ -5734,6 +5738,9 @@ void Reader::initFilteredColumnsCache()
 bool Reader::canCacheFilteredColumn(size_t primitive_idx) const
 {
     const PrimitiveColumnInfo & pc = primitive_columns.at(primitive_idx);
+    /// The first step is decoded for all rows, unless lazy materialization requests them.
+    if (pc.first_step_to_calculate == SIZE_MAX || (pc.first_step_to_calculate == 1 && !format_filter_info->rows_to_read))
+        return false;
     if (pc.idx_in_output_block >= columns_cache_identities.size() || columns_cache_identities[pc.idx_in_output_block] == 0)
         return false;
     if (pc.levels.back().rep != 0)

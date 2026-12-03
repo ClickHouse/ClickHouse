@@ -15,11 +15,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 FILE_PATH="${USER_FILES_PATH}/${FILE}"
 
-# Two row groups, NULLs in `n` every 1000 rows, 1000 distinct values in `t`.
+# Two row groups, NULLs in `n` every 1000 rows, 1000 distinct values in `t`, `g` a copy of `f`.
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
     SELECT number AS k, number % 7 AS f, toString(number * 7919) AS s, if(number % 1000 = 999, NULL, number) AS n, toInt16(number % 300) AS w,
-        concat(repeat('x', 40), toString(number % 1000)) AS t, [toUInt8(number % 3)] AS a
+        concat(repeat('x', 40), toString(number % 1000)) AS t, [toUInt8(number % 3)] AS a, number % 7 AS g
     FROM numbers(300000)
     SETTINGS output_format_parquet_row_group_size = 200000, engine_file_truncate_on_insert = 1"
 # Only a file that has not been modified for a few seconds is cached.
@@ -55,6 +55,17 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'same rows 3 hits', sum(ProfileEvents['ParquetFilteredColumnsCacheHits']) > 0
     FROM system.query_log
     WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_same_rows_3' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+# The rows of `f = 3` selected by `g`, of which nothing is cached, by a read that writes nothing and asks for small
+# blocks: its row groups are cut into the same subgroups as by the read that wrote the entries.
+$CLICKHOUSE_CLIENT --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_other_column" -q "SELECT count(), sum(cityHash64(s)), sum(w) FROM file('${FILE}', Parquet, 'g UInt64, s String, w Int16') WHERE g = 3 SETTINGS ${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1, input_format_parquet_max_block_size = 1000" | sed -e "s/^/other column\t/"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'other column hits', sum(ProfileEvents['ParquetFilteredColumnsCacheHits']) > 0, sum(ProfileEvents['ParquetFilteredColumnsCacheMisses'])
+    FROM system.query_log
+    WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_other_column' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+# Here the only column that could be cached under its rows is in the first step, which is decoded for all rows: a read
+# that writes nothing is read in the blocks the settings ask for.
+$CLICKHOUSE_CLIENT -q "SELECT 'first step only', max(blockSize()) <= 1000, sum(a[1]) FROM file('${FILE}', Parquet, 'g UInt64, a Array(UInt8)') WHERE g = 3 SETTINGS ${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1, input_format_parquet_max_block_size = 1000"
 # A nondeterministic filter: the values of the columns read after it belong to the rows of `k` read before it.
 check "rand" "SELECT countIf(w != toInt16(k % 300)), countIf(s != toString(k * 7919)), count() > 0 FROM ${SOURCE} WHERE f = 3 AND k % 2 = 0 AND rand() % 2 = 0"
 # NULLs replaced with the `DEFAULT` expression of `n`: the read reports them as missing values for the expression to fill
@@ -84,6 +95,11 @@ check_read_only()
 check_read_only "V1" "SELECT count(), sum(cityHash64(t)) FROM ${SOURCE} PREWHERE f + if(k < 100000 OR k % 11 = 0, 0, 100) = 3 AND t LIKE '%x77%'"
 # The last step reads an array, which is never cached.
 check_read_only "V2" "SELECT count(), sum(cityHash64(t)) FROM ${SOURCE} PREWHERE f = 3 AND t LIKE '%x77%' AND a[1] < 2"
+
+# With `s` and `w` cached whole, no column of this read is taken by its rows: a read that writes nothing is read in the
+# blocks the settings ask for.
+$CLICKHOUSE_CLIENT -q "SELECT sum(cityHash64(s)), sum(w) FROM ${SOURCE} SETTINGS ${SETTINGS}, use_columns_cache = 1" > /dev/null
+$CLICKHOUSE_CLIENT -q "SELECT 'whole columns', max(blockSize()) <= 1000, count(), sum(cityHash64(s)), sum(w) FROM ${SOURCE} WHERE f = 3 SETTINGS ${SETTINGS/enable_writes_to_columns_cache = 1/enable_writes_to_columns_cache = 0}, use_columns_cache = 1, input_format_parquet_max_block_size = 1000"
 
 echo "--- the cache was used"
 $CLICKHOUSE_CLIENT -q "
