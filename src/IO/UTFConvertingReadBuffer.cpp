@@ -2,6 +2,7 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
 #include <Common/Exception.h>
+#include <base/MemorySanitizer.h>
 #include <bit>
 
 #include "config.h"
@@ -20,13 +21,11 @@ namespace ErrorCodes
 
 namespace
 {
-/// BOM (Byte Order Mark) signatures for non-UTF-8 encodings
 constexpr uint8_t UTF16_LE_BOM[] = {0xFF, 0xFE};
 constexpr uint8_t UTF16_BE_BOM[] = {0xFE, 0xFF};
 constexpr uint8_t UTF32_LE_BOM[] = {0xFF, 0xFE, 0x00, 0x00};
 constexpr uint8_t UTF32_BE_BOM[] = {0x00, 0x00, 0xFE, 0xFF};
 
-/// Unicode replacement character for invalid sequences
 constexpr uint32_t REPLACEMENT_CHARACTER = 0xFFFD;
 
 /// UTF-16 surrogate ranges
@@ -143,7 +142,11 @@ void UTFConvertingReadBuffer::detectBOM()
 {
     uint8_t bom_buffer[4] = {};
     size_t bytes_read = 0;
-    bool called_next = false;
+    /// We can only rewind directly in `impl`'s current buffer when all peeked bytes came from a single
+    /// unchanged `working_buffer`. Once `impl->next` is called with `bytes_read > 0` (including at EOF
+    /// where `ReadBuffer::next` resets `working_buffer` to `Buffer(pos, pos)`), decrementing `impl->position`
+    /// would point before `working_buffer.begin` or lose the earlier chunk's bytes.
+    bool can_rewind_in_impl = true;
 
     while (bytes_read < 4)
     {
@@ -157,11 +160,14 @@ void UTFConvertingReadBuffer::detectBOM()
             {
                 break;
             }
+            if (bytes_read > 0)
+            {
+                can_rewind_in_impl = false;
+            }
             if (!impl->next())
             {
                 break;
             }
-            called_next = true;
         }
 
         size_t available = impl->available();
@@ -219,7 +225,7 @@ void UTFConvertingReadBuffer::detectBOM()
     encoding = Encoding::UTF8;
     if (bytes_read > 0)
     {
-        if (!called_next)
+        if (can_rewind_in_impl)
         {
             impl->position() -= bytes_read;
         }
@@ -566,6 +572,7 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
                 }
             }
 
+            __msan_unpoison(output_ptr, written);
             output_ptr += written;
             impl->ignore(num_units * 2);
         }
@@ -772,14 +779,11 @@ bool UTFConvertingReadBuffer::nextImpl()
     return false;
 }
 
-const ReadBuffer & UTFConvertingReadBuffer::getWrappedReadBufferWithSyncedPosition() const
+bool UTFConvertingReadBuffer::isPassthroughUTF8() const
 {
-    if (encoding == Encoding::UTF8 && !working_buffer.empty() && working_buffer.begin() == impl->buffer().begin()
-        && pos >= impl->buffer().begin() && pos <= impl->buffer().end())
-    {
-        impl->position() = pos;
-    }
-    return *impl;
+    return bom_detected && encoding == Encoding::UTF8 && !working_buffer.empty()
+        && working_buffer.begin() == impl->buffer().begin()
+        && pos >= impl->buffer().begin() && pos <= impl->buffer().end();
 }
 
 bool UTFConvertingReadBuffer::poll(size_t timeout_microseconds)

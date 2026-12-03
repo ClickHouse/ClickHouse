@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/WithFileSize.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/copyData.h>
 
@@ -208,4 +210,47 @@ TEST(UTFConvertingReadBuffer, FailCloseOnInvalidSequences)
     EXPECT_NO_THROW(copyData(utf_replace, out_replace));
     out_replace.finalize();
     EXPECT_NE(output_replace.find("\xEF\xBF\xBD"), String::npos);
+}
+
+TEST(UTFConvertingReadBuffer, ShortZeroPrefixInsidePeekableAtEOF)
+{
+    /// Reproduces `DESCRIBE TABLE format('\0')`: a 1-byte `0x00` matches a potential UTF-32LE/UTF-16BE
+    /// BOM prefix, then `impl->next` returns `false` on EOF. `detectBOM` must preserve the byte via
+    /// `pending_bytes` instead of rewinding `impl->position` after `ReadBuffer::next` emptied its buffer.
+    for (const String & input : {String("\0", 1), String("\0\0", 2), String("\0\0\xFE", 3)})
+    {
+        auto raw = std::make_unique<ReadBufferFromString>(input);
+        PeekableReadBuffer peekable(*raw);
+        UTFConvertingReadBuffer utf_in(peekable);
+
+        String output;
+        WriteBufferFromString out(output);
+        copyData(utf_in, out);
+        out.finalize();
+
+        EXPECT_EQ(output, input);
+        EXPECT_EQ(utf_in.getEncoding(), UTFConvertingReadBuffer::Encoding::UTF8);
+        EXPECT_TRUE(utf_in.eof());
+    }
+}
+
+TEST(UTFConvertingReadBuffer, DataOffsetThroughPeekableAndUTFPassthrough)
+{
+    String input = "1\nhello\n";
+    auto raw = std::make_unique<ReadBufferFromString>(input);
+    UTFConvertingReadBuffer utf_in(*raw);
+    PeekableReadBuffer peekable(utf_in);
+
+    EXPECT_FALSE(peekable.eof());
+    EXPECT_EQ(getDataOffsetMaybeCompressed(peekable), 0U);
+
+    peekable.ignore(2);
+    EXPECT_EQ(getDataOffsetMaybeCompressed(peekable), 2U);
+
+    String rest;
+    WriteBufferFromString out(rest);
+    copyData(peekable, out);
+    out.finalize();
+    EXPECT_EQ(rest, "hello\n");
+    EXPECT_EQ(getDataOffsetMaybeCompressed(peekable), input.size());
 }

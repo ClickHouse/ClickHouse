@@ -6,6 +6,8 @@
 #include <IO/UTFConvertingReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 
+#include <utility>
+
 
 namespace DB
 {
@@ -72,26 +74,93 @@ bool isBufferWithFileSize(const ReadBuffer & in)
     return dynamic_cast<const WithFileSize *>(&in) != nullptr;
 }
 
-size_t getDataOffsetMaybeCompressed(const ReadBuffer & in)
+namespace
+{
+
+size_t adjustIntraBufferOffset(size_t base_offset, const ReadBuffer & outer, const ReadBuffer & inner)
+{
+    if (outer.buffer().begin() != inner.buffer().begin())
+    {
+        return base_offset;
+    }
+    if (inner.position() < inner.buffer().begin() || inner.position() > inner.buffer().end())
+    {
+        return base_offset;
+    }
+
+    if (outer.position() >= inner.position())
+    {
+        return base_offset + static_cast<size_t>(outer.position() - inner.position());
+    }
+
+    const size_t rewind = static_cast<size_t>(inner.position() - outer.position());
+    return base_offset >= rewind ? base_offset - rewind : 0;
+}
+
+/// Returns `{offset_in_bytes, shares_raw_byte_units}`.
+/// When `shares_raw_byte_units` is true, outer passthrough wrappers (`PeekableReadBuffer` or
+/// `UTFConvertingReadBuffer` in UTF-8 passthrough mode) adjust the offset for their intra-buffer cursor
+/// without mutating wrapped buffers or mixing compressed/UTF-16 byte units with UTF-8 offsets.
+std::pair<size_t, bool> getDataOffsetAndRawnessMaybeCompressed(const ReadBuffer & in)
 {
     if (const auto * delegate = dynamic_cast<const ReadBufferFromFileDecorator *>(&in))
     {
-        return getDataOffsetMaybeCompressed(delegate->getWrappedReadBuffer());
-    }
-    if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&in))
-    {
-        return getDataOffsetMaybeCompressed(utf_converting->getWrappedReadBufferWithSyncedPosition());
+        const auto & wrapped = delegate->getWrappedReadBuffer();
+        auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(wrapped);
+        if (is_raw && !delegate->buffer().empty() && delegate->buffer().begin() != wrapped.buffer().begin())
+        {
+            offset += delegate->offset();
+        }
+        else if (is_raw)
+        {
+            offset = adjustIntraBufferOffset(offset, *delegate, wrapped);
+        }
+        return {offset, is_raw};
     }
     if (const auto * compressed = dynamic_cast<const CompressedReadBufferWrapper *>(&in))
     {
-        return getDataOffsetMaybeCompressed(compressed->getWrappedReadBuffer());
+        return {getDataOffsetMaybeCompressed(compressed->getWrappedReadBuffer()), false};
+    }
+    if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&in))
+    {
+        const auto & wrapped = utf_converting->getWrappedReadBuffer();
+        auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(wrapped);
+        if (!is_raw || !utf_converting->isPassthroughUTF8())
+        {
+            return {offset, false};
+        }
+
+        return {adjustIntraBufferOffset(offset, *utf_converting, wrapped), true};
     }
     if (const auto * peekable = dynamic_cast<const PeekableReadBuffer *>(&in))
     {
-        return getDataOffsetMaybeCompressed(peekable->getSubBuffer());
+        const auto & sub_buf = peekable->getSubBuffer();
+        auto [offset, is_raw] = getDataOffsetAndRawnessMaybeCompressed(sub_buf);
+        if (!is_raw)
+        {
+            return {offset, false};
+        }
+
+        if (!peekable->isReadingFromOwnMemory())
+        {
+            offset = adjustIntraBufferOffset(offset, *peekable, sub_buf);
+        }
+        else
+        {
+            const size_t unread = peekable->available();
+            offset = offset >= unread ? offset - unread : 0;
+        }
+        return {offset, true};
     }
 
-    return in.count();
+    return {in.count(), true};
+}
+
+}
+
+size_t getDataOffsetMaybeCompressed(const ReadBuffer & in)
+{
+    return getDataOffsetAndRawnessMaybeCompressed(in).first;
 }
 
 }

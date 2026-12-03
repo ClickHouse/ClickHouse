@@ -1446,11 +1446,26 @@ void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
 String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_)
 {
     const auto & additional_info_getter = getCreators(name).additional_info_for_schema_cache_getter;
-    if (!additional_info_getter)
-        return "";
-
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
-    return additional_info_getter(format_settings);
+    String result = additional_info_getter ? additional_info_getter(format_settings) : "";
+
+    if (shouldDetectUTFBOM(name))
+    {
+        if (!format_settings.detect_utf_bom)
+        {
+            if (!result.empty())
+                result += ", ";
+            result += "detect_utf_bom=false";
+        }
+        if (!format_settings.utf_replace_invalid_sequences)
+        {
+            if (!result.empty())
+                result += ", ";
+            result += "utf_replace_invalid_sequences=false";
+        }
+    }
+
+    return result;
 }
 
 bool FormatFactory::shouldDetectUTFBOM(const String & format_name, const FormatSettings & format_settings) const
@@ -1465,6 +1480,7 @@ bool FormatFactory::shouldDetectUTFBOM(const String & format_name) const
 {
     String format_lower = boost::to_lower_copy(format_name);
     return format_lower.starts_with("csv") || format_lower.starts_with("tsv") || format_lower.starts_with("tabseparated")
+        || format_lower == "raw" || format_lower.starts_with("rawwith")
         || format_lower.starts_with("customseparated") || format_lower.starts_with("json") || format_lower.starts_with("ndjson");
 }
 

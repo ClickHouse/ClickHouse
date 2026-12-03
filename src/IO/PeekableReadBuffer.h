@@ -92,6 +92,8 @@ public:
 
     [[nodiscard]] const ReadBuffer & getSubBuffer() const { return *sub_buf; }
 
+    [[nodiscard]] bool isReadingFromOwnMemory() const { return currentlyReadFromOwnMemory(); }
+
 private:
     bool nextImpl() override;
 
