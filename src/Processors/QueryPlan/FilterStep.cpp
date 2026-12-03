@@ -714,6 +714,17 @@ FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWi
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
+}
+
+IQueryPlanStep::ColumnsToSubcolumns FilterStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & replaced)
+{
+    return readSubcolumnsOfInputs(actions_dag, needed, replaced.front());
+}
+
 FilterStep::RemoveUnusedColumnsResult
 FilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {

@@ -259,6 +259,19 @@ void SortingStep::updateOutputHeader()
     output_header = input_headers.front();
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    auto needed_of_input = needed;
+    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
+        for (const auto & column : *description)
+            needed_of_input.erase(column.column_name);
+
+    for (const auto & column : limit_by_columns)
+        needed_of_input.erase(column);
+
+    return {needed_of_input};
+}
+
 void SortingStep::updateLimitByHint(
     Names limit_by_columns_,
     UInt64 limit_by_length_,

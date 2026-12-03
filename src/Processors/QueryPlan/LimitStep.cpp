@@ -78,6 +78,15 @@ LimitStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneed
     return result;
 }
 
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> LimitStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    auto needed_of_input = needed;
+    for (const auto & column : description)
+        needed_of_input.erase(column.column_name);
+
+    return {needed_of_input};
+}
+
 void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     /// WITH TIES compares adjacent rows under `description`, so it needs a single ordered
