@@ -1115,12 +1115,24 @@ void TimeSeriesSink::onStart()
     /// also across sibling branches (e.g. two materialized views) converging on the same `TimeSeries`
     /// table. Creating them in the constructor instead would build them with an empty registry, and the
     /// check would be shared only by the accident of every sink of the query being constructed before
-    /// any of them writes anything.
+    /// any of them writes anything. An `INSERT` whose pipeline is reset without running (an asynchronous
+    /// insert) never gets here and does not build them.
+    initPipelines();
+}
+
+
+void TimeSeriesSink::initPipelines()
+{
+    if (pipelines_initialized)
+        return;
+
     if (insert_tags_and_samples)
         initTagsAndSamplesPipelines();
 
     if (insert_metric_families)
         initMetricFamiliesPipeline();
+
+    pipelines_initialized = true;
 }
 
 
@@ -1128,6 +1140,8 @@ void TimeSeriesSink::consume(Chunk & chunk)
 {
     if (!chunk.getNumRows())
         return;
+
+    initPipelines();
 
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
