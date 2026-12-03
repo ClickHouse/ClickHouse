@@ -422,6 +422,7 @@ namespace DB
     PAUSEABLE(merge_tree_leader_election_pause_after_restore_admission) \
     PAUSEABLE(merge_tree_leader_election_pause_heartbeat) \
     PAUSEABLE_ONCE(merge_tree_readers_chain_pause_before_next_reader) \
+    PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
     PAUSEABLE(rmt_mutate_task_pause_in_prepare) \
