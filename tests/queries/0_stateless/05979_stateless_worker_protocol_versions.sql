@@ -4,8 +4,8 @@
 
 -- With `distributed_plan_check_worker_versions` the initiator takes the query plan serialization version of the workers of a
 -- static cluster from the configuration (`stateless_worker_client.query_plan_serialization_version`) before the plan is split,
--- and runs the query locally when a worker has no version or one that differs from its own. The worker is this server;
--- failpoints make the initiator take another version for it.
+-- and writes the plan at the lowest of them and its own; a worker without a version is not used, so the query runs locally. The
+-- worker is this server; failpoints make the initiator take another version for it.
 
 DROP TABLE IF EXISTS t_05979;
 CREATE TABLE t_05979 (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY key;
@@ -31,8 +31,7 @@ SYSTEM DISABLE FAILPOINT stateless_worker_report_no_plan_version;
 
 SELECT 'previous release';
 SYSTEM ENABLE FAILPOINT stateless_worker_report_previous_plan_version;
-SELECT count(), sum(v) FROM t_05979 WHERE v % 7 = 1 SETTINGS log_comment = '05979_previous_release';
-SELECT count(), sum(v) FROM t_05979 WHERE v % 7 = 1 SETTINGS distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+SELECT count(), sum(v) FROM t_05979 WHERE v % 7 = 1 SETTINGS log_comment = '05979_previous_release', distributed_plan_fallback_to_local_execution = 0;
 SYSTEM DISABLE FAILPOINT stateless_worker_report_previous_plan_version;
 
 SET make_distributed_plan = 0;
@@ -40,7 +39,7 @@ SYSTEM FLUSH LOGS query_log, text_log;
 
 SELECT '-- configured: the workers have the version of this server, so the plan is written at it and distributes.';
 SELECT '-- no version: a worker without a version is not used, so the query runs locally with the reason.';
-SELECT '-- previous release: a worker of another release is not used, so the query runs locally with the reason.';
+SELECT '-- previous release: a worker of the previous release, so the plan is written at the version below this server and distributes.';
 WITH
     initial AS
     (

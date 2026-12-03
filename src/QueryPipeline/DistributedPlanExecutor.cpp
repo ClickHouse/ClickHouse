@@ -1405,9 +1405,10 @@ static WorkerAddress resolveWorkerAddress(
     return address;
 }
 
-/// Every worker must report this server's query plan serialization version.
+/// The query plan serialization version to write at: the lowest of this server's and the workers'.
 static StatelessWorkersCompatibility checkWorkerProtocolVersions(const StatelessWorkerAllocation & allocation)
 {
+    UInt64 plan_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
     for (const auto & address : allocation.getAddresses())
     {
         std::optional<UInt64> reported = address.query_plan_serialization_version;
@@ -1418,11 +1419,12 @@ static StatelessWorkersCompatibility checkWorkerProtocolVersions(const Stateless
 
         if (!reported)
             return {fmt::format("worker {} reported no query plan serialization version", address.host), 0};
-        if (*reported != DBMS_QUERY_PLAN_SERIALIZATION_VERSION)
-            return {fmt::format("worker {} has query plan serialization version {}, this server {}",
-                address.host, *reported, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), 0};
+        if (*reported < DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION)
+            return {fmt::format("worker {} has query plan serialization version {}, below the oldest that this server writes, {}",
+                address.host, *reported, DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION), 0};
+        plan_version = std::min(plan_version, *reported);
     }
-    return {{}, DBMS_QUERY_PLAN_SERIALIZATION_VERSION};
+    return {{}, plan_version};
 }
 
 StatelessWorkersCompatibility getStatelessWorkersCompatibility(const ContextPtr & context)
