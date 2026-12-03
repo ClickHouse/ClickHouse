@@ -66,6 +66,8 @@ add_contrib (abseil-cpp-cmake abseil-cpp)
 
 # zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
 # which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+# The code generators of this section link with it, so in the clang-tidy build `clickhouse_deflate` is compiled
+# with the original launchers as well: see `src/IO/Deflate/CMakeLists.txt`.
 add_library (_zlib INTERFACE)
 target_link_libraries (_zlib INTERFACE clickhouse_deflate)
 target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
