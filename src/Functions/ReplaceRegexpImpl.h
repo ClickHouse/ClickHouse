@@ -9,6 +9,7 @@
 #include <Functions/ReplaceRegexpModeController.h>
 #include <Functions/ReplaceStringImpl.h>
 #include <Interpreters/JIT/CompileRegexp.h>
+#include <base/arithmeticOverflow.h>
 #include <base/types.h>
 
 #include <functional>
@@ -21,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 enum class ReplaceRegexpTraits : uint8_t
@@ -346,6 +348,29 @@ struct ReplaceRegexpImpl
                 literal_pos += instr.literal.size();
             }
         }
+
+        /// An upper bound of the size of the replacement of a match of `match_length` bytes with these captures.
+        size_t replacementSizeBound(size_t match_length, const uint8_t * const * capture_starts, const uint8_t * const * capture_ends) const
+        {
+            /// Every capturing group is a part of the match, so this bound is cheap. Its excess stays in the capacity of the
+            /// result, so if it can be large, the size is computed exactly.
+            static constexpr size_t max_excess = 65536;
+            size_t substitutions_bound = 0;
+            if (!common::mulOverflow(num_substitutions, match_length, substitutions_bound) && substitutions_bound <= max_excess)
+                return literals.size() + substitutions_bound;
+
+            size_t size = literals.size();
+            for (const auto & step : steps)
+            {
+                if (step.substitution_num < 0)
+                    continue;
+                const uint8_t * s = capture_starts[step.substitution_num];
+                const uint8_t * e = capture_ends[step.substitution_num];
+                if (s != nullptr && e != nullptr && common::addOverflow(size, static_cast<size_t>(e - s), size))
+                    throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The result of a regular expression replacement is too large");
+            }
+            return size;
+        }
     };
 
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
@@ -383,9 +408,11 @@ struct ReplaceRegexpImpl
                 const size_t match_length = match_end - match_start;
 
                 const size_t bytes_to_copy = match_start - copy_pos;
-                /// Every capturing group is a part of the match, so this is enough for the prefix and the replacement.
-                res_data.reserve(
-                    res_offset + bytes_to_copy + instructions.literals.size() + instructions.num_substitutions * match_length);
+                /// The writes below do not check the capacity.
+                size_t new_size = res_offset + bytes_to_copy;
+                if (common::addOverflow(new_size, instructions.replacementSizeBound(match_length, capture_starts, capture_ends), new_size))
+                    throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The result of a regular expression replacement is too large");
+                res_data.reserve(new_size);
                 char * out = reinterpret_cast<char *>(res_data.data() + res_offset);
                 memcpySmallAllowReadWriteOverflow15(out, haystack_data + copy_pos, bytes_to_copy);
                 out += bytes_to_copy;
