@@ -5800,6 +5800,13 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             if (scope_ptr->scope_node->getNodeType() == QueryTreeNodeType::QUERY)
                 break;
         }
+
+        if (is_resolved_from_expression_arguments)
+        {
+            /// An argument of a lambda is used inside an aggregate function, but it was resolved where the lambda is called,
+            /// where the keys are Nullable. The rest of the expression has to be resolved with the keys as they are here.
+            restoreNullableGroupByKeysInAggregateFunctionArgument(node, scope);
+        }
     }
     else
     {
@@ -5863,12 +5870,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
             if (at_source_scope)
                 break;
         }
-    }
-    else if (is_resolved_from_expression_arguments)
-    {
-        /// An argument of a lambda is used inside an aggregate function, but it was resolved where the lambda is called,
-        /// where the keys are Nullable. The rest of the expression has to be resolved with the keys as they are here.
-        restoreNullableGroupByKeysInAggregateFunctionArgument(node, scope);
     }
 
     if (!is_nullable_group_by_key_in_aggregate_function)
