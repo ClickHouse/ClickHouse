@@ -154,14 +154,99 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
     return columns;
 }
 
-/// A lane: groups the rows of the chunks it takes on a stream of its own, and then emits its groups, for the merge.
+/// The groups of a `GROUP BY` in one hash table, which the lanes add their batches to at once, on a stream of its own, which
+/// outlives them.
+struct GPUHashGroups
+{
+    GPUHashGroups(const Layout & layout, size_t expected_groups)
+        : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
+        , group_by(layout.key_types, layout.value_types, layout.aggregates, expected_groups, cuda::stream_ref{stream->get()})
+    {
+    }
+
+    const std::shared_ptr<GPU::StreamPtr> stream;
+    GPU::CucoGroupBy group_by;
+};
+
+using GPUHashGroupsPtr = std::shared_ptr<GPUHashGroups>;
+
+/// A slice of the groups of the hash table that a merge emits has at least this many rows, so that what comes after takes them
+/// at once: 54M groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
+constexpr size_t min_rows_per_slice = 1UL << 20;
+
+/** The hash table of a step whose lanes all add their rows to it, rather than group them each through cuDF. Keys that
+  * `CucoGroupBy` takes go into it, whatever `CudfGroupBy` would choose by the first batch: with warm data it was faster than
+  * each of those strategies on TPC-H. Of 7 groups, 0.57 s rather than 0.82 s of a streaming groupby; of A18, whose keys
+  * come sorted, 0.48 s rather than 0.65 s of sorted runs; of A17, 0.78 s rather than 3.15 s of a hash groupby per batch.
+  */
+class GPUHashTable
+{
+public:
+    GPUHashTable(const Layout & layout, size_t expected_groups, size_t max_slices_, StatsCollectingParams stats_collecting_params_)
+        : groups(std::make_shared<GPUHashGroups>(layout, expected_groups))
+        , max_slices(max_slices_)
+        , stats_collecting_params(std::move(stats_collecting_params_))
+    {
+    }
+
+    GPU::CucoGroupBy & groupBy() { return groups->group_by; }
+
+    /// Once every lane is finished: slice `index` of the groups, on the device; the first call finalizes them.
+    Chunk slice(const Layout & layout, size_t index)
+    {
+        std::call_once(finalized, [&]
+        {
+            Stopwatch watch;
+            num_groups = groups->group_by.finalize();
+            ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+            if (stats_collecting_params.isCollectionAndUseEnabled())
+                GPUGroupsStatistics::instance().update(num_groups, stats_collecting_params);
+            num_slices = std::clamp<size_t>(num_groups / min_rows_per_slice, 1, max_slices);
+        });
+        if (num_groups == 0 || index >= num_slices)
+            return {};
+
+        const size_t begin = num_groups * index / num_slices;
+        const size_t end = num_groups * (index + 1) / num_slices;
+        auto device_batch = std::make_shared<GPUChunk>(groups->stream, end - begin);
+        for (size_t i = 0; i < layout.key_positions.size(); ++i)
+            device_batch->addColumn(sliceOf(groups->group_by.key(i), begin, end));
+        for (size_t i = 0; i < layout.aggregates.size(); ++i)
+            device_batch->addColumn(sliceOf(groups->group_by.value(i), begin, end));
+        device_batch->holdMemory(groups);
+        return toChunk(std::move(device_batch));
+    }
+
+private:
+    static GPU::DeviceColumnView sliceOf(const GPU::DeviceColumnView & column, size_t begin, size_t end)
+    {
+        return GPU::DeviceFixedColumn{
+            .element_type = column.fixed.element_type,
+            .data = column.fixed.data + begin * GPU::sizeOf(column.fixed.element_type),
+            .rows = end - begin};
+    }
+
+    const GPUHashGroupsPtr groups;
+    const size_t max_slices;
+    const StatsCollectingParams stats_collecting_params;
+    std::once_flag finalized;
+    size_t num_groups = 0;
+    size_t num_slices = 0;
+};
+
+using GPUHashTablePtr = std::shared_ptr<GPUHashTable>;
+
+/// A lane: groups the rows of the chunks it takes on a stream of its own, into groups of its own through cuDF or into the hash
+/// table of the step, and then emits its groups, none of the table, for the merge.
 class GPUGroupingTransform : public IAccumulatingTransform
 {
 public:
-    GPUGroupingTransform(Layout layout_, size_t num_parts)
+    GPUGroupingTransform(Layout layout_, size_t num_parts, GPUHashTablePtr table_)
         : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
         , layout(std::move(layout_))
-        , lane(std::make_shared<GPUGroups>(layout, num_parts))
+        , table(std::move(table_))
+        , lane(table ? nullptr : std::make_shared<GPUGroups>(layout, num_parts))
+        , stream(lane ? lane->stream : std::make_shared<GPU::StreamPtr>(GPU::createStream()))
     {
     }
 
@@ -171,11 +256,21 @@ protected:
     void consume(Chunk chunk) override
     {
         const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
-        device_batch->switchStream(lane->stream);
+        device_batch->switchStream(stream);
 
         Stopwatch watch;
-        lane->group_by.addBatch(
-            columnsAt(*device_batch, layout.key_positions), columnsAt(*device_batch, layout.value_positions), device_batch->filterMask());
+        const auto keys = columnsAt(*device_batch, layout.key_positions);
+        const auto values = columnsAt(*device_batch, layout.value_positions);
+        if (table)
+        {
+            table->groupBy().addBatch(keys, values, device_batch->filterMask(), cuda::stream_ref{stream->get()});
+            /// The rows the table kept aside are added from it at the next batch of the lane.
+            previous = device_batch;
+        }
+        else
+        {
+            lane->group_by.addBatch(keys, values, device_batch->filterMask());
+        }
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
@@ -186,6 +281,9 @@ protected:
         if (generated)
             return {};
         generated = true;
+        if (table)
+            table->groupBy().finishStream(cuda::stream_ref{stream->get()});
+        previous.reset();
 
         Chunk chunk(Columns{}, 1);
         chunk.getChunkInfos().add(std::make_shared<LaneGroupsInfo>(lane));
@@ -194,7 +292,10 @@ protected:
 
 private:
     const Layout layout;
+    const GPUHashTablePtr table;
     const GPUGroupsPtr lane;
+    const std::shared_ptr<GPU::StreamPtr> stream;
+    GPUChunkPtr previous;
     bool generated = false;
 };
 
@@ -272,151 +373,16 @@ GPUChunkPtr rowOverNoRows(const Columns & row, const std::vector<GPU::GPUElement
     return device_batch;
 }
 
-/// The groups of a `GROUP BY` in one hash table, which the lanes add their batches to at once, on a stream of its own, which
-/// outlives them.
-struct GPUHashGroups
-{
-    GPUHashGroups(const Layout & layout, size_t expected_groups)
-        : stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-        , group_by(layout.key_types, layout.value_types, layout.aggregates, expected_groups, cuda::stream_ref{stream->get()})
-    {
-    }
-
-    const std::shared_ptr<GPU::StreamPtr> stream;
-    GPU::CucoGroupBy group_by;
-};
-
-using GPUHashGroupsPtr = std::shared_ptr<GPUHashGroups>;
-
-/// A lane of a `GROUP BY` in one hash table: adds the rows of the chunks it takes to the table on a stream of its own, and
-/// emits a chunk of no rows once its input is done, for the finalize.
-class GPUHashGroupingTransform : public IAccumulatingTransform
-{
-public:
-    GPUHashGroupingTransform(Layout layout_, GPUHashGroupsPtr groups_)
-        : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
-        , layout(std::move(layout_))
-        , groups(std::move(groups_))
-        , stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
-    {
-    }
-
-    String getName() const override { return "GPUHashGrouping"; }
-
-protected:
-    void consume(Chunk chunk) override
-    {
-        const GPUChunkPtr device_batch = extractGPUChunk(chunk, getName());
-        device_batch->switchStream(stream);
-
-        Stopwatch watch;
-        groups->group_by.addBatch(
-            columnsAt(*device_batch, layout.key_positions),
-            columnsAt(*device_batch, layout.value_positions),
-            device_batch->filterMask(),
-            cuda::stream_ref{stream->get()});
-        /// The rows the table kept aside are added from it at the next batch of the lane.
-        previous = device_batch;
-        ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
-        ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
-        ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
-    }
-
-    Chunk generate() override
-    {
-        if (generated)
-            return {};
-        generated = true;
-        groups->group_by.finishStream(cuda::stream_ref{stream->get()});
-        previous.reset();
-        return Chunk(Columns{}, 1);
-    }
-
-private:
-    const Layout layout;
-    const GPUHashGroupsPtr groups;
-    const std::shared_ptr<GPU::StreamPtr> stream;
-    GPUChunkPtr previous;
-    bool generated = false;
-};
-
-/// A slice of the groups that `GPUHashFinalizeTransform` emits has at least this many rows.
-constexpr size_t min_rows_per_slice = 1UL << 20;
-
-/// Once every lane is done: the groups of the hash table, on its stream, on the device, in up to `max_slices` chunks, so
-/// that what comes after takes them at once: 54M groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
-class GPUHashFinalizeTransform : public IAccumulatingTransform
-{
-public:
-    GPUHashFinalizeTransform(Layout layout_, GPUHashGroupsPtr groups_, size_t max_slices_, StatsCollectingParams stats_collecting_params_)
-        : IAccumulatingTransform(gpuPortHeader(), gpuPortHeader())
-        , layout(std::move(layout_))
-        , groups(std::move(groups_))
-        , max_slices(max_slices_)
-        , stats_collecting_params(std::move(stats_collecting_params_))
-    {
-    }
-
-    String getName() const override { return "GPUHashFinalize"; }
-
-protected:
-    void consume(Chunk) override { }
-
-    Chunk generate() override
-    {
-        if (!finalized)
-        {
-            finalized = true;
-            Stopwatch watch;
-            num_groups = groups->group_by.finalize();
-            ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
-            if (stats_collecting_params.isCollectionAndUseEnabled())
-                GPUGroupsStatistics::instance().update(num_groups, stats_collecting_params);
-            num_slices = std::clamp<size_t>(num_groups / min_rows_per_slice, 1, max_slices);
-        }
-        if (next_slice == num_slices || num_groups == 0)
-            return {};
-
-        const size_t begin = num_groups * next_slice / num_slices;
-        const size_t end = num_groups * (next_slice + 1) / num_slices;
-        ++next_slice;
-        auto device_batch = std::make_shared<GPUChunk>(groups->stream, end - begin);
-        for (size_t i = 0; i < layout.key_positions.size(); ++i)
-            device_batch->addColumn(sliceOf(groups->group_by.key(i), begin, end));
-        for (size_t i = 0; i < layout.aggregates.size(); ++i)
-            device_batch->addColumn(sliceOf(groups->group_by.value(i), begin, end));
-        device_batch->holdMemory(groups);
-        return toChunk(std::move(device_batch));
-    }
-
-private:
-    static GPU::DeviceColumnView sliceOf(const GPU::DeviceColumnView & column, size_t begin, size_t end)
-    {
-        return GPU::DeviceFixedColumn{
-            .element_type = column.fixed.element_type,
-            .data = column.fixed.data + begin * GPU::sizeOf(column.fixed.element_type),
-            .rows = end - begin};
-    }
-
-    const Layout layout;
-    const GPUHashGroupsPtr groups;
-    const size_t max_slices;
-    const StatsCollectingParams stats_collecting_params;
-    bool finalized = false;
-    size_t num_groups = 0;
-    size_t num_slices = 0;
-    size_t next_slice = 0;
-};
-
 /// Merges one part of the groups of every lane, on a stream of its own, and emits them, on the device. The keys of
-/// different parts differ, so the parts are the groups of the aggregation.
+/// different parts differ, so the parts are the groups of the aggregation. Of the hash table, it emits a slice of its groups.
 class GPUMergePartTransform : public ISimpleTransform
 {
 public:
-    GPUMergePartTransform(Layout layout_, std::optional<Columns> result_over_no_rows_)
+    GPUMergePartTransform(Layout layout_, std::optional<Columns> result_over_no_rows_, GPUHashTablePtr table_)
         : ISimpleTransform(gpuPortHeader(), gpuPortHeader(), /*skip_empty_chunks=*/true)
         , layout(std::move(layout_))
         , result_over_no_rows(std::move(result_over_no_rows_))
+        , table(std::move(table_))
     {
     }
 
@@ -427,6 +393,11 @@ protected:
     {
         const auto info = infoOrThrow<LanePartInfo>(chunk, getName());
         chunk.clear();
+        if (table)
+        {
+            chunk = table->slice(layout, info->part);
+            return;
+        }
 
         Stopwatch watch;
         const auto merged = std::make_shared<GPUGroups>(layout, 1);
@@ -460,6 +431,7 @@ protected:
 private:
     const Layout layout;
     const std::optional<Columns> result_over_no_rows;
+    const GPUHashTablePtr table;
 };
 
 }
@@ -553,6 +525,11 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
 {
     const size_t num_lanes = std::min(pipeline.getNumStreams(), max_lanes);
 
+    /// With keys, the lanes split their groups into as many parts as there are lanes, and the merges emit as many slices of the
+    /// hash table at most; without, the one group is one part.
+    const size_t num_parts = keys.empty() ? 1 : num_lanes;
+
+    GPUHashTablePtr table;
     if (!keys.empty() && GPU::CucoGroupBy::canGroup(layout.key_types, layout.value_types, layout.aggregates))
     {
         size_t expected_groups = 0;
@@ -561,27 +538,18 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
             if (const auto hint = GPUGroupsStatistics::instance().get(stats_collecting_params))
                 expected_groups = std::min(*hint, stats_collecting_params.max_size_to_preallocate);
         }
-        auto groups = std::make_shared<GPUHashGroups>(layout, expected_groups);
-        pipeline.resize(num_lanes);
-        pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUHashGroupingTransform>(layout, groups); });
-        pipeline.resize(1);
-        pipeline.addSimpleTransform([&](const SharedHeader &)
-        {
-            return std::make_shared<GPUHashFinalizeTransform>(layout, groups, num_lanes, stats_collecting_params);
-        });
-        pipeline.resize(num_lanes);
-        return;
+        table = std::make_shared<GPUHashTable>(layout, expected_groups, num_parts, stats_collecting_params);
     }
 
-    /// With keys, the lanes split their groups into as many parts as there are lanes; without, the one group is one part.
-    const size_t num_parts = keys.empty() ? 1 : num_lanes;
-
     pipeline.resize(num_lanes);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(layout, num_parts); });
+    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUGroupingTransform>(layout, num_parts, table); });
     pipeline.resize(1);
     pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUSplitLanesTransform>(num_parts); });
     pipeline.resize(num_parts);
-    pipeline.addSimpleTransform([&](const SharedHeader &) { return std::make_shared<GPUMergePartTransform>(layout, result_over_no_rows); });
+    pipeline.addSimpleTransform([&](const SharedHeader &)
+    {
+        return std::make_shared<GPUMergePartTransform>(layout, result_over_no_rows, table);
+    });
 }
 
 void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
