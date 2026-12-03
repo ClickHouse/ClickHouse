@@ -8,6 +8,7 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -71,6 +72,21 @@ bool isDeterministic(const IAST & ast, const ContextPtr & context)
             return false;
     }
     return std::ranges::all_of(ast.children, [&](const auto & child) { return isDeterministic(*child, context); });
+}
+
+/// The names of the identifiers in an expression.
+VectorWithMemoryTracking<String> getIdentifierNames(const IAST & ast)
+{
+    VectorWithMemoryTracking<String> names;
+    auto collect = [&](const auto & self, const IAST & node) -> void
+    {
+        if (const auto * identifier = node.as<ASTIdentifier>())
+            names.push_back(identifier->name());
+        for (const auto & child : node.children)
+            self(self, *child);
+    };
+    collect(collect, ast);
+    return names;
 }
 
 std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOptimizationSettings & settings)
@@ -161,15 +177,36 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     /// A part written before a column was added evaluates the default expression of the column when it is read. The two
     /// reads must give a row the same value, and the query must not evaluate the default for rows its filters drop, which
     /// the read without them would do (for example, a default that throws for such a row).
+    /// A default can refer to other columns, which take their own defaults, and a subcolumn takes the default of its column.
     const auto & columns = read->getStorageMetadata()->getColumns();
+    auto get_name_in_storage = [&](const String & name) -> std::optional<String>
+    {
+        if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            return column->getNameInStorage();
+        return std::nullopt;
+    };
+    VectorWithMemoryTracking<String> to_check;
+    UnorderedSetWithMemoryTracking<String> checked;
     for (const auto & name : read->getAllColumnNames())
     {
+        if (auto name_in_storage = get_name_in_storage(name); name_in_storage && checked.insert(*name_in_storage).second)
+            to_check.push_back(std::move(*name_in_storage));
+    }
+    while (!to_check.empty())
+    {
+        const String name = std::move(to_check.back());
+        to_check.pop_back();
         const auto column_default = columns.getDefault(name);
         if (!column_default || !column_default->expression)
             continue;
         if (!isDeterministic(*column_default->expression, read->getContext()))
             return reject(fmt::format("the default expression of column {} is not deterministic", name));
         chain.keep_filters = true;
+        for (const auto & identifier : getIdentifierNames(*column_default->expression))
+        {
+            if (auto name_in_storage = get_name_in_storage(identifier); name_in_storage && checked.insert(*name_in_storage).second)
+                to_check.push_back(std::move(*name_in_storage));
+        }
     }
 
     /// Analyzed here, before the copy for the subquery, which then has the same parts and ranges.

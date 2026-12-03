@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS t_dp_glm;
 DROP TABLE IF EXISTS t_dp_glm_final;
 DROP TABLE IF EXISTS t_dp_glm_key_name;
 DROP TABLE IF EXISTS t_dp_glm_default;
+DROP TABLE IF EXISTS t_dp_glm_default_dep;
 
 CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
@@ -100,6 +101,21 @@ SETTINGS make_distributed_plan = 1;
 ALTER TABLE t_dp_glm_default ADD COLUMN r UInt64 DEFAULT rand();
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
 FROM (EXPLAIN SELECT id, d, r FROM t_dp_glm_default ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+-- A subcolumn takes the default of its column, and a default can refer to a column whose default is not deterministic.
+CREATE TABLE t_dp_glm_default_dep (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi';
+INSERT INTO t_dp_glm_default_dep SELECT number, (number * 7919) % 1000003, repeat('x', 200) FROM numbers(20000);
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN t Tuple(x UInt64) DEFAULT tuple(rand64() % 2);
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN r UInt64 DEFAULT rand64() % 2;
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN e UInt64 DEFAULT r;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, t.x, payload FROM t_dp_glm_default_dep WHERE t.x = 0 ORDER BY k, id LIMIT 20 SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, e, payload FROM t_dp_glm_default_dep WHERE e = 0 ORDER BY k, id LIMIT 20 SETTINGS make_distributed_plan = 1);
+SELECT 'distributed subcolumn', count(), countIf(x != 0) FROM (SELECT id, t.x AS x, payload FROM t_dp_glm_default_dep WHERE t.x = 0 ORDER BY k, id LIMIT 20)
+SETTINGS make_distributed_plan = 1;
+SELECT 'distributed dependency', count(), countIf(e != 0) FROM (SELECT id, e, payload FROM t_dp_glm_default_dep WHERE e = 0 ORDER BY k, id LIMIT 20)
+SETTINGS make_distributed_plan = 1;
 
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
@@ -147,3 +163,4 @@ DROP TABLE t_dp_glm;
 DROP TABLE t_dp_glm_final;
 DROP TABLE t_dp_glm_key_name;
 DROP TABLE t_dp_glm_default;
+DROP TABLE t_dp_glm_default_dep;

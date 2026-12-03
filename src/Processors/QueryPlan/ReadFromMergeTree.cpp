@@ -6037,10 +6037,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 {
     auto & result = getAnalysisResult();
 
-    /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from.
-    if (lazy_read_rows)
-        lazy_read_rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
-
     /// Before any pool or processor copies the settings: both build the PREWHERE steps and must agree on them.
     reader_settings.read_ahead_prewhere_columns = canReadPrewhereColumnsAhead(result.parts_with_ranges);
 
@@ -6156,6 +6152,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (part_starting_offsets_of_initiator)
         applyPartStartingOffsetsOfInitiator(result);
+
+    /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from:
+    /// after the ranges of a bucket and the starting offsets of the initiator replaced the ones of this replica, so that
+    /// both number the rows the same way.
+    if (lazy_read_rows)
+        lazy_read_rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
 
     /// Do not keep data parts in snapshot.
     {

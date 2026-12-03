@@ -988,6 +988,15 @@ def test_global_lazy_materialization_numbers_rows_like_initiator(started_cluster
         lazy_bytes = _read_bytes_all_nodes(lazy_id)
         plain_bytes = _read_bytes_all_nodes(plain_id)
         assert 0 < lazy_bytes * 2 < plain_bytes, f"lazy={lazy_bytes} plain={plain_bytes}"
+
+        # The lazy materialization of a read on a replica finds the rows by the numbering of the initiator too.
+        query = f"SELECT id, k, _part_starting_offset, payload FROM {table} ORDER BY k, id LIMIT 10"
+        read_lazy_settings = (
+            settings + ", query_plan_optimize_lazy_materialization = 1, distributed_plan_global_lazy_materialization = 0"
+        )
+        assert INITIATOR.query(f"{query} SETTINGS {read_lazy_settings}") == INITIATOR.query(
+            f"{query} SETTINGS make_distributed_plan = 0"
+        )
     finally:
         INITIATOR.query(f"SYSTEM START FETCHES {table}")
         for node in NODES:
