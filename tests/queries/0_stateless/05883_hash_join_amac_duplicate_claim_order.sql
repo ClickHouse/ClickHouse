@@ -1,9 +1,10 @@
+-- With one thread, `INNER ANY JOIN` must join each key to its first left row, the zero key included, also when two
+-- lookups of one key are in the 32-slot AMAC ring at once: in each group of 64 left rows, each key recurs 31 rows later.
+
 SET join_algorithm = 'hash', hash_join_layout = 'serial', any_join_distinct_right_table_keys = 0;
 SET max_threads = 1, max_block_size = 4097, query_plan_join_swap_table = 0, enable_join_runtime_filters = 0;
 SET enable_amac_in_hash_join = 'on', enable_join_fixed_hash_table_conversion = 0;
 
--- In each group of 64 left rows, each key recurs 31 rows later, so two lookups of one key can be in the 32-slot AMAC
--- ring at once. With one probe stream, each key must join its first left row, the zero key included.
 SELECT count(), countIf(l.i != 64 * intDiv(r.id, 31) + r.id % 31)
 FROM
 (

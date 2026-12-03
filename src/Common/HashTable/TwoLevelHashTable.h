@@ -114,10 +114,10 @@ public:
     /// 32 bytes and aligned to 32, so that an entry is in one cache line.
     struct alignas(32) BucketCells
     {
-        const Cell * cells;     /// the first cell
-        const Cell * cells_end; /// one past the last cell
-        size_t mask;            /// the home cell of a key is the cell `hash & mask`
-        size_t prefix;          /// `bucket_cells_prefix` of the bucket
+        const Cell * cells;
+        const Cell * cells_end;
+        size_t mask;   /// the home cell of a key is the cell `hash & mask`
+        size_t prefix; /// `bucket_cells_prefix` of the bucket
     };
 
     enum class RobinHoodBuckets : uint8_t

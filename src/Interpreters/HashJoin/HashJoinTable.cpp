@@ -167,7 +167,7 @@ void HashJoinTable::freezeForProbing()
         }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
-    /// The AMAC lookup replaces the prefetching of ordinary lookup, so it takes over at the same table size.
+    /// The AMAC lookup replaces the prefetching of the ordinary lookup, so it takes over at the same table size.
     if (buckets_in_one_mode)
         amac_support = bufferBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
     else
@@ -267,7 +267,6 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
         maps_.template mapOf<source_type>().reset();
         /// The AMAC lookup does not take a direct-addressed map.
         amac_support = AmacSupport::Unsupported;
-        buckets_are_robin_hood = false;
         return true;
     };
 

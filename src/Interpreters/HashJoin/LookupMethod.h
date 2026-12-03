@@ -59,13 +59,6 @@ struct FindKeysArgs
 /// Returns how many rows it visited: `rows.size`, unless the row limit stopped it.
 using FindKeysFn = size_t (*)(const FindKeysArgs &);
 
-template <typename KeyGetter>
-concept BuildsKeys = detail::PacksKeysIntoBlob<KeyGetter> || PreparedKeyGetter<KeyGetter>;
-
-/// Builds the keys of `args.rows` as an array of the map's key type and sets `args.disjunct.ready_keys` to it, valid until
-/// the next prepare step on `args.disjunct`. The key of a row with a `NULL` key or masked out by `ON` is unspecified.
-using PrepareKeysFn = void (*)(const FindKeysArgs & args);
-
 /// A lookup method has a `run` that visits every row of `args.rows`, finds its key, and calls `on_row(i, ind, find_result)`
 /// for the position `i` and the block row `ind`. `on_row` may return false to stop after that row. `run` returns how many
 /// rows it visited. A row with a NULL key, or one that the ON-section mask filters out, gets a result that is not found;

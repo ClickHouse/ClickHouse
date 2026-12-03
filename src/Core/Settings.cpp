@@ -8659,7 +8659,7 @@ Used by the aggregate projection matcher (and any future projection matcher that
 )", 0, \
         {"26.6", 0, 10000, "Added new setting that bounds the cost of content-hashing IN-clause sets in the projection matcher (today: aggregate projection). Sets larger than the limit are treated as non-matching. Zero disables content-hash comparison entirely (compatibility value: projection match never succeeds for nodes with IN-sets)."}) \
     DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, R"(
-Controls asynchronous memory access chaining (AMAC) for hash join lookups.
+Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps the lookups of several left rows in flight and prefetches the next hash table cell of each, which hides memory latency.
 
 Possible values:
 
@@ -8672,10 +8672,10 @@ Does not apply to:
 - 1- and 2-byte keys;
 - flat-array tables (`enable_join_fixed_hash_table_conversion`);
 - hash tables with only some parts in the Robin Hood mode (`enable_robin_hood_hash_for_joins`);
-- single `LowCardinality` string keys in the `serial` layout;
+- a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
 - `Join`-engine tables and `joinGet`;
-- non-equality `ON` conditions between the two tables, except the `ASOF` inequality and conditions in later `OR` branches;
-- the first `OR` branch of an `ALL` join.
+- joins with `OR` in the `ON` clause;
+- non-equality `ON` conditions between the two tables, except the `ASOF` inequality.
 
 Ordinary lookup uses `enable_software_prefetch_in_join`; AMAC lookup ignores it.
 )", 0, \

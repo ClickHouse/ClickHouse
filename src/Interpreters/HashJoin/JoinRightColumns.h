@@ -19,8 +19,8 @@ namespace DB::JoinProbe
   *  - With several disjuncts or an additional filter, each batch of left rows takes two steps. The key search looks up the
   *    keys of the rows in each ON disjunct and records what it found. It depends on the key type and the map, never on the
   *    join kind. The match step then does what the join kind does with what was found, the used flags included.
-  * When the table takes it (`HashJoinTable::shouldUseAmacLookup`), the pass and the key search can use the AMAC ring
-  * (`AmacLookup.h`), whose lookups finish out of order. The pass can then add the matches in that order, or write one match
+  * When `HashJoinTable::shouldUseAmacLookup` holds, the pass uses the AMAC ring (`AmacLookup.h`), whose lookups finish out
+  * of order. The pass then adds the matches in that order, writes each at the position of its left row, or writes one match
   * word per left row for a second pass (`AmacPostPass.cpp`) that keeps the row order.
   * The row limit (`max_joined_block_size_rows`) can stop a call of `runProbe`; the next call goes on with the rest of the
   * block. `probeBlock` picks the functions and `runProbe` runs them. The key search is in `FindKeys.h`; the pass, the match
@@ -33,7 +33,11 @@ struct JoinRightColumnsData;
 /// with one disjunct has this type too, and finds the keys itself.
 using AddMatchesFn = size_t (*)(JoinRightColumnsData &);
 
-AddMatchesFn selectAmacPostPass(bool need_replication, bool add_missing, bool keeps_rows_without_match);
+/// The second pass after a ring pass that wrote one match word per left row: adds their matches in row order.
+template <bool add_missing>
+size_t replicateAmacMatches(JoinRightColumnsData & data);
+template <bool keeps_rows_without_match>
+size_t compactAmacMatches(JoinRightColumnsData & data);
 
 /// Appends the right rows of `mapped` that `known_rows` does not hold, and unless `is_last_disjunct` adds them to it. With
 /// `claim_flags`, it appends only the rows whose used flag this call sets first, so that one left row emits each of them.
@@ -58,22 +62,12 @@ struct Functions
     /// Several disjuncts or an additional filter: the key search of the first disjunct and of the later ones.
     FindKeysFn find_keys_first = nullptr;
     FindKeysFn find_keys_later = nullptr;
-    /// AMAC key searches (`AmacLookup.h`), indexed by `bucketsAreRobinHood`; `nullptr` if unsupported.
-    FindKeysFn find_keys_ring_first[2]{};
-    FindKeysFn find_keys_ring_later[2]{};
-    /// Prepare step before an AMAC search (`PrepareKeys.h`); `nullptr` when keys are read directly from the column.
-    PrepareKeysFn prepare_keys_first = nullptr;
-    PrepareKeysFn prepare_keys_later = nullptr;
     /// Several disjuncts or an additional filter: the match step. One disjunct and no additional filter: the pass that
     /// finds the keys and adds the matches.
     AddMatchesFn add_matches = nullptr;
-    /// After a ring pass that wrote one match word per left row: the pass that adds their matches in row order.
-    AddMatchesFn amac_post_pass = nullptr;
     /// Several disjuncts or an additional filter: the most rows of a batch. One disjunct and no additional filter: 0, and the
     /// batch of the pass is the whole block.
     size_t max_batch_rows = 0;
-    /// One disjunct and no additional filter: the pass uses the AMAC ring. The two steps pick it per disjunct and batch.
-    bool uses_amac = false;
     /// For a join with an additional filter and one disjunct that sets a used flag per key: the flag is indexed by the
     /// key's cell offset. A match word does not carry that offset.
     bool records_key_offsets = false;

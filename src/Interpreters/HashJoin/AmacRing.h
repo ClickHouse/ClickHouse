@@ -33,18 +33,18 @@ void amacRun(Policy & policy_arg, size_t rows)
     size_t next = 0;
     UInt64 active = 0;
 
-    auto refill = [&](size_t s, size_t & next_row) ALWAYS_INLINE -> bool
+    auto refill = [&](size_t s) ALWAYS_INLINE -> bool
     {
-        while (next_row < rows)
+        while (next < rows)
         {
-            const size_t row = next_row++;
+            const size_t row = next++;
             if (policy.start(ring, s, row))
                 return true;
         }
         return false;
     };
 
-    for (size_t s = 0; s < amac_ring_size && refill(s, next); ++s)
+    for (size_t s = 0; s < amac_ring_size && refill(s); ++s)
         active |= UInt64{1} << s;
 
     /// A refill leaves a slot inactive only after it exhausts the input. While rows remain, every slot is active.
@@ -54,7 +54,7 @@ void amacRun(Policy & policy_arg, size_t rows)
         {
             if (policy.step(ring, s) == AmacStepResult::Advance)
                 continue;
-            if (!refill(s, next))
+            if (!refill(s))
                 active &= ~(UInt64{1} << s);
         }
     }

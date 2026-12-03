@@ -6,12 +6,12 @@ SET join_algorithm = 'hash', join_use_nulls = 0, query_plan_join_swap_table = 0,
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0;
 
-CREATE TABLE r (k UInt64, s String, ls String, sv String, k2 UInt32, t UInt32, v UInt64) ENGINE = Memory;
-INSERT INTO r SELECT number * 2 AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), toString(number), k % 1000, 5, number FROM numbers(300000);
-INSERT INTO r SELECT number * 20 AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), toString(300000 + number), k % 1000, 8, 300000 + number FROM numbers(30000);
+CREATE TABLE r (k UInt64, s String, ls String, k2 UInt32, t UInt32, v UInt64) ENGINE = Memory;
+INSERT INTO r SELECT number * 2 AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), k % 1000, 5, number FROM numbers(300000);
+INSERT INTO r SELECT number * 20 AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), k % 1000, 8, 300000 + number FROM numbers(30000);
 
-CREATE TABLE l (k UInt64, s String, ls String, sx String, t UInt32, x UInt64) ENGINE = Memory;
-INSERT INTO l SELECT if(number % 1000 = 0, 0, intHash64(number) % 600000) AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), toString(number), number % 10, number FROM numbers(400000);
+CREATE TABLE l (k UInt64, s String, ls String, t UInt32, x UInt64) ENGINE = Memory;
+INSERT INTO l SELECT if(number % 1000 = 0, 0, intHash64(number) % 600000) AS k, if(k = 0, '', toString(k)) AS s, if(k = 0, '', concat('a key of 16 bytes or more: ', s)), number % 10, number FROM numbers(400000);
 
 CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory;
 
@@ -24,7 +24,6 @@ CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory
 {% set left_row = 'count(), sum(cityHash64(l.x))' -%}
 {% set kind = 'string key' -%}
 {% set on = 'l.s = r.s' -%}
-{% set other_on = 'l.sx = r.sv' -%}
 {% set cases = [
     (kind ~ ', inner all', pairs, 'l INNER JOIN r ON ' ~ on),
     (kind ~ ', left all', pairs, 'l LEFT JOIN r ON ' ~ on),
@@ -38,19 +37,13 @@ CREATE TABLE results (name String, rows UInt64, checksum UInt64) ENGINE = Memory
     (kind ~ ', left anti', left_row, 'l LEFT ANTI JOIN r ON ' ~ on),
     (kind ~ ', right anti', key_and_right_row, 'l RIGHT ANTI JOIN r ON ' ~ on),
     (kind ~ ', asof', pairs, 'l ASOF JOIN r ON ' ~ on ~ ' AND l.t >= r.t'),
-    (kind ~ ', nullable', pairs, '(SELECT if(x % 11 = 0, NULL, s) AS s, k, sx, t, x FROM l) AS l LEFT JOIN r ON ' ~ on),
+    (kind ~ ', nullable', pairs, '(SELECT if(x % 11 = 0, NULL, s) AS s, k, t, x FROM l) AS l LEFT JOIN r ON ' ~ on),
     (kind ~ ', condition on the left table', pairs, 'l LEFT JOIN r ON ' ~ on ~ ' AND l.t != 3'),
-    (kind ~ ', or', pairs, 'l INNER JOIN r ON (' ~ on ~ ') OR (' ~ other_on ~ ')'),
-    (kind ~ ', or, left any', left_row_and_key, 'l ANY LEFT JOIN r ON (' ~ on ~ ') OR (' ~ other_on ~ ')'),
-    (kind ~ ', or, left anti', left_row, 'l LEFT ANTI JOIN r ON (' ~ on ~ ') OR (' ~ other_on ~ ')'),
-    (kind ~ ', mixed condition', pairs, 'l LEFT JOIN r ON ' ~ on ~ ' AND l.x > r.v'),
-    (kind ~ ', or with mixed conditions', pairs, 'l LEFT JOIN r ON (' ~ on ~ ' AND l.x > r.v) OR (' ~ other_on ~ ' AND l.t < r.t)'),
     (kind ~ ', small joined block', pairs, 'l FULL JOIN r ON ' ~ on ~ ' SETTINGS max_joined_block_size_rows = 1000'),
     (kind ~ ', no right columns', left_row, 'l INNER JOIN r ON ' ~ on),
     ('long string key, inner all', pairs, 'l INNER JOIN r ON l.ls = r.ls'),
     ('long string key, right all', pairs, 'l RIGHT JOIN r ON l.ls = r.ls'),
     ('long string key, left any', left_row_and_key, 'l ANY LEFT JOIN r ON l.ls = r.ls'),
-    ('long string key, or, left any', left_row_and_key, 'l ANY LEFT JOIN r ON l.ls = r.ls OR l.sx = r.sv'),
     ('string key that is not packed, inner all', pairs, 'l INNER JOIN r ON l.s = r.s SETTINGS enable_packed_string_keys_in_hash_join = 0'),
     ('string key that is not packed, right any', key_and_right_row, 'l ANY RIGHT JOIN r ON l.s = r.s SETTINGS enable_packed_string_keys_in_hash_join = 0'),
 ] -%}

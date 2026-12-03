@@ -2,8 +2,6 @@
 
 namespace DB::JoinProbe
 {
-namespace
-{
 
 template <bool add_missing>
 size_t replicateAmacMatches(JoinRightColumnsData & data)
@@ -57,7 +55,8 @@ size_t replicateAmacMatches(JoinRightColumnsData & data)
 }
 
 /// Writes the left rows with a nonzero match word to `matched_rows`, in row order, so that `ScatteredBlock::filter`
-/// keeps the left block as is when every row is kept. A kept `LEFT ANTI` row has a token for a word and no right row.
+/// keeps the left block as is when every row is kept. For `LEFT ANTI`, the word of a kept row is a nonzero token, not a
+/// right row, so its row ref is 0.
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data)
 {
@@ -94,12 +93,8 @@ size_t compactAmacMatches(JoinRightColumnsData & data)
     return rows;
 }
 
-}
-
-AddMatchesFn selectAmacPostPass(bool need_replication, bool add_missing, bool keeps_rows_without_match)
-{
-    if (need_replication)
-        return add_missing ? &replicateAmacMatches<true> : &replicateAmacMatches<false>;
-    return keeps_rows_without_match ? &compactAmacMatches<true> : &compactAmacMatches<false>;
-}
+template size_t replicateAmacMatches<false>(JoinRightColumnsData &);
+template size_t replicateAmacMatches<true>(JoinRightColumnsData &);
+template size_t compactAmacMatches<false>(JoinRightColumnsData &);
+template size_t compactAmacMatches<true>(JoinRightColumnsData &);
 }
