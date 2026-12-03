@@ -277,6 +277,11 @@ static const IStatistics * findUniqStats(const ColumnStatistics::StatsMap & m)
     return nullptr;
 }
 
+static bool canAssumeAllDistinctByType(const DataTypePtr & type)
+{
+    return type && WhichDataType(removeNullable(type)).isNativeFloat();
+}
+
 IStatistics::IStatistics(const SingleStatisticsDescription & stat_)
     : stat(stat_)
 {
@@ -533,44 +538,30 @@ std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
     switch (getCardinalitySource())
     {
         case CardinalitySource::Counted: return external_cardinality ? *external_cardinality : findUniqStats(stats)->estimateCardinality();
-        case CardinalitySource::AssumedDistinct: {
-            const auto & basic = assert_cast<const StatisticsBasic &>(*stats.at(StatisticsType::Basic));
-            const bool has_min_max = basic.hasNumericMinMax();
-            return estimateAssumedDistinctCardinality(
-                stats_desc.data_type,
-                rows,
-                basic.hasNullCount() ? std::optional(basic.getNullCount()) : std::nullopt,
-                basic.hasDefaultCount() ? std::optional(basic.getDefaultCount()) : std::nullopt,
-                has_min_max ? &basic.getMin() : nullptr,
-                has_min_max ? &basic.getMax() : nullptr);
-        }
+        case CardinalitySource::AssumedDistinct: return estimateAssumedDistinctCardinality();
         case CardinalitySource::Unknown: return std::nullopt;
     }
 }
 
-std::optional<UInt64> estimateAssumedDistinctCardinality(
-    const DataTypePtr & data_type,
-    UInt64 rows,
-    std::optional<UInt64> null_count,
-    std::optional<UInt64> default_count,
-    const Field * min,
-    const Field * max)
+UInt64 ColumnStatistics::estimateAssumedDistinctCardinality() const
 {
-    if (!canAssumeAllDistinctByType(data_type))
-        return std::nullopt;
-
-    const UInt64 null_rows = null_count.value_or(0);
-    UInt64 cardinality = null_rows <= rows ? rows - null_rows : 0;
+    UInt64 cardinality = getNonNullRowCount();
     if (cardinality == 0)
         return 0;
 
-    /// `null_count` is set only for a Nullable column, whose default count is the number of NULLs.
-    if (const UInt64 default_rows = null_count ? 0 : std::min(default_count.value_or(0), cardinality))
+    /// The default count of a Nullable column is the number of NULLs.
+    if (const UInt64 default_rows = hasNullCount() ? 0 : std::min(estimateDefaults(), cardinality))
         cardinality = cardinality - default_rows + 1;
 
-    /// Don't draw conclusions from NaN bounds: min and max skip NaNs unless all values are NaN.
-    if (min && max && !min->isNull() && !max->isNull() && !isNaNField(*min) && !isNaNField(*max) && *min == *max)
-        return 1;
+    const auto & basic = assert_cast<const StatisticsBasic &>(*stats.at(StatisticsType::Basic));
+    if (basic.hasNumericMinMax())
+    {
+        const Field & min = basic.getMin();
+        const Field & max = basic.getMax();
+        /// Don't draw conclusions from NaN bounds: min and max skip NaNs unless all values are NaN.
+        if (!min.isNull() && !max.isNull() && !isNaNField(min) && !isNaNField(max) && min == max)
+            return 1;
+    }
 
     return cardinality;
 }
@@ -1277,14 +1268,6 @@ bool canStatisticsTrackSum(const DataTypePtr & data_type)
 {
     /// `Nullable` is summed over the non-NULL values; `LowCardinality` is not supported.
     return WhichDataType(removeNullable(data_type)).isIntegerOrDecimal();
-}
-
-bool canAssumeAllDistinctByType(const DataTypePtr & type)
-{
-    if (!type)
-        return false;
-
-    return WhichDataType(removeNullable(type)).isNativeFloat();
 }
 
 }

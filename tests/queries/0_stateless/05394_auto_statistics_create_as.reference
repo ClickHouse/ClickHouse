@@ -30,7 +30,7 @@ dst_none	u	[]	\N
 dst_off	f	['Basic','UniqV2']	10
 dst_off	g	['Basic','UniqV2']	10
 dst_off	u	['Basic','UniqV2']	10
-dst_on	f	['Basic']	901
+dst_on	f	['Basic']	\N
 dst_on	g	['Basic','UniqV2']	10
 dst_on	u	['Basic','UniqV2']	10
 system.columns, attached again
@@ -56,6 +56,6 @@ dst_none	u	[]	\N
 dst_off	f	['Basic','UniqV2']	10
 dst_off	g	['Basic','UniqV2']	10
 dst_off	u	['Basic','UniqV2']	10
-dst_on	f	['Basic']	901
+dst_on	f	['Basic']	\N
 dst_on	g	['Basic','UniqV2']	10
 dst_on	u	['Basic','UniqV2']	10

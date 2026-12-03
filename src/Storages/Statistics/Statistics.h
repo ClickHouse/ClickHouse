@@ -252,6 +252,10 @@ public:
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
 private:
+    /// The non-NULL rows, capped using `Basic`: rows equal to the type default count as one value, and `min == max` means
+    /// one value.
+    UInt64 estimateAssumedDistinctCardinality() const;
+
     friend class MergeTreeStatisticsFactory;
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
@@ -321,17 +325,6 @@ private:
 void removeImplicitStatistics(ColumnsDescription & columns);
 /// Expects `columns` without implicit statistics.
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
-bool canAssumeAllDistinctByType(const DataTypePtr & type);
-
-/// The cardinality if all non-NULL values are distinct, capped using the values of `Basic`: rows equal to the type default
-/// count as one value, and `min == max` means one value. std::nullopt if `data_type` doesn't qualify.
-std::optional<UInt64> estimateAssumedDistinctCardinality(
-    const DataTypePtr & data_type,
-    UInt64 rows,
-    std::optional<UInt64> null_count,
-    std::optional<UInt64> default_count,
-    const Field * min,
-    const Field * max);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`

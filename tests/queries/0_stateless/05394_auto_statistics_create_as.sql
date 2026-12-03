@@ -64,7 +64,6 @@ INSERT INTO dst_off SELECT number % 10, number % 10, number % 10 FROM numbers(10
 INSERT INTO dst_none SELECT number % 10, number % 10, number % 10 FROM numbers(1000);
 INSERT INTO dst_copy SELECT number % 10, number % 10, number % 10 FROM numbers(1000);
 
--- `f` of `dst_on` has no sketch: its cardinality is assumed from `basic` (100 zeros count as one value).
 SELECT 'system.parts_columns';
 SELECT table, column, statistics, estimates.cardinality
 FROM system.parts_columns

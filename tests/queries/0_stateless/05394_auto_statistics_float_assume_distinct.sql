@@ -1,7 +1,6 @@
 -- With `auto_statistics_assume_floats_distinct`, implicit `uniq` / `uniq_v2` statistics are not built for
 -- Float32 / Float64 columns. Where a cardinality is needed and no sketch exists, the optimizer assumes that
 -- all non-NULL values are distinct, capped using `basic` (zeros count as one value, `min == max` is one value).
--- `system.parts_columns.estimates.cardinality` shows the assumed value.
 
 SET allow_statistics = 1;
 SET allow_suspicious_low_cardinality_types = 1;
@@ -11,16 +10,14 @@ SET mutations_sync = 2;
 DROP TABLE IF EXISTS t_floats;
 DROP TABLE IF EXISTS t_floats_off;
 DROP TABLE IF EXISTS t_floats_explicit;
-DROP TABLE IF EXISTS t_floats_basic_only;
 DROP TABLE IF EXISTS t_floats_prewhere;
 
 -- `auto_statistics_types` and `materialize_statistics_on_*` are randomized by the test harness, so pin them.
 CREATE TABLE t_floats
 (
-    f32 Float32,          -- distinct values, one of them zero
-    f64 Float64,          -- 400 zeros, 600 distinct values
-    f64_const Float64,    -- min == max
-    nf64 Nullable(Float64), -- 250 NULLs
+    f32 Float32,
+    f64 Float64,
+    nf64 Nullable(Float64),
     bf16 BFloat16,        -- excluded: keeps its sketch
     lcf64 LowCardinality(Float64), -- excluded: keeps its sketch
     u64 UInt64,
@@ -40,8 +37,7 @@ SELECT name, statistics FROM system.columns WHERE database = currentDatabase() A
 INSERT INTO t_floats
 SELECT
     number,
-    if(number < 400, 0, number),
-    3.5,
+    number,
     if(number % 4 = 0, NULL, number),
     number % 10,
     number % 3,
@@ -51,12 +47,12 @@ SELECT
 FROM numbers(1000);
 
 SELECT 'system.parts_columns';
-SELECT column, statistics, estimates.cardinality, estimates.null_count, estimates.default_count
+SELECT column, statistics, estimates.cardinality
 FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 't_floats' AND active AND column IN ('f32', 'f64', 'f64_const', 'nf64', 'bf16', 'lcf64', 'u64', 's', 'f64_explicit')
+WHERE database = currentDatabase() AND table = 't_floats' AND active AND column IN ('f32', 'f64', 'nf64', 'bf16', 'lcf64', 'u64', 's', 'f64_explicit')
 ORDER BY column;
 
--- The setting is off: the implicit uniq is built, the cardinality comes from the sketch.
+-- The setting is off: the implicit uniq is built.
 CREATE TABLE t_floats_off
 (
     f64 Float64,
@@ -96,7 +92,7 @@ FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't_floats_off' AND active AND column IN ('f64', 'nf64')
 ORDER BY column;
 
--- Turn it off again: the implicit uniq is declared again, so nothing is assumed until the part has its sketch.
+-- Turn it off again: the implicit uniq is declared again and built on the next merge.
 ALTER TABLE t_floats_off MODIFY SETTING auto_statistics_assume_floats_distinct = 0;
 
 SELECT 'setting off again';
@@ -114,7 +110,7 @@ FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't_floats_off' AND active AND column IN ('f64', 'nf64')
 ORDER BY column;
 
--- An explicit uniq that is not materialized yet: assumed until it is.
+-- An explicit uniq is built, and dropping it doesn't bring back the implicit one.
 CREATE TABLE t_floats_explicit
 (
     x Float64
@@ -156,27 +152,6 @@ SELECT name, statistics FROM system.columns WHERE database = currentDatabase() A
 SELECT column, statistics, estimates.cardinality
 FROM system.parts_columns
 WHERE database = currentDatabase() AND table = 't_floats_explicit' AND active AND column = 'x';
-
--- No uniq configured at all: assumed as well, there is no sketch.
-CREATE TABLE t_floats_basic_only
-(
-    f64 Float64,
-    u64 UInt64
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS
-    auto_statistics_types = 'basic',
-    auto_statistics_assume_floats_distinct = 1,
-    materialize_statistics_on_merge = 1;
-
-INSERT INTO t_floats_basic_only SELECT number, number FROM numbers(1000);
-
-SELECT 'basic only';
-SELECT column, statistics, estimates.cardinality
-FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 't_floats_basic_only' AND active AND column IN ('f64', 'u64')
-ORDER BY column;
 
 -- The optimizer uses the assumed cardinality, e.g. to order PREWHERE conditions.
 -- The `EXPLAIN` lines are trimmed: their indentation depends on the plan, e.g. with parallel replicas.
@@ -238,5 +213,4 @@ WHERE explain LIKE '%Prewhere filter column%';
 DROP TABLE t_floats;
 DROP TABLE t_floats_off;
 DROP TABLE t_floats_explicit;
-DROP TABLE t_floats_basic_only;
 DROP TABLE t_floats_prewhere;
