@@ -34,20 +34,17 @@ public:
     /// Release the queue lock early. Idempotent: the lock is released again as a fallback
     /// when the pipeline (and with it the holder) is destroyed.
     virtual void finishEarly() = 0;
-    /// True if the unit of this reading step's queue was not taken at pipeline construction and the source
-    /// must take it before it reads anything (the acquisition is deferred to execution time, so that building
-    /// a pipeline never blocks on a queue lock).
+    /// True if the unit of this reading step's queue was not taken at pipeline construction and the source must take it before it reads anything (the acquisition is deferred to execution time,
+    /// so that building a pipeline never blocks on a queue lock).
     [[nodiscard]] virtual bool needsUnitAcquisition() const = 0;
-    /// Take the unit of this reading step's queue, waiting while it is held by another reader. A reader waiting
-    /// here holds no unit of its own, so it cannot be part of a wait cycle. Returns false if the step must read
-    /// nothing instead (a timeout with `timeout_overflow_mode = 'break'`, or a killed query).
+    /// Take the unit of this reading step's queue, waiting while it is held by another reader. A reader waiting here holds no unit of its own, so it cannot be part of a wait cycle.
+    /// Returns false if the step must read nothing instead (a timeout with `timeout_overflow_mode = 'break'`, or a killed query).
     virtual bool acquireUnit(const ContextPtr & context) = 0;
     /// Tell the wait-graph walk that the unit of this reading step's queue is still making progress (the source produced a block);
     /// a unit that makes no progress for long is treated as held by a gated pipeline (see the walk in the storage).
     virtual void touchUnitProgress() {}
-    /// Tell the wait-graph walk that this reader is inside `generate()`: a busy reader is actively working (possibly
-    /// on slow object-storage I/O), so its idle unit is not a deadlock edge, while a not-pulled (gated) pipeline
-    /// holder's is.
+    /// Tell the wait-graph walk that this reader is inside `generate()`: a busy reader is actively working (possibly on slow object-storage I/O), so its idle unit is not a deadlock edge,
+    /// while a not-pulled (gated) pipeline holder's is.
     virtual void setGenerating(bool) {}
 };
 

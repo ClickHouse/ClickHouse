@@ -1123,10 +1123,8 @@ Chunk ObjectStorageQueueSource::generate()
     /// whole call, so an in-flight block is never mistaken for a gated pipeline holder.
     if (committing_select_reading)
         committing_select_reading->setGenerating(true);
-    /// The queue lock of a committing SELECT is deferred to execution time if it could not be taken while the
-    /// pipeline was built. Take it now, before the first chunk: `lock` keeps the wait safe (no unit of any queue
-    /// is held while waiting, or the query fails with a clear error). If it still cannot be taken (a timeout with
-    /// `timeout_overflow_mode = 'break'`, or a killed query), read nothing.
+    /// The queue lock of a committing SELECT is deferred to execution time if it could not be taken while the pipeline was built. Take it now, before the first chunk: `lock` keeps the wait safe (no unit of any queue is held while waiting,
+    /// or the query fails with a clear error). If it still cannot be taken (a timeout with `timeout_overflow_mode = 'break'`, or a killed query), read nothing.
     bool read_nothing = committing_select_reading
         && committing_select_reading->needsUnitAcquisition()
         && !committing_select_reading->acquireUnit(getContext());
