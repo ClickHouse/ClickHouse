@@ -43,6 +43,14 @@ private:
     StepProfiler * step_profiler = nullptr;
     WorkIntervals work_intervals;
 
+    /// Cleared when the work intervals are dropped, see `StepProfiler::dropWorkIntervals`.
+    bool collect_work_intervals;
+
+    void recordWorkInterval(const WorkInterval & interval);
+    /// Grows `work_intervals` to `capacity`. False if the intervals are dropped instead, because of the memory.
+    bool reserveWorkIntervals(size_t capacity);
+    void stopRecordingWorkIntervals();
+
 public:
 #ifndef NDEBUG
     /// Time for different processing stages.
@@ -63,7 +71,6 @@ public:
     const size_t thread_number;
     const bool profile_processors;
     const bool trace_processors;
-    const bool collect_work_intervals;
 
     void wait(std::atomic_bool & finished);
     void wakeUp();

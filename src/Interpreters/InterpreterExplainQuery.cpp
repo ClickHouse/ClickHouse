@@ -938,6 +938,7 @@ static void formatHeaderExplainAnalyze(
         UInt64 planning_ns,
         UInt64 execute_ns,
         const std::optional<ExecutionTimeBreakdown> & execution_breakdown,
+        bool work_intervals_dropped,
         UInt64 read_rows,
         UInt64 read_bytes,
         Int64 peak_memory,
@@ -968,6 +969,11 @@ static void formatHeaderExplainAnalyze(
         out << " · ";
         print_part("idle", execution_breakdown->idle_ns);
         out << "\n";
+    }
+    else if (work_intervals_dropped)
+    {
+        /// The breakdown and the `Time` and `Concurrency` groups of the steps are made of the work intervals.
+        out << "  Execution:   work intervals dropped at the memory limit, no Time and Concurrency per step\n";
     }
 
     /// Rows/bytes read from tables, with throughput relative to the execution time.
@@ -1586,7 +1592,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             AnalyzeStepsStats steps_to_stats(pipeline, *step_profiler, watch.getStart(), execute_ns);
 
             formatHeaderExplainAnalyze(
-                total_time_ns, planning_ns, execute_ns, steps_to_stats.executionTimeBreakdown(), read_rows, read_bytes, peak_memory, buf);
+                total_time_ns,
+                planning_ns,
+                execute_ns,
+                steps_to_stats.executionTimeBreakdown(),
+                step_profiler->areWorkIntervalsDropped(),
+                read_rows,
+                read_bytes,
+                peak_memory,
+                buf);
 
             plan.explainPlan(buf,
             analyzed.query_plan_options,

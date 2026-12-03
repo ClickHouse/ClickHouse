@@ -35,7 +35,11 @@ namespace ErrorCodes
     extern const int QUOTA_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
+
+/// The capacity the work intervals of a thread start with.
+static constexpr size_t initial_work_intervals_capacity = 1024;
 
 namespace Runtime::V1
 {
@@ -45,13 +49,13 @@ ExecutionThreadContext::ExecutionThreadContext(size_t thread_number_, bool profi
     : read_progress_callback(callback)
     , process_list_element(process_list_element_)
     , step_profiler(step_profiler_)
+    , collect_work_intervals(step_profiler && step_profiler->needCollectWorkIntervals())
     , thread_number(thread_number_)
     , profile_processors(profile_processors_)
     , trace_processors(trace_processors_)
-    , collect_work_intervals(step_profiler && step_profiler->needCollectWorkIntervals())
 {
     if (collect_work_intervals)
-        work_intervals.reserve(1024ul);
+        reserveWorkIntervals(initial_work_intervals_capacity);
 }
 
 void ExecutionThreadContext::wait(std::atomic_bool & finished)
@@ -252,7 +256,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
         clock->onLeave();
 
     if (collect_work_intervals)
-        work_intervals.emplace_back(execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex());
+        recordWorkInterval({execution_time_watch->getStart(), elapsed_ns, processor->getQueryPlanStepIndex()});
 
 #ifndef NDEBUG
     execution_time_ns += execution_time_watch->elapsed();
@@ -277,6 +281,51 @@ void ExecutionThreadContext::flushWorkIntervals()
 {
     if (step_profiler)
         step_profiler->addWorkIntervals(std::move(work_intervals));
+}
+
+void ExecutionThreadContext::recordWorkInterval(const WorkInterval & interval)
+{
+    /// Another thread has dropped the intervals: free those of this one as well.
+    if (step_profiler->areWorkIntervalsDropped())
+    {
+        stopRecordingWorkIntervals();
+        return;
+    }
+
+    if (work_intervals.size() == work_intervals.capacity()
+        && !reserveWorkIntervals(std::max(2 * work_intervals.capacity(), initial_work_intervals_capacity)))
+        return;
+
+    /// Within the capacity, so it does not allocate.
+    work_intervals.push_back(interval);
+}
+
+bool ExecutionThreadContext::reserveWorkIntervals(size_t capacity)
+{
+    /// The intervals only measure the query: running out of memory for them must not fail it.
+    try
+    {
+        if (step_profiler->tryChargeWorkIntervalsMemory((capacity - work_intervals.capacity()) * sizeof(WorkInterval)))
+        {
+            work_intervals.reserve(capacity);
+            return true;
+        }
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+            throw;
+    }
+
+    step_profiler->dropWorkIntervals();
+    stopRecordingWorkIntervals();
+    return false;
+}
+
+void ExecutionThreadContext::stopRecordingWorkIntervals()
+{
+    collect_work_intervals = false;
+    WorkIntervals().swap(work_intervals);
 }
 
 }

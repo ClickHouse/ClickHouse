@@ -54,8 +54,28 @@ public:
     void addWorkIntervals(WorkIntervals intervals);
     WorkIntervalsPerThread extractWorkIntervals(UInt64 rebase_origin_ns);
 
+    /// The work intervals are a diagnostic, and they must not fail the query that they measure. Their
+    /// memory grows with the number of tasks the query runs, so it is capped at a share of the memory
+    /// limit of the query, see `work_intervals_memory_limit`. When the cap or the memory limit is reached,
+    /// the intervals are dropped: every thread stops recording them, and the statistics have no `Time`
+    /// and `Concurrency` groups.
+
+    /// Counts `bytes` more of the memory the threads hold for their intervals. False when that goes over
+    /// the cap, or the intervals are already dropped: the caller must not grow its intervals then.
+    [[nodiscard]] bool tryChargeWorkIntervalsMemory(size_t bytes);
+
+    /// Stops the recording of the work intervals for good, and frees those handed over already.
+    void dropWorkIntervals();
+
+    [[nodiscard]] bool areWorkIntervalsDropped() const { return work_intervals_dropped.load(std::memory_order_relaxed); }
+
 private:
     const bool collect_work_intervals;
+
+    /// The cap on the memory of the work intervals of all threads, zero for none.
+    const UInt64 work_intervals_memory_limit;
+    std::atomic<UInt64> work_intervals_memory = 0;
+    std::atomic<bool> work_intervals_dropped = false;
 
     /// Declared before `clocks`: the clocks are keyed by the stages the analyzers report.
     const PlanAnalysisSnapshot plan_snapshot;

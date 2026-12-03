@@ -17,6 +17,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
@@ -26,6 +27,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int MEMORY_LIMIT_EXCEEDED;
+}
 
 namespace
 {
@@ -272,7 +278,21 @@ AnalyzeStepsStats::AnalyzeStepsStats(
     /// Work intervals are collected only when asked for: the `time` setting of `EXPLAIN ANALYZE`, or
     /// `log_query_plans_time` for a logged plan.
     if (const auto work_intervals = step_profiler.extractWorkIntervals(execution_start_ns); !work_intervals.empty())
-        interval_timings.emplace(work_intervals, plan_snapshot);
+    {
+        /// The analysis takes memory in proportion to the intervals, a few times as much as they do. Running
+        /// out of it drops the intervals, as running out of memory to record them does, and not the statistics.
+        try
+        {
+            interval_timings.emplace(work_intervals, plan_snapshot);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw;
+
+            step_profiler.dropWorkIntervals();
+        }
+    }
 }
 
 std::optional<ExecutionTimeBreakdown> AnalyzeStepsStats::executionTimeBreakdown() const
