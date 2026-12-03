@@ -10,7 +10,7 @@ SET max_threads = 1, max_block_size = 65536, max_joined_block_size_rows = 0, max
 -- The first join keeps 1 left row in 64 and repeats it 8 times: each 65536-row left block gives one 8192-row chunk whose
 -- columns reference the whole block. The input squash of the second join concatenates the 4 chunks.
 
--- Lazy columns replication.
+-- Lazy columns replication alone.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
 FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
              repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
@@ -18,13 +18,13 @@ ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON 
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
 SETTINGS query_plan_min_columns_for_join_lazy_indexing = 0, log_comment = 'squash_replication';
 
--- Lazy indexing.
+-- Lazy indexing alone.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
 FROM (SELECT number AS a, repeat('x', 50) || toString(number) AS s1, repeat('y', 50) || toString(number) AS s2,
              repeat('z', 50) || toString(number) AS s3 FROM numbers(262144)) AS l
 ALL INNER JOIN (SELECT intDiv(number, 8) * 64 AS a FROM numbers(40000)) AS r ON l.a = r.a
 ALL INNER JOIN (SELECT number AS a FROM numbers(262144)) AS t ON l.a = t.a
-SETTINGS query_plan_min_columns_for_join_lazy_indexing = 1, log_comment = 'squash_indexing';
+SETTINGS query_plan_min_columns_for_join_lazy_indexing = 1, enable_lazy_columns_replication = 0, log_comment = 'squash_indexing';
 
 -- Neither: the first join copies the rows.
 SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)), sum(cityHash64(l.s1, l.s2, l.s3))
@@ -37,7 +37,10 @@ SETTINGS query_plan_min_columns_for_join_lazy_indexing = 0, enable_lazy_columns_
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 -- The only squash that consumes the 32768 rows of the first join (the other inputs have 262144 and 40000 rows).
+-- Its input shows that the first join returned columns over whole blocks, its output that the squash kept only the rows they reference.
 SELECT countIf(label = 'replication'), countIf(label = 'indexing'), countIf(label = 'copy'),
+    sumIf(input_bytes, label = 'replication') >= 4 * sumIf(input_bytes, label = 'copy'),
+    sumIf(input_bytes, label = 'indexing') >= 4 * sumIf(input_bytes, label = 'copy'),
     sumIf(output_bytes, label = 'replication') <= 1.5 * sumIf(output_bytes, label = 'copy'),
     sumIf(output_bytes, label = 'indexing') <= 1.5 * sumIf(output_bytes, label = 'copy')
 FROM
@@ -49,7 +52,7 @@ FROM
             AND log_comment = 'squash_indexing' AND type = 'QueryFinish' AND event_date >= yesterday()) AS indexing_id,
         (SELECT argMax(query_id, event_time_microseconds) FROM system.query_log WHERE current_database = currentDatabase()
             AND log_comment = 'squash_copy' AND type = 'QueryFinish' AND event_date >= yesterday()) AS copy_id
-    SELECT multiIf(query_id = replication_id, 'replication', query_id = indexing_id, 'indexing', 'copy') AS label, output_bytes
+    SELECT multiIf(query_id = replication_id, 'replication', query_id = indexing_id, 'indexing', 'copy') AS label, input_bytes, output_bytes
     FROM system.processors_profile_log
     WHERE event_date >= yesterday() AND query_id IN (replication_id, indexing_id, copy_id)
         AND name = 'SimpleSquashingTransform' AND input_rows = 32768

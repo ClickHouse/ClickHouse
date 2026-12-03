@@ -356,13 +356,9 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
         auto & data = input_data[chunk_ind];
         const bool whole_chunk = data.offset == 0 && data.length == data.chunk.getNumRows();
         Columns columns = data.chunk.detachColumns();
-        /// Compact only the rows taken from a partially consumed chunk.
-        if (!whole_chunk && std::ranges::any_of(columns, [](const ColumnPtr & column) { return column->isReplicated(); }))
-        {
-            transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & column) { return column->cut(data.offset, data.length); });
-            data.offset = 0;
-        }
-        compactReplicatedColumns(columns);
+        /// A ranged insert of a replicated column copies only the rows it takes.
+        if (whole_chunk)
+            compactReplicatedColumns(columns);
         for (size_t col_ind = 0; col_ind != num_columns; ++col_ind)
         {
             /// Need to check if there are any sparse columns in subcolumns,
