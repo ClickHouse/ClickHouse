@@ -6,6 +6,8 @@
 -- applies it to the sorting key that its table has. ALTER TABLE ... MODIFY ORDER BY changes the sorting key, and the servers
 -- apply the change one after another, so the prefix itself is passed as well: a server whose table has another sorting key
 -- refuses the plan instead of giving the rows in another order.
+-- The same for a read with FINAL: its buckets are ranges of the primary key, and the rows of a bucket are merged
+-- by the sorting key, so the keys are passed with the plan, and a server whose table has other keys refuses it.
 
 SET allow_experimental_modify_sorting_key = 1;
 
@@ -53,3 +55,22 @@ SELECT v FROM t_modify_key_dist_plan ORDER BY v LIMIT 5; -- { serverError METADA
 SYSTEM DISABLE FAILPOINT distributed_plan_read_in_order_with_another_sorting_key;
 
 DROP TABLE t_modify_key_dist_plan;
+
+SELECT '-- a read with FINAL is split into buckets by the primary key, and the keys are passed with the plan';
+DROP TABLE IF EXISTS t_modify_key_dist_plan_final;
+
+-- Two parts with the same keys and different versions.
+CREATE TABLE t_modify_key_dist_plan_final (pk UInt64, version UInt64, val String) ENGINE = ReplacingMergeTree(version) ORDER BY pk;
+SYSTEM STOP MERGES t_modify_key_dist_plan_final;
+INSERT INTO t_modify_key_dist_plan_final SELECT number, 1, 'old' FROM numbers(100000);
+INSERT INTO t_modify_key_dist_plan_final SELECT number, 2, 'new' FROM numbers(100000);
+
+SELECT count(), sum(version), uniqExact(pk) FROM t_modify_key_dist_plan_final FINAL;
+
+SELECT '-- a plan with FINAL that was built for other keys is refused';
+SYSTEM ENABLE FAILPOINT distributed_plan_read_in_order_with_another_sorting_key;
+SELECT count(), sum(version), uniqExact(pk) FROM t_modify_key_dist_plan_final FINAL; -- { serverError METADATA_MISMATCH }
+SYSTEM DISABLE FAILPOINT distributed_plan_read_in_order_with_another_sorting_key;
+SELECT count(), sum(version), uniqExact(pk) FROM t_modify_key_dist_plan_final FINAL;
+
+DROP TABLE t_modify_key_dist_plan_final;

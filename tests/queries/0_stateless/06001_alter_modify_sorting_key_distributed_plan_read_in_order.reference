@@ -34,3 +34,7 @@
 2
 3
 4
+-- a read with FINAL is split into buckets by the primary key, and the keys are passed with the plan
+100000	200000	100000
+-- a plan with FINAL that was built for other keys is refused
+100000	200000	100000
