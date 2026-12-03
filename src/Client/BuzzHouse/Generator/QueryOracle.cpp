@@ -1494,6 +1494,21 @@ static bool isComparableColumn(const SQLColumn & col)
 /// Sets `expr` to one to three comparisons of a column of `t` with a literal of its type. Most random predicates fail
 /// on the types of their arguments, and a round of the concurrent write oracle needs three statements to succeed.
 /// Returns false when `t` has no column to compare.
+/// A limit with an overflow mode other than `throw` cuts a statement short and still reports success: a read returns part
+/// of its rows, and a write leaves part of its rows written
+static const std::array<String, 11> overflow_modes
+    = {"read_overflow_mode",
+       "read_overflow_mode_leaf",
+       "group_by_overflow_mode",
+       "sort_overflow_mode",
+       "result_overflow_mode",
+       "timeout_overflow_mode",
+       "timeout_overflow_mode_leaf",
+       "set_overflow_mode",
+       "join_overflow_mode",
+       "transfer_overflow_mode",
+       "distinct_overflow_mode"};
+
 static bool setColumnLiteralPredicate(RandomGenerator & rg, StatementGenerator & gen, const SQLTable & t, Expr * expr)
 {
     std::vector<const SQLColumn *> cols;
@@ -1618,6 +1633,13 @@ void QueryOracle::generateConcurrentWriteQueries(
     StatementGenerator::appendSetting(svs, "apply_mutations_on_fly", "1");
     /// The rows go to the `file` of this server, which a distributed `INSERT SELECT` would leave to other ones
     StatementGenerator::appendSetting(svs, "parallel_distributed_insert_select", "0");
+    /// Session settings that return part of the rows as a complete result
+    for (const auto & mode : overflow_modes)
+    {
+        StatementGenerator::appendSetting(svs, mode, "'throw'");
+    }
+    StatementGenerator::appendSetting(svs, "limit", "0");
+    StatementGenerator::appendSetting(svs, "offset", "0");
 
     /// Most of the time the write gets the simple predicate as well, and always when the round is compared
     const auto maybe_simple_where = [&](Expr * where)
@@ -1718,6 +1740,10 @@ void QueryOracle::generateConcurrentWriteQueries(
     /// In a `Replicated` database the write goes through the DDL log and returns a status table, which `PARALLEL WITH`
     /// rejects
     StatementGenerator::appendSetting(write_settings, "distributed_ddl_output_mode", "'none'");
+    for (const auto & mode : overflow_modes)
+    {
+        StatementGenerator::appendSetting(write_settings, mode, "'throw'");
+    }
     if (compare_concurrent_write)
     {
         for (const auto & [name, value] : atomic_write_settings)
