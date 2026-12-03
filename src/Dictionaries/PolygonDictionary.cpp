@@ -17,6 +17,7 @@
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
+#include <Dictionaries/PolygonDictionaryUtils.h>
 
 
 namespace DB
@@ -356,8 +357,8 @@ void IPolygonDictionary::loadData()
     for (size_t i = 0; i < polygons.size(); ++i)
     {
         auto & polygon = polygons[i];
-        bg::correct(polygon);
-        areas[i] = bg::area(polygon);
+        Geo::float32Correct(polygon);
+        areas[i] = Geo::float32Area(polygon);
         order[i] = i;
     }
 
@@ -391,7 +392,7 @@ void IPolygonDictionary::calculateBytesAllocated()
 
     bytes_allocated += polygons.capacity() * sizeof(Polygon);
     for (const auto & polygon : polygons)
-        bytes_allocated += bg::num_points(polygon) * sizeof(Point);
+        bytes_allocated += pointCount(polygon) * sizeof(Point);
 
     bytes_allocated += polygon_index_to_attribute_value_index.capacity() * sizeof(size_t);
 
@@ -607,7 +608,7 @@ struct Data
     void addPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y)
     {
         auto & last_polygon = dest.back();
-        auto & last_ring = (last_polygon.inners().empty() ? last_polygon.outer() : last_polygon.inners().back());
+        auto & last_ring = (last_polygon.inners.empty() ? last_polygon.outer : last_polygon.inners.back());
         last_ring.emplace_back(x, y);
     }
 };
@@ -632,7 +633,7 @@ void addNewPoint(IPolygonDictionary::Coord x, IPolygonDictionary::Coord y, Data 
              *  This also implies that if we are at this point we have to add an inner ring.
              */
             auto & last_polygon = data.dest.back();
-            last_polygon.inners().emplace_back();
+            last_polygon.inners.emplace_back();
         }
     }
     data.addPoint(x, y);
