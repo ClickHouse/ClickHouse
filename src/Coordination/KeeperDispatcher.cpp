@@ -769,6 +769,15 @@ void KeeperDispatcher::clusterUpdateThread()
             return;
         const auto & action = update.action;
 
+        const auto * add = std::get_if<AddRaftServer>(&action);
+        const UInt64 last_config_with_server = add ? server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) : 0;
+        /// The server can join and be removed again between two passes: joining it again would undo the removal
+        if (update.joins_started && last_config_with_server > update.last_config_with_server)
+        {
+            LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
+            continue;
+        }
+
         /// `rcfg` waits for the configuration and queues the add again by itself.
         if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
             res == Accepted || (res == JoinStarted && update.accepted))
@@ -786,6 +795,8 @@ void KeeperDispatcher::clusterUpdateThread()
         else
         {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
+            if (res == JoinStarted)
+                update.last_config_with_server = last_config_with_server;
 
             (void)cluster_update_queue.pushFront(update);
             LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == JoinStarted ? "join started" : "declined");
