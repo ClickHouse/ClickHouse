@@ -194,7 +194,7 @@ void KeeperStateMachine::init()
 
             storage = std::move(new_storage);
             advanceLatestSnapshotMeta(snapshot_deserialization_result.snapshot_meta);
-            setClusterConfigFromSnapshot(snapshot_deserialization_result.cluster_config);
+            setClusterConfig(snapshot_deserialization_result.cluster_config, /*from_snapshot=*/ true);
             keeper_context->setLastCommitIndex(latest_snapshot_meta->get_last_log_idx());
             /// Verified by `KeeperServer::startup` via `findOrphanConflictInLogTail` once the log store
             /// is loaded -- we cannot check it here because the log store does not exist yet.
@@ -1745,7 +1745,7 @@ bool KeeperStateMachine::apply_snapshot(nuraft::snapshot & s)
 
                     {
                         std::lock_guard cluster_config_guard(cluster_config_lock);
-                        setClusterConfigFromSnapshot(snapshot_deserialization_result.cluster_config);
+                        setClusterConfig(snapshot_deserialization_result.cluster_config, /*from_snapshot=*/ true);
                     }
                 }
                 catch (...)
@@ -1783,20 +1783,24 @@ void KeeperStateMachine::commit_config(const uint64_t log_idx, nuraft::ptr<nuraf
 {
     std::lock_guard lock(cluster_config_lock);
     auto tmp = new_conf->serialize();
-    cluster_config = ClusterConfig::deserialize(*tmp);
+    setClusterConfig(ClusterConfig::deserialize(*tmp), /*from_snapshot=*/ false);
+    keeper_context->setLastCommitIndex(log_idx);
+}
+
+void KeeperStateMachine::setClusterConfig(ClusterConfigPtr config, bool from_snapshot)
+{
+    /// A snapshot keeps only its last configuration, so the ones after ours up to its `prev_log_idx` are skipped
+    if (from_snapshot && config && config->get_prev_log_idx() > (cluster_config ? cluster_config->get_log_idx() : 0))
+        last_skipped_config_log_idx = std::max(last_skipped_config_log_idx, config->get_prev_log_idx());
+
+    cluster_config = std::move(config);
+    if (!cluster_config)
+        return;
     for (const auto & server : cluster_config->get_servers())
     {
         auto & config_log_idx = last_config_log_idx_with_server[server->get_id()];
         config_log_idx = std::max(config_log_idx, cluster_config->get_log_idx());
     }
-    keeper_context->setLastCommitIndex(log_idx);
-}
-
-void KeeperStateMachine::setClusterConfigFromSnapshot(ClusterConfigPtr config)
-{
-    cluster_config = std::move(config);
-    if (cluster_config)
-        last_snapshot_config_log_idx = std::max(last_snapshot_config_log_idx, cluster_config->get_log_idx());
 }
 
 void KeeperStateMachine::rollback(uint64_t log_idx, nuraft::buffer & data)
@@ -2822,7 +2826,7 @@ uint64_t KeeperStateMachine::getLastConfigLogIdxWithServer(int32_t server_id) co
 {
     std::lock_guard lock(cluster_config_lock);
     auto it = last_config_log_idx_with_server.find(server_id);
-    return std::max(last_snapshot_config_log_idx, it == last_config_log_idx_with_server.end() ? 0 : it->second);
+    return std::max(last_skipped_config_log_idx, it == last_config_log_idx_with_server.end() ? 0 : it->second);
 }
 
 void KeeperStateMachine::recalculateStorageStats()

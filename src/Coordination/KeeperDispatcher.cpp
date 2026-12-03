@@ -770,8 +770,8 @@ void KeeperDispatcher::clusterUpdateThread()
         const auto & action = update.action;
 
         /// The server joined after the add was queued: joining it again could undo a later removal
-        if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.last_config_with_server
-            && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.last_config_with_server)
+        if (const auto * add = std::get_if<AddRaftServer>(&action); add && update.config_log_idx_when_queued
+            && server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id) > *update.config_log_idx_when_queued)
         {
             LOG_DEBUG(log, "Processing config update {}: the server joined, done", action);
             continue;
@@ -816,8 +816,11 @@ void KeeperDispatcher::pushClusterUpdates(ClusterUpdateActions && actions, std::
     for (auto && action : actions)
     {
         QueuedClusterUpdate update{std::move(action), accepted};
-        if (const auto * add = std::get_if<AddRaftServer>(&update.action); add && !accepted)
-            update.last_config_with_server = server->getKeeperStateMachine()->getLastConfigLogIdxWithServer(add->id);
+        if (!accepted && std::holds_alternative<AddRaftServer>(update.action))
+        {
+            if (const auto config = server->getKeeperStateMachine()->getClusterConfig())
+                update.config_log_idx_when_queued = config->get_log_idx();
+        }
         if (!cluster_update_queue.push(update))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot push configuration update");
         LOG_DEBUG(log, "Processing config update {}: pushed", update.action);
