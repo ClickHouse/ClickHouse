@@ -23,6 +23,12 @@ SELECT '(a)|(b)', groupArray(extractAll(s, '(a)|(b)')) FROM strings;
 SELECT '([a-z]+)=|([0-9]+)', groupArray(extractAll(s, '([a-z]+)=|([0-9]+)')) FROM strings;
 SELECT '(foo|bar)=([0-9]+)', groupArray(extract(s, '(foo|bar)=([0-9]+)')) FROM strings;
 SELECT 'user=(alice|bob)|action=(login|logout)', groupArray(extractAll(s, 'user=(alice|bob)|action=(login|logout)')) FROM strings;
+-- A group set by a failed attempt that comes after the alternation is reset too: `(b)` is set while `a` is tried.
+SELECT '(?:a|ab)(?:c|(b))d', groupArray(extract(s, '(?:a|ab)(?:c|(b))d')) FROM strings;
+SELECT '(?:a|ab)(?:c|(b))d', groupArray(extractAll(s, '(?:a|ab)(?:c|(b))d')) FROM strings;
+SELECT '(?:a|ab)(?:c|(b))d', groupArray(replaceRegexpAll(s, '(?:a|ab)(?:c|(b))d', '<\\1>')) FROM strings;
+SELECT '(?:a)?(?:abc|(b))d', groupArray(replaceRegexpAll(s, '(?:a)?(?:abc|(b))d', '<\\1>')) FROM strings;
+SELECT '(a|ab)((?:c|(b)))d', groupArray(replaceRegexpAll(s, '(a|ab)((?:c|(b)))d', '<\\1,\\2,\\3>')) FROM strings;
 
 SELECT '-- empty branches and optional groups';
 SELECT 'a(|b)c', groupArray(extractAll(s, 'a(|b)c')) FROM strings;

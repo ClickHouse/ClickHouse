@@ -429,6 +429,19 @@ private:
         }
     }
 
+    /// Failed attempts leave their captures set, so the matching path unsets the groups it leaves out (a skipped
+    /// optional, the other branches of an alternation) at the point where it leaves them out. That is final:
+    /// groups are not repeated, so nothing tried after that point reaches them.
+    void clearCaptures(const std::vector<int> & indices)
+    {
+        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
+        for (int index : indices)
+        {
+            storeCapture(capture_starts_arg, index, null_ptr);
+            storeCapture(capture_ends_arg, index, null_ptr);
+        }
+    }
+
     /// Compare a loaded byte against a literal byte, folding ASCII case when the pattern is case-insensitive.
     llvm::Value * byteEquals(llvm::Value * loaded, uint8_t literal_byte)
     {
@@ -782,38 +795,32 @@ private:
         /// The optional group did not participate, so its captures are unset.
         std::vector<int> indices;
         collectCaptureIndices(op.body, indices);
-        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
-        for (int index : indices)
-        {
-            storeCapture(capture_starts_arg, index, null_ptr);
-            storeCapture(capture_ends_arg, index, null_ptr);
-        }
+        clearCaptures(indices);
         matchAt(rest, cursor, fail);
     }
 
     void emitAlternate(const Op & op, llvm::Value * cursor, const Cont * rest, llvm::BasicBlock * fail)
     {
-        std::vector<int> indices;
-        collectCaptureIndices({op}, indices);
-        auto * null_ptr = llvm::ConstantPointerNull::get(bytePtrTy());
+        std::vector<std::vector<int>> branch_indices(op.branches.size());
+        for (size_t i = 0; i < op.branches.size(); ++i)
+            collectCaptureIndices(op.branches[i], branch_indices[i]);
 
         for (size_t i = 0; i < op.branches.size(); ++i)
         {
+            /// Only this branch participates if it matches. Others may hold captures from failed attempts: an
+            /// earlier branch, or a later one reached through an earlier choice point, e.g. `(b)` is set when
+            /// `(?:a|ab)(?:c|(b))d` tries `a` on `abcd`. Nothing that runs after this point can set them again.
+            for (size_t j = 0; j < op.branches.size(); ++j)
+                if (j != i)
+                    clearCaptures(branch_indices[j]);
+
             const bool is_last = i + 1 == op.branches.size();
             auto * next = is_last ? fail : newBB("alt_next");
             Cont branch_cont{&op.branches[i], 0, rest};
             matchAt(&branch_cont, cursor, next);
 
             if (!is_last)
-            {
-                /// The failed branch may have set its captures, but it did not participate in the match.
                 b.SetInsertPoint(next);
-                for (int index : indices)
-                {
-                    storeCapture(capture_starts_arg, index, null_ptr);
-                    storeCapture(capture_ends_arg, index, null_ptr);
-                }
-            }
         }
     }
 
