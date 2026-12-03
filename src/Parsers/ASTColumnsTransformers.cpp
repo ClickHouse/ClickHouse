@@ -27,6 +27,13 @@ void ASTColumnsTransformerList::formatImpl(WriteBuffer & ostr, const FormatSetti
     }
 }
 
+bool ASTColumnsApplyTransformer::hasSecretParts() const
+{
+    return (parameters && parameters->hasSecretParts())
+        || (lambda && lambda->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
 void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     ostr << "APPLY" << " ";
