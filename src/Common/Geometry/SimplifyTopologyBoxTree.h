@@ -20,14 +20,18 @@ namespace DB::Geo
   *
   * It is used by `simplifyPreserveTopology` (runs of consecutive segments of a line; the envelopes of the lines)
   * and by `simplifyPolygonHull` (the envelopes of the rings).
+  *
+  * It is not `PackedBoxTree` of `NodingIndex.h`, which is a static index without the counters. Two classes of one name
+  * in `DB::Geo` would be a violation of the one definition rule even if no file includes both: the linker keeps one
+  * copy of every inline function of a name, the destructor included.
   */
-class PackedBoxTree
+class CountingBoxTree
 {
 public:
     /// The number of children of a node.
     static constexpr size_t node_size = 16;
 
-    PackedBoxTree() = default;
+    CountingBoxTree() = default;
 
     /// The identifier of a box is its position in `boxes`. `weights` are the numbers of alive elements of the boxes;
     /// without them every box has one. The sum of the weights must be less than 2^32.

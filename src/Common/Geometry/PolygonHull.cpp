@@ -291,7 +291,7 @@ private:
     Vector<UInt32> node_alive;
     Vector<size_t> level_offsets;
 
-    PackedBoxTree ring_index;
+    CountingBoxTree ring_index;
     CornerQueue queue;
 
     static void expand(Box & box, const Point & point)

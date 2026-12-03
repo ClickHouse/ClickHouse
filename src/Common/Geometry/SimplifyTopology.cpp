@@ -18,7 +18,7 @@
   *   them die. So the segments that are not simplified yet (the "input index" of JTS) and the segments of the result
   *   (its "output index") are one set, which is all that the crossing test needs: the two differ only in that
   *   the segments of the section that is being replaced are not tested, and those are the slots `i .. j - 1`.
-  * - The spatial index is a static packed R-tree of the runs of 16 consecutive slots of a line (`PackedBoxTree`):
+  * - The spatial index is a static packed R-tree of the runs of 16 consecutive slots of a line (`CountingBoxTree`):
   *   it is built without a sort of the segments, a run that is replaced is skipped by its counter, and the box
   *   of the run where a new segment starts grows to hold its end. JTS inserts and removes every segment
   *   in a quadtree.
@@ -363,8 +363,8 @@ private:
     /// the slots of a run are `[run_first[run], min(run_first[run] + run_size, run_first[run + 1]))`, where the last one
     /// of a line (its last point) is dead from the start.
     Vector<UInt32> run_first;
-    PackedBoxTree segment_index;
-    PackedBoxTree line_index;
+    CountingBoxTree segment_index;
+    CountingBoxTree line_index;
     /// The indexes of the points of the simplified lines.
     Vector<UInt32> result_points;
     Vector<Section> stack;
