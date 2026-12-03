@@ -1511,7 +1511,7 @@ void GraceHashJoin::cancelBuildWaves()
             {
                 hash_join->closeBuildWave();
             }
-            catch (...)
+            catch (...) /// Ok: saved for `throwIfFailed`
             {
                 recordFailureFromCurrentException();
             }

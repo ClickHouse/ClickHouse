@@ -782,7 +782,7 @@ void HashJoin::helpEarlyRound(size_t stream)
             {
                 insertRoundShare(*round, stream);
             }
-            catch (...)
+            catch (...) /// Ok: `latchFailure` saves it for `throwIfFailed`
             {
                 round->stop.store(true, std::memory_order_relaxed);
                 state.latchFailure();
@@ -868,7 +868,7 @@ bool HashJoin::runOrHelpEarlyRound(size_t stream, bool checked)
                 endRound(*round);
         }
     }
-    catch (...)
+    catch (...) /// Ok: `latchFailure` saves it for `throwIfFailed`
     {
         if (round)
         {
@@ -910,7 +910,7 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
             result = closeRound(*round);
         }
     }
-    catch (...)
+    catch (...) /// Ok: `latchFailure` saves it for `throwIfFailed`
     {
         if (round)
         {

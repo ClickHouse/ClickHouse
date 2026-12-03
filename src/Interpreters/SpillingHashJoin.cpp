@@ -653,7 +653,7 @@ void SpillingHashJoin::cancelBuildWaves()
             {
                 hash_join->closeBuildWave();
             }
-            catch (...)
+            catch (...) /// Ok: `fail` saves it for `throwIfFailed`
             {
                 fail("A build wave of the in-memory join failed");
             }

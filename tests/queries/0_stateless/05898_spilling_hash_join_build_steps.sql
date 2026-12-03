@@ -1,4 +1,4 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-fasttest
 -- The failpoint is global.
 
 -- A parallel build with a spill threshold ends in steps that the build streams run on their own threads: they insert the
