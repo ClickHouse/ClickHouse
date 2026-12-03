@@ -102,8 +102,6 @@ struct ProjectionDescription
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
         LoadingStrictnessLevel mode = LoadingStrictnessLevel::ATTACH,
-        /// Of the `ATTACH` carrying this projection; leave the default when the definition is not attached
-        bool attach_short_syntax = true,
         /// The table the projection belongs to. When given, the projection inherits the table's
         /// implicit min-max index policy (`add_minmax_index_for_*`) for every such setting that its
         /// own `WITH SETTINGS` does not set. Without it the projection uses the settings' defaults.

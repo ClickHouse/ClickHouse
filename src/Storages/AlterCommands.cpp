@@ -285,10 +285,10 @@ ContextPtr getProjectionAnalysisContext(const ContextPtr & context)
 ProjectionDescription buildProjectionOfAlter(const ASTPtr & projection_decl, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
     ProjectionDescription::getProjectionFromAST(
-        projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE, /*attach_short_syntax=*/ true, &metadata);
+        projection_decl, metadata.columns, &metadata.partition_key, context, LoadingStrictnessLevel::CREATE, &metadata);
     return ProjectionDescription::getProjectionFromAST(
         projection_decl, metadata.columns, &metadata.partition_key, getProjectionAnalysisContext(context), LoadingStrictnessLevel::CREATE,
-        /*attach_short_syntax=*/ true, &metadata, /*constraints_context=*/ context);
+        &metadata, /*constraints_context=*/ context);
 }
 
 /// Splits a parsed `SETTINGS` clause into changes and resets.
@@ -2215,7 +2215,7 @@ void AlterCommands::apply(
             /// uses until a reload, so it is analyzed in the global context, as a reload does.
             auto new_projection = ProjectionDescription::getProjectionFromAST(
                 projection.definition_ast, metadata_copy.columns, &metadata_copy.partition_key, getProjectionAnalysisContext(context),
-                LoadingStrictnessLevel::ATTACH, /*attach_short_syntax=*/ true, &metadata_copy);
+                LoadingStrictnessLevel::ATTACH, &metadata_copy);
             /// Check if new metadata has the same keys as the old one.
             if (!blocksHaveEqualStructure(projection.sample_block_for_keys, new_projection.sample_block_for_keys))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");

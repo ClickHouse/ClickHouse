@@ -789,7 +789,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         ProjectionsDescription recalculated_projections;
         for (const auto & projection : new_metadata.projections)
             recalculated_projections.add(ProjectionDescription::getProjectionFromAST(
-                projection.definition_ast, new_metadata.columns, &new_metadata.partition_key, context, LoadingStrictnessLevel::ATTACH, /*attach_short_syntax=*/ true, &new_metadata));
+                projection.definition_ast, new_metadata.columns, &new_metadata.partition_key, context, LoadingStrictnessLevel::ATTACH, &new_metadata));
         new_metadata.projections = std::move(recalculated_projections);
     }
 

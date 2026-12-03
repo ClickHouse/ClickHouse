@@ -257,7 +257,6 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
     LoadingStrictnessLevel mode,
-    bool attach_short_syntax,
     const StorageInMemoryMetadata * parent_metadata,
     const ContextPtr & constraints_context)
 {
@@ -376,7 +375,7 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
-    if (isFreshTableDefinition(mode, attach_short_syntax))
+    if (isFreshDefinition(mode))
     {
         /// `arrayJoin` is the one function that changes the number of rows, while a projection part is
         /// written alongside the parent part row by row: `ProjectionDataSink` rejects a block with more
@@ -989,7 +988,7 @@ ProjectionsDescription ProjectionsDescription::parse(
     for (const auto & projection_ast : list->children)
     {
         auto projection = ProjectionDescription::getProjectionFromAST(
-            projection_ast, columns, parent_partition_key, query_context, LoadingStrictnessLevel::ATTACH, /*attach_short_syntax=*/ true, parent_metadata);
+            projection_ast, columns, parent_partition_key, query_context, LoadingStrictnessLevel::ATTACH, parent_metadata);
         result.add(std::move(projection));
     }
 
