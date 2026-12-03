@@ -83,6 +83,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -395,7 +396,7 @@ public:
 
     void submit(QueryRunnerJob job)
     {
-        if (pool.trySchedule([this, scheduled_job = std::move(job)] { runJob(scheduled_job); }))
+        if (pool.trySchedule(NamedJob{ThreadName::QUERY_RUNNER, [this, scheduled_job = std::move(job)] { runJob(scheduled_job); }}))
             return;
 
         if (shutdown_called)
@@ -807,7 +808,14 @@ StorageQueryRunner::StorageQueryRunner(
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
 
         if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        {
+            if (!storage_metadata.definer)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
+                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
+                    getName(), table_id_.getNameForLogs());
             DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
+        }
     }
 
     setInMemoryMetadata(storage_metadata);
