@@ -216,6 +216,7 @@ IcebergIterator::IcebergIterator(
             table_state_snapshot->schema_id,
             data_snapshot->schema_id_on_snapshot_commit,
             data_snapshot->partition_specs,
+            data_snapshot->manifest_list_entries,
             manifest_filter_dag.get(),
             local_context);
 
@@ -391,6 +392,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_list_entry.added_sequence_number,
         manifest_list_entry.added_snapshot_id,
         manifest_list_entry.first_row_id,
+        manifest_list_entry.partition_spec_id,
         local_context,
         manifest_filter_dag,
         table_state_snapshot->schema_id);
