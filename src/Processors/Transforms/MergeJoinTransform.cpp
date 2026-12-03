@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <vector>
 
 #include <base/arithmeticOverflow.h>
@@ -69,6 +70,22 @@ ConstNullMapPtr getNullMapData(const ColumnPtr & column)
     if (!column)
         return nullptr;
     return &assert_cast<const ColumnUInt8 &>(*column).getData();
+}
+
+/// Whether the key at row `key_pos` of `key_columns` equals the key of the current row of `cursor`; a NULL in the latter matches nothing.
+bool keyEqualsCurrentRow(std::span<const ColumnPtr> key_columns, size_t key_pos, const FullMergeJoinCursor & cursor)
+{
+    size_t pos = cursor.getRow();
+    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; }))
+        return false;
+
+    chassert(key_columns.size() == cursor.sort_columns.size());
+    for (size_t i = 0; i < cursor.sort_columns.size(); ++i)
+    {
+        if (key_columns[i]->compareAt(key_pos, pos, *cursor.sort_columns[i], 1) != 0)
+            return false;
+    }
+    return true;
 }
 
 template <typename TCursor>
@@ -374,13 +391,6 @@ JoinKeyRow::JoinKeyRow(const FullMergeJoinCursor & cursor, size_t pos)
         new_col->insertFrom(*col, pos);
         row.push_back(std::move(new_col));
     }
-
-    if (cursor.asof_column)
-    {
-        auto new_col = cursor.asof_column->cloneEmpty();
-        new_col->insertFrom(*cursor.asof_column, pos);
-        row.push_back(std::move(new_col));
-    }
 }
 
 void JoinKeyRow::reset()
@@ -390,37 +400,7 @@ void JoinKeyRow::reset()
 
 bool JoinKeyRow::equals(const FullMergeJoinCursor & cursor) const
 {
-    if (row.empty())
-        return false;
-
-    size_t pos = cursor.getRow();
-    if (std::ranges::any_of(cursor.null_maps | std::views::transform(getNullMapData), [pos](const auto * nm) { return nm && (*nm)[pos]; }))
-        return false;
-
-    for (size_t i = 0; i < cursor.sort_columns.size(); ++i)
-    {
-        int cmp = row[i]->compareAt(0, pos, *cursor.sort_columns[i], 1);
-        if (cmp != 0)
-            return false;
-    }
-    return true;
-}
-
-bool JoinKeyRow::asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const
-{
-    if (!equals(cursor))
-        return false;
-
-    chassert(row.size() == cursor.sort_columns.size() + 1);
-    chassert(cursor.asof_column);
-
-    const auto & asof_row = row.back();
-    int cmp = cursor.asof_column->compareAt(cursor.getRow(), 0, *asof_row, 1);
-
-    return (asof_inequality == ASOFJoinInequality::Less && cmp < 0)
-        || (asof_inequality == ASOFJoinInequality::LessOrEquals && cmp <= 0)
-        || (asof_inequality == ASOFJoinInequality::Greater && cmp > 0)
-        || (asof_inequality == ASOFJoinInequality::GreaterOrEquals && cmp >= 0);
+    return !row.empty() && keyEqualsCurrentRow(row, 0, cursor);
 }
 
 void AnyJoinState::set(size_t source_num, const FullMergeJoinCursor & cursor)
@@ -445,15 +425,38 @@ bool AnyJoinState::empty() const { return keys[0].row.empty() && keys[1].row.emp
 
 void AsofJoinState::set(const FullMergeJoinCursor & rcursor, size_t rpos)
 {
-    key = JoinKeyRow(rcursor, rpos);
-    value = rcursor.getCurrent().clone();
+    /// Only a right row whose key equals a left key gets here, so its key has no NULL.
+    chassert(!std::ranges::any_of(rcursor.null_maps | std::views::transform(getNullMapData), [rpos](const auto * nm) { return nm && (*nm)[rpos]; }));
+
+    if (value.empty() || value_chunk_number != rcursor.getChunkNumber())
+    {
+        value = rcursor.getCurrent().clone();
+        key_columns = rcursor.sort_columns;
+        key_asof_column = rcursor.asof_column;
+        value_chunk_number = rcursor.getChunkNumber();
+    }
     value_row = rpos;
 }
 
 void AsofJoinState::reset()
 {
-    key.reset();
     value.clear();
+    key_columns.clear();
+    key_asof_column = nullptr;
+}
+
+bool AsofJoinState::hasMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const
+{
+    if (value.empty() || !keyEqualsCurrentRow(key_columns, value_row, cursor))
+        return false;
+
+    chassert(cursor.asof_column && key_asof_column);
+    int cmp = cursor.asof_column->compareAt(cursor.getRow(), value_row, *key_asof_column, 1);
+
+    return (asof_inequality == ASOFJoinInequality::Less && cmp < 0)
+        || (asof_inequality == ASOFJoinInequality::LessOrEquals && cmp <= 0)
+        || (asof_inequality == ASOFJoinInequality::Greater && cmp > 0)
+        || (asof_inequality == ASOFJoinInequality::GreaterOrEquals && cmp >= 0);
 }
 
 FullMergeJoinCursor::FullMergeJoinCursor(VectorWithMemoryTracking<size_t> key_indices_, bool is_asof_)
@@ -473,6 +476,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
 {
     chassert(!received_all_blocks || !chunk);
     chassert(!isValid() || !chunk);
+    ++chunk_number;
 
     // should match the structure of sample_block (after materialization)
     convertToFullIfConst(chunk);
