@@ -1,3 +1,4 @@
+#include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
@@ -5,10 +6,13 @@
 
 #include <base/types.h>
 
+#include <limits>
+
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Bytes;
 using DB::Kafka::ErrorKind;
 using DB::Kafka::Exception;
+using DB::Kafka::RecordHeader;
 
 TEST(KafkaClientRecords, RecordBatchRoundTripsWithASingleRecord)
 {
@@ -77,6 +81,112 @@ TEST(KafkaClientRecords, CRCMismatchIsRejected)
         EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
         EXPECT_TRUE(String(e.message()).contains("CRC mismatch"));
     }
+}
+
+namespace
+{
+
+/// A batch with a valid CRC that declares `record_count` records and has `records` as their bytes.
+String rawBatch(Int32 record_count, std::string_view records)
+{
+    Writer fields;
+    fields.writeInt16(0); /// attributes: not compressed
+    fields.writeInt32(0); /// lastOffsetDelta
+    fields.writeInt64(0); /// firstTimestamp
+    fields.writeInt64(0); /// maxTimestamp
+    fields.writeInt64(-1); /// producerId
+    fields.writeInt16(-1); /// producerEpoch
+    fields.writeInt32(-1); /// baseSequence
+    fields.writeInt32(record_count);
+    fields.writeRaw(records);
+    const String crc_region = fields.take();
+
+    Writer w;
+    w.writeInt64(0); /// baseOffset
+    w.writeInt32(static_cast<Int32>(4 + 1 + 4 + crc_region.size())); /// batchLength: everything after itself
+    w.writeInt32(0); /// partitionLeaderEpoch
+    w.writeInt8(2); /// magic
+    w.writeUInt32(crc32c(crc_region));
+    w.writeRaw(crc_region);
+    return w.take();
+}
+
+String protocolErrorOf(const String & bytes)
+{
+    Reader r(bytes);
+    try
+    {
+        RecordBatch::decode(r);
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+        return e.message();
+    }
+    ADD_FAILURE() << "expected throw";
+    return {};
+}
+
+}
+
+TEST(KafkaClientRecords, ARecordCountThatTheBytesCannotHoldIsRejected)
+{
+    /// 61 bytes that declare two billion records: nothing is allocated for them.
+    const String empty = rawBatch(std::numeric_limits<Int32>::max(), {});
+    EXPECT_EQ(empty.size(), 61);
+    EXPECT_TRUE(protocolErrorOf(empty).contains("Record count 2147483647 exceeds")) << protocolErrorOf(empty);
+
+    /// One record less than declared.
+    BatchRecord record;
+    Writer one;
+    {
+        const RecordBatch batch = RecordBatch::make(0, {record});
+        Writer w;
+        batch.encode(w);
+        /// The record is what follows the 61 bytes of the header of the batch.
+        one.writeRaw(w.view().substr(61));
+    }
+    EXPECT_EQ(one.view().size(), 7);
+    EXPECT_TRUE(protocolErrorOf(rawBatch(2, one.view())).contains("Record count 2 exceeds"));
+
+    /// The same bytes with the right count are a batch.
+    const String valid = rawBatch(1, one.view());
+    Reader r(valid);
+    EXPECT_EQ(RecordBatch::decode(r).records, (std::vector<BatchRecord>{record}));
+}
+
+TEST(KafkaClientRecords, AHeaderCountThatTheRecordCannotHoldIsRejected)
+{
+    auto record_with_header_count = [](Int32 header_count, std::string_view headers)
+    {
+        Writer body;
+        body.writeInt8(0); /// attributes
+        body.writeVarlong(0); /// timestampDelta
+        body.writeVarint(0); /// offsetDelta
+        body.writeVarint(-1); /// no key
+        body.writeVarint(-1); /// no value
+        body.writeVarint(header_count);
+        body.writeRaw(headers);
+        Writer record;
+        record.writeVarint(static_cast<Int32>(body.view().size()));
+        record.writeRaw(body.view());
+        return record.take();
+    };
+
+    const String no_headers = rawBatch(1, record_with_header_count(std::numeric_limits<Int32>::max(), {}));
+    EXPECT_TRUE(protocolErrorOf(no_headers).contains("Record header count 2147483647 exceeds")) << protocolErrorOf(no_headers);
+
+    /// The smallest header takes two bytes: an empty key and no value.
+    Writer header;
+    header.writeVarint(0);
+    header.writeVarint(-1);
+    EXPECT_TRUE(protocolErrorOf(rawBatch(1, record_with_header_count(2, header.view()))).contains("Record header count 2 exceeds"));
+
+    const String valid = rawBatch(1, record_with_header_count(1, header.view()));
+    Reader r(valid);
+    const auto batch = RecordBatch::decode(r);
+    ASSERT_EQ(batch.records.size(), 1);
+    EXPECT_EQ(batch.records[0].headers, (std::vector<RecordHeader>{{"", std::nullopt}}));
 }
 
 TEST(KafkaClientRecords, NonV2MagicIsRejectedAsNotSupported)

@@ -99,6 +99,12 @@ void encodeRecord(Writer & w, const BatchRecord & record)
     }
 }
 
+/// The smallest header: the length of an empty key and the length of a null value, one byte each.
+constexpr size_t min_header_size = 2;
+/// The smallest record: the length, the attributes, the deltas of the timestamp and of the offset,
+/// the lengths of the key and of the value, and the count of headers, one byte each.
+constexpr size_t min_record_size = 7;
+
 BatchRecord decodeRecord(Reader & r)
 {
     const Int32 length = r.readVarint();
@@ -116,6 +122,10 @@ BatchRecord decodeRecord(Reader & r)
     const Int32 header_count = body.readVarint();
     if (header_count < 0)
         throw Exception(ErrorKind::Protocol, "Negative record header count: {}", header_count);
+    /// A count that the rest of the record cannot hold is corrupted, and it must not size an allocation.
+    if (static_cast<size_t>(header_count) > body.remaining() / min_header_size)
+        throw Exception(
+            ErrorKind::Protocol, "Record header count {} exceeds what the remaining {} bytes can hold", header_count, body.remaining());
     record.headers.reserve(static_cast<size_t>(header_count));
     for (Int32 i = 0; i < header_count; ++i)
     {
@@ -257,10 +267,15 @@ RecordBatch RecordBatch::decode(Reader & r)
     const Int32 count = fields.readInt32();
     if (count < 0)
         throw Exception(ErrorKind::Protocol, "Negative record count: {}", count);
-    batch.records.reserve(static_cast<size_t>(count));
 
     const auto read_records = [&](Reader & records_reader)
     {
+        /// A count that the bytes of the records (after the decompression) cannot hold is corrupted,
+        /// and it must not size an allocation: a batch of 61 bytes can declare two billion records.
+        if (static_cast<size_t>(count) > records_reader.remaining() / min_record_size)
+            throw Exception(
+                ErrorKind::Protocol, "Record count {} exceeds what the {} bytes of the records can hold", count, records_reader.remaining());
+        batch.records.reserve(static_cast<size_t>(count));
         for (Int32 i = 0; i < count; ++i)
             batch.records.push_back(decodeRecord(records_reader));
         if (!records_reader.empty())
