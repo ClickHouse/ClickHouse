@@ -5,6 +5,8 @@
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
+#include <base/scope_guard.h>
+
 #include <atomic>
 #include <future>
 #include <string_view>
@@ -94,8 +96,17 @@ void runCase(const Case & c, ThreadPool & pool)
     const CountingTask & const_task = task;
 
     /// The only thread of the pool is busy, so the task cannot run before we look at the counters.
+    /// The waiting job owns its future: it does not use anything of this function by reference.
     std::promise<void> release;
-    pool.scheduleOrThrowOnError([&release] { release.get_future().wait(); });
+    pool.scheduleOrThrowOnError([released = release.get_future().share()] { released.wait(); });
+
+    /// On every way out, also on an exception, the jobs are finished before `counters` and `task` are destroyed.
+    bool is_released = false;
+    SCOPE_EXIT({
+        if (!is_released)
+            release.set_value();
+        pool.wait();
+    });
 
     std::future<int> future;
     switch (c.pass_as)
@@ -117,6 +128,7 @@ void runCase(const Case & c, ThreadPool & pool)
     EXPECT_EQ(counters.copies, c.expected.copies_before_run);
 
     release.set_value();
+    is_released = true;
     EXPECT_EQ(future.get(), c.expected.result);
     pool.wait();
 
