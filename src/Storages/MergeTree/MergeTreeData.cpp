@@ -5441,7 +5441,9 @@ MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force)
 
             /// First remove all covered parts, then remove covering empty part
             /// Avoids resurrection of old parts for MergeTree and issues with unexpected parts for Replicated
-            if (part->rows_count == 0 && !getCoveredOutdatedParts(part, parts_lock).empty())
+            /// The covered parts that are not loaded yet are not known, so wait for the outdated parts to be loaded.
+            if (part->rows_count == 0
+                && (!outdated_data_parts_loading_finished.load() || !getCoveredOutdatedParts(part, parts_lock).empty()))
             {
                 part->removal_state.store(DataPartRemovalState::EMPTY_PART_COVERS_OTHER_PARTS, std::memory_order_relaxed);
                 skipped_parts.push_back(part->info);
@@ -5979,14 +5981,6 @@ size_t MergeTreeData::clearEmptyParts()
 {
     const auto settings = getSettings();
     if (!(*settings)[MergeTreeSetting::remove_empty_parts])
-        return 0;
-
-    /// Do not remove empty parts while outdated data parts are still loading asynchronously.
-    /// An empty part may be covering outdated parts not yet loaded into memory — in that case
-    /// `getCoveredOutdatedParts` would return an empty list, causing the covering part to be
-    /// wrongly dropped. If the outdated parts have not been cleaned up by then, they will be
-    /// resurrected on the next ATTACH or server restart.
-    if (!outdated_data_parts_loading_finished.load(std::memory_order_relaxed))
         return 0;
 
     const Int64 lifetime = (*settings)[MergeTreeSetting::empty_parts_lifetime].totalSeconds();

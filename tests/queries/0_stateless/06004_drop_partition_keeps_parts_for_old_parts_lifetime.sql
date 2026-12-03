@@ -92,3 +92,43 @@ ALTER TABLE t_replace_legacy REPLACE PARTITION 202001 FROM t_src_legacy;
 SELECT k FROM t_replace_legacy ORDER BY k;
 SELECT countIf(remove_time > toDateTime(0)) FROM system.parts
 WHERE database = currentDatabase() AND table = 't_replace_legacy' AND NOT active AND rows > 0;
+
+-- After a reload the kept empty covering part is not active, so it is not detached again and it is not a source part.
+CREATE TABLE t_detach_twice (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS old_parts_lifetime = 3600;
+SYSTEM STOP MERGES t_detach_twice;
+INSERT INTO t_detach_twice VALUES (1), (2), (3);
+ALTER TABLE t_detach_twice DETACH PARTITION tuple();
+DETACH TABLE t_detach_twice;
+ATTACH TABLE t_detach_twice;
+ALTER TABLE t_detach_twice DETACH PARTITION tuple();
+ALTER TABLE t_detach_twice ATTACH PARTITION tuple();
+SELECT count() FROM t_detach_twice;
+
+CREATE TABLE t_src_dropped (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS old_parts_lifetime = 3600;
+CREATE TABLE t_src_truncated (k UInt32) ENGINE = MergeTree ORDER BY k SETTINGS old_parts_lifetime = 3600;
+CREATE TABLE t_dst (k UInt32) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_src_dropped VALUES (1);
+INSERT INTO t_src_truncated VALUES (1);
+INSERT INTO t_dst VALUES (100);
+ALTER TABLE t_src_dropped DROP PARTITION tuple();
+TRUNCATE TABLE t_src_truncated;
+DETACH TABLE t_src_dropped;
+ATTACH TABLE t_src_dropped;
+DETACH TABLE t_src_truncated;
+ATTACH TABLE t_src_truncated;
+ALTER TABLE t_dst REPLACE PARTITION tuple() FROM t_src_dropped SETTINGS allow_replace_partition_from_empty_source = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_dst REPLACE PARTITION tuple() FROM t_src_truncated SETTINGS allow_replace_partition_from_empty_source = 0; -- { serverError BAD_ARGUMENTS }
+SELECT k FROM t_dst;
+
+-- The empty covering part stays on disk while the parts it covers are not loaded yet.
+CREATE TABLE t_slow_load (k UInt32) ENGINE = MergeTree ORDER BY k
+SETTINGS old_parts_lifetime = 1, cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0,
+    sleep_before_loading_outdated_parts_ms = 4000;
+INSERT INTO t_slow_load VALUES (1);
+ALTER TABLE t_slow_load DROP PARTITION tuple();
+DETACH TABLE t_slow_load;
+ATTACH TABLE t_slow_load;
+SELECT sleep(2) FORMAT Null;
+DETACH TABLE t_slow_load;
+ATTACH TABLE t_slow_load;
+SELECT count() FROM t_slow_load;
