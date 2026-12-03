@@ -1144,29 +1144,29 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
     if (!markers.empty())
     {
         LOG_INFO(log, "Removed all parts in partitions {} from the common set of parts", fmt::join(partition_ids, ", "));
-
         removeBlocksOfRemovedParts(zookeeper, marker_infos);
-
-        /// Remove the parts from this replica.
-        {
-            std::lock_guard lock(changes_in_keeper->mutex);
-            for (const auto & info : marker_infos)
-                changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
-        }
-        syncWithKeeper(zookeeper);
     }
+
+    /// The query returns when the replicas do not have the data of the partitions (this replica, and the other replicas
+    /// if it is requested by `alter_sync`), so the earlier removals in these partitions have to be processed as well:
+    /// the parts that were removed by another query can be still on the replicas.
+    marker_infos.insert(marker_infos.end(), earlier_marker_infos.begin(), earlier_marker_infos.end());
+    markers.insert(markers.end(), earlier_markers.begin(), earlier_markers.end());
+
+    if (markers.empty())
+        return;
+
+    /// Remove the parts from this replica.
+    {
+        std::lock_guard lock(changes_in_keeper->mutex);
+        for (const auto & info : marker_infos)
+            changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+    }
+    syncWithKeeper(zookeeper);
 
     const UInt64 alter_sync = query_context->getSettingsRef()[Setting::alter_sync];
     if (alter_sync >= 2)
-    {
-        /// The query returns when the replicas do not have the data of the partitions,
-        /// so they have to process the earlier removals in these partitions as well.
-        marker_infos.insert(marker_infos.end(), earlier_marker_infos.begin(), earlier_marker_infos.end());
-        markers.insert(markers.end(), earlier_markers.begin(), earlier_markers.end());
-
-        if (!markers.empty())
-            waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, /*only_active=*/ alter_sync == 3, query_context);
-    }
+        waitForDropMarkersOnReplicas(zookeeper, marker_infos, markers, /*only_active=*/ alter_sync == 3, query_context);
 }
 
 void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(

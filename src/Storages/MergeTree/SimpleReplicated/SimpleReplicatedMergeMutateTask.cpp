@@ -305,6 +305,9 @@ void SimpleReplicatedMergeMutateTask::prepare()
                 "The mutation requires the metadata version {}, but the metadata version of the table is {}, the new metadata is not applied yet",
                 max_alter_version, metadata_snapshot->getMetadataVersion());
 
+        /// The table can have the metadata of the later ALTER queries already, and their mutations are not applied to the part yet.
+        metadata_snapshot = storage.getMetadataForMutation(metadata_snapshot, source_part, new_part_info.mutation);
+
         LOG_TRACE(log, "Mutating part {} to {} with {} commands of mutations {}",
             source_part->name, task.part_name, commands->size(), fmt::join(mutation_ids, ", "));
 

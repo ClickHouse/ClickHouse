@@ -91,8 +91,15 @@ String StorageSimpleReplicatedMergeTree::MutationEntry::toString() const
     out << "format version: 1\n"
         << "create time: " << static_cast<UInt64>(create_time) << "\n"
         << "source replica: " << escape << source_replica << "\n"
-        << "alter version: " << alter_version << "\n"
-        << "commands: ";
+        << "alter version: " << alter_version << "\n";
+
+    if (alter_version != -1)
+    {
+        out << "previous metadata: " << escape << previous_metadata << "\n"
+            << "previous columns: " << escape << previous_columns << "\n";
+    }
+
+    out << "commands: ";
     commands->writeText(out, /*with_pure_metadata_commands=*/ false);
     out << "\n";
     return out.str();
@@ -116,6 +123,12 @@ StorageSimpleReplicatedMergeTree::MutationEntry StorageSimpleReplicatedMergeTree
 
     in >> "source replica: " >> escape >> res.source_replica >> "\n";
     in >> "alter version: " >> res.alter_version >> "\n";
+
+    if (res.alter_version != -1)
+    {
+        in >> "previous metadata: " >> escape >> res.previous_metadata >> "\n";
+        in >> "previous columns: " >> escape >> res.previous_columns >> "\n";
+    }
 
     in >> "commands: ";
     auto commands = std::make_shared<MutationCommands>();
@@ -791,8 +804,16 @@ MutationCommands StorageSimpleReplicatedMergeTree::MutationsSnapshot::getOnFlyMu
     const Int64 part_data_version = part->info.getDataVersion();
     const Int64 part_metadata_version = part->getMetadataVersion();
 
+    /// A mutation of a part reads the source part with the commands of the mutations up to the version of its result,
+    /// see `MutateTask::prepare`: a later mutation is applied by its own task, after the mutations between them.
+    /// The task also has the metadata as of that version, see `getMetadataForMutation`.
+    const Int64 max_mutation_version = getMaxMutationVersionForPartition(params, part->info.getPartitionId());
+
     for (const auto & [mutation_version, mutation] : mutations_by_version | std::views::reverse)
     {
+        if (mutation_version > max_mutation_version)
+            continue;
+
         if (mutation.alter_version != -1)
         {
             /// The commands of a mutation that belongs to an ALTER of metadata are applied to the parts
@@ -859,6 +880,8 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
     if (!params.need_data_mutations && !params.need_alter_mutations && !need_metadata_mutations)
         return std::make_shared<MutationsSnapshot>(params, std::move(snapshot_counters), std::move(snapshot_mutations));
 
+    /// Note: the limits of `params.max_mutation_versions` are for partitions, and a partition without a limit has all mutations,
+    /// so they are applied when the commands are chosen for a part, see `getOnFlyMutationCommandsForPart`.
     for (const auto & [version, mutation] : mutations)
     {
         if (mutation.alter_version != -1)
@@ -1132,6 +1155,15 @@ void StorageSimpleReplicatedMergeTree::alter(
         entry.commands = std::make_shared<MutationCommands>(mutation_commands);
         entry.alter_version = new_metadata_version;
 
+        /// The mutations before this one are applied to the parts with the metadata that the ALTER replaces, see `getMetadataForMutation`.
+        /// The transaction checks the version of the `metadata` node, and the `columns` node is changed only along with it,
+        /// so if the transaction succeeds, these values are the metadata of that version.
+        Coordination::Stat previous_metadata_stat;
+        entry.previous_metadata = zookeeper->get(fs::path(zookeeper_path) / "metadata", &previous_metadata_stat);
+        entry.previous_columns = zookeeper->get(fs::path(zookeeper_path) / "columns");
+        if (previous_metadata_stat.version != current_metadata_version)
+            throw_if_metadata_changed(Coordination::Error::ZBADVERSION, 0);
+
         Int64 version = 0;
         size_t failed_request_index = 0;
 
@@ -1266,6 +1298,72 @@ void StorageSimpleReplicatedMergeTree::loadIncompatibleAlterVersion(const zkutil
     }
 }
 
+StorageInMemoryMetadata StorageSimpleReplicatedMergeTree::buildMetadataFromKeeper(
+    const String & metadata_str, const String & columns_str, Int32 version, const StorageMetadataPtr & current_metadata, ContextPtr alter_context) const
+{
+    auto columns_from_keeper = ColumnsDescription::parse(columns_str);
+    auto metadata_from_keeper = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
+        metadata_str,
+        columns_from_keeper,
+        current_metadata->add_minmax_index_for_numeric_columns,
+        current_metadata->add_minmax_index_for_string_columns,
+        getContext());
+
+    const ReplicatedMergeTreeTableMetadata table_metadata(*this, current_metadata);
+    auto metadata_diff = table_metadata.checkAndFindDiff(
+        metadata_from_keeper, current_metadata->columns, current_metadata->virtuals, getStorageID().getNameForLogs(), getContext());
+
+    StorageInMemoryMetadata new_metadata = metadata_diff.getNewMetadata(columns_from_keeper, current_metadata->virtuals, alter_context, *current_metadata);
+    new_metadata.setMetadataVersion(version);
+
+    /// Implicit statistics are not written to Keeper, so they are added again.
+    auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *getSettings());
+    addImplicitStatistics(new_metadata.columns, auto_statistics_types);
+
+    return new_metadata;
+}
+
+StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataForMutation(
+    const StorageMetadataPtr & current_metadata, const DataPartPtr & source_part, Int64 to_version) const
+{
+    String metadata_str;
+    String columns_str;
+    Int64 alter_version = -1;
+
+    {
+        std::lock_guard lock(state_mutex);
+
+        for (auto it = mutations.upper_bound(to_version); it != mutations.end(); ++it)
+        {
+            const auto & mutation = it->second;
+
+            /// A part that is merged from the parts that are not mutated yet is already written with the metadata of the ALTER.
+            if (mutation.alter_version == -1 || mutation.alter_version <= source_part->getMetadataVersion())
+                continue;
+
+            /// The metadata of this replica is older than the next ALTER.
+            if (mutation.alter_version > current_metadata->getMetadataVersion())
+                return current_metadata;
+
+            metadata_str = mutation.previous_metadata;
+            columns_str = mutation.previous_columns;
+            alter_version = mutation.alter_version;
+            break;
+        }
+    }
+
+    /// There are no ALTER queries with mutations after these mutations. There can be ALTER queries without mutations
+    /// (for example, the ones that add a column): they do not change how the data of a part is read.
+    if (alter_version == -1)
+        return current_metadata;
+
+    LOG_TRACE(log, "The mutations up to {} are applied to the part {} with the metadata of version {}, the metadata of the table has version {}",
+        MutationEntry::znodeName(to_version), source_part->name, alter_version - 1, current_metadata->getMetadataVersion());
+
+    return std::make_shared<const StorageInMemoryMetadata>(
+        buildMetadataFromKeeper(metadata_str, columns_str, static_cast<Int32>(alter_version - 1), current_metadata, getContext()));
+}
+
 bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
     const zkutil::ZooKeeperPtr & zookeeper, const String & metadata_str, const String & columns_str, Int32 version, bool alter_lock_is_held)
 {
@@ -1312,14 +1410,6 @@ bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
 
     LOG_INFO(log, "The metadata of the table was changed in Keeper to version {}. Applying the changes on this replica", version);
 
-    auto columns_from_keeper = ColumnsDescription::parse(columns_str);
-    auto metadata_from_keeper = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
-        metadata_str,
-        columns_from_keeper,
-        current_metadata->add_minmax_index_for_numeric_columns,
-        current_metadata->add_minmax_index_for_string_columns,
-        getContext());
-
     auto table_id = getStorageID();
     ContextPtr alter_context = getContext();
 
@@ -1345,17 +1435,8 @@ bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
         replica_ops.clear();
     }
 
-    const ReplicatedMergeTreeTableMetadata table_metadata(*this, current_metadata);
-    auto metadata_diff = table_metadata.checkAndFindDiff(
-        metadata_from_keeper, current_metadata->columns, current_metadata->virtuals, getStorageID().getNameForLogs(), getContext());
-
     const StorageInMemoryMetadata & old_metadata = *current_metadata;
-    StorageInMemoryMetadata new_metadata = metadata_diff.getNewMetadata(columns_from_keeper, old_metadata.virtuals, alter_context, old_metadata);
-    new_metadata.setMetadataVersion(version);
-
-    /// Implicit statistics are not written to Keeper, so they are added again.
-    auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *getSettings());
-    addImplicitStatistics(new_metadata.columns, auto_statistics_types);
+    StorageInMemoryMetadata new_metadata = buildMetadataFromKeeper(metadata_str, columns_str, version, current_metadata, alter_context);
 
     /// Even if the keys didn't change, they have to be initialized again, because the types of their columns could change.
     checkTTLExpressions(new_metadata, old_metadata);

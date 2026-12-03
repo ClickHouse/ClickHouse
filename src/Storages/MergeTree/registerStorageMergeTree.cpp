@@ -4932,6 +4932,11 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
   so every replica that has the source parts merges them, and the other replicas fetch the result.
   The first replica that has finished the merge writes the checksums of the result, and the other replicas compare their results with it.
 - A mutation of a part works in the same way as a merge with a single source part.
+- An `ALTER` of the structure of the table replaces the metadata, and a replica applies the latest metadata at once,
+  without waiting for the mutations of the previous `ALTER` queries. The mutation of an `ALTER` keeps the metadata
+  that the `ALTER` has replaced, and the mutations before it are applied to a part with that metadata.
+  For example, an `UPDATE` that makes the values of a column convertible is applied before the `MODIFY COLUMN` query
+  that changes the type of the column, even if the replica has the new type in the metadata already.
 - `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, and `TRUNCATE` replace the nodes of the removed parts with a marker of the removed range of blocks.
   Every replica removes the local parts inside the range. The marker is removed when all replicas have done it.
 
@@ -4953,7 +4958,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 | `lost_part_count` | The number of the data parts that were removed from the common set because no replica had them. It is shown in the `lost_part_count` column of the `system.replicas` table. |
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
-| `mutations/{version}` | The mutations. |
+| `mutations/{version}` | The mutations. The mutation of an `ALTER` of the structure also has the metadata that the `ALTER` has replaced. |
 | `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied, and the record of its last transaction that has allocated block numbers. |
 
 ## Supported features {#supported-features}

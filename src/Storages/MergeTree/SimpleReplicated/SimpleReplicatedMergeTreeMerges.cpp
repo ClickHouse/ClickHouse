@@ -441,6 +441,12 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
                 if (mutation.alter_version > metadata_version)
                     break;
 
+                /// The mutations before an ALTER are applied with the metadata that the table had before it,
+                /// see `getMetadataForMutation`, so the mutation of an ALTER is not applied along with the previous mutations.
+                /// It is not about an ALTER that the part is already written with.
+                if (target_version && mutation.alter_version > part->getMetadataVersion())
+                    break;
+
                 size_t commands_size = 0;
                 for (const auto & command : *mutation.commands)
                     commands_size += command.ast()->size();
