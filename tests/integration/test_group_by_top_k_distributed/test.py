@@ -506,7 +506,8 @@ def _remote_replicas_subplan(plan):
     raise AssertionError(f"no read from the other replicas in:\n{plan}")
 
 
-def test_remote_partial_aggregation_top_k(start_cluster):
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
+def test_remote_partial_aggregation_top_k(start_cluster, parallel_replicas_plan_based):
     """EXPLAIN must advertise the `Top-K` the followers actually run: on the
     text-planned path (`serialize_query_plan = 0`) the annotation comes from
     the follower planning the query text, on the serialized path from the
@@ -525,6 +526,7 @@ def test_remote_partial_aggregation_top_k(start_cluster):
         "max_parallel_replicas": 2,
         "cluster_for_parallel_replicas": "one_shard_two_replicas",
         "parallel_replicas_local_plan": 1,
+        "parallel_replicas_plan_based": parallel_replicas_plan_based,
         "query_plan_max_limit_for_top_k_optimization": 1000,
     }
     for serialize in (0, 1):
@@ -723,8 +725,9 @@ def test_remote_partial_aggregation_no_top_k_with_having(start_cluster):
     )
 
 
+@pytest.mark.parametrize("parallel_replicas_plan_based", [0, 1])
 def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
-    start_cluster,
+    start_cluster, parallel_replicas_plan_based
 ):
     """QUALIFY, window functions (inline and via a named WINDOW clause) and
     DISTINCT all consume the full set of groups on the coordinator, so the
@@ -767,7 +770,12 @@ def test_remote_partial_aggregation_no_top_k_with_post_aggregation_clauses(
         ),
     ]
     for query, control_query in queries:
-        _assert_guard_blocks_top_k(node1, query, control_query)
+        _assert_guard_blocks_top_k(
+            node1,
+            query,
+            control_query,
+            settings={"parallel_replicas_plan_based": parallel_replicas_plan_based},
+        )
 
 
 def test_remote_partial_aggregation_no_top_k_with_exact_rows_before_limit(
