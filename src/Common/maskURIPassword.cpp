@@ -196,8 +196,17 @@ bool DB::maskMongoDBConnectionString(std::string & str)
         name_begin = value_end + 1;
     }
 
+    /// The whole userinfo, like `maskURIUserinfo`, but with the password found as the driver reads it.
     if (auto [password_begin, password_end] = findURIPasswordRange(str); password_begin != std::string::npos)
-        hidden.emplace_back(password_begin, password_end);
+    {
+        hidden.emplace_back(str.rfind("://", password_begin) + std::string_view("://").size(), password_end);
+    }
+    else if (size_t authority_begin = findURIAuthority(str); authority_begin != std::string::npos)
+    {
+        size_t authority_end = std::min(str.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), str.length());
+        if (size_t at_sign = str.rfind('@', authority_end); at_sign != std::string::npos && at_sign > authority_begin && at_sign < authority_end)
+            hidden.emplace_back(authority_begin, at_sign);
+    }
 
     if (hidden.empty())
         return false;
@@ -313,4 +322,16 @@ bool DB::maskPresignedURLParameters(std::string & url)
     result.append(url, copied, std::string::npos);
     url = std::move(result);
     return true;
+}
+
+bool DB::maskURICredentials(std::string & url)
+{
+    bool masked = maskURIUserinfo(url) || maskURIPassword(url);
+    masked |= maskPresignedURLParameters(url);
+    if (std::string without_credentials = maskSensitiveQueryParametersInURI(url); without_credentials != url)
+    {
+        url = std::move(without_credentials);
+        masked = true;
+    }
+    return masked;
 }

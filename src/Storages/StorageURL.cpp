@@ -57,7 +57,6 @@
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Common/logger_useful.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 
@@ -224,8 +223,6 @@ String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCalle
     }
     return uri;
 }
-
-static bool maskURLCredentials(String & url);
 
 static ConnectionTimeouts getHTTPTimeouts(ContextPtr context)
 {
@@ -813,7 +810,7 @@ StorageURLSource::StorageURLSource(
 
             /// The URL can carry credentials or a signature, which must not reach the log.
             String masked_uri = curr_uri.toString();
-            maskURLCredentials(masked_uri);
+            maskURICredentials(masked_uri);
             LOG_DEBUG(getLogger("StorageURLSource"),
                 "Query condition cache has dropped {}/{} row groups for condition {} in file {}.",
                 matching_marks->size() - matching_row_groups.size(),
@@ -3560,20 +3557,6 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         configuration.url, std::move(resolved_format), is_replayed_definition);
 }
 
-/// Masks the credentials a url carries: its userinfo password, the presigned S3/GCS parameters and every query
-/// parameter named like a credential (`access_token`, Azure SAS `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
-{
-    bool changed = maskURIPassword(url, URI_AUTHORITY_TERMINATORS);
-    changed |= maskPresignedURLParameters(url);
-    if (String masked = maskSensitiveQueryParametersInURI(url); masked != url)
-    {
-        url = std::move(masked);
-        changed = true;
-    }
-    return changed;
-}
-
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3615,7 +3598,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
                     String url;
                     if (equals_func->arguments->at(1)->tryGetString(&url, /* allow_identifier= */ false))
                     {
-                        if (maskURLCredentials(url))
+                        if (maskURICredentials(url))
                             finder.result.replaced_arguments[i] = "url = " + quoteString(url);
                     }
                     else
@@ -3634,7 +3617,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         if (finder.tryGetStringFromArgument(url_offset, &uri, /* allow_identifier= */ false))
         {
             /// A readable url literal: mask only its credentials, keeping the host and path visible.
-            if (maskURLCredentials(uri))
+            if (maskURICredentials(uri))
                 finder.result.replaced_arguments[url_offset] = quoteString(uri);
         }
         else
