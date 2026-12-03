@@ -22,6 +22,7 @@
 #include <Functions/IFunction.h>
 #include <base/types.h>
 #include <Common/SharedLockGuard.h>
+#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <base/scope_guard.h>
 
@@ -67,7 +68,7 @@ namespace
 {
 
 void traverseComplexType(
-    Poco::JSON::Object::Ptr type, ColumnNameToFieldId & result, const String & current_path, std::unordered_map<String, String> * struct_paths)
+    Poco::JSON::Object::Ptr type, ColumnNameToFieldId & result, const String & current_path, ColumnMapper::StructPaths * struct_paths)
 {
     auto type_str = type->getValue<String>(Iceberg::f_type);
     if (type_str == "map")
@@ -114,7 +115,7 @@ void traverseComplexType(
 
 /// Collects the paths whose Iceberg logical type is exactly `string` (both `string` and `binary`
 /// read as DataTypeString). `type` is a JSON string (primitive leaf) or object (complex type).
-void collectStringPaths(const Poco::Dynamic::Var & type, std::unordered_set<String> & result, const String & current_path)
+void collectStringPaths(const Poco::Dynamic::Var & type, ColumnMapper::Paths & result, const String & current_path)
 {
     if (type.isString())
     {
@@ -153,7 +154,7 @@ void collectStringPaths(const Poco::Dynamic::Var & type, std::unordered_set<Stri
 /// Inserts current_path if optional, then recurses. `required` is current_path's own bit; children
 /// read theirs with getValue<bool> (throws on a missing mandatory flag, like the schema parser).
 /// A map key is always required per the Iceberg spec.
-void collectOptionalPaths(const Poco::Dynamic::Var & type, std::unordered_set<String> & result, const String & current_path, bool required)
+void collectOptionalPaths(const Poco::Dynamic::Var & type, ColumnMapper::Paths & result, const String & current_path, bool required)
 {
     if (!required)
         result.insert(current_path);
@@ -434,6 +435,41 @@ std::pair<size_t, size_t> parseDecimal(const String & type_name)
     return {precision, scale};
 }
 
+std::optional<String> tryGetStringValue(const Poco::JSON::Object::Ptr & object, const String & key)
+{
+    if (!object || !object->has(key) || !object->get(key).isString())
+        return std::nullopt;
+    return object->get(key).extract<String>();
+}
+
+Poco::JSON::Array::Ptr deepCopyArray(const Poco::JSON::Array::Ptr & array)
+{
+    std::stringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    array->stringify(stream);
+    Poco::JSON::Parser parser;
+    return parser.parse(stream.str()).extract<Poco::JSON::Array::Ptr>();
+}
+
+/// The reader identifies a partition field by its field id, source id, transform and name.
+bool partitionSpecsAreEqual(const Poco::JSON::Array::Ptr & first, const Poco::JSON::Array::Ptr & second)
+{
+    if (first->size() != second->size())
+        return false;
+    const auto first_field_ids = getPartitionSpecFieldIds(first);
+    const auto second_field_ids = getPartitionSpecFieldIds(second);
+    for (UInt32 i = 0; i != first->size(); ++i)
+    {
+        const auto first_field = first->getObject(i);
+        const auto second_field = second->getObject(i);
+        if (first_field_ids[i] != second_field_ids[i]
+            || tryGetInt32Value(first_field, f_source_id) != tryGetInt32Value(second_field, f_source_id)
+            || tryGetStringValue(first_field, f_partition_transform) != tryGetStringValue(second_field, f_partition_transform)
+            || tryGetStringValue(first_field, f_partition_name) != tryGetStringValue(second_field, f_partition_name))
+            return false;
+    }
+    return true;
+}
+
 String defaultValueToString(const Poco::Dynamic::Var & value)
 {
     return value.isEmpty() ? "null" : value.toString();
@@ -611,7 +647,7 @@ Field parseIcebergDefaultValue(
         {
             auto column = nested_type->createColumn();
             ReadBufferFromString buf(text);
-            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, FormatSettings{}) || !buf.eof()
+            if (!nested_type->getDefaultSerialization()->tryDeserializeWholeText(*column, buf, getDefaultFormatSettings()) || !buf.eof()
                 || column->size() != 1)
                 throwInvalidDefault(value, iceberg_type, field_name);
             return (*column)[0];
@@ -723,7 +759,7 @@ void collectInitialDefaults(
     const Poco::Dynamic::Var & type,
     const DataTypePtr & data_type,
     const String & path,
-    std::unordered_map<String, ColumnMapper::IcebergInitialDefault> & result)
+    ColumnMapper::IcebergInitialDefaults & result)
 {
     if (type.isString())
         return;
@@ -1135,6 +1171,32 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
     current_schema_id = std::nullopt;
 }
 
+Int32 IcebergSchemaProcessor::addIcebergTableSchemaWithoutId(Poco::JSON::Object::Ptr schema_ptr)
+{
+    Int32 schema_id = 0;
+    /// A schema without fields is a placeholder that addIcebergTableSchema does not register.
+    if (schema_ptr->isArray(f_fields) && schema_ptr->getArray(f_fields)->size() != 0)
+    {
+        bool is_schema_0 = false;
+        {
+            SharedLockGuard lock(mutex);
+            auto it = iceberg_table_schemas_by_ids.find(0);
+            is_schema_0 = it != iceberg_table_schemas_by_ids.end() && !manifest_sourced_schema_ids.contains(0)
+                && schemasAreIdentical(*it->second, *schema_ptr, {});
+        }
+        if (!is_schema_0)
+        {
+            /// A function of the fields, so that every server that reads the manifest gives the schema the same id.
+            std::stringstream fields; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            schema_ptr->getArray(f_fields)->stringify(fields);
+            schema_id = -1 - static_cast<Int32>(sipHash64(fields.str()) % std::numeric_limits<Int32>::max());
+        }
+    }
+    schema_ptr->set(f_schema_id, schema_id);
+    addIcebergTableSchema(schema_ptr, SchemaSource::ManifestFile);
+    return schema_id;
+}
+
 NameAndTypePair IcebergSchemaProcessor::getFieldCharacteristics(Int32 schema_version, Int32 source_id) const
 {
     SharedLockGuard lock(mutex);
@@ -1458,6 +1520,12 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                         old_id,
                         new_id);
                 }
+                /// An unchanged nested type passes through like an unchanged primitive one.
+                if (typesAreStructurallyIdentical(old_json->get(f_type), field->get(f_type), {}) && old_node->result_type->equals(*type))
+                {
+                    outputs.push_back(old_json->getValue<String>(f_name) == name ? old_node : &dag->addAlias(*old_node, name));
+                    continue;
+                }
                 auto old_type = getFieldType(old_json, "type", required);
                 /// EvolutionFunctionStruct does not convert primitives, so promoted nested ones are cast afterwards.
                 Poco::JSON::Object::Ptr evolved_field = new Poco::JSON::Object(*field);
@@ -1606,6 +1674,106 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
+void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    if (metadata_object->has(f_schemas))
+    {
+        auto schemas = metadata_object->get(f_schemas).extract<Poco::JSON::Array::Ptr>();
+        for (UInt32 j = 0; j < schemas->size(); ++j)
+        {
+            auto schema = schemas->getObject(j);
+            addIcebergTableSchema(schema);
+        }
+    }
+    if (metadata_object->has(f_snapshots))
+    {
+        auto snapshots = metadata_object->get(f_snapshots).extract<Poco::JSON::Array::Ptr>();
+        for (size_t i = 0; i < snapshots->size(); ++i)
+        {
+            const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
+            /// `schema-id` of a snapshot is optional: the data files then keep the schema of their manifest file.
+            if (snapshot->has(f_schema_id) && !snapshot->isNull(f_schema_id))
+                registerSnapshotWithSchemaId(snapshot->getValue<Int64>(f_metadata_snapshot_id), snapshot->getValue<Int32>(f_schema_id));
+        }
+    }
+
+    const auto specs = metadata_object->getArray(f_partition_specs);
+    if (!specs)
+        return;
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        const auto spec_id = tryGetInt32Value(spec, f_spec_id);
+        const auto fields = spec ? spec->getArray(f_fields) : nullptr;
+        if (!spec_id || !fields)
+            continue;
+
+        Poco::JSON::Array::Ptr registered_fields;
+        {
+            SharedLockGuard lock(mutex);
+            if (auto it = partition_spec_fields_by_ids.find(*spec_id); it != partition_spec_fields_by_ids.end())
+                registered_fields = it->second;
+        }
+        if (!registered_fields)
+        {
+            /// Maintenance operations edit their metadata object in place.
+            auto fields_copy = deepCopyArray(fields);
+            std::lock_guard lock(mutex);
+            registered_fields = partition_spec_fields_by_ids.emplace(*spec_id, std::move(fields_copy)).first->second;
+        }
+        /// A spec-id is immutable per the Iceberg spec.
+        if (!partitionSpecsAreEqual(registered_fields, fields))
+        {
+            std::lock_guard lock(mutex);
+            conflicting_partition_spec_ids.insert(*spec_id);
+        }
+    }
+}
+
+Poco::JSON::Array::Ptr IcebergSchemaProcessor::tryGetPartitionSpecFields(Int32 spec_id) const
+{
+    SharedLockGuard lock(mutex);
+    if (conflicting_partition_spec_ids.contains(spec_id))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg partition spec with spec-id {} is bound to two different specs across metadata versions",
+            spec_id);
+    auto it = partition_spec_fields_by_ids.find(spec_id);
+    if (it == partition_spec_fields_by_ids.end())
+        return nullptr;
+    return it->second;
+}
+
+std::optional<Int32> tryGetInt32Value(const Poco::JSON::Object::Ptr & object, const std::string & key)
+{
+    if (!object || !object->has(key))
+        return std::nullopt;
+    const auto & value = object->get(key);
+    /// Poco counts `bool` as an integer type.
+    if (!value.isInteger() || value.isBoolean() || !value.isSigned())
+        return std::nullopt;
+    const auto result = value.convert<Int64>();
+    if (result < std::numeric_limits<Int32>::min() || result > std::numeric_limits<Int32>::max())
+        return std::nullopt;
+    return static_cast<Int32>(result);
+}
+
+std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Array::Ptr & spec_fields)
+{
+    std::vector<std::optional<Int32>> result;
+    bool has_any_field_id = false;
+    for (UInt32 i = 0; i < spec_fields->size(); ++i)
+    {
+        const auto field = spec_fields->getObject(i);
+        result.push_back(tryGetInt32Value(field, f_field_id));
+        has_any_field_id |= field && field->has(f_field_id);
+    }
+    if (!has_any_field_id)
+        for (size_t i = 0; i < result.size(); ++i)
+            result[i] = static_cast<Int32>(1000 + i);
+    return result;
+}
+
 
 std::shared_ptr<NamesAndTypesList> IcebergSchemaProcessor::getClickHouseTableSchemaById(Int32 id)
 {
@@ -1636,7 +1804,7 @@ bool IcebergSchemaProcessor::isSchemaRegisteredFromMetadata(Int32 id) const
     return iceberg_table_schemas_by_ids.contains(id) && !manifest_sourced_schema_ids.contains(id);
 }
 
-ColumnNameToFieldId IcebergSchemaProcessor::traverseSchema(Poco::JSON::Array::Ptr schema, std::unordered_map<String, String> * struct_paths)
+ColumnNameToFieldId IcebergSchemaProcessor::traverseSchema(Poco::JSON::Array::Ptr schema, ColumnMapper::StructPaths * struct_paths)
 {
     ColumnNameToFieldId result;
     for (UInt32 i = 0; i < schema->size(); ++i)
@@ -1667,9 +1835,9 @@ Int64 IcebergSchemaProcessor::getMaxFieldId(Poco::JSON::Array::Ptr schema)
     return result;
 }
 
-std::unordered_set<String> IcebergSchemaProcessor::collectIcebergStringPaths(Poco::JSON::Array::Ptr schema)
+ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergStringPaths(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<String> result;
+    ColumnMapper::Paths result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1679,9 +1847,9 @@ std::unordered_set<String> IcebergSchemaProcessor::collectIcebergStringPaths(Poc
     return result;
 }
 
-std::unordered_set<String> IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema)
+ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<String> result;
+    ColumnMapper::Paths result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1692,9 +1860,9 @@ std::unordered_set<String> IcebergSchemaProcessor::collectIcebergOptionalPaths(P
     return result;
 }
 
-std::unordered_set<Int64> IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_set<Int64> result;
+    ColumnMapper::FieldIds result;
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
         auto current_object = schema->getObject(i);
@@ -1728,10 +1896,10 @@ std::unordered_map<Int64, String> IcebergSchemaProcessor::collectIcebergPrimitiv
     return result;
 }
 
-std::unordered_map<String, ColumnMapper::IcebergInitialDefault>
+ColumnMapper::IcebergInitialDefaults
 IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr schema)
 {
-    std::unordered_map<String, ColumnMapper::IcebergInitialDefault> result;
+    ColumnMapper::IcebergInitialDefaults result;
     IcebergSchemaProcessor processor(/*allow_geo_parser_=*/true);
     for (UInt32 i = 0; i < schema->size(); ++i)
     {
@@ -1758,13 +1926,14 @@ ColumnMapperPtr IcebergSchemaProcessor::getColumnMapperById(Int32 id) const
 ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
 {
     auto column_mapper = std::make_shared<ColumnMapper>();
-    std::unordered_map<String, String> struct_paths;
+    ColumnMapper::StructPaths struct_paths;
     column_mapper->setStorageColumnEncoding(IcebergSchemaProcessor::traverseSchema(fields, &struct_paths));
     column_mapper->setIcebergStructPaths(std::move(struct_paths));
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
     column_mapper->setIcebergInitialDefaults(IcebergSchemaProcessor::collectIcebergInitialDefaults(fields));
+    column_mapper->setIcebergSchema();
     return column_mapper;
 }
 
