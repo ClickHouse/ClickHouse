@@ -411,9 +411,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
     if (auto computed_index = writer->releaseIndexColumns())
         new_part->setIndex(std::move(*computed_index));
 
-    /// Without a deletion mask, the written row count is exact even after a row-removing mutation.
-    /// Otherwise keep the count calculated by `PartMergerWriter`, or leave it unknown.
-    if (!new_part->hasLightweightDelete())
+    /// In mutation, existing_rows_count is already calculated in PartMergerWriter
+    /// In merge situation, lightweight deleted rows was physically deleted, existing_rows_count equals rows_count
+    if (!new_part->existing_rows_count.has_value())
         new_part->existing_rows_count = rows_count;
 
     if (default_codec != nullptr)
@@ -526,7 +526,7 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         writeIntText(rows_count, buffer);
     });
 
-    if (!new_part->ttl_infos.empty())
+    if (new_part->ttl_infos.needWriteTTLFile())
     {
         write_hashed_file("ttl.txt", [&](auto & buffer)
         {

@@ -98,6 +98,7 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
+    bool widen_probe = false;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -107,6 +108,13 @@ struct HashJoinBuildLayout
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
+    }
+
+    [[nodiscard]] HashJoinBuildLayout withWideProbe() const
+    {
+        HashJoinBuildLayout layout = *this;
+        layout.widen_probe = true;
+        return layout;
     }
 };
 
@@ -281,6 +289,7 @@ public:
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
+    bool resizeProbeSideToMaxStreams() const override { return build_layout.widen_probe; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
