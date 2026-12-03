@@ -1,18 +1,80 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
+#include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/replaceNegativeZeros.h>
 
 namespace DB
 {
 
+bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column)
+{
+    const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&key_column);
+    if (!low_cardinality || low_cardinality->nestedIsNullable())
+        return false;
+
+    /// One search per dictionary value saves work only if the values repeat: the block must have at least two rows per value.
+    /// Otherwise the probe keeps the per-row search, which builds the keys in batches and prefetches the cells. Indexes of more
+    /// than two bytes, of a dictionary with more than 65536 values, are not worth their own copy of the probe.
+    if (low_cardinality->getDictionary().size() * 2 > low_cardinality->size() || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
+        return false;
+
+    const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+    switch (type)
+    {
+        case HashJoin::Type::key_string:
+        case HashJoin::Type::key_packed_string:
+        case HashJoin::Type::two_level_key_string:
+        case HashJoin::Type::two_level_key_packed_string:
+            return typeid_cast<const ColumnString *>(values) != nullptr;
+        case HashJoin::Type::key_fixed_string:
+        case HashJoin::Type::two_level_key_fixed_string:
+            return typeid_cast<const ColumnFixedString *>(values) != nullptr;
+        default:
+            return false;
+    }
+}
+
+namespace
+{
+
+/// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
+/// Exceptions: single-LowCardinality-column joins keep the dictionary so the key getter can use it, and with
+/// `dictionary_key_type` the first key column stays LowCardinality if the probe searches it by its dictionary.
+Columns materializeKeyColumns(
+    const Block & block, const Names & key_names, bool keep_lowcardinality, std::optional<HashJoin::Type> dictionary_key_type)
+{
+    if (keep_lowcardinality)
+        return JoinCommon::materializeColumnsKeepLowCardinality(block, key_names);
+    if (!dictionary_key_type || key_names.empty())
+        return JoinCommon::materializeColumns(block, key_names);
+
+    Columns columns;
+    columns.reserve(key_names.size());
+    /// The steps of `JoinCommon::materializeColumn`, which removes the `LowCardinality` last: the first key keeps it if the
+    /// probe searches the key by its dictionary, and every key is converted once.
+    ColumnPtr first = removeSpecialRepresentations(block.getByName(key_names[0]).column->convertToFullColumnIfConst());
+    if (!canSearchKeyByDictionary(*dictionary_key_type, *first))
+        first = recursiveRemoveLowCardinality(first);
+    columns.push_back(std::move(first));
+    for (size_t i = 1; i < key_names.size(); ++i)
+        columns.push_back(JoinCommon::materializeColumn(block, key_names[i]));
+    return columns;
+}
+
+}
+
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
+    const ScatteredBlock & block,
+    const Names & key_names_,
+    const String & cond_column_name,
+    bool keep_lowcardinality,
+    std::optional<HashJoin::Type> dictionary_key_type)
     : key_names(key_names_)
-    /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
-    /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
-    , materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
+    , materialized_keys_holder(materializeKeyColumns(block.getSourceBlock(), key_names, keep_lowcardinality, dictionary_key_type))
     , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
     , null_map(nullptr)
     , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))

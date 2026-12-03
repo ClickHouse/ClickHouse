@@ -1,12 +1,16 @@
 #pragma once
 
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
 
 #include <type_traits>
 #include <utility>
+#include <vector>
 
-/// The key search of the hash join probe: `PrefetchingLookup`, and `findKeys`, which writes what any lookup method finds.
+/// The key search of the hash join probe: `PrefetchingLookup`, `DictionaryLookup`, and `findKeys`, which writes what any lookup
+/// method finds.
 namespace DB::JoinProbe
 {
 
@@ -108,6 +112,148 @@ struct PrefetchingLookup
             }
             else
                 on_row(i, ind, result);
+        }
+        return size;
+    }
+};
+
+/// Looks up a `LowCardinality` key by its dictionary. It searches the key of each dictionary position at most once per block,
+/// with the key getter of the map on the dictionary instead of on the key column, and every row takes the result of its
+/// position. So a block with few distinct keys is not converted to a full column, and the keys of its rows are not hashed and
+/// looked up one by one. The probe keeps the key `LowCardinality` only if `canSearchKeyByDictionary` holds for it, which also
+/// guarantees that the dictionary has the column type that the key getter reads.
+struct DictionaryLookup
+{
+    static constexpr bool retires_rows_in_order = true;
+
+    /// The maps of one `String` or `FixedString` key, see `canSearchKeyByDictionary`.
+    template <HashJoin::Type TYPE, typename>
+    static constexpr bool supports = TYPE == HashJoin::Type::key_string || TYPE == HashJoin::Type::key_packed_string
+        || TYPE == HashJoin::Type::two_level_key_string || TYPE == HashJoin::Type::two_level_key_packed_string
+        || TYPE == HashJoin::Type::key_fixed_string || TYPE == HashJoin::Type::two_level_key_fixed_string;
+
+    /// Whether the key of the disjunct `keys` with one key column, or with an ASOF key after it, is searched by its dictionary.
+    static bool searches(HashJoin::Type key_type, const JoinOnKeyColumns & keys)
+    {
+        return !keys.key_columns.empty() && canSearchKeyByDictionary(key_type, *keys.key_columns[0]);
+    }
+
+    /// What the search keeps for the rows of a block, in `DisjunctState::key_getter`: the key getter on the dictionary, and
+    /// for each dictionary position whether its key was searched and what the search found.
+    template <typename KeyGetter, typename FindResult>
+    struct State
+    {
+        KeyGetter key_getter;
+        const IColumn & indexes;
+        size_t index_size;
+        PaddedPODArray<UInt8> searched;
+        std::vector<FindResult> results;
+
+        State(KeyGetter && key_getter_, const ColumnLowCardinality & column, size_t dictionary_size)
+            : key_getter(std::move(key_getter_))
+            , indexes(column.getIndexes())
+            , index_size(column.getSizeOfIndexType())
+            , searched(dictionary_size, 0)
+            , results(dictionary_size)
+        {
+        }
+    };
+
+    template <typename KeyGetter, typename FindResult, bool is_asof_join>
+    NO_INLINE static std::shared_ptr<void> makeState(const FindKeysArgs & args)
+    {
+        const auto & column = assert_cast<const ColumnLowCardinality &>(*args.keys().key_columns[0]);
+        const IColumn * dictionary = column.getDictionary().getNestedNotNullableColumn().get();
+        ColumnRawPtrs key_columns = args.keys().key_columns;
+        key_columns[0] = dictionary;
+        return std::make_shared<State<KeyGetter, FindResult>>(
+            createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, args.table.keySizes(), args.table.keyRange()),
+            column,
+            dictionary->size());
+    }
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
+    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    {
+        using Map = const JoinMapOf<TYPE, Maps>;
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        using FindResult = typename KeyGetter::FindResult;
+        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+
+        chassert(row_list == (args.rows.rows != nullptr));
+        std::shared_ptr<void> & kept = args.disjunct.key_getter;
+        if (!kept)
+            kept = makeState<KeyGetter, FindResult, is_asof_join>(args);
+        auto & state = *static_cast<State<KeyGetter, FindResult> *>(kept.get());
+
+        const Map & map = args.table.mapOf<TYPE, Maps>();
+        const UInt8 * skip_data = nullptr;
+        if constexpr (!fast_path)
+        {
+            if (args.rows.size)
+                skip_data = skipBytesOf(args);
+        }
+
+        /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
+        switch (state.index_size)
+        {
+            case sizeof(UInt8):
+                return searchRows<UInt8, fast_path, row_list>(args, map, state, skip_data, on_row);
+            case sizeof(UInt16):
+                return searchRows<UInt16, fast_path, row_list>(args, map, state, skip_data, on_row);
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column");
+        }
+    }
+
+private:
+    template <typename Index, bool fast_path, bool row_list, typename Map, typename KeyGetter, typename FindResult, typename OnRow>
+    ALWAYS_INLINE static size_t searchRows(
+        const FindKeysArgs & args, const Map & map, State<KeyGetter, FindResult> & state, const UInt8 * skip_data, OnRow & on_row)
+    {
+        /// Locals, so that the stores in `on_row` do not make the loop reload them.
+        const Index * const indexes = assert_cast<const ColumnVector<Index> &>(state.indexes).getData().data();
+        UInt8 * const searched = state.searched.data();
+        FindResult * const results = state.results.data();
+        const size_t size = args.rows.size;
+        const size_t first [[maybe_unused]] = args.rows.first;
+        const UInt64 * const list [[maybe_unused]] = args.rows.rows;
+        const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t
+        {
+            if constexpr (row_list)
+                return list[i];
+            else
+                return first + i;
+        };
+        const FindResult not_found;
+        Arena pool;
+
+        /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
+        constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            const size_t ind = row_of(i);
+
+            const FindResult * result = &not_found;
+            if (fast_path || !skip_data || !skip_data[ind])
+            {
+                const size_t position = indexes[ind];
+                if (!searched[position]) [[unlikely]]
+                {
+                    results[position] = state.key_getter.findKey(map, position, pool);
+                    searched[position] = 1;
+                }
+                result = &results[position];
+            }
+
+            if constexpr (can_stop_early)
+            {
+                if (!on_row(i, ind, *result))
+                    return i + 1;
+            }
+            else
+                on_row(i, ind, *result);
         }
         return size;
     }

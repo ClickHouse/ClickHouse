@@ -9,6 +9,7 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/TableJoin.h>
 
+#include <optional>
 #include <span>
 
 namespace DB
@@ -36,8 +37,14 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
+    /// With `dictionary_key_type`, the first key column stays `LowCardinality` if the probe can search it by its dictionary
+    /// in a map of that type, see `canSearchKeyByDictionary`.
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
+        const ScatteredBlock & block,
+        const Names & key_names_,
+        const String & cond_column_name,
+        bool keep_lowcardinality = false,
+        std::optional<HashJoin::Type> dictionary_key_type = {});
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -51,6 +58,11 @@ struct JoinOnKeyColumns
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
 const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
+
+/// Whether the probe can search the key column `key_column` by its dictionary in a map of `type`, see
+/// `JoinProbe::DictionaryLookup`: the map of one `String` or `FixedString` key, a non-nullable `LowCardinality` column of
+/// that type, at least two rows per value of its dictionary, and indexes of at most two bytes.
+bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column);
 
 struct LazyOutput
 {
