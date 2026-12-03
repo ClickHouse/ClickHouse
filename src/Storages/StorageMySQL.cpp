@@ -165,7 +165,7 @@ void StorageMySQL::readImpl(
         /// reject any outer filter under external_table_strict_query.
         rejectOuterFilterForQueryBackedExternalSourceIfStrict(
             query_info, storage_snapshot->metadata->getColumns().getAllPhysical(), context_, getStorageID(), local_only_columns);
-        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQL);
+        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQLRemote);
     }
     else
         /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote table
@@ -175,7 +175,7 @@ void StorageMySQL::readImpl(
             query_info,
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
-            IdentifierQuotingStyle::BackticksMySQL,
+            IdentifierQuotingStyle::BackticksMySQLRemote,
             LiteralEscapingStyle::Regular,
             remote_database_name,
             remote_table_or_query.getTableName(),
@@ -586,7 +586,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQL, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
