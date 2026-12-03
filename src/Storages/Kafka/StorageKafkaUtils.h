@@ -85,7 +85,7 @@ struct PayloadSplit
 };
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
 
-/// Deadline for every offset commit, passed to `Kafka::GroupConsumer::commit`. Far above
+/// Deadline for every offset commit of both engines. Far above
 /// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
 /// rather than the case where no broker is reachable to send one to, so only an undeliverable commit
 /// reaches this one.

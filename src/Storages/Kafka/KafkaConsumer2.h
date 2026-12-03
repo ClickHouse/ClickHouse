@@ -11,6 +11,7 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace CurrentMetrics
 {
@@ -48,7 +49,7 @@ public:
     struct TopicPartition
     {
         String topic;
-        int32_t partition_id;
+        int32_t partition_id = 0;
 
         bool operator==(const TopicPartition &) const = default;
         bool operator<(const TopicPartition & other) const;
@@ -138,8 +139,9 @@ public:
     const std::vector<Kafka::RecordHeader> & currentHeaderList() const { return current[-1].headers; }
     String currentPayload() const { return current[-1].value.value_or(""); }
 
-    // Build the full list of partitions for our subscribed topics.
-    TopicPartitionOffsets getAllTopicPartitionOffsets() const;
+    /// Build the full list of partitions for our subscribed topics. A topic that the brokers do not
+    /// know has no partitions. The list is empty if the brokers did not answer.
+    TopicPartitionOffsets getAllTopicPartitionOffsets();
 
     Stat getStat() const;
 
@@ -195,6 +197,8 @@ private:
 
     const Names topics;
     const String group;
+    /// The topics that the brokers did not know the last time, to report it once and not at every poll.
+    std::unordered_set<String> unknown_topics;
 
     void resetIfStopped();
     ReadBufferPtr getNextMessage();

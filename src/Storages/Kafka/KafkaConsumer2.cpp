@@ -2,6 +2,7 @@
 
 #include <IO/ReadBufferFromMemory.h>
 #include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Types.h>
 #include <fmt/ranges.h>
 #include <Common/CurrentMetrics.h>
@@ -31,11 +32,21 @@ namespace ErrorCodes
 
 using namespace std::chrono_literals;
 static constexpr auto GET_KAFKA_METADATA_TIMEOUT = 1000ms;
-/// Offset resolution and commits are coordinator round trips with internal
-/// retries; the old implementation gave commits five tries of librdkafka's
-/// synchronous commit, which is in the same ballpark.
+/// Offset resolution is a coordinator round trip with internal retries.
 static constexpr auto OFFSET_RESOLUTION_TIMEOUT = 10000ms;
-static constexpr auto COMMIT_TIMEOUT = 5000ms;
+
+namespace
+{
+
+/// Brokers that are not reachable and a topic that the brokers do not know (yet, or anymore) are
+/// conditions of the outside world. The consumer tries again by itself, so they are not errors of
+/// the server, and the `Kafka` engine with the offsets in the brokers reports them as warnings too.
+bool isTransient(const Kafka::Exception & e)
+{
+    return e.getKind() == Kafka::ErrorKind::Timeout || e.isRetriable();
+}
+
+}
 
 bool KafkaConsumer2::TopicPartition::operator<(const TopicPartition & other) const
 {
@@ -181,12 +192,20 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
         /// report them and stall; the next cycle retries. This mirrors the old
         /// behavior where broker errors arrived as error messages in the batch.
         ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
-        LOG_ERROR(
-            log,
-            "Consumer error while polling topic-partition [{}:{}]: {}",
-            topic_partition.topic,
-            topic_partition.partition_id,
-            e.message());
+        if (isTransient(e))
+            LOG_WARNING(
+                log,
+                "Consumer error while polling topic-partition [{}:{}]: {}",
+                topic_partition.topic,
+                topic_partition.partition_id,
+                e.message());
+        else
+            LOG_ERROR(
+                log,
+                "Consumer error while polling topic-partition [{}:{}]: {}",
+                topic_partition.topic,
+                topic_partition.partition_id,
+                e.message());
         setExceptionInfo(e.message(), /* with_stacktrace = */ false);
         stalled_status = StalledStatus::ERRORS_RETURNED;
         return nullptr;
@@ -251,7 +270,7 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
         {
             /// The broker may transiently reject the commit, e.g. while the replicas of the
             /// __consumer_offsets topic catch up, or on client-server connectivity problems.
-            client->commitOffsets(group, offsets_to_commit, COMMIT_TIMEOUT);
+            client->commitOffsets(group, offsets_to_commit, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
             committed = true;
             LOG_INFO(
                 log,
@@ -279,27 +298,45 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
     }
 }
 
-KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffsets() const
+KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffsets()
 {
     chassert(client);
     TopicPartitionOffsets topic_partition_offsets;
 
-    try
+    for (const auto & topic : topics)
     {
-        const auto metadata = client->getMetadata(topics, GET_KAFKA_METADATA_TIMEOUT);
-        for (const auto & topic_metadata : metadata.topics)
+        try
         {
-            for (const auto & partition_metadata : topic_metadata.partitions)
+            const auto metadata = client->getMetadata({topic}, GET_KAFKA_METADATA_TIMEOUT);
+            for (const auto & topic_metadata : metadata.topics)
             {
-                topic_partition_offsets.emplace_back(
-                    TopicPartitionOffset{{topic_metadata.name, partition_metadata.partition}, INVALID_OFFSET});
+                for (const auto & partition_metadata : topic_metadata.partitions)
+                {
+                    topic_partition_offsets.emplace_back(
+                        TopicPartitionOffset{{topic_metadata.name, partition_metadata.partition}, INVALID_OFFSET});
+                }
             }
+            if (unknown_topics.erase(topic))
+                LOG_INFO(log, "Topic {} is known to the brokers again", topic);
         }
-    }
-    catch (const Kafka::Exception & e)
-    {
-        LOG_ERROR(log, "Exception during getting topic partitions from Kafka: {}", e.message());
-        topic_partition_offsets.clear();
+        catch (const Kafka::Exception & e)
+        {
+            /// A topic that the brokers do not know has no partitions to read. The other topics of
+            /// the table are read without it, like it was with librdkafka.
+            if (e.getKind() == Kafka::ErrorKind::Broker && e.getBrokerCode() == Kafka::BrokerError::UNKNOWN_TOPIC_OR_PARTITION)
+            {
+                if (unknown_topics.insert(topic).second)
+                    LOG_WARNING(log, "Topic {} is not known to the brokers, it has no partitions to read", topic);
+                continue;
+            }
+
+            if (isTransient(e))
+                LOG_WARNING(log, "Exception during getting topic partitions from Kafka: {}", e.message());
+            else
+                LOG_ERROR(log, "Exception during getting topic partitions from Kafka: {}", e.message());
+            topic_partition_offsets.clear();
+            break;
+        }
     }
 
     return topic_partition_offsets;
