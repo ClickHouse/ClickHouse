@@ -776,7 +776,6 @@ private:
         return DateTimeUnit::NotDateTime;
     }
 
-    /// Whether the pair counts different units, so that it is compared in the type it meets in.
     [[nodiscard]] static bool countsDifferentDateTimeUnits(const DataTypePtr & element_type, const DataTypePtr & needle_type)
     {
         const auto element_unit = dateTimeUnitOf(removeNullable(element_type));
