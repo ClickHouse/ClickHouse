@@ -13,9 +13,10 @@
 # - requires asterisk at the beginning *and* end for static functions
 #
 [undefined]
-# Some value is outside the range of representable values of type 'long' on user-provided data inside boost::geometry - ignore.
+# `parseRing` converts the coordinates of a constant polygon to `Int64` to test their product for overflow, and
+# a value can be outside the range of representable values of type 'long' on user-provided data:
+# https://github.com/ClickHouse/ClickHouse/issues/136446
 src:*/Functions/pointInPolygon.cpp
-src:*/contrib/boost/boost/geometry/*
 
 # We don't want to receive sanitizer alerts from third-party libraries during fuzzing
 src:*/contrib/contrib/protobuf/*

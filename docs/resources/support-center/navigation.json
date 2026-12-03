@@ -17,7 +17,10 @@
             "resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final",
             "resources/support-center/knowledge-base/performance-optimization/query-max-execution-time",
             "resources/support-center/knowledge-base/performance-optimization/tips-tricks-optimizing-basic-data-types-in-clickhouse",
-            "resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used"
+            "resources/support-center/knowledge-base/performance-optimization/why-is-my-primary-key-not-used",
+            "resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
+            "resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
+            "resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility"
           ]
         },
         {
@@ -67,7 +70,11 @@
             "resources/support-center/knowledge-base/configuration-settings/change-the-prompt-in-clickhouse-client",
             "resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting",
             "resources/support-center/knowledge-base/configuration-settings/ignoring-incorrect-settings",
-            "resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases"
+            "resources/support-center/knowledge-base/configuration-settings/maximum-number-of-tables-and-databases",
+            "resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
+            "resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
+            "resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
+            "resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored"
           ]
         },
         {
@@ -99,6 +106,18 @@
             "resources/support-center/knowledge-base/troubleshooting/part-intersects-previous-part",
             "resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot",
             "resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
+            "resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
+            "resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
+            "resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
+            "resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
+            "resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
+            "resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
+            "resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
+            "resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
+            "resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
+            "resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
+            "resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
+            "resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
             "resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
             "resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
             "resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
@@ -163,7 +182,12 @@
             "resources/support-center/knowledge-base/monitoring-debugging/send-logs-level",
             "resources/support-center/knowledge-base/monitoring-debugging/which-processes-are-currently-running",
             "resources/support-center/knowledge-base/monitoring-debugging/view-number-of-active-mutations",
-            "resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose"
+            "resources/support-center/knowledge-base/monitoring-debugging/why-default-logging-verbose",
+            "resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
+            "resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
+            "resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
+            "resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
+            "resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication"
           ]
         },
         {
@@ -204,7 +228,8 @@
             "resources/support-center/knowledge-base/setup-installation/install-clickhouse-windows10",
             "resources/support-center/knowledge-base/setup-installation/llvm-clang-up-to-date",
             "resources/support-center/knowledge-base/setup-installation/production",
-            "resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server"
+            "resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
+            "resources/support-center/knowledge-base/setup-installation/default-paths-and-files"
           ]
         },
         {
@@ -231,7 +256,9 @@
                 "resources/support-center/knowledge-base/general-faqs/sql",
                 "resources/support-center/knowledge-base/general-faqs/updates",
                 "resources/support-center/knowledge-base/general-faqs/who-is-using-clickhouse",
-                "resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper"
+                "resources/support-center/knowledge-base/general-faqs/why-recommend-clickhouse-keeper-over-zookeeper",
+                "resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
+                "resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering"
               ]
             },
             {
