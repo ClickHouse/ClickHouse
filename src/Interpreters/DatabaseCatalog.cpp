@@ -367,8 +367,7 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
             std::vector<StoragePtr> tables;
             for (const auto & database : current_databases)
             {
-                /// Only user databases: enumerating a predefined one can materialize a lazily created
-                /// system table during shutdown, and none of them holds a `Buffer` table anyway.
+                /// The predefined databases shut down last, and `list_tables` takes their tables.
                 if (isPredefinedDatabase(database.first))
                     continue;
 
@@ -394,6 +393,22 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
                     tryLogCurrentException(
                         log, fmt::format("Failed to list tables of database {} before shutdown", backQuoteIfNeed(database.first)));
                 }
+            }
+            return tables;
+        };
+
+        /// Also the tables already attached to the predefined databases, such as a user's `Buffer` table.
+        /// Enumerating such a database would create its lazily created system tables during shutdown.
+        auto list_tables = [&]
+        {
+            auto tables = list_user_tables();
+            for (const auto & database : current_databases)
+            {
+                if (!isPredefinedDatabase(database.first))
+                    continue;
+                if (const auto * own_tables = dynamic_cast<const DatabaseWithOwnTablesBase *>(database.second.get()))
+                    for (const auto & [_, table] : own_tables->getAttachedTables())
+                        tables.push_back(table);
             }
             return tables;
         };
@@ -464,7 +479,7 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
             }
         };
 
-        drain_buffers(list_user_tables());
+        drain_buffers(list_tables());
 
         /// After the drain, which can wait for a destination that is still starting, nothing may load,
         /// start or replicate tables anymore. Replicated DDL must not drop or detach a table prepared below.
@@ -483,12 +498,12 @@ void DatabaseCatalog::shutdownImpl(std::function<void()> shutdown_system_logs)
         }
 
         /// Collect what was written until loading and replication stopped.
-        drain_buffers(list_user_tables());
+        drain_buffers(list_tables());
 
         /// Background writers stop before all tables are prepared, and what they wrote is drained while destinations still accept it.
         /// Every call lists the tables anew, so a writer that a stop creates or a drain loads is found by the next stop.
-        while (stop_background_writes(list_user_tables()))
-            drain_buffers(list_user_tables());
+        while (stop_background_writes(list_tables()))
+            drain_buffers(list_tables());
 
         /// List again to include the tables that finished loading meanwhile.
         for (const auto & table : list_user_tables())
