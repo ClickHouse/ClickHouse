@@ -2480,6 +2480,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
+    /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
+    /// without the user, so they could neither check the clause nor tell who the definer is.
     if (create.is_dictionary)
         prepareSQLSecurityOfDictionary(create, getContext(), database_name, mode);
 

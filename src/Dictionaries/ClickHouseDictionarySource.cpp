@@ -540,7 +540,7 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 
 | Clause | The queries of the source run |
 |--------|-------------------------------|
-| `DEFINER = user SQL SECURITY DEFINER` | With the privileges, the default roles, and the settings of `user`, as they are at the time of each query. The user needs `SELECT` on the source table. Specifying a user other than yourself requires the `SET DEFINER` privilege for that user, and the user cannot be dropped while the dictionary exists. |
+| `DEFINER = user SQL SECURITY DEFINER` | With the privileges, the default roles, and the settings of `user`, as they are at the time of each query. The user needs `SELECT` on the source table. Specifying a user other than yourself requires the `SET DEFINER` privilege for that user. As with a view, the user cannot be dropped while the dictionary exists if the dictionary is in a database whose tables have UUIDs (`Atomic`, `Replicated`); in other databases the definer is not tracked, and the dictionary fails to load after the user is dropped. |
 | `DEFINER = CURRENT_USER`, or `SQL SECURITY DEFINER` alone | The same, with the user who creates the dictionary as the definer. |
 | `SQL SECURITY NONE` | Without a user, with no privilege checks. Requires the `ALLOW SQL SECURITY NONE` privilege. |
 

@@ -208,6 +208,8 @@ StorageDictionary::StorageDictionary(
     remove_repository_callback = context_->getExternalDictionariesLoader().addConfigRepository(std::move(repository));
 
     /// The definer cannot be dropped while the dictionary reads its source as that user.
+    /// As for a view, the definer of an object without a UUID is not tracked: such a dictionary fails to load
+    /// with `UNKNOWN_USER` after its definer is dropped.
     /// The last step: `drop` is not called for a dictionary whose constructor failed.
     if (definer)
         DefinerDependencies::instance().addDependency(*definer, table_id);
