@@ -107,7 +107,6 @@ void formatLimitFirstExpression(const IAST & expression, WriteBuffer & ostr, con
         formatLimitExpression(expression, range_keywords, ostr, s, state, frame);
 }
 
-/// Whether the last table of the FROM clause ends with a `SAMPLE` ratio, which takes a following `OFFSET n` as its sample offset.
 bool lastTableEndsWithSampleRatio(const ASTSelectQuery & select)
 {
     if (!select.tables() || select.tables()->children.empty())
