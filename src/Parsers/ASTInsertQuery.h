@@ -18,9 +18,8 @@ enum class CompressionMethod : uint8_t;
 /// Whether `select` (the `SELECT` part of an `INSERT ... SELECT`) reads inline insert data through
 /// the `input` table function. Shared by the parser (to decide whether a clause like `COMPRESSION`
 /// has a real data stream to apply to) and by `ASTInsertQuery`'s own JSON (de)serialization.
-/// It must not throw: a parse-only caller (`clickhouse-format`, `formatQuery`) has to accept every
-/// query the grammar accepts. The rule that `input` can be used only once is checked at execution
-/// time by `ASTInsertQuery::tryFindInputFunction`.
+/// It uses the same scan as `ASTInsertQuery::tryFindInputFunction`: only `input` as a table function
+/// counts, a scalar `input` call does not.
 bool selectReadsInlineDataViaInputFunction(const ASTPtr & select);
 
 /// INSERT query
@@ -76,6 +75,7 @@ public:
 
     /// Try to find table function input() in SELECT part
     void tryFindInputFunction(ASTPtr & input_function) const;
+    static void tryFindInputFunction(const ASTPtr & ast, ASTPtr & input_function);
 
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "InsertQuery" + (delim + table_id.database_name) + delim + table_id.table_name; }

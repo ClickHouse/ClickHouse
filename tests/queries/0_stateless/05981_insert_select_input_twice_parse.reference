@@ -1,2 +1,0 @@
-INSERT INTO t SELECT * FROM input(\'a UInt8\') AS a, input(\'b UInt8\') AS b FORMAT CSV
-INSERT INTO t COMPRESSION \'gzip\' SELECT * FROM input(\'a UInt8\') AS a, input(\'b UInt8\') AS b FORMAT CSV

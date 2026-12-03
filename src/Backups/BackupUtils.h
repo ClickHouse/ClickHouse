@@ -45,7 +45,13 @@ void excludeSystemNamedCollectionsFromWildcardSelection(ASTBackupQuery::Elements
 /// backup setting of the same name; it decides whether selecting the data of the
 /// `system.named_collections` table requires the rights to read the collections' values (see
 /// `BackupSettings`). A selection excluding the table's data requires none of those rights.
-AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & elements, std::optional<bool> backup_named_collections);
+/// `backup_create_database_for_tables` is the setting of the same name; when set, a `TABLE` element
+/// also stores its database's `CREATE DATABASE` query (which can carry engine credentials), so it
+/// then requires `BACKUP` on the whole database, as `BACKUP DATABASE` does.
+AccessRightsElements getRequiredAccessToBackup(
+    const ASTBackupQuery::Elements & elements,
+    std::optional<bool> backup_named_collections,
+    bool backup_create_database_for_tables = false);
 
 /// Checks the definition of a restored table - it must correspond to the definition from the backup.
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context);
