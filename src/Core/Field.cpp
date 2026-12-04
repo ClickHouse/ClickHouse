@@ -753,28 +753,40 @@ void writeText(const CustomType & x, WriteBuffer & buf)
 template <typename T>
 void readQuoted(DecimalField<T> & x, ReadBuffer & buf)
 {
-    assertChar('\'', buf);
+    String text;
+    readQuotedString(text, buf);
+    ReadBufferFromString in(text);
     T value{};
-    UInt32 scale = 0;
     int32_t exponent = 0;
     uint32_t max_digits = static_cast<uint32_t>(-1);
-    readDigits<true>(buf, value, max_digits, exponent, true);
-    if (exponent > 0)
+    bool has_digits = false;
+    if (!text.empty())
+        readDigits<true>(in, value, max_digits, exponent, true, &has_digits);
+    if (!has_digits || !in.eof())
+        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse decimal dump '{}'", text);
+
+    /// `readDigits` drops trailing fractional zeroes, but the dump writes them to keep the scale.
+    size_t mantissa_end = std::min(text.find_first_of("eE"), text.size());
+    uint32_t trailing_zeroes = 0;
+    if (text.find('.') < mantissa_end)
+        while (text[mantissa_end - 1 - trailing_zeroes] == '0')
+            ++trailing_zeroes;
+    if (!mulPow10AddChecked(value.value, trailing_zeroes, typename T::NativeType(0)))
+        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+
+    /// An out-of-range scale overruns the decimal text writer.
+    Int64 total_exponent = static_cast<Int64>(exponent) - trailing_zeroes;
+    UInt32 scale = 0;
+    if (total_exponent > 0)
     {
-        scale = 0;
-        if (common::mulOverflow(value.value, DecimalUtils::scaleMultiplier<T>(exponent), value.value))
+        if (!mulPow10AddChecked(value.value, static_cast<uint32_t>(std::min<Int64>(total_exponent, UINT32_MAX)), typename T::NativeType(0)))
             throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
     }
-    else
-        scale = -exponent;
-    /// The scale comes from the text: an exponent-form value such as `Decimal64_'1e-1000'` (e.g. in a
-    /// `CUSTOM`-flagged setting parsed by `SettingFieldCustom::parseFromString`) builds a scale that
-    /// bypasses the binary reader's check. An out-of-range scale later overruns a fixed-size buffer in
-    /// the decimal text writer, so reject it here, matching `readDecimalFieldBinary` and `DataTypeDecimalBase`.
-    if (scale > DecimalUtils::max_precision<T>)
+    else if (-total_exponent > static_cast<Int64>(DecimalUtils::max_precision<T>))
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
-                        scale, DecimalUtils::max_precision<T>);
-    assertChar('\'', buf);
+                        -total_exponent, DecimalUtils::max_precision<T>);
+    else
+        scale = static_cast<UInt32>(-total_exponent);
     x = DecimalField<T>{value, scale};
 }
 
@@ -992,6 +1004,8 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal32> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
+        if (!buf.eof())
+            show_error();
         return decimal;
     }
 
@@ -1001,6 +1015,8 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal64> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
+        if (!buf.eof())
+            show_error();
         return decimal;
     }
 
@@ -1010,6 +1026,8 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal128> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
+        if (!buf.eof())
+            show_error();
         return decimal;
     }
 
@@ -1019,6 +1037,8 @@ Field Field::restoreFromDump(std::string_view dump_)
         DecimalField<Decimal256> decimal;
         ReadBufferFromString buf{dump.substr(prefix.length())};
         readQuoted(decimal, buf);
+        if (!buf.eof())
+            show_error();
         return decimal;
     }
 
@@ -1027,7 +1047,43 @@ Field Field::restoreFromDump(std::string_view dump_)
         String str;
         ReadBufferFromString buf{dump};
         readQuoted(str, buf);
+        if (!buf.eof())
+            show_error();
         return str;
+    }
+
+    /// `FieldVisitorDump` writes these as `UUID_'...'`, `IPv4_'...'`, `IPv6_'...'`.
+    prefix = std::string_view{"UUID_"};
+    if (dump.starts_with(prefix))
+    {
+        UUID value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
+    }
+
+    prefix = std::string_view{"IPv4_"};
+    if (dump.starts_with(prefix))
+    {
+        IPv4 value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
+    }
+
+    prefix = std::string_view{"IPv6_"};
+    if (dump.starts_with(prefix))
+    {
+        IPv6 value;
+        ReadBufferFromString buf{dump.substr(prefix.length())};
+        readQuoted(value, buf);
+        if (!buf.eof())
+            show_error();
+        return value;
     }
 
     prefix = std::string_view{"Bool_"};
@@ -1112,20 +1168,24 @@ Field Field::restoreFromDump(std::string_view dump_)
     prefix = std::string_view{"AggregateFunctionState_("};
     if (dump.starts_with(prefix))
     {
-        std::string_view after_prefix = dump.substr(prefix.length());
-        size_t comma = after_prefix.find(',');
-        size_t end = after_prefix.find(')', comma + 1);
-        if ((comma == std::string_view::npos) || (end != after_prefix.length() - 1))
-            show_error();
-        std::string_view name_view = after_prefix.substr(0, comma);
-        std::string_view data_view = after_prefix.substr(comma + 1, end - comma - 1);
-        trim(name_view);
-        trim(data_view);
-        ReadBufferFromString name_buf{name_view};
-        ReadBufferFromString data_buf{data_view};
+        /// `FieldVisitorDump` writes `AggregateFunctionState_('name', 'data')`. Both quoted strings
+        /// may legitimately contain embedded `,` (e.g. `quantiles(0.5, 0.9)` as the name) or `)`
+        /// (binary bytes in the serialized aggregate state), so a raw search for `,` / `)` is
+        /// quote-unaware and rejects valid round-trips. Parse the two quoted strings in order and
+        /// then require the closing paren and EOF.
+        ReadBufferFromString buf{dump.substr(prefix.length())};
         AggregateFunctionStateData res;
-        readQuotedString(res.name, name_buf);
-        readQuotedString(res.data, data_buf);
+        readQuotedString(res.name, buf);
+        skipWhitespaceIfAny(buf);
+        if (!checkChar(',', buf))
+            show_error();
+        skipWhitespaceIfAny(buf);
+        readQuotedString(res.data, buf);
+        skipWhitespaceIfAny(buf);
+        if (!checkChar(')', buf))
+            show_error();
+        if (!buf.eof())
+            show_error();
         return res;
     }
 

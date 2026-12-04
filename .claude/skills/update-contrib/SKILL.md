@@ -334,14 +334,10 @@ Some libraries require co-bumping dependencies. `contrib/CMakeLists.txt` documen
 
 - `arrow` requires: `snappy`, `thrift`, `double-conversion`, `xsimd` (and regenerates its flatbuffers bindings)
 - `avro` requires: `snappy`
-- `AMQP-CPP` requires: `libuv`
-- `cassandra` requires: `libuv`
 - `librdkafka` requires: `libgsasl`
 - `libhdfs3` requires: `google-protobuf`, `krb5`, `isa-l`
 - `hive-metastore` requires: `thrift`, `avro`, `arrow`, `libhdfs3`
 - `rocksdb` requires: `jemalloc`, `snappy`, `zlib`, `lz4`, `zstd`, `liburing`
-- `mongo-c-driver` requires: `zlib`; `mongo-cxx-driver` requires `mongo-c-driver` (`libmongoc`, `libbson`) at a
-  minimum version stated in its `CMakeLists.txt` — bump both in one PR when the floor moves
 - `usearch` requires: `FP16`, `SimSIMD`
 - `substrait` requires: `google-protobuf`
 - `google-protobuf` and `grpc` are coupled (gRPC bundles its own `upb`; both copies must not end up in one binary)
