@@ -354,6 +354,26 @@ ObjectStorageQueueSource::FileIterator::next()
                             forgetInFlightReplay(path);
                     }
                 }
+
+                LOG_TEST(log, "Filtered processed and failed files: {} -> {}", previous_size, new_batch.size());
+
+                /// Update the "seen" watermark only from files this table will actually process:
+                /// updating it before filterProcessableFiles() would also count objects already
+                /// resolved (processed/failed, e.g. kept around by after_processing=KEEP) and, in
+                /// hash-ring mode, objects owned by a different consumer - neither of which this
+                /// table will ever commit, which would otherwise make the lag estimate a false
+                /// positive (e.g. right after a restart, before anything has been committed yet).
+                /// It stays inside this guard: `getObjectMetadata` copies the metadata, so it can
+                /// throw after a taken replay survived the filtering, but before the batch which
+                /// holds the replay is published in `object_infos`. In ordered mode nothing else
+                /// can throw between this point and the publication: there is no hash ring
+                /// filtering, and `file_metadatas` is empty.
+                for (const auto & object_info : new_batch)
+                {
+                    auto object_metadata = object_info->getObjectMetadata();
+                    if (object_metadata && object_metadata->is_last_modified_known)
+                        metadata->updateNewestSeenTimestamp(object_metadata->last_modified.epochTime(), storage_id);
+                }
             }
             catch (...)
             {
@@ -366,21 +386,6 @@ ObjectStorageQueueSource::FileIterator::next()
                 if (mode == ObjectStorageQueueMode::ORDERED)
                     iterator_invalidated = true;
                 throw;
-            }
-
-            LOG_TEST(log, "Filtered processed and failed files: {} -> {}", previous_size, new_batch.size());
-
-            /// Update the "seen" watermark only from files this table will actually process:
-            /// updating it before filterProcessableFiles() would also count objects already
-            /// resolved (processed/failed, e.g. kept around by after_processing=KEEP) and, in
-            /// hash-ring mode, objects owned by a different consumer - neither of which this
-            /// table will ever commit, which would otherwise make the lag estimate a false
-            /// positive (e.g. right after a restart, before anything has been committed yet).
-            for (const auto & object_info : new_batch)
-            {
-                auto object_metadata = object_info->getObjectMetadata();
-                if (object_metadata && object_metadata->is_last_modified_known)
-                    metadata->updateNewestSeenTimestamp(object_metadata->last_modified.epochTime(), storage_id);
             }
 
             if (!new_batch.empty()
