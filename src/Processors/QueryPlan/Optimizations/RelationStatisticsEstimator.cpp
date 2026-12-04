@@ -867,8 +867,8 @@ private:
     ConstantValue findUnionConstant(const QueryPlan::Node & node, const Block & header, const String & column_name);
     bool isConstantNode(const QueryPlan::Node & node, const ActionsDAG::Node & dag_node);
 
-    std::unordered_map<const QueryPlan::Node *, std::unordered_map<String, ConstantValue>> column_values;
-    std::unordered_map<const ActionsDAG::Node *, bool> constant_dag_nodes;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UnorderedMapWithMemoryTracking<String, ConstantValue>> column_values;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> constant_dag_nodes;
 };
 
 ConstantValue ConstantColumnFinder::findConstantValue(const QueryPlan::Node & node, const String & column_name)
