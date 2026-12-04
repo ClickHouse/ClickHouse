@@ -226,7 +226,7 @@ std::shared_ptr<const SettingsProfilesInfo> SettingsProfilesCache::getSettingsPr
     ensureAllProfilesRead();
 
     if (auto pos = this->profile_infos_cache.get(profile_id))
-        return *pos;
+        return pos;
 
     SettingsProfileElements elements;
     auto & element = elements.emplace_back();
@@ -243,7 +243,7 @@ std::shared_ptr<const SettingsProfilesInfo> SettingsProfilesCache::getSettingsPr
     info->settings = elements.toSettingsChanges();
     info->constraints.merge(elements.toSettingsConstraints(access_control));
 
-    profile_infos_cache.add(profile_id, info);
+    profile_infos_cache.set(profile_id, info);
     return info;
 }
 
