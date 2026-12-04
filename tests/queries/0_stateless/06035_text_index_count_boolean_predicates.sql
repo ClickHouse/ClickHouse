@@ -323,3 +323,35 @@ SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha') AND NOT hasToken
 SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
 
 DROP TABLE tab_uncompressed;
+
+SELECT 'A part with uncompressed postings under a compressed index: its lists are read window by window';
+
+CREATE TABLE tab_old_codec
+(
+    id UInt64,
+    s String,
+    INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_block_size = 128)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 0, text_index_posting_list_codec = 'none';
+
+-- The same rows as `tab_common`, written without a codec; the index then switches to a codec, the part keeps its postings.
+INSERT INTO tab_old_codec SELECT number, multiIf(number = 70000, 'alpha', number = 250000, 'alpha normal', number % 1000 = 0, 'event', 'normal') FROM numbers(300000);
+OPTIMIZE TABLE tab_old_codec FINAL;
+ALTER TABLE tab_old_codec MODIFY SETTING text_index_posting_list_codec = 'bitpacking';
+
+SELECT countIf(hasToken(s, 'alpha') AND hasToken(s, 'normal')), countIf(NOT hasToken(s, 'normal')), countIf(hasToken(s, 'alpha') AND NOT hasToken(s, 'normal')), countIf((hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal'))) FROM tab_old_codec SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes = 0;
+
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_old_codec WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+
+SELECT count() FROM tab_old_codec WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal');
+SELECT count() FROM tab_old_codec WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_old_codec WHERE NOT hasToken(s, 'normal');
+SELECT count() FROM tab_old_codec WHERE NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_old_codec WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal');
+SELECT count() FROM tab_old_codec WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_old_codec WHERE (hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal'));
+SELECT count() FROM tab_old_codec WHERE (hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal')) SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+DROP TABLE tab_old_codec;

@@ -154,3 +154,14 @@ Uncompressed postings: a predicate tree is read as before, a single predicate is
 1
 334
 334
+A part with uncompressed postings under a compressed index: its lists are read window by window
+1	299	1	299
+1
+1
+1
+299
+299
+1
+1
+299
+299

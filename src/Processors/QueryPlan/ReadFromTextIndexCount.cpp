@@ -324,8 +324,9 @@ size_t nextChangingRow(const PredicateCursors & predicate, size_t row)
 
 /// Counts the rows of the part where `predicate` is true. The windows start at the next row where it can differ
 /// from its value without postings, and the rows before that row all have that value.
-template <typename CheckCancelledCallback>
-UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled)
+template <typename CheckCancelledCallback, typename LoadWindowCallback>
+UInt64 countPredicateWithCursors(
+    PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled, const LoadWindowCallback & load_window)
 {
     LazyPostingsStats stats;
     auto filter = ColumnUInt8::create();
@@ -352,6 +353,7 @@ UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows,
         filter_data.clear();
         filter_data.resize_fill(num_rows, 0);
 
+        load_window(row_offset, num_rows);
         fillPredicateFilter(predicate, *filter, row_offset, num_rows, stats);
         count += countBytesInFilter(filter_data);
         row_offset += num_rows;
@@ -464,8 +466,21 @@ UInt64 computeCountForPart(
     VectorWithMemoryTracking<std::unique_ptr<MergeTreeReaderStream>> cursor_streams;
     VectorWithMemoryTracking<PostingListCursorPtr> cursors;
 
+    /// An unread list without lazy mode, whose cursor holds only the postings of the evaluated window.
+    struct WindowedList
+    {
+        const TokenPostingsInfo * token_info = nullptr;
+        std::unique_ptr<MergeTreeReaderStream> stream;
+        PostingListCursorPtr cursor;
+        /// The entry of the query's cursors that points at `cursor`.
+        PostingListCursor ** query_cursor = nullptr;
+        /// `cursor` has every posting from the start of its window up to this row.
+        size_t loaded_end = 0;
+    };
+    VectorWithMemoryTracking<WindowedList> windowed_lists;
+
     /// Adds the cursors whose union (`Any`) or intersection (`All`) are the rows of a query that has not failed.
-    /// Without lazy mode, the unread lists are read whole and the cursors go over their row ids.
+    /// Without lazy mode, an unread list starts with an empty cursor that is loaded for each evaluated window.
     auto add_query_cursors = [&](const TextIndexAnalyzer::QueryBuilder & query_builder, const VectorWithMemoryTracking<const TokenPostingsInfo *> & tokens_to_read)
     {
         for (const auto * token_info : tokens_to_read)
@@ -493,12 +508,14 @@ UInt64 computeCountForPart(
             }
             else
             {
-                const PostingBlockReader<CheckCancelledCallback> posting_reader(
-                    *stream, state, postings_serialization, granule->getIndexIdForCaches(), check_cancelled);
-                auto postings = posting_reader.read(*token_info, full_range, nullptr);
-                auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings.cardinality());
-                postings.toUint32Array(row_ids->data());
-                cursors.push_back(std::make_shared<PostingListCursor>(std::move(row_ids)));
+                cursors.push_back(std::make_shared<PostingListCursor>(std::make_shared<PaddedPODArray<UInt32>>()));
+                windowed_lists.push_back(WindowedList{
+                    .token_info = token_info,
+                    .stream = std::move(stream),
+                    .cursor = cursors.back(),
+                    .query_cursor = nullptr,
+                    .loaded_end = 0,
+                });
             }
         }
 
@@ -521,6 +538,7 @@ UInt64 computeCountForPart(
                 query_cursors.folded_postings = query_builder.getFlatPostings();
 
             const size_t first_cursor = cursors.size();
+            const size_t first_windowed_list = windowed_lists.size();
             add_query_cursors(query_builder, query_cursors.token_infos);
             for (size_t i = first_cursor; i < cursors.size(); ++i)
                 query_cursors.cursors.push_back(cursors[i].get());
@@ -535,9 +553,46 @@ UInt64 computeCountForPart(
                 sortCursorsForIntersection(query_cursors.cursors);
                 query_cursors.intersection_algorithm = chooseIntersectionAlgorithm(query_cursors.cursors, intersection_algorithm);
             }
+
+            for (size_t i = first_windowed_list; i < windowed_lists.size(); ++i)
+                windowed_lists[i].query_cursor = &*std::ranges::find(query_cursors.cursors, windowed_lists[i].cursor.get());
         });
 
-        return countPredicateWithCursors(predicate_cursors, data_part->rows_count, check_cancelled);
+        /// Loads the blocks of each windowed list that overlap the window, unless the list has them already.
+        auto load_window = [&](size_t row_offset, size_t num_rows)
+        {
+            const size_t window_end = row_offset + num_rows;
+
+            for (auto & list : windowed_lists)
+            {
+                if (window_end <= list.loaded_end)
+                    continue;
+
+                const auto & ranges = list.token_info->ranges;
+                const auto * first = std::lower_bound(ranges.begin(), ranges.end(), row_offset, [](const RowsRange & range, size_t r) { return range.end < r; });
+                const auto * last = std::lower_bound(first, ranges.end(), window_end, [](const RowsRange & range, size_t r) { return range.begin < r; });
+
+                PostingList postings;
+                for (const auto * it = first; it != last; ++it)
+                {
+                    check_cancelled();
+                    auto block = MergeTreeIndexGranuleText::readPostingsBlock(
+                        *list.stream, state, *list.token_info, static_cast<size_t>(it - ranges.begin()), postings_serialization, granule->getIndexIdForCaches());
+
+                    if (block)
+                        postings |= *block;
+                }
+
+                auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings.cardinality());
+                postings.toUint32Array(row_ids->data());
+                auto cursor = std::make_shared<PostingListCursor>(std::move(row_ids));
+                *list.query_cursor = cursor.get();
+                list.cursor = std::move(cursor);
+                list.loaded_end = last == ranges.end() ? std::numeric_limits<size_t>::max() : last->begin;
+            }
+        };
+
+        return countPredicateWithCursors(predicate_cursors, data_part->rows_count, check_cancelled, load_window);
     }
 
     const auto & query_builder = analyzer.getQueryBuilder(*predicate.query);
