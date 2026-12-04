@@ -596,7 +596,7 @@ def parse_test_file(path: Path) -> list[Scenario]:
                     if series.native_histogram:
                         current.native_hist_series.append(series.label_map())
                     if series.start_timestamp:
-                        current.start_ts_metric_names.add(series.metric)
+                        current.start_ts_metric_names.add(series.label_map().get("__name__", ""))
                     i += 1
                 current.commands.append(block)
                 if with_nhcb:

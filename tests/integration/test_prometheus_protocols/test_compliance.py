@@ -805,6 +805,10 @@ def test_promqltest_name_label_load(tmp_path):
     load, case = scenario.commands
     values = promqltest.series_insert_values(load.interval_ns, load.series[0])
     assert values.startswith("('m', {'src': 'a'}, ")
+    st_path = tmp_path / "name_label_st.test"
+    st_path.write_text('load 1m\n  {__name__="m",src="a"}@st _ _ -1mx2\n\neval instant at 0s m{src="a"}\n  m{src="a"} 1\n')
+    [st_scenario] = promqltest.parse_test_file(st_path)
+    assert st_scenario.evals[0].exclusion_reason() == "start_timestamp"
     table = "promqltest_name_label"
     node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
     try:
