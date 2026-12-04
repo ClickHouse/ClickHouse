@@ -5,13 +5,12 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkSharedSubqueriesAreMaterialized.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSortOrder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -173,11 +172,11 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), timestamp result_timestamp_type, value Float64')
+                /// SELECT * FROM null('tags Map(String, String), timestamp result_timestamp_type, value Float64')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                String structure = fmt::format("{} Array(Tuple(String, String)), {} {}, {} Float64",
+                String structure = fmt::format("{} Map(String, String), {} {}, {} Float64",
                     ColumnNames::Tags,
                     ColumnNames::Timestamp, context.result_timestamp_type->getName(),
                     ColumnNames::Value);
@@ -189,7 +188,7 @@ namespace
 
             case StoreMethod::CONST_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        <scalar_value> AS value
 
@@ -201,7 +200,7 @@ namespace
 
             case StoreMethod::SINGLE_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        value::Float64 AS value
                 /// FROM <subquery>
@@ -214,7 +213,7 @@ namespace
 
             case StoreMethod::SCALAR_GRID:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        <start_time> AS timestamp,
                 ///        values[1]::Float64 AS value
                 /// FROM <scalar_grid>
@@ -266,10 +265,10 @@ namespace
 
         if (!tags)
         {
-            /// materialize([]::Array(Tuple(String, String))) AS tags
+            /// materialize(map()::Map(String, String)) AS tags
             tags = makeASTFunction(
                 "materialize",
-                makeASTFunction("CAST", make_intrusive<ASTLiteral>(Array{}), make_intrusive<ASTLiteral>("Array(Tuple(String, String))")));
+                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
             tags->setAlias(ColumnNames::Tags);
         }
 
@@ -287,30 +286,11 @@ namespace
 
         builder.where = std::move(where);
 
-        const auto * aggregation = (result.node->node_type == PrometheusQueryTree::NodeType::AggregationOperator)
-            ? static_cast<const PrometheusQueryTree::AggregationOperator *>(result.node)
-            : nullptr;
-        if (aggregation && (aggregation->operator_name == "topk" || aggregation->operator_name == "bottomk"))
+        /// The order depends on the root of the query, see `getSortOrder`.
+        if (auto sort_order = getSortOrder(result))
         {
-            if (result.store_method == StoreMethod::VECTOR_GRID && (aggregation->by || aggregation->without))
-            {
-                bool metric_name_dropped = result.metric_name_dropped;
-                /// Group ids follow read order, so order by the bucket tags.
-                ASTPtr bucket_group = transformGroupASTForAggregationOperator(
-                    aggregation,
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                    /*drop_metric_name=*/true,
-                    metric_name_dropped);
-                builder.order_by.push_back(makeASTFunction("timeSeriesGroupToTags", std::move(bucket_group)));
-            }
-            builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
-            builder.order_direction = aggregation->operator_name == "topk" ? -1 : 1;
-        }
-        else if (result.store_method == StoreMethod::VECTOR_GRID)
-        {
-            /// Other instant vectors are sorted by tags, as range vectors are.
-            builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
-            builder.order_direction = 1;
+            builder.order_by = std::move(sort_order->keys);
+            builder.order_direction = sort_order->direction;
         }
 
         builder.with = std::move(context.subqueries);
@@ -342,11 +322,11 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Array(Tuple(String, String)), samples Array(Tuple(result_timestamp_type, Float64))')
+                /// SELECT * FROM null('tags Map(String, String), samples Array(Tuple(result_timestamp_type, Float64))')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                String structure = fmt::format("{} Array(Tuple(String, String)), {} Array(Tuple({}, Float64))",
+                String structure = fmt::format("{} Map(String, String), {} Array(Tuple({}, Float64))",
                     ColumnNames::Tags,
                     samples_outer_column_name, context.result_timestamp_type->getName());
 
@@ -357,7 +337,7 @@ namespace
 
             case StoreMethod::CONST_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           arrayResize([], <count_of_time_steps>, <scalar_value>)) AS samples
 
@@ -372,7 +352,7 @@ namespace
 
             case StoreMethod::SINGLE_SCALAR:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           arrayResize([], <count_of_time_steps>, value::Float64)) AS samples
                 /// FROM <subquery>
@@ -388,7 +368,7 @@ namespace
 
             case StoreMethod::SCALAR_GRID:
             {
-                /// SELECT materialize([]::Array(Tuple(String, String))) AS tags,
+                /// SELECT materialize(map()::Map(String, String)) AS tags,
                 ///        timeSeriesFromGrid(<start_time>, <end_time>, <step>,
                 ///                           values::Array(Float64)) AS samples
                 /// FROM <scalar_grid>
@@ -510,10 +490,10 @@ namespace
 
         if (!tags)
         {
-            /// materialize([]::Array(Tuple(String, String))) AS tags
+            /// materialize(map()::Map(String, String)) AS tags
             tags = makeASTFunction(
                 "materialize",
-                makeASTFunction("CAST", make_intrusive<ASTLiteral>(Array{}), make_intrusive<ASTLiteral>("Array(Tuple(String, String))")));
+                makeASTFunction("CAST", makeASTFunction("map"), make_intrusive<ASTLiteral>("Map(String, String)")));
             tags->setAlias(ColumnNames::Tags);
         }
 
