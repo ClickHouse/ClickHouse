@@ -1,6 +1,4 @@
 -- Tags: long, no-fasttest
--- Tags: no-random-settings, no-random-merge-tree-settings
--- ^ random settings can change part_type to Compact, but pruning only fires for Wide parts.
 
 -- Case 23 relies on the metadata-only `ALTER MODIFY COLUMN` adding a named-`Tuple` subfield.
 SET allow_metadata_only_named_tuple_alter = 1;
@@ -444,9 +442,11 @@ DROP TABLE t_tsp;
 -- ============================================================
 -- Case 25: Lightweight DELETE keeps the existing narrow type
 -- ============================================================
+-- `min_bytes_for_full_part_storage = 0` pins the `Full` part storage: a lightweight delete on a
+-- `Packed` part rewrites all columns, which (like Case 24) restores the full schema.
 CREATE TABLE t_tsp (id UInt64, t Tuple(a Int64, b Int64))
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 
 INSERT INTO t_tsp SELECT number, (number, 0) FROM numbers(50);
 
