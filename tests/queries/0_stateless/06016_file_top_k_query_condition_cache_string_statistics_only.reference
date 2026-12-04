@@ -6,6 +6,7 @@ lowcardinality: same results
 lowcardinality_desc: same results
 lowcardinality_nullable: same results
 plain: same results
+long_prefix_desc: same results
 nulls: same results
 nulls_first: same results
 poison: same results
@@ -18,6 +19,8 @@ count without the cache	73714
 06016_asc_2	1	1
 06016_desc_1	0	0
 06016_desc_2	1	1
+06016_long_prefix_desc_1	0	0
+06016_long_prefix_desc_2	1	1
 06016_lowcardinality_1	0	0
 06016_lowcardinality_2	1	1
 06016_lowcardinality_desc_1	0	0

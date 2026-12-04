@@ -56,6 +56,7 @@
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -1072,6 +1073,16 @@ static std::optional<size_t> findTopKBestRowOfDictionaryStrings(
     return best_row;
 }
 
+/// The first 8 bytes of a string, zero-padded, as a big-endian number: a greater key sorts after bytewise, equal keys decide nothing.
+/// The chars of a `ColumnString` are padded, so 8 bytes can be read at the start of any of its strings.
+static UInt64 stringPrefixKey(const UInt8 * data, size_t size)
+{
+    UInt64 key = unalignedLoadBigEndian<UInt64>(data);
+    if (size < sizeof(key))
+        key = size ? key & (~UInt64(0) << ((sizeof(key) - size) * 8)) : 0;
+    return key;
+}
+
 /// The first row that sorts first in a `String`, `Nullable(String)` or `LowCardinality(String)` column, compared bytewise as
 /// `ColumnString::compareAt`; nullopt for other columns and for a block with a NULL row. The scan stops at a row equal to `bound`.
 static std::optional<size_t> findTopKBestRowOfStrings(const IColumn & column, int direction, const Field * bound)
@@ -1122,19 +1133,26 @@ static std::optional<size_t> findTopKBestRowOfStrings(const IColumn & column, in
         return best_row;
     auto scan = [&]<bool ascending>()
     {
+        UInt64 best_key = stringPrefixKey(best_data, best_size);
         for (size_t row = 1; row < size; ++row)
         {
             const UInt8 * data = chars.data() + offsets[row - 1];
             const size_t row_size = offsets[row] - offsets[row - 1];
-            const int res = memcmpSmallAllowOverflow15(data, row_size, best_data, best_size);
-            if (ascending ? res < 0 : res > 0)
+            const UInt64 key = stringPrefixKey(data, row_size);
+            if (ascending ? key > best_key : key < best_key)
+                continue;
+            if (key == best_key)
             {
-                best_row = row;
-                best_data = data;
-                best_size = row_size;
-                if (best_is_bound())
-                    return;
+                const int res = memcmpSmallAllowOverflow15(data, row_size, best_data, best_size);
+                if (ascending ? res >= 0 : res <= 0)
+                    continue;
             }
+            best_row = row;
+            best_data = data;
+            best_size = row_size;
+            best_key = key;
+            if (best_is_bound())
+                return;
         }
     };
     if (direction > 0)

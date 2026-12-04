@@ -9,7 +9,8 @@
 # `optimize_move_to_prewhere = 1`), so the best value of a row group is taken among the rows that pass it. A row group
 # with NULLs has no range of the sort column, so it is read again. The files are in a directory of this test's database,
 # so the first runs miss the cache. Every file of a glob decides the threshold, so a glob with a file whose version token
-# is not settled yet (an mtime less than 3 s ago) uses no TopK entries.
+# is not settled yet (an mtime less than 3 s ago) uses no TopK entries. The strings of `06016_long.parquet` share their
+# first 8 bytes, so their order is decided after them.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -35,7 +36,9 @@ ${CLICKHOUSE_CLIENT} --query "
         SELECT if(number % 10 = 9, NULL, ${DATA}), number FROM numbers(100000)
         SETTINGS ${WRITE}, output_format_parquet_max_dictionary_size = 1048576;
     INSERT INTO FUNCTION file('${DIR}/06016_plain.parquet', Parquet, 's String, n UInt64')
-        SELECT ${DATA}, number FROM numbers(100000) SETTINGS ${WRITE}, output_format_parquet_max_dictionary_size = 0;"
+        SELECT ${DATA}, number FROM numbers(100000) SETTINGS ${WRITE}, output_format_parquet_max_dictionary_size = 0;
+    INSERT INTO FUNCTION file('${DIR}/06016_long.parquet', Parquet, 's String, n UInt64')
+        SELECT if(number % 7 = 0, '', concat('prefix__', ${DATA})), number FROM numbers(100000) SETTINGS ${WRITE};"
 # An mtime in the past, so that the query condition cache trusts the version token of the file.
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}"/*.parquet
 
@@ -71,6 +74,7 @@ for query in \
     "lowcardinality_desc|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's LowCardinality(String), n UInt64') WHERE s != '' ORDER BY s DESC LIMIT 10" \
     "lowcardinality_nullable|SELECT s FROM file('${DIR}/06016.parquet', Parquet, 's LowCardinality(Nullable(String)), n UInt64') WHERE s != '' ORDER BY s DESC LIMIT 10" \
     "plain|SELECT s FROM file('${DIR}/06016_plain.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
+    "long_prefix_desc|SELECT s FROM file('${DIR}/06016_long.parquet') WHERE s != '' ORDER BY s DESC LIMIT 10" \
     "nulls|SELECT s FROM file('${DIR}/06016_nulls.parquet') WHERE s != '' ORDER BY s LIMIT 10" \
     "nulls_first|SELECT s FROM file('${DIR}/06016_nulls.parquet') ORDER BY s DESC NULLS FIRST LIMIT 10" \
     "poison|SELECT s FROM t_06016 WHERE s > 'c' ORDER BY s LIMIT 10" \
@@ -98,7 +102,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT log_comment, max(ProfileEvents['QueryConditionCacheHits'] > 0), max(ProfileEvents['ParquetReadRowGroups'] < 10)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers)_[12]\$')
+        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|long_prefix_desc|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers)_[12]\$')
     GROUP BY log_comment
     ORDER BY log_comment;
     DROP TABLE t_06016;"
