@@ -477,3 +477,15 @@ abcd	1	1
 -- A parameter of an aggregate function is the text of a represented value held by a Dynamic that stores it in the shared variant
 ['AKb','zz']
 ['AKb','zz']
+-- A Map key lookup by a represented constant is not rewritten to a key subcolumn
+1
+2
+1
+2
+1
+2
+1
+2
+-- A bloom filter index of bucketed Map values does not skip the rows matched by a decoded value
+1
+1

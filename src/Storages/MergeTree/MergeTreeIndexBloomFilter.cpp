@@ -530,6 +530,12 @@ std::optional<MapIndexInfo> tryResolveMapIndexInfo(
     if (!keys_position && !values_position)
         return std::nullopt;
 
+    /// The index hashes the bytes of a `FixedString(N, 'representation')`, while the constant of the query is its text with several spellings.
+    /// This also holds for the subcolumn `map.key_<key>`, which `FunctionToSubcolumnsPass` makes of `map['key']`.
+    for (const auto & position : {keys_position, values_position})
+        if (position && hasFixedStringWithTextRepresentation(*header.getByPosition(*position).type))
+            return std::nullopt;
+
     MapIndexInfo info;
     info.key_field = key_field;
 

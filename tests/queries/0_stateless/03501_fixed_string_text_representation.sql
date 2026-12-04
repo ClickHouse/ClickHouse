@@ -642,3 +642,21 @@ SELECT if(materialize(1), s, CAST('6162' AS FixedString(2, 'Hex'))) FROM VALUES(
 SELECT '-- A parameter of an aggregate function is the text of a represented value held by a Dynamic that stores it in the shared variant';
 SELECT groupArrayInsertAt(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic(max_types = 0)), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
 SELECT groupArrayInsertAt(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+
+SELECT '-- A Map key lookup by a represented constant is not rewritten to a key subcolumn';
+DROP TABLE IF EXISTS t_fs_map_buckets;
+CREATE TABLE t_fs_map_buckets (m Map(String, UInt8), v UInt64) ENGINE = MergeTree ORDER BY v SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t_fs_map_buckets VALUES (map('abcd', 1), 1), (map('ABCD', 1), 2), (map('ef01', 1), 3);
+SELECT v FROM t_fs_map_buckets WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 1 ORDER BY v;
+SELECT v FROM t_fs_map_buckets WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 1 ORDER BY v SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT v FROM t_fs_map_buckets WHERE mapContains(m, CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v;
+SELECT v FROM t_fs_map_buckets WHERE mapContains(m, CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY v SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_fs_map_buckets;
+
+SELECT '-- A bloom filter index of bucketed Map values does not skip the rows matched by a decoded value';
+DROP TABLE IF EXISTS t_fs_bloom_map_buckets;
+CREATE TABLE t_fs_bloom_map_buckets (m Map(String, FixedString(2, 'Hex')), v UInt64, INDEX idx mapValues(m) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1, map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
+INSERT INTO t_fs_bloom_map_buckets VALUES (map('k', CAST('abcd' AS FixedString(2, 'Hex'))), 1), (map('k', CAST('6364' AS FixedString(2, 'Hex'))), 2);
+SELECT v FROM t_fs_bloom_map_buckets WHERE m['k'] = 'ABCD' ORDER BY v;
+SELECT v FROM t_fs_bloom_map_buckets WHERE m['k'] = 'abcd' ORDER BY v SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_bloom_map_buckets;
