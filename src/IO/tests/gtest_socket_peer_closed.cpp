@@ -123,6 +123,26 @@ TEST(SocketPeerClosed, HalfClosedWithPendingData)
     EXPECT_EQ('x', tmp);
 }
 
+/// An HTTP client may send a complete request and then shut down its sending side while it waits
+/// for the response: with `PeerHalfClose::Allowed`, the unread body keeps the peer alive.
+TEST(SocketPeerClosed, HalfClosedWithPendingDataAllowed)
+{
+    SocketPair p;
+    const char payload = 'x';
+    ASSERT_EQ(1, ::send(p.fds[1], &payload, 1, 0));
+    const int rc = ::shutdown(p.fds[1], SHUT_WR);
+    ASSERT_EQ(0, rc);
+    EXPECT_FALSE(isSocketPeerClosed(p.fds[0], DB::PeerHalfClose::Allowed));
+    /// The peer can still read what we send.
+    ASSERT_EQ(1, ::send(p.fds[0], &payload, 1, 0));
+    char tmp = 0;
+    ASSERT_EQ(1, ::recv(p.fds[1], &tmp, 1, 0));
+    /// Once the peer is fully gone, the transport reports a hangup even behind the unread byte.
+    ::close(p.fds[1]);
+    p.fds[1] = -1;
+    EXPECT_TRUE(isSocketPeerClosed(p.fds[0], DB::PeerHalfClose::Allowed));
+}
+
 TEST(SocketPeerClosed, InvalidFd)
 {
     EXPECT_EQ(SocketState::Closed, getSocketState(-1));

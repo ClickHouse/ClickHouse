@@ -122,7 +122,9 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
 
 bool HTTPServerRequest::checkPeerConnected() const
 {
-    return !isSocketPeerClosed(socket);
+    /// The unread bytes are the request body, and a client may half-close its sending side after a complete
+    /// request (or end an EOF-delimited body that way) while it still waits for the response.
+    return !isSocketPeerClosed(socket, PeerHalfClose::Allowed);
 }
 
 #if USE_SSL

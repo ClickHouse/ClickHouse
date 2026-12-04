@@ -57,16 +57,29 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket);
 SocketState getSSLSocketState(ssl_st * ssl);
 #endif
 
+/// How `isSocketPeerClosed` treats a FIN that arrived behind unread bytes.
+enum class PeerHalfClose
+{
+    /// The peer is gone. Right for protocols in which a live client never shuts down its sending side,
+    /// like the native protocol: a client that sent the external tables of a query waiting for admission
+    /// and then disconnected must not look alive just because the tables are still unread.
+    Disconnected,
+    /// The peer may still be waiting for the response: an HTTP client may legitimately `shutdown(SHUT_WR)`
+    /// after sending a complete request, or end the body with EOF, while the body is still unread.
+    /// Only a hung up or broken transport counts as closed then.
+    Allowed,
+};
+
 /// Non-blocking, non-destructive check of whether the remote peer has closed the connection:
 /// `getSocketState(...) == SocketState::Closed`, or `SocketState::DataPending` while the transport
-/// already reports a hangup (the peer sent a FIN or the connection is broken), because unread bytes
-/// stay in front of the FIN until they are read. A live connection returns false whether or not
-/// there are bytes waiting to be read; for a connection-pool reuse check, which must also reject
-/// a connection with unread data, test for `SocketState::Idle` instead.
-bool isSocketPeerClosed(int fd);
+/// already reports a hangup (with `PeerHalfClose::Disconnected`, also when the peer only sent a FIN),
+/// because unread bytes stay in front of the FIN until they are read. A live connection returns false
+/// whether or not there are bytes waiting to be read; for a connection-pool reuse check, which must
+/// also reject a connection with unread data, test for `SocketState::Idle` instead.
+bool isSocketPeerClosed(int fd, PeerHalfClose half_close = PeerHalfClose::Disconnected);
 
 /// Same as above for a Poco socket (TLS-aware, see `getSocketState`).
-bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket);
+bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket, PeerHalfClose half_close = PeerHalfClose::Disconnected);
 
 #if USE_SSL
 /// Same as above for an OpenSSL connection (see `getSSLSocketState`).
