@@ -54,7 +54,7 @@ void collectAndInsertCoverage(
         "INSERT INTO system.coverage_log"
         " (time, test_name, file, line_start, line_end, min_depth, branch_flag)"
         " VALUES ", query_buf);
-    /// A literal, not `now()`: the query runs without a user, so only literals are accepted in its data.
+    /// The query runs without a user, so its data may contain only literals.
     const time_t now = time(nullptr);
     for (size_t i = 0; i < files.size(); ++i)
     {

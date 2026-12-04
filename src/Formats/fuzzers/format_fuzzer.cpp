@@ -116,7 +116,7 @@ extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
         return 0;
 
     getContext()->makeGlobalContext();
-    /// Keep the expressions of `Values` reachable for the fuzzer.
+    /// The fuzzer must reach the expressions of `Values`.
     getContext()->allowExpressionsInInputData();
 
     Settings settings;

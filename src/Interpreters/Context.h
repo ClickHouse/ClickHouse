@@ -699,10 +699,9 @@ protected:
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
-    /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`). True where
-    /// they are checked against the access rights of a user (`setUser`), and in the client-side context of the programs
-    /// that read their own user's data. Any other context (a streaming engine consuming, a dictionary source, a distributed
-    /// DDL replay without the initiator) has no user, so an expression in the data would run with unrestricted access.
+    /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`): only where
+    /// the access rights of a user apply to them (`setUser`, or the client side of a program reading its own user's data).
+    /// Elsewhere (a streaming engine consuming, a dictionary source) there is no user, so they would run with full access.
     /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it on.
     bool allow_expressions_in_input_data = false;
 
