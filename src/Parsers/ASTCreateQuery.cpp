@@ -745,7 +745,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     /// `InterpreterCreateQuery::setEngine` does `as_table_function->as<ASTFunction>()->name`.
     child = r.readScreenedChildOfType<ASTFunction>("as_table_function");
     if (child)
+    {
+        child->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
         set(as_table_function, child);
+    }
 
     /// A table created from a table function has no storage definition of its own, so the grammar
     /// accepts only one of the two and formatting prints them in an order it cannot read back.
@@ -853,6 +856,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     if (refresh_strategy && !is_materialized_view)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` has 'refresh_strategy' set but is not a materialized view during AST JSON deserialization");
+    /// The parser sets `is_time_series_table` exactly for the `TimeSeries` engine, and the checks of such a table rely on it.
+    if (is_time_series_table != (storage && storage->engine && storage->engine->name == "TimeSeries"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` has 'is_time_series_table' that does not match its engine during AST JSON deserialization");
     if (targets && !is_materialized_view && !is_time_series_table)
     {
         /// The only non-view / non-`TimeSeries` form that carries `targets` is a plain table with a

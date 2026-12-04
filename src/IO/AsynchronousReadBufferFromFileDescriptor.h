@@ -36,7 +36,7 @@ protected:
 
     const size_t required_alignment = 0;  /// For O_DIRECT both file offsets and memory addresses have to be aligned.
     size_t file_offset_of_buffer_end = 0; /// What offset in file corresponds to working_buffer.end().
-    size_t bytes_to_ignore = 0;           /// How many bytes should we ignore upon a new read request.
+    size_t bytes_to_ignore = 0;           /// How many bytes the next read request, or the one in flight, skips.
     int fd;
     bool direct_io;
     ThrottlerPtr throttler;
@@ -64,6 +64,9 @@ public:
     ~AsynchronousReadBufferFromFileDescriptor() override;
 
     void prefetch(Priority priority) override;
+
+    /// Reads whole internal buffers of the request straight into `to`.
+    [[nodiscard]] size_t readBig(char * to, size_t n) override;
 
     int getFD() const
     {
@@ -99,6 +102,9 @@ private:
     }
 
     std::future<IAsynchronousReader::Result> asyncReadInto(char * data, size_t size, Priority priority);
+
+    /// Accounts a completed read request and returns the number of bytes it read.
+    size_t finishRead(const IAsynchronousReader::Result & result);
 
     const std::string query_id;
     const std::string current_reader_id;
