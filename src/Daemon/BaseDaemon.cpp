@@ -283,7 +283,9 @@ void BaseDaemon::initialize(Application & self)
     {
         /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
         /// is done, but stderr may be already redirected to a log file at this point.
+#if !defined(OS_WINDOWS)
         reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+#endif
         throw;
     }
 }
@@ -435,7 +437,9 @@ void BaseDaemon::initializeImpl(Application & self)
         }
 
         /// With `--daemon`, to show an error in the rest of the initialization to the user.
+#if !defined(OS_WINDOWS)
         preserveStderrForDaemonLauncher();
+#endif
 
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
@@ -522,7 +526,9 @@ void BaseDaemon::initializeImpl(Application & self)
     /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
     /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
     /// After that, the errors go to the logs.
+#if !defined(OS_WINDOWS)
     detachFromDaemonLauncher(true);
+#endif
 }
 
 

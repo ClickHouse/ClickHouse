@@ -783,7 +783,54 @@ int SocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
 		if (err != POCO_EINTR) error(err);
 	}
 #else
-#error "waitForSendOrReceive needs poll"
+	/// Windows: `select`, as `pollImpl` above. A socket with an error - a failed connection - is
+	/// reported in the exception set, and is then ready for whatever was asked, like `POLLERR` above.
+	while (true)
+	{
+		fd_set fdRead;
+		fd_set fdWrite;
+		fd_set fdExcept;
+		FD_ZERO(&fdRead);
+		FD_ZERO(&fdWrite);
+		FD_ZERO(&fdExcept);
+		if (mode & SELECT_READ) FD_SET(_sockfd, &fdRead);
+		if (mode & SELECT_WRITE) FD_SET(_sockfd, &fdWrite);
+		FD_SET(_sockfd, &fdExcept);
+
+		/// A negative timeout waits indefinitely.
+		struct timeval tv;
+		struct timeval * tvPtr = nullptr;
+		if (timeout.totalMicroseconds() >= 0)
+		{
+			tv.tv_sec = static_cast<long>(timeout.totalSeconds());
+			tv.tv_usec = static_cast<long>(timeout.useconds());
+			tvPtr = &tv;
+		}
+
+		Poco::Timestamp start;
+		int rc = ::select(static_cast<int>(_sockfd) + 1, &fdRead, &fdWrite, &fdExcept, tvPtr);
+		int err = rc < 0 ? lastError() : 0;
+		if (timeout.totalMicroseconds() > 0)
+		{
+			Poco::Timespan waited = Poco::Timestamp() - start;
+			timeout = waited < timeout ? timeout - waited : Poco::Timespan(0);
+		}
+
+		if (rc > 0)
+		{
+			int ready = 0;
+			if (FD_ISSET(_sockfd, &fdExcept)) ready = mode & (SELECT_READ | SELECT_WRITE);
+			if (FD_ISSET(_sockfd, &fdRead)) ready |= SELECT_READ;
+			if (FD_ISSET(_sockfd, &fdWrite)) ready |= SELECT_WRITE;
+			return ready;
+		}
+		if (rc == 0)
+		{
+			timeout = 0;
+			return 0;
+		}
+		if (err != POCO_EINTR) error(err);
+	}
 #endif
 }
 
