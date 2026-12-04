@@ -37,6 +37,7 @@ namespace ErrorCodes
     M(String, password) \
     M(String, s3_storage_class) \
     M(Bool, structure_only) \
+    M(Bool, backup_create_database_for_tables) \
     M(Bool, async) \
     M(Bool, decrypt_files_from_encrypted_disks) \
     M(Bool, deduplicate_files) \
