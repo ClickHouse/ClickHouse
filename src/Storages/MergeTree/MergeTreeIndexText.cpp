@@ -692,7 +692,8 @@ size_t dictionaryBlockOffset(const DictionarySparseIndex & sparse_index, size_t 
     return block_idx < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx) : file_size;
 }
 
-/// Ranges of indices of `block_ranges` split at holes of at least `min_bytes_for_seek`; each is one remote read through its holes.
+/// Ranges of indices of `block_ranges`, each one remote read through its gaps.
+/// A read goes through a gap below `min_bytes_for_seek` only while its gaps stay no larger than its blocks.
 std::vector<std::pair<size_t, size_t>> groupDictionaryReads(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
@@ -700,19 +701,26 @@ std::vector<std::pair<size_t, size_t>> groupDictionaryReads(
     size_t min_bytes_for_seek)
 {
     std::vector<std::pair<size_t, size_t>> reads;
+    size_t read_block_bytes = 0;
+    size_t read_gap_bytes = 0;
     for (size_t range_idx = 0; range_idx < block_ranges.size(); ++range_idx)
     {
+        const size_t range_begin = dictionaryBlockOffset(sparse_index, block_ranges[range_idx].first, file_size);
+        const size_t range_bytes = dictionaryBlockOffset(sparse_index, block_ranges[range_idx].second, file_size) - range_begin;
         if (!reads.empty())
         {
-            size_t hole_begin = dictionaryBlockOffset(sparse_index, block_ranges[range_idx - 1].second, file_size);
-            size_t hole_end = dictionaryBlockOffset(sparse_index, block_ranges[range_idx].first, file_size);
-            if (hole_end - hole_begin < min_bytes_for_seek)
+            const size_t gap_bytes = range_begin - dictionaryBlockOffset(sparse_index, block_ranges[range_idx - 1].second, file_size);
+            if (gap_bytes < min_bytes_for_seek && read_gap_bytes + gap_bytes <= read_block_bytes + range_bytes)
             {
                 reads.back().second = range_idx + 1;
+                read_block_bytes += range_bytes;
+                read_gap_bytes += gap_bytes;
                 continue;
             }
         }
         reads.emplace_back(range_idx, range_idx + 1);
+        read_block_bytes = range_bytes;
+        read_gap_bytes = 0;
     }
     return reads;
 }
