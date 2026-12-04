@@ -11,6 +11,10 @@ namespace DB
 
 using SimpleTransformPtr = std::shared_ptr<ISimpleTransform>;
 
+/// Whether an exception passed to the `on_error` callback is a failed allocation, including a
+/// `std::bad_alloc` that `execute` wrapped.
+bool isMemoryAllocationError(const Exception & e);
+
 /// Receives format and allows to execute
 /// it multiple times for streaming processing of data.
 class StreamingFormatExecutor
