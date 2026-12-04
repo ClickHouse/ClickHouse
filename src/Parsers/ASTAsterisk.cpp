@@ -2,11 +2,31 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
+#include <Parsers/ASTLiteral.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
 
 namespace DB
 {
+
+void formatMatcherExpression(const IAST & expression, WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame)
+{
+    /// `1.*` would lex as the float `1.`, and `(t) AS x.*` would put the dot on the alias.
+    const auto * literal = expression.as<ASTLiteral>();
+    const bool parens = (literal && literal->value.getType() != Field::Types::Tuple && literal->value.getType() != Field::Types::Array)
+        || !expression.tryGetAlias().empty();
+    if (parens)
+    {
+        ostr << '(';
+        frame.need_parens = false;
+        frame.wrapped_in_parens = true;
+        frame.current_function = nullptr;
+    }
+    expression.format(ostr, settings, state, frame);
+    if (parens)
+        ostr << ')';
+    ostr << '.';
+}
 
 void ASTAsterisk::writeJSON(WriteBuffer & out) const
 {
@@ -60,10 +80,7 @@ void ASTAsterisk::appendColumnName(WriteBuffer & ostr) const
 void ASTAsterisk::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     if (expression)
-    {
-        expression->format(ostr, settings, state, frame);
-        ostr << ".";
-    }
+        formatMatcherExpression(*expression, ostr, settings, state, frame);
 
     ostr << "*";
 
