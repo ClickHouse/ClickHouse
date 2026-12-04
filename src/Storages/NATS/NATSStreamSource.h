@@ -37,8 +37,8 @@ class NATSStreamSource final : public ISource
 public:
     struct Params
     {
-        /// A connection of this read only: a connection is used by one thread at a time.
-        NATSConnectionPtr connection;
+        /// A connection of this read only. The table keeps it alive while the read does not use it.
+        NATSStreamConnectionPtr connection;
         String stream_name;
         std::vector<String> subjects;
         String format_name;

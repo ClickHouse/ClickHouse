@@ -113,6 +113,11 @@ private:
     std::vector<INATSConsumerPtr> created_consumers TSA_GUARDED_BY(created_consumers_mutex);
     std::vector<INATSConsumerPtr> getCreatedConsumers();
 
+    /// The connections of the streaming reads (`STREAM`), which `idleConsumersFunc` keeps alive.
+    std::mutex stream_connections_mutex;
+    std::vector<std::weak_ptr<NATSStreamConnection>> stream_connections TSA_GUARDED_BY(stream_connections_mutex);
+    std::vector<NATSStreamConnectionPtr> getStreamConnections();
+
     /// Whether the consumers in the pool were connected when they were checked last, see `maintainIdleConsumers`.
     std::atomic<bool> consumers_connected{false};
 
@@ -122,7 +127,7 @@ private:
     std::mutex task_mutex;
     BackgroundSchedulePoolTaskHolder streaming_task;
     BackgroundSchedulePoolTaskHolder initialize_consumers_task;
-    /// Keep the connections of all consumers alive (`INATSConsumer::keepAlive`), and connect again the lost ones
+    /// Keep the connections of all consumers (`INATSConsumer::keepAlive`) and of the streaming reads alive, and connect again the lost ones
     /// (`INATSConsumer::reconnectIfNeeded`), also while the streaming task or a source is busy. Separate, so that a slow
     /// reconnect does not hold back the keepalive of the other connections.
     BackgroundSchedulePoolTaskHolder idle_consumers_task;

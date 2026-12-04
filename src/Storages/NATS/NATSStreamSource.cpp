@@ -113,6 +113,8 @@ NATSStreamSource::NATSStreamSource(
 
 NATSStreamSource::~NATSStreamSource()
 {
+    std::lock_guard lock(params.connection->use_mutex);
+
     /// The server deletes the consumer after `consumer_inactive_threshold_ns` if deleting it here fails.
     if (consumer_name.empty() || params.connection->hasFailed())
         return;
@@ -371,6 +373,9 @@ Chunk NATSStreamSource::generate()
 {
     if (stream_finished)
         return {};
+
+    /// The table services the connection while it is not used here, see `NATSStreamConnection::keepAlive`.
+    std::lock_guard connection_lock(params.connection->use_mutex);
 
     if (!started)
     {

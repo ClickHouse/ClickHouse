@@ -588,13 +588,30 @@ std::vector<INATSConsumerPtr> StorageNATS::getCreatedConsumers()
     return created_consumers;
 }
 
+std::vector<NATSStreamConnectionPtr> StorageNATS::getStreamConnections()
+{
+    std::lock_guard lock(stream_connections_mutex);
+    std::vector<NATSStreamConnectionPtr> result;
+    std::erase_if(stream_connections, [&](const auto & weak)
+    {
+        auto connection = weak.lock();
+        if (!connection)
+            return true;
+        result.push_back(std::move(connection));
+        return false;
+    });
+    return result;
+}
+
 void StorageNATS::idleConsumersFunc()
 {
     if (shutdown_called)
         return;
-    /// Does not wait for anything: a consumer that is used or reconnecting is locked and skipped.
+    /// Does not wait for anything: a consumer or a streaming read that is used or reconnecting is locked and skipped.
     for (const auto & consumer : getCreatedConsumers())
         consumer->keepAlive();
+    for (const auto & connection : getStreamConnections())
+        connection->keepAlive();
     idle_consumers_task->scheduleAfter(RESCHEDULE_MS);
 }
 
@@ -647,8 +664,14 @@ void StorageNATS::readStream(
 
     auto modified_context = addSettings(local_context);
 
+    auto connection = std::make_shared<NATSStreamConnection>(configuration, log);
+    {
+        std::lock_guard lock(stream_connections_mutex);
+        stream_connections.push_back(connection);
+    }
+
     NATSStreamSource::Params params{
-        .connection = std::make_shared<NATSConnection>(configuration, log),
+        .connection = std::move(connection),
         .stream_name = getStreamName(),
         .subjects = subjects,
         .format_name = format_name,
@@ -797,6 +820,9 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
 
 void StorageNATS::startup()
 {
+    /// Also keeps the connections of the streaming reads (`STREAM`) alive, which do not depend on the streaming to views.
+    idle_consumers_task->activateAndSchedule();
+
     if (getContext()->getMessageQueueDisableInsertion())
     {
         LOG_INFO(log, "Streaming to views is disabled");
@@ -804,7 +830,6 @@ void StorageNATS::startup()
     }
 
     initialize_consumers_task->activateAndSchedule();
-    idle_consumers_task->activateAndSchedule();
     reconnect_consumers_task->activateAndSchedule();
 }
 
