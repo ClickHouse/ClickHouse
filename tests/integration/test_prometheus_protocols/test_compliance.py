@@ -796,3 +796,20 @@ def test_promqltest_label_escapes_round_trip(tmp_path):
         assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
     finally:
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_promqltest_name_label_load(tmp_path):
+    path = tmp_path / "name_label.test"
+    path.write_text('load 1s\n  {__name__="m",src="a"} 1\n\neval instant at 0s m{src="a"}\n  m{src="a"} 1\n')
+    [scenario] = promqltest.parse_test_file(path)
+    load, case = scenario.commands
+    values = promqltest.series_insert_values(load.interval_ns, load.series[0])
+    assert values.startswith("('m', {'src': 'a'}, ")
+    table = "promqltest_name_label"
+    node.query(f"CREATE TABLE {table} ENGINE=TimeSeries")
+    try:
+        _run_promql_ddl(f"INSERT INTO {table} (metric_name, tags, samples) VALUES {values}")
+        tsv, err = _run_promql_sql(promqltest.eval_sql(table, case))
+        assert promqltest.compare_eval(case, tsv, err) == ("passed", "")
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
