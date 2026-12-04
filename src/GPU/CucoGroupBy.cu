@@ -64,45 +64,72 @@ enum class Op : uint8_t
     MaxUnsigned,
 };
 
+/// At most `N` values, filled on the host and passed to a kernel by value. A kernel indexes it: an iterator would be an
+/// address of the kernel parameters, which the compiler copies to the local memory of each thread for it.
+template <typename T, uint32_t N>
+struct FixedVector
+{
+    T values[N] = {};
+    uint32_t count = 0;
+
+    __host__ void push_back(const T & value)
+    {
+        if (count == N)
+            throwGPUError("more columns for a `GROUP BY` in a hash table than it takes");
+        values[count++] = value;
+    }
+
+    __host__ __device__ uint32_t size() const { return count; }
+    __host__ __device__ T operator[](uint32_t index) const { return values[index]; }
+    __host__ const T * begin() const { return values; }
+    __host__ const T * end() const { return values + count; }
+};
+
 struct Column
 {
     const char * data = nullptr;
     GPUElementType type = GPUElementType::UInt8;
 };
 
-struct BatchArgs
+struct State
 {
-    Column keys[max_keys];
-    uint32_t num_keys = 0;
-    Column states[max_states];
-    Op ops[max_states];
-    uint32_t num_states = 0;
+    Column column;
+    Op op = Op::SumSigned;
+};
+
+struct Batch
+{
+    FixedVector<Column, max_keys> keys;
+    FixedVector<State, max_states> states;
     /// The bits of the kept rows, or none for all.
     const uint32_t * kept = nullptr;
-    size_t rows = 0;
-    /// The rows kept aside by an earlier pass, or none for every row.
-    const uint32_t * indices = nullptr;
 };
 
-struct StateOps
+struct OutputKey
 {
-    Op ops[max_states];
-    uint32_t num_states = 0;
+    char * data = nullptr;
+    uint32_t bytes = 0;
 };
 
-struct OutputArgs
+struct Result
 {
-    char * keys[max_keys];
-    uint32_t key_bytes[max_keys];
-    uint32_t num_keys = 0;
-    char * results[max_results];
-    GPUAggregationKind kinds[max_results];
-    /// The state word of each result, 0 for a `count`.
-    uint32_t words[max_results];
-    Op ops[max_results];
-    uint32_t result_bytes[max_results];
-    uint32_t num_results = 0;
+    char * data = nullptr;
+    GPUAggregationKind kind = GPUAggregationKind::Count;
+    /// Of the state, 0 for the count.
+    uint32_t word = 0;
+    /// Of the state, for an `avg`.
+    Op op = Op::SumSigned;
+    uint32_t bytes = 0;
 };
+
+struct Output
+{
+    FixedVector<OutputKey, max_keys> keys;
+    FixedVector<Result, max_results> results;
+};
+
+/// The initial words of a row of aggregates: the count, then the identity of each state.
+using AggregatesRow = FixedVector<unsigned long long, 1 + max_states>;
 
 enum Counter : uint32_t
 {
@@ -237,28 +264,24 @@ __device__ inline void apply(Op op, unsigned long long * word, unsigned long lon
 }
 
 template <typename Key>
-__device__ inline Key packKey(const BatchArgs & batch, size_t row)
+__device__ inline Key packKey(const Batch & batch, size_t row)
 {
     Key key = 0;
     uint32_t shift = 0;
-    for (uint32_t i = 0; i < batch.num_keys; ++i)
+    for (uint32_t i = 0; i < batch.keys.size(); ++i)
     {
-        key |= static_cast<Key>(rawBits(batch.keys[i], row)) << shift;
-        shift += 8 * static_cast<uint32_t>(sizeOf(batch.keys[i].type));
+        const Column column = batch.keys[i];
+        key |= static_cast<Key>(rawBits(column, row)) << shift;
+        shift += 8 * static_cast<uint32_t>(sizeOf(column.type));
     }
     return key;
 }
 
-template <typename Key>
-__global__ void initAggregatesKernel(unsigned long long * aggregates, size_t rows, StateOps states)
+__global__ void initAggregatesKernel(unsigned long long * aggregates, size_t rows, AggregatesRow initial)
 {
-    const uint32_t words = 1 + states.num_states;
-    const size_t total = rows * words;
+    const size_t total = rows * initial.size();
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < total; i += size_t(gridDim.x) * blockDim.x)
-    {
-        const uint32_t word = static_cast<uint32_t>(i % words);
-        aggregates[i] = word == 0 ? 0 : identityOf(states.ops[word - 1]);
-    }
+        aggregates[i] = initial[static_cast<uint32_t>(i % initial.size())];
 }
 
 /// Rows whose key finds no slot within the limit go to `kept_aside`.
@@ -270,18 +293,21 @@ __global__ void addRowsKernel(
     size_t empty_key_row,
     unsigned long long limit,
     unsigned long long * counters,
-    BatchArgs batch,
+    Batch batch,
+    size_t rows,
+    /// The rows kept aside by an earlier pass, or none for the first `rows`.
+    const uint32_t * indices,
     uint32_t * kept_aside,
     unsigned long long * num_kept_aside)
 {
-    const uint32_t words = 1 + batch.num_states;
+    const uint32_t words = 1 + batch.states.size();
     const unsigned lane = threadIdx.x & 31;
     const size_t stride = size_t(gridDim.x) * blockDim.x;
-    for (size_t base = blockIdx.x * size_t(blockDim.x) + (threadIdx.x & ~31u); base < batch.rows; base += stride)
+    for (size_t base = blockIdx.x * size_t(blockDim.x) + (threadIdx.x & ~31u); base < rows; base += stride)
     {
         const size_t i = base + lane;
-        bool valid = i < batch.rows;
-        const size_t row = valid ? (batch.indices ? batch.indices[i] : i) : 0;
+        bool valid = i < rows;
+        const size_t row = valid ? (indices ? indices[i] : i) : 0;
         if (valid && batch.kept)
             valid = (batch.kept[row >> 5] >> (row & 31)) & 1u;
         const Key key = valid ? packKey<Key>(batch, row) : Key(0);
@@ -331,10 +357,10 @@ __global__ void addRowsKernel(
         unsigned long long * aggregate = aggregates + static_cast<size_t>(target) * words;
         if (static_cast<int>(lane) == leader)
             atomicAdd(aggregate, static_cast<unsigned long long>(__popc(peers)));
-        for (uint32_t s = 0; s < batch.num_states; ++s)
+        for (uint32_t s = 0; s < batch.states.size(); ++s)
         {
-            const Op op = batch.ops[s];
-            const unsigned long long value = stateValue(batch.states[s], op, row);
+            const Op op = batch.states[s].op;
+            const unsigned long long value = stateValue(batch.states[s].column, op, row);
             unsigned long long sum = identityOf(op);
             for (unsigned m = peers; m; m &= m - 1)
                 sum = combine(op, sum, __shfl_sync(peers, value, __ffs(m) - 1));
@@ -381,7 +407,7 @@ __device__ inline void store(char * column, uint32_t bytes, size_t row, unsigned
 template <typename Key>
 __global__ void finalizeKernel(
     const Key * slots, const uint32_t * occupied, size_t num_occupied, size_t capacity, size_t num_groups,
-    const unsigned long long * aggregates, uint32_t words, OutputArgs output)
+    const unsigned long long * aggregates, uint32_t words, Output output)
 {
     for (size_t row = blockIdx.x * size_t(blockDim.x) + threadIdx.x; row < num_groups; row += size_t(gridDim.x) * blockDim.x)
     {
@@ -389,35 +415,36 @@ __global__ void finalizeKernel(
         const unsigned long long packed = row < num_occupied ? static_cast<unsigned long long>(slots[slot]) : emptyKey<Key>();
 
         uint32_t shift = 0;
-        for (uint32_t k = 0; k < output.num_keys; ++k)
+        for (uint32_t k = 0; k < output.keys.size(); ++k)
         {
-            const uint32_t bytes = output.key_bytes[k];
-            const unsigned long long mask = bytes == 8 ? ~0ULL : ((1ULL << (8 * bytes)) - 1);
-            store(output.keys[k], bytes, row, (packed >> shift) & mask);
-            shift += 8 * bytes;
+            const OutputKey key = output.keys[k];
+            const unsigned long long mask = key.bytes == 8 ? ~0ULL : ((1ULL << (8 * key.bytes)) - 1);
+            store(key.data, key.bytes, row, (packed >> shift) & mask);
+            shift += 8 * key.bytes;
         }
 
         const unsigned long long * aggregate = aggregates + slot * words;
-        for (uint32_t r = 0; r < output.num_results; ++r)
+        for (uint32_t r = 0; r < output.results.size(); ++r)
         {
-            const unsigned long long word = aggregate[output.words[r]];
-            switch (output.kinds[r])
+            const Result result = output.results[r];
+            const unsigned long long word = aggregate[result.word];
+            switch (result.kind)
             {
                 case GPUAggregationKind::Count:
-                    store(output.results[r], 8, row, aggregate[0]);
+                    store(result.data, 8, row, aggregate[0]);
                     break;
                 case GPUAggregationKind::Mean:
                 {
-                    const double sum = output.ops[r] == Op::SumFloat ? cuda::std::bit_cast<double>(word)
-                        : output.ops[r] == Op::SumSigned            ? static_cast<double>(static_cast<long long>(word))
-                                                                     : static_cast<double>(word);
-                    store(output.results[r], 8, row, cuda::std::bit_cast<unsigned long long>(sum / static_cast<double>(aggregate[0])));
+                    const double sum = result.op == Op::SumFloat ? cuda::std::bit_cast<double>(word)
+                        : result.op == Op::SumSigned            ? static_cast<double>(static_cast<long long>(word))
+                                                                 : static_cast<double>(word);
+                    store(result.data, 8, row, cuda::std::bit_cast<unsigned long long>(sum / static_cast<double>(aggregate[0])));
                     break;
                 }
                 case GPUAggregationKind::Sum:
                 case GPUAggregationKind::Min:
                 case GPUAggregationKind::Max:
-                    store(output.results[r], output.result_bytes[r], row, word);
+                    store(result.data, result.bytes, row, word);
                     break;
             }
         }
@@ -500,12 +527,17 @@ struct Layout
     std::vector<GPUElementType> keys;
     std::vector<GPUElementType> values;
     std::vector<GPUGroupByAggregate> aggregates;
-    std::vector<Op> ops;
-    std::vector<uint32_t> state_columns;
+    struct StateOf
+    {
+        Op op;
+        /// Of `values`.
+        uint32_t column;
+    };
+    std::vector<StateOf> states;
     /// 0, the count, for a `count`, else 1 + its state.
     std::vector<uint32_t> words_of;
 
-    uint32_t words() const { return 1 + static_cast<uint32_t>(ops.size()); }
+    uint32_t words() const { return 1 + static_cast<uint32_t>(states.size()); }
 
     size_t keyBytes() const
     {
@@ -515,12 +547,13 @@ struct Layout
         return bytes;
     }
 
-    StateOps stateOps() const
+    AggregatesRow initialAggregates() const
     {
-        StateOps states;
-        states.num_states = static_cast<uint32_t>(ops.size());
-        std::copy(ops.begin(), ops.end(), states.ops);
-        return states;
+        AggregatesRow row;
+        row.push_back(0);
+        for (const StateOf & state : states)
+            row.push_back(identityOf(state.op));
+        return row;
     }
 };
 
@@ -545,15 +578,11 @@ Layout layoutOf(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GP
         else if (aggregate.aggregation == GPUAggregationKind::Max)
             op = isUnsigned(type) ? Op::MaxUnsigned : Op::MaxSigned;
 
-        size_t state = 0;
-        while (state < layout.ops.size() && !(layout.ops[state] == op && layout.state_columns[state] == aggregate.column))
-            ++state;
-        if (state == layout.ops.size())
-        {
-            layout.ops.push_back(op);
-            layout.state_columns.push_back(aggregate.column);
-        }
-        layout.words_of.push_back(1 + static_cast<uint32_t>(state));
+        const auto same = [&](const Layout::StateOf & state) { return state.op == op && state.column == aggregate.column; };
+        auto state = std::find_if(layout.states.begin(), layout.states.end(), same);
+        if (state == layout.states.end())
+            state = layout.states.insert(state, {.op = op, .column = aggregate.column});
+        layout.words_of.push_back(1 + static_cast<uint32_t>(state - layout.states.begin()));
     }
     return layout;
 }
@@ -598,19 +627,12 @@ public:
         if (!kept.keepsAll() && kept.rows != rows)
             throwGPUError(("a filter of " + std::to_string(kept.rows) + " rows over " + std::to_string(rows)).c_str());
 
-        BatchArgs batch;
-        batch.num_keys = static_cast<uint32_t>(keys.size());
+        Batch batch;
         for (size_t i = 0; i < keys.size(); ++i)
-            batch.keys[i] = columnOf(keys[i], layout.keys[i], rows);
-        batch.num_states = static_cast<uint32_t>(layout.ops.size());
-        for (size_t s = 0; s < layout.ops.size(); ++s)
-        {
-            const uint32_t column = layout.state_columns[s];
-            batch.states[s] = columnOf(values[column], layout.values[column], rows);
-            batch.ops[s] = layout.ops[s];
-        }
+            batch.keys.push_back(columnOf(keys[i], layout.keys[i], rows));
+        for (const Layout::StateOf & state : layout.states)
+            batch.states.push_back({.column = columnOf(values[state.column], layout.values[state.column], rows), .op = state.op});
         batch.kept = kept.words;
-        batch.rows = rows;
 
         BatchState & state = stateOf(batch_stream);
         resolve(state);
@@ -619,7 +641,7 @@ public:
 
         const std::lock_guard lock(mutex);
         state.batch = batch;
-        launch(state);
+        launch(state, rows, nullptr);
     }
 
     void finishStream(cuda::stream_ref batch_stream)
@@ -661,25 +683,25 @@ public:
         num_groups = num_occupied + (host_counters[HasEmptyKey] != 0 ? 1 : 0);
         finalized = true;
 
-        OutputArgs output;
-        output.num_keys = static_cast<uint32_t>(layout.keys.size());
-        for (size_t k = 0; k < layout.keys.size(); ++k)
+        Output output;
+        for (const GPUElementType key : layout.keys)
         {
-            outputs.push_back(allocate(num_groups * sizeOf(layout.keys[k]), "allocating the keys of a `GROUP BY`"));
-            output.keys[k] = static_cast<char *>(outputs.back().data());
-            output.key_bytes[k] = static_cast<uint32_t>(sizeOf(layout.keys[k]));
+            const auto bytes = static_cast<uint32_t>(sizeOf(key));
+            outputs.push_back(allocate(num_groups * bytes, "allocating the keys of a `GROUP BY`"));
+            output.keys.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = bytes});
         }
-        output.num_results = static_cast<uint32_t>(layout.aggregates.size());
         for (size_t r = 0; r < layout.aggregates.size(); ++r)
         {
-            const GPUGroupByAggregate & aggregate = layout.aggregates[r];
-            const size_t bytes = sizeOf(aggregate.result_type);
+            const auto bytes = static_cast<uint32_t>(sizeOf(layout.aggregates[r].result_type));
+            const uint32_t word = layout.words_of[r];
             outputs.push_back(allocate(num_groups * bytes, "allocating the results of a `GROUP BY`"));
-            output.results[r] = static_cast<char *>(outputs.back().data());
-            output.kinds[r] = aggregate.aggregation;
-            output.words[r] = layout.words_of[r];
-            output.ops[r] = layout.words_of[r] == 0 ? Op::SumUnsigned : layout.ops[layout.words_of[r] - 1];
-            output.result_bytes[r] = static_cast<uint32_t>(bytes);
+            output.results.push_back({
+                .data = static_cast<char *>(outputs.back().data()),
+                .kind = layout.aggregates[r].aggregation,
+                .word = word,
+                .op = word == 0 ? Op::SumUnsigned : layout.states[word - 1].op,
+                .bytes = bytes,
+            });
         }
 
         if (num_groups != 0)
@@ -748,7 +770,7 @@ private:
         }
 
         const cuda::stream_ref batch_stream;
-        std::optional<BatchArgs> batch;
+        std::optional<Batch> batch;
         /// Of the table its last pass went into: if the table grew since, the rows kept aside go into it as it is.
         size_t generation = 0;
         rmm::device_buffer kept_aside;
@@ -795,8 +817,8 @@ private:
                 .aggregates = std::move(aggregates),
                 .limit = static_cast<unsigned long long>(static_cast<double>(capacity) * max_load),
             });
-            initAggregatesKernel<Key><<<grid((capacity + 1) * layout.words()), threads_per_block, 0, stream.get()>>>(
-                aggregatesOf(*made), capacity + 1, layout.stateOps());
+            initAggregatesKernel<<<grid((capacity + 1) * layout.words()), threads_per_block, 0, stream.get()>>>(
+                aggregatesOf(*made), capacity + 1, layout.initialAggregates());
             checkLaunch("Cannot launch the kernel that clears the aggregates of a `GROUP BY`");
             return made;
         });
@@ -814,31 +836,27 @@ private:
         return *streams.emplace(batch_stream.get(), std::move(state)).first->second;
     }
 
-    /// Of the batch of `state`, or of the rows it kept aside, under the mutex.
-    void launch(BatchState & state, const uint32_t * indices = nullptr, size_t rows = 0)
+    /// Of the batch of `state`, all its rows or those of `indices`, under the mutex.
+    void launch(BatchState & state, size_t rows, const uint32_t * indices)
     {
-        BatchArgs batch = *state.batch;
-        if (indices)
-        {
-            batch.indices = indices;
-            batch.rows = rows;
-        }
         const cuda::stream_ref batch_stream = state.batch_stream;
-        rmm::device_buffer kept_aside = allocate(batch.rows * sizeof(uint32_t), "allocating the rows a `GROUP BY` keeps aside", batch_stream);
+        rmm::device_buffer kept_aside = allocate(rows * sizeof(uint32_t), "allocating the rows a `GROUP BY` keeps aside", batch_stream);
         checkCuda(
             cudaMemsetAsync(state.num_kept_aside.data(), 0, sizeof(unsigned long long), batch_stream.get()),
             "Cannot clear a counter of a `GROUP BY`");
         grown.waitOn(batch_stream);
 
         Table & current = *table;
-        addRowsKernel<Key><<<grid(batch.rows), threads_per_block, 0, batch_stream.get()>>>(
+        addRowsKernel<Key><<<grid(rows), threads_per_block, 0, batch_stream.get()>>>(
             current.set.ref(cuco::find, cuco::insert_and_find),
             current.set.data(),
             aggregatesOf(current),
             current.capacity,
             current.limit,
             static_cast<unsigned long long *>(counters.data()),
-            batch,
+            *state.batch,
+            rows,
+            indices,
             static_cast<uint32_t *>(kept_aside.data()),
             static_cast<unsigned long long *>(state.num_kept_aside.data()));
         checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
@@ -870,7 +888,7 @@ private:
                 grow(rows);
             /// Freed on the stream after the pass that reads it.
             const rmm::device_buffer indices = std::move(state.kept_aside);
-            launch(state, static_cast<const uint32_t *>(indices.data()), rows);
+            launch(state, rows, static_cast<const uint32_t *>(indices.data()));
         }
     }
 
@@ -1027,7 +1045,7 @@ bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType>
                 break;
         }
     }
-    return cuco_group_by::layoutOf(keys, values, aggregates).ops.size() <= max_states;
+    return cuco_group_by::layoutOf(keys, values, aggregates).states.size() <= max_states;
 }
 
 CucoGroupBy::CucoGroupBy(
