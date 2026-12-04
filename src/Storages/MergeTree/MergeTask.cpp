@@ -150,6 +150,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 merge_max_block_size;
     extern const MergeTreeSettingsBool merge_use_batch_sorting_queue;
     extern const MergeTreeSettingsUInt64 min_merge_bytes_to_use_direct_io;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool compute_exact_num_defaults_for_sparse_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool share_nested_offsets;
@@ -421,10 +422,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         {
             global_ctx->text_indexes_to_merge.push_back(index);
 
-            if (index_columns.size() > 1)
+            for (const auto & index_column : index_columns)
             {
-                for (const auto & index_column : index_columns)
-                    key_columns.insert(getColumnNameInStorage(index_column, storage_columns, virtual_columns));
+                auto column_name = getColumnNameInStorage(index_column, storage_columns, virtual_columns);
+                /// Expired inputs must be handled in the horizontal stage because they are not gathered vertically.
+                /// They are needed to build the index, but must not become required physical output columns.
+                if (index_columns.size() > 1 || global_ctx->new_data_part->expired_columns.contains(column_name))
+                    key_columns.insert(std::move(column_name));
             }
         }
         else if (index_columns.size() == 1)
@@ -615,6 +619,15 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
         global_ctx->new_data_part = std::move(*builder).build();
     }
+
+    {
+        size_t bytes_uncompressed = 0;
+        for (const auto & part : global_ctx->future_part->parts)
+            bytes_uncompressed += part->getTotalColumnsSize().data_uncompressed;
+
+        global_ctx->new_data_part->object_shared_data_serialization_version = global_ctx->data->chooseObjectSharedDataSerializationVersion(
+            bytes_uncompressed, /*is_insert =*/false, global_ctx->projection);
+    }
     auto data_part_storage = global_ctx->new_data_part->getDataPartStoragePtr();
 
     /// Top-level merges are covered by the claim above. A projection merge writes into a directory this
@@ -686,6 +699,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         LOG_INFO(ctx->log, "Part {} has values with expired TTL, but merges with TTL are cancelled.", global_ctx->new_data_part->name);
         ctx->need_remove_expired_values = false;
     }
+
+    /// `time_of_merge` is the same on all replicas; without the setting, drop the times to match older versions byte by byte.
+    auto & new_part_ttl_infos = global_ctx->new_data_part->ttl_infos;
+    if (!(*global_ctx->data_settings)[MergeTreeSetting::persist_ttl_merge_times])
+    {
+        new_part_ttl_infos.delete_ttl_applied_at = 0;
+        new_part_ttl_infos.recompression_ttl_applied_at = 0;
+    }
+    else if (global_ctx->future_part->merge_type == MergeType::TTLDelete && ctx->need_remove_expired_values)
+        new_part_ttl_infos.delete_ttl_applied_at = std::max(new_part_ttl_infos.delete_ttl_applied_at, global_ctx->time_of_merge);
+    else if (global_ctx->future_part->merge_type == MergeType::TTLRecompress)
+        new_part_ttl_infos.recompression_ttl_applied_at = std::max(new_part_ttl_infos.recompression_ttl_applied_at, global_ctx->time_of_merge);
 
     global_ctx->merge_list_element_ptr->is_removing_expired_values.store(
         ctx->need_remove_expired_values, std::memory_order_relaxed);
@@ -1337,9 +1362,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
         /// Reset all ttl_infos and mark table TTL as finished, matching what
         /// TTLTransform::finalize produces in the normal all_data_dropped path:
-        /// it clears everything with `data_part->ttl_infos = {}`, then
+        /// it clears the bounds with `data_part->ttl_infos.resetBounds()`, then
         /// TTLDeleteAlgorithm::finalize sets table_ttl = {0, 0, finished}.
-        global_ctx->new_data_part->ttl_infos = {};
+        global_ctx->new_data_part->ttl_infos.resetBounds();
         global_ctx->new_data_part->ttl_infos.table_ttl = {0, 0, true};
 
         /// No rows means no projection data to merge or rebuild, and the bookkeeping that would
@@ -3543,7 +3568,8 @@ void MergeTask::addBuildTextIndexesStep(QueryPlan & plan, const IMergeTreeDataPa
 
     IndicesDescription description_to_build;
     std::vector<MergeTreeIndexPtr> indexes_to_build;
-    const auto storage_columns = global_ctx->storage_columns.getNameSet();
+    /// Index dependencies refer to table columns, including expired columns omitted from the output part.
+    const auto storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet();
     const auto virtual_columns = global_ctx->virtual_columns.getNameSet();
 
     for (const auto & index : global_ctx->text_indexes_to_merge)
@@ -3681,6 +3707,27 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     Names merging_column_names = global_ctx->merging_columns.getNames();
     merging_column_names.append_range(global_ctx->merging_subcolumns);
+
+    /// Text indexes built for source parts need their inputs before TTL restores expired columns.
+    /// Read these inputs without adding them to merging_columns or storage_columns: the reader supplies
+    /// defaults for missing columns, while the writer keeps the original physical column selection.
+    /// When rows may be removed, indexes are built after TTL and already receive the restored columns.
+    if (!global_ctx->merge_may_reduce_rows && !global_ctx->text_indexes_to_merge.empty())
+    {
+        auto read_columns = global_ctx->merging_columns.getNameSet();
+        const auto storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet();
+        const auto virtual_columns = global_ctx->virtual_columns.getNameSet();
+        for (const auto & index : global_ctx->text_indexes_to_merge)
+        {
+            for (const auto & column : index.expression->getRequiredColumns())
+            {
+                auto column_name = getColumnNameInStorage(column, storage_columns, virtual_columns);
+                if (global_ctx->new_data_part->expired_columns.contains(column_name) && read_columns.insert(column_name).second)
+                    merging_column_names.push_back(std::move(column_name));
+            }
+        }
+    }
+
     for (const auto * projection : global_ctx->projections_to_merge)
     {
         /// If projection needs part offset mapping, add _part_index column to build this mapping
