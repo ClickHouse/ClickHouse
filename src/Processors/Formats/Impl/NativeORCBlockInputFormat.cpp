@@ -3851,7 +3851,7 @@ static DataTypePtr makeTypeHintFromSubcolumns(
     for (const auto & [subpath, type] : subcolumns)
     {
         auto [name, rest] = splitStructElementName(path, subpath, column_mapper);
-        /// Without the data lake schema, a subcolumn that is no field of the struct (a null map) is taken from it after the read.
+        /// Without the data lake schema, a name that is not a field of the struct (e.g. its null map) is left out of the hint.
         if (!column_mapper && !findStructElementORCType(path, name, orc_type, column_mapper, ignore_case, field_ids_cache))
             continue;
         if (!whole_types.contains(name) && !nested_subcolumns.contains(name))
