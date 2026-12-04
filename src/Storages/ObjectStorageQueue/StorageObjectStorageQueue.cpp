@@ -19,6 +19,7 @@
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -1356,20 +1357,20 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
         /// The batch's destination is fixed when the insert pipeline is built above: derive whether
-        /// its rows are durable from the pipeline's own sinks. A fresh ready-view lookup taken after
-        /// the build can differ from the views the pipeline actually attached (a view attached or
-        /// detached in the gap), which would take the wrong commit branch. The only non-durable
-        /// terminal sink this route produces is `NullSinkToStorage` (no views: rows discarded); any
-        /// other sink (a dependent view, an alias) consumes them durably.
+        /// its rows are durable from the pipeline's sinks and the views the builder attached.
         bool batch_rows_persisted = false;
         for (const auto & processor : block_io.pipeline.getProcessors())
         {
-            /// Only a real (non-null) storage sink makes the batch's rows durable: dependent-view
-            /// and alias sinks are SinkToStorage instances, while generic pipeline terminals
-            /// (EmptySink) discard the data and the null sink is the explicit no-destination case.
+            /// A real storage sink consumes the rows durably; `NullSinkToStorage` is the
+            /// no-destination terminal, and generic pipeline terminals (EmptySink) discard the data.
             if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
                 batch_rows_persisted = batch_rows_persisted || dynamic_cast<NullSinkToStorage *>(sink) == nullptr;
         }
+        /// A view writing to a `Null` table ends in the same `NullSinkToStorage` as the no-views
+        /// fallback, so the sinks alone cannot tell the cases apart: a view attached by the builder
+        /// consumes the rows (its `Null` target discards them on purpose), so the batch is persisted.
+        if (auto dependencies = interpreter.getInsertDependenciesBuilder())
+            batch_rows_persisted = batch_rows_persisted || dependencies->isViewsInvolved();
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,

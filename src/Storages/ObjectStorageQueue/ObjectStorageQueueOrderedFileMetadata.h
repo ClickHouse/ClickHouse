@@ -102,6 +102,8 @@ public:
         std::string failure_message;
         /// Version of the bucket-level processed pointer node (`processed_bucket_path`).
         std::optional<int32_t> processed_bucket_version;
+        /// Value (the max processed file) of the bucket node (nullopt: the node is absent).
+        std::optional<std::string> processed_bucket_value;
     };
 
     /// Removes from `paths` the files that are already processed or failed.

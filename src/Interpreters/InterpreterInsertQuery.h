@@ -69,6 +69,14 @@ public:
     /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
     void setExplainOnly(bool value) { explain_only = value; }
 
+    /// The dependencies builder of the last execute(): whether views were attached is a build-time
+    /// fact the pipeline's sinks alone do not always reveal (a view writing to a `Null` table ends
+    /// in the same `NullSinkToStorage` as the no-views fallback).
+    [[nodiscard]] std::shared_ptr<const InsertDependenciesBuilder> getInsertDependenciesBuilder() const
+    {
+        return dependencies_builder;
+    }
+
     static bool shouldAddSquashingForStorage(const StoragePtr & table, ContextPtr context);
 
     static void setInsertContextValues(ContextMutablePtr context_, const ASTInsertQuery & insert_query, const StoragePtr & table);
@@ -111,6 +119,8 @@ private:
 
     LoggerPtr logger;
     ASTPtr query_ptr;
+    /// The builder of the insert pipeline of the last execute() (empty before the first one).
+    std::shared_ptr<const InsertDependenciesBuilder> dependencies_builder;
     const bool allow_materialized;
     bool no_squash = false;
     bool no_destination = false;

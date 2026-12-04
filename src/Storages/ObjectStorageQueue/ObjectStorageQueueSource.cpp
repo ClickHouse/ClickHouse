@@ -1651,7 +1651,6 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                         /// for all other files we only remove Processing nodes.
                         const auto bucket = use_buckets_for_processing ? file_metadata->getBucket() : 0;
                         const bool is_max = last_processed_file_idx_per_bucket[bucket] == i;
-                        const bool bucket_max_overtaken = processed_pointer_per_bucket[bucket].overtaken;
                         if (has_partitioning)
                         {
                             /// A destination-less batch discards every file's rows, so it must not write the
@@ -1662,26 +1661,24 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                                 /* advance */rows_persisted);
                         }
                         /// In a destination-less batch every file's rows are lost. A file is Failed only
-                        /// when its own processed pointer is already strictly past it: then it can never
-                        /// be re-read, so the loss must be visible. The bucket pointer is past the batch's
-                        /// max file only when that max was overtaken, so it is past every file of the
-                        /// bucket; with partitioning each file's pointer is the partition's child node
-                        /// (observed above).
+                        /// when its own pointer is already strictly past it: then it can never be re-read.
                         bool hidden_by_pointer = false;
                         if (!rows_persisted)
                         {
-                            if (has_partitioning)
+                            if (auto it = file_map.find(file_metadata->getProcessedNodePath());
+                                has_partitioning && it != file_map.end())
                             {
-                                /// Files without a partition entry (the regex did not match) have no
-                                /// partition node, so only the bucket pointer can hide them.
-                                if (auto it = file_map.find(file_metadata->getProcessedNodePath()); it != file_map.end())
-                                    hidden_by_pointer = !it->second.observed_pointer.empty()
-                                        && it->second.observed_pointer > file_metadata->getPath();
-                                else
-                                    hidden_by_pointer = bucket_max_overtaken;
+                                /// With partitioning a file is hidden by its partition's child node.
+                                hidden_by_pointer = !it->second.observed_pointer.empty()
+                                    && it->second.observed_pointer > file_metadata->getPath();
                             }
                             else
-                                hidden_by_pointer = bucket_max_overtaken;
+                            {
+                                /// No partition entry (no partitioning, or the regex did not match): the
+                                /// file's own pointer is the bucket node, so compare it against the value.
+                                hidden_by_pointer = processed_pointer_per_bucket[bucket].bucket_value.has_value()
+                                    && *processed_pointer_per_bucket[bucket].bucket_value > file_metadata->getPath();
+                            }
                         }
                         if (is_max)
                         {

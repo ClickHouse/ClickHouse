@@ -488,6 +488,7 @@ ObjectStorageQueueOrderedFileMetadata::getProcessedPointerSnapshot() const
             && !state.last_processed_path->empty()
             && path < *state.last_processed_path,
         /* bucket_version */state.processed_bucket_version,
+        /* bucket_value */state.processed_bucket_value,
     };
 }
 
@@ -598,7 +599,10 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
         /// An existing node may hold no pointer yet (empty data): its version is still the
         /// one a version-checked commit request must be conditional on (nullopt: no node).
         if (responses[0].error == Coordination::Error::ZOK)
+        {
             state.processed_bucket_version = responses[0].stat.version;
+            state.processed_bucket_value = String{};
+        }
         if (is_failed && !responses[1].data.empty())
             state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
         return state;
@@ -613,6 +617,7 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
 
     ProcessingStateFromKeeper state(file_path, last_processed_path, is_failed);
     state.processed_bucket_version = responses[0].stat.version;
+    state.processed_bucket_value = result.file_path;
     if (is_failed && !responses[1].data.empty())
         state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
     return state;

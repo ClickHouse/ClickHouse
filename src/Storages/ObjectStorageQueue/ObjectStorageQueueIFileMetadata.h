@@ -163,11 +163,14 @@ public:
     virtual bool isOvertakenByProcessedPointer() const { return false; }
 
     /// Snapshot of the processed pointer for a destination-less commit: whether the pointer is
-    /// strictly ahead of the file, plus the bucket node's version (nullopt: absent) to check.
+    /// strictly ahead of the file, plus the bucket node's version and value (nullopt: absent).
     struct ProcessedPointerSnapshot
     {
         bool overtaken = false;
         std::optional<int32_t> bucket_version;
+        /// The value (max processed file) of the bucket node: a file with no partition entry
+        /// is hidden by it.
+        std::optional<std::string> bucket_value;
     };
     virtual ProcessedPointerSnapshot getProcessedPointerSnapshot() const { return {}; }
 
