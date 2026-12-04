@@ -5,6 +5,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -112,6 +113,32 @@ bool integerFieldFitsInto(const Field & value)
     }
 }
 
+/// The smallest size in bytes of a `Decimal` (or `DateTime64`, `Time64`) value that an expression of this type
+/// may hold, or 0 if it holds none. `Dynamic` (and `JSON`, whose paths are `Dynamic`) may hold a `Decimal32`,
+/// and a `Variant` holds the values of its alternatives: their comparisons dispatch to the comparison of the
+/// `Decimal` at execution time.
+size_t minDecimalSize(const DataTypePtr & type)
+{
+    auto unwrapped = removeLowCardinalityAndNullable(type);
+    WhichDataType which(unwrapped);
+    if (which.isDecimal() || which.isDateTime64() || which.isTime64())
+        return unwrapped->getSizeOfValueInMemory();
+    if (which.isDynamic() || which.isObject())
+        return sizeof(Int32);
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(unwrapped.get()))
+    {
+        size_t result = 0;
+        for (const auto & alternative : variant->getVariants())
+        {
+            size_t size = minDecimalSize(alternative);
+            if (size && (!result || size < result))
+                result = size;
+        }
+        return result;
+    }
+    return 0;
+}
+
 /// A comparison of a `Decimal` (or `DateTime64`, `Time64`) expression with an integer constant converts the
 /// constant to the signed integer of the size of the `Decimal`, which throws `DECIMAL_OVERFLOW` if the value
 /// does not fit (with `decimal_check_overflow`). Such a comparison is not a bound: the band of a variant
@@ -123,13 +150,9 @@ bool comparisonMayOverflow(const DataTypePtr & constant_type, const Field & valu
     if (which_constant.isDecimal() || which_constant.isDateTime64() || which_constant.isTime64() || which_constant.isFloat())
         return false;
 
-    auto expression = removeLowCardinalityAndNullable(expression_type);
-    WhichDataType which_expression(expression);
-    if (!which_expression.isDecimal() && !which_expression.isDateTime64() && !which_expression.isTime64())
-        return false;
-
-    switch (expression->getSizeOfValueInMemory())
+    switch (minDecimalSize(expression_type))
     {
+        case 0: return false;
         case 4: return !integerFieldFitsInto<Int32>(value);
         case 8: return !integerFieldFitsInto<Int64>(value);
         case 16: return !integerFieldFitsInto<Int128>(value);

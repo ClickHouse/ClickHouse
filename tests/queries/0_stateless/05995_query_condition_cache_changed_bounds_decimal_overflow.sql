@@ -18,3 +18,25 @@ SELECT count() FROM decimal_checked PREWHERE amount > 3000000000 SETTINGS use_qu
 SELECT count() FROM decimal_checked PREWHERE amount > 20000001;
 
 DROP TABLE decimal_checked;
+
+-- The same for `Dynamic` and `Variant` values holding a `Decimal32`: their comparison dispatches to the
+-- comparison of the `Decimal` at execution time.
+DROP TABLE IF EXISTS dynamic_checked;
+CREATE TABLE dynamic_checked (id UInt64, amount Dynamic) ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 0;
+INSERT INTO dynamic_checked SELECT 0, toDecimal32(0, 2);
+
+SELECT count() FROM dynamic_checked PREWHERE amount > 20000000;
+SELECT count() FROM dynamic_checked PREWHERE amount > 3000000000; -- { serverError DECIMAL_OVERFLOW }
+SELECT count() FROM dynamic_checked PREWHERE amount > 3000000000 SETTINGS use_query_condition_cache_for_changing_bounds = 0; -- { serverError DECIMAL_OVERFLOW }
+
+DROP TABLE dynamic_checked;
+
+DROP TABLE IF EXISTS variant_checked;
+CREATE TABLE variant_checked (id UInt64, amount Variant(Decimal32(2), String)) ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 0;
+INSERT INTO variant_checked SELECT 0, toDecimal32(0, 2);
+
+SELECT count() FROM variant_checked PREWHERE amount > 20000000;
+SELECT count() FROM variant_checked PREWHERE amount > 3000000000; -- { serverError DECIMAL_OVERFLOW }
+SELECT count() FROM variant_checked PREWHERE amount > 3000000000 SETTINGS use_query_condition_cache_for_changing_bounds = 0; -- { serverError DECIMAL_OVERFLOW }
+
+DROP TABLE variant_checked;
