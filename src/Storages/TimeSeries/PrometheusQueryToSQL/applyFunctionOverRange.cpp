@@ -9,7 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/getToGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -234,7 +234,7 @@ SQLQueryPiece applyFunctionOverRange(
     if (argument.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY}; /// The range vector is empty, so is the result.
 
-    ASTs aggregate_function_arguments = getToGridAggregateFunctionArguments(argument, context);
+    ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(argument, context);
 
     const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 
