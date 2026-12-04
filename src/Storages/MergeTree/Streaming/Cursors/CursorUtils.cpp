@@ -88,7 +88,7 @@ FilterDAGInfo buildPartitionFilter(
 
     const auto construct_function = [&context](const String & name) { return FunctionFactory::instance().get(name, context); };
     const auto & eq_partition = dag.addFunction(construct_function("equals"), {partition_input, &partition_const}, "");
-    const auto & le_end      = dag.addFunction(construct_function("lessOrEquals"), {bn_input, &end_const}, "");
+    const auto & le_end       = dag.addFunction(construct_function("lessOrEquals"), {bn_input, &end_const}, "");
     const auto & gt_bn        = dag.addFunction(construct_function("greater"), {bn_input, &last_bn_const}, "");
     const auto & eq_bn        = dag.addFunction(construct_function("equals"), {bn_input, &last_bn_const}, "");
     const auto & gt_bo        = dag.addFunction(construct_function("greater"), {bo_input, &last_bo_const}, "");
