@@ -9,7 +9,6 @@
 #include <Common/memory.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
-#include <base/scope_guard.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/Serializations/SerializationString.h>
@@ -44,13 +43,11 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         has_destructor = true;
     }
 
-    /// A tuple with `Variant`, `Dynamic` or `Object` inside has no element of kind `Field` (see `Kind::Generic`).
-    const bool can_use_field = canUseFieldForValueData(tuple_type);
     for (const auto & element_type : type.getElements())
     {
         const DataTypePtr nested_type = removeNullable(element_type);
         Element element{
-            .kind = Kind::Generic,
+            .kind = Kind::Field,
             .nullable = false,
             .null_offset = 0,
             .offset = 0,
@@ -72,16 +69,10 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
             slot_size = sizeof(StringSlot);
             alignment = alignof(StringSlot);
         }
-        else if (can_use_field)
-        {
-            element.kind = Kind::Field;
-            slot_size = sizeof(Field);
-            alignment = alignof(Field);
-        }
         else
         {
-            slot_size = sizeof(SingleValueDataGenericWithColumn);
-            alignment = alignof(SingleValueDataGenericWithColumn);
+            slot_size = sizeof(Field);
+            alignment = alignof(Field);
         }
 
         if (element.kind == Kind::Fixed || element.kind == Kind::String)
@@ -92,7 +83,7 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
                 element.null_offset = block_size++;
         }
         element.serialization = element.type->getDefaultSerialization();
-        has_destructor |= element.kind == Kind::Field || element.kind == Kind::Generic;
+        has_destructor |= element.kind == Kind::Field;
 
         element.offset = ::Memory::alignUp(block_size, alignment);
         block_size = element.offset + slot_size;
@@ -106,9 +97,9 @@ SingleValueTupleLayout::~SingleValueTupleLayout() = default;
 std::unique_ptr<const SingleValueTupleLayout> SingleValueTupleLayout::create(const DataTypePtr & type)
 {
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
-    if (!tuple_type || tuple_type->getElements().empty())
+    if (!tuple_type || tuple_type->getElements().empty() || !canUseFieldForValueData(type))
         return nullptr;
-    return std::make_unique<const SingleValueTupleLayout>(*tuple_type);
+    return std::unique_ptr<const SingleValueTupleLayout>(new SingleValueTupleLayout(*tuple_type));
 }
 
 SingleValueDataTuple::~SingleValueDataTuple()
@@ -118,12 +109,8 @@ SingleValueDataTuple::~SingleValueDataTuple()
     if (layout->hasStrings() && strings().data)
         Allocator<false>().free(strings().data, strings().capacity);
     for (const auto & element : layout->getElements())
-    {
         if (element.kind == Kind::Field)
             field(element).~Field();
-        else if (element.kind == Kind::Generic)
-            generic(element).~SingleValueDataGenericWithColumn();
-    }
 }
 
 void SingleValueDataTuple::allocate(Arena * arena)
@@ -137,8 +124,6 @@ void SingleValueDataTuple::allocate(Arena * arena)
             new (slot(element)) StringSlot{.offset = 0, .size = 0};
         else if (element.kind == Kind::Field)
             new (slot(element)) Field();
-        else if (element.kind == Kind::Generic)
-            new (slot(element)) SingleValueDataGenericWithColumn;
     }
 }
 
@@ -179,8 +164,7 @@ void SingleValueDataTuple::setString(const Element & element, std::string_view v
         memcpy(data, value.data(), value.size());
 }
 
-void SingleValueDataTuple::setElement(
-    const Element & element, const IColumn & column, size_t row_num, Arena * arena, size_t & strings_size)
+void SingleValueDataTuple::setElement(const Element & element, const IColumn & column, size_t row_num, size_t & strings_size)
 {
     const IColumn * value_column = &column;
     if (element.nullable)
@@ -204,9 +188,6 @@ void SingleValueDataTuple::setElement(
         case Kind::Field:
             value_column->get(row_num, field(element));
             break;
-        case Kind::Generic:
-            generic(element).set(*value_column, row_num, arena);
-            break;
     }
 }
 
@@ -218,11 +199,10 @@ void SingleValueDataTuple::set(const IColumn & column, size_t row_num, Arena * a
     const auto & elements = layout->getElements();
     size_t strings_size = 0;
     for (size_t i = 0; i < elements.size(); ++i)
-        setElement(elements[i], tuple_column.getColumn(i), row_num, arena, strings_size);
+        setElement(elements[i], tuple_column.getColumn(i), row_num, strings_size);
 }
 
-void SingleValueDataTuple::setElement(
-    const Element & element, const SingleValueDataTuple & source, Arena * arena, size_t & strings_size)
+void SingleValueDataTuple::setElement(const Element & element, const SingleValueDataTuple & source, size_t & strings_size)
 {
     if (element.nullable)
     {
@@ -243,9 +223,6 @@ void SingleValueDataTuple::setElement(
         case Kind::Field:
             field(element) = source.field(element);
             break;
-        case Kind::Generic:
-            generic(element).set(source.generic(element), arena);
-            break;
     }
 }
 
@@ -258,7 +235,7 @@ void SingleValueDataTuple::set(const SingleValueDataBase & other, Arena * arena)
         allocate(arena);
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
-        setElement(element, source, arena, strings_size);
+        setElement(element, source, strings_size);
 }
 
 void SingleValueDataTuple::insertElementInto(const Element & element, IColumn & to) const
@@ -290,9 +267,6 @@ void SingleValueDataTuple::insertElementInto(const Element & element, IColumn & 
         case Kind::Field:
             value_column->insert(field(element));
             break;
-        case Kind::Generic:
-            generic(element).insertResultInto(*value_column, element.type);
-            break;
     }
 
     if (nullable_column)
@@ -313,10 +287,8 @@ void SingleValueDataTuple::insertResultInto(IColumn & to, const DataTypePtr & ty
     tuple_column.addSize(1);
 }
 
-/// The bytes of `SerializationTuple::serializeBinary`: the binary serialization of every element, which is a
-/// null flag and then the nested value for a `Nullable` element. The kinds `Fixed` and `String` give the bytes
-/// of both its overloads. The kind `Field` uses the `Field` overload and `Generic` the column overload, as the
-/// replaced storage of their tuples does (see `Kind::Generic`).
+/// The bytes of `SerializationTuple::serializeBinary` for a `Field`: the binary serialization of every
+/// element, which is a null flag and then the nested value for a `Nullable` element.
 void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & buf) const
 {
     if (element.nullable)
@@ -345,36 +317,25 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
         case Kind::Field:
             element.serialization->serializeBinary(field(element), buf, getDefaultFormatSettings());
             break;
-        case Kind::Generic:
-        {
-            auto column = element.type->createColumn();
-            generic(element).insertResultInto(*column, element.type);
-            element.serialization->serializeBinary(*column, 0, buf, getDefaultFormatSettings());
-            break;
-        }
     }
 }
 
 void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & serialization) const
 {
-    /// The bytes are those of the replaced storage: the one of `SingleValueDataGeneric` and
-    /// `SingleValueDataGenericWithColumn` that `generateSingleValueFromType` picks for the tuple type. The
-    /// elements below give these bytes only on a little-endian host. On a big-endian host the `Field` and the
-    /// column overloads of a serialization can differ (`IPv4` is little-endian as a `Field` and native as a
-    /// column), so the state goes through the replaced storage itself.
+    /// The bytes are those of the replaced `SingleValueDataGeneric`. A `Fixed` element below writes its bytes
+    /// in memory, which are these bytes only on a little-endian host, so a big-endian host writes the state
+    /// through a `SingleValueDataGeneric` itself.
     if constexpr (std::endian::native == std::endian::big)
     {
-        const DataTypePtr & type = layout->getTupleType();
-        SingleValueDataBaseMemoryBlock replaced{};
-        generateSingleValueFromType(type, replaced);
-        SCOPE_EXIT(replaced.get().~SingleValueDataBase());
+        SingleValueDataGeneric replaced;
         if (block)
         {
+            const DataTypePtr & type = layout->getTupleType();
             auto column = type->createColumn();
             insertResultInto(*column, type);
-            replaced.get().set(*column, 0, /*arena=*/ nullptr);
+            replaced.set(*column, 0, /*arena=*/ nullptr);
         }
-        replaced.get().write(buf, serialization);
+        replaced.write(buf, serialization);
         return;
     }
 
@@ -385,7 +346,7 @@ void SingleValueDataTuple::write(WriteBuffer & buf, const ISerialization & seria
         writeElement(element, buf);
 }
 
-void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf, Arena * arena, size_t & strings_size)
+void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf, size_t & strings_size)
 {
     if (element.nullable)
     {
@@ -425,29 +386,20 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
         case Kind::Field:
             element.serialization->deserializeBinary(field(element), buf, getDefaultFormatSettings());
             break;
-        case Kind::Generic:
-        {
-            auto column = element.type->createColumn();
-            element.serialization->deserializeBinary(*column, buf, getDefaultFormatSettings());
-            generic(element).set(*column, 0, arena);
-            break;
-        }
     }
 }
 
 void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & serialization, const DataTypePtr & type, Arena * arena)
 {
-    /// A big-endian host reads the bytes of the replaced storage through that storage (see `write`).
+    /// A big-endian host reads the state through a `SingleValueDataGeneric` (see `write`).
     if constexpr (std::endian::native == std::endian::big)
     {
-        SingleValueDataBaseMemoryBlock replaced{};
-        generateSingleValueFromType(type, replaced);
-        SCOPE_EXIT(replaced.get().~SingleValueDataBase());
-        replaced.get().read(buf, serialization, type, arena);
-        if (replaced.get().has())
+        SingleValueDataGeneric replaced;
+        replaced.read(buf, serialization, type, arena);
+        if (replaced.has())
         {
             auto column = type->createColumn();
-            replaced.get().insertResultInto(*column, type);
+            replaced.insertResultInto(*column, type);
             set(*column, 0, arena);
         }
         return;
@@ -461,7 +413,7 @@ void SingleValueDataTuple::read(ReadBuffer & buf, const ISerialization & seriali
         allocate(arena);
     size_t strings_size = 0;
     for (const auto & element : layout->getElements())
-        readElement(element, buf, arena, strings_size);
+        readElement(element, buf, strings_size);
 }
 
 bool SingleValueDataTuple::isEqualTo(const IColumn &, size_t) const

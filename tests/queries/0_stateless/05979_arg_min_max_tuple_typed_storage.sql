@@ -1,13 +1,13 @@
 -- `argMin` and `argMax` keep a `Tuple` value typed: a fixed-size element as its bytes, a `String` in a buffer of the
--- state, a `Nullable` one of these with a null flag, and another type as a `Field`. In a tuple with a `Variant`, the
--- other types keep the single-value data with a column, as the whole tuple does on older versions. The orderings have
--- no ties, so the selected rows do not depend on the order in which rows arrive.
+-- state, a `Nullable` one of these with a null flag, and another type as a `Field`. A tuple with a `Variant` keeps the
+-- single-value data with a column. The orderings have no ties, so the selected rows do not depend on the order in which
+-- rows arrive.
 
 -- Every kind of element, with `NULL` and other values in the `Nullable` ones.
 SELECT
     k,
     argMax((x, toString(x), nullIf(x % 3, 0), nullIf(toString(x % 3), '0'), [x]), v),
-    argAndMin((x, toString(x), [x], x::Variant(UInt64, String)), v)
+    argAndMin((x, toString(x), nullIf(x % 3, 0), nullIf(toString(x % 3), '0'), [x]), v)
 FROM (SELECT number % 4 AS k, number AS x, intHash64(number) AS v FROM numbers(100))
 GROUP BY k
 ORDER BY k;

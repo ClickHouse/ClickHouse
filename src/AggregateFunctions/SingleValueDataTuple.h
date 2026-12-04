@@ -13,8 +13,8 @@ namespace DB
 
 class DataTypeTuple;
 
-/// The layout of a non-empty `Tuple` value in `SingleValueDataTuple`: every element has a typed slot at a
-/// fixed offset in one block. A function builds the layout once, and all its states share it.
+/// The layout of a `Tuple` value in `SingleValueDataTuple`: every element has a typed slot at a fixed offset
+/// in one block. A function builds the layout once with `create`, and all its states share it.
 class SingleValueTupleLayout
 {
 public:
@@ -25,15 +25,8 @@ public:
         Fixed,
         /// A `String`, whose bytes are in the strings buffer of the state (see `Strings`).
         String,
-        /// Any other type, as a `Field`, in a tuple without `Variant`, `Dynamic` or `Object` inside.
+        /// Any other type, as a `Field`.
         Field,
-        /// Any other type, as `SingleValueDataGenericWithColumn`, in a tuple with `Variant`, `Dynamic` or
-        /// `Object` inside. A `Field` does not hold these types, so the storage that `SingleValueDataTuple`
-        /// replaces keeps such a tuple as a column and writes every element with the column overload of its
-        /// serialization. That overload can differ from the `Field` one: an `AggregateFunction` state has no
-        /// size prefix as a column. A `Field` also does not hold every value of a column: an array of more than
-        /// a million elements does not fit.
-        Generic,
     };
 
     /// The bytes of all `String` values of the selected row, one after another, in one buffer of the
@@ -58,7 +51,7 @@ public:
     {
         Kind kind;
         /// A `Nullable` element of kind `Fixed` or `String`: the byte at `null_offset` is 1 for `NULL`,
-        /// and the slot holds the nested value otherwise. The other kinds keep `NULL` themselves.
+        /// and the slot holds the nested value otherwise. A `Field` keeps `NULL` itself.
         bool nullable;
         size_t null_offset;
         size_t offset;
@@ -70,11 +63,12 @@ public:
         SerializationPtr serialization;
     };
 
-    explicit SingleValueTupleLayout(const DataTypeTuple & type);
     ~SingleValueTupleLayout();
 
-    /// The layout of a non-empty `Tuple` type, and null for any other type. An empty `Tuple` has no
-    /// elements to lay out.
+    /// The layout of a `Tuple` type, and null when it has none: for any other type, for an empty `Tuple`,
+    /// which has no elements to lay out, and for a tuple with `Variant`, `Dynamic` or `Object` inside. A
+    /// `Field` does not hold these types, so such a tuple keeps `SingleValueDataGenericWithColumn`: it is too
+    /// rare in `argMin` and `argMax` for typed slots of its own.
     static std::unique_ptr<const SingleValueTupleLayout> create(const DataTypePtr & type);
 
     [[nodiscard]] const DataTypePtr & getTupleType() const { return tuple_type; }
@@ -87,6 +81,10 @@ public:
     [[nodiscard]] bool hasDestructor() const { return has_destructor; }
 
 private:
+    /// Private, because it gives every element that is not `Fixed` or `String` a `Field` slot, and only
+    /// `create` checks that a `Field` holds them.
+    explicit SingleValueTupleLayout(const DataTypeTuple & type);
+
     DataTypePtr tuple_type;
     VectorWithMemoryTracking<Element> elements;
     size_t block_size = 0;
@@ -95,14 +93,13 @@ private:
     bool has_destructor = false;
 };
 
-/// The selected value of `argMin` and `argMax` when it is a non-empty `Tuple`: a typed copy of the
-/// elements of the selected row, in one block that the state allocates in the arena when it takes its
-/// first row. A `SingleValueDataGeneric` keeps a `Field` instead, which allocates a vector and the long
-/// strings of the tuple each time the selected row changes.
-/// It writes and reads the bytes of the storage that it replaces, so the states stay compatible: a
-/// `SingleValueDataGeneric` that holds the tuple, or a `SingleValueDataGenericWithColumn` for a tuple with
-/// `Variant`, `Dynamic` or `Object` inside. `argMin` and `argMax` copy the selected value and never compare
-/// it, so a call of a comparison is a bug and throws `LOGICAL_ERROR`.
+/// The selected value of `argMin` and `argMax` when it is a `Tuple` with a layout (see
+/// `SingleValueTupleLayout::create`): a typed copy of the elements of the selected row, in one block that
+/// the state allocates in the arena when it takes its first row. A `SingleValueDataGeneric` keeps a `Field`
+/// instead, which allocates a vector and the long strings of the tuple each time the selected row changes.
+/// It writes and reads the bytes of the `SingleValueDataGeneric` that it replaces, so the states stay
+/// compatible. `argMin` and `argMax` copy the selected value and never compare it, so a call of a comparison
+/// is a bug and throws `LOGICAL_ERROR`.
 struct SingleValueDataTuple final : public SingleValueDataBase
 {
     /// The caller guarantees that `layout_` outlives the state.
@@ -142,10 +139,6 @@ private:
         return {strings().data + string_slot.offset, string_slot.size};
     }
     [[nodiscard]] Field & field(const Element & element) const { return *reinterpret_cast<Field *>(slot(element)); }
-    [[nodiscard]] SingleValueDataGenericWithColumn & generic(const Element & element) const
-    {
-        return *reinterpret_cast<SingleValueDataGenericWithColumn *>(slot(element));
-    }
     [[nodiscard]] bool isNull(const Element & element) const { return element.nullable && block[element.null_offset]; }
 
     void allocate(Arena * arena);
@@ -157,11 +150,11 @@ private:
     char * appendString(const Element & element, size_t size, size_t & strings_size);
     /// Copies `value` into `Strings` as the value of the `String` element (see `appendString`).
     void setString(const Element & element, std::string_view value, size_t & strings_size);
-    void setElement(const Element & element, const IColumn & column, size_t row_num, Arena * arena, size_t & strings_size);
-    void setElement(const Element & element, const SingleValueDataTuple & source, Arena * arena, size_t & strings_size);
+    void setElement(const Element & element, const IColumn & column, size_t row_num, size_t & strings_size);
+    void setElement(const Element & element, const SingleValueDataTuple & source, size_t & strings_size);
     void insertElementInto(const Element & element, IColumn & to) const;
     void writeElement(const Element & element, WriteBuffer & buf) const;
-    void readElement(const Element & element, ReadBuffer & buf, Arena * arena, size_t & strings_size);
+    void readElement(const Element & element, ReadBuffer & buf, size_t & strings_size);
 
     const SingleValueTupleLayout * layout;
     /// Null until the state takes its first row.

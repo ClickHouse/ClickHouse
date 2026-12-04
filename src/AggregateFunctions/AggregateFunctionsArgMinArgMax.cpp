@@ -71,8 +71,8 @@ public:
     ValueType & value() { return value_data; }
     [[nodiscard]] const ValueType & value() const { return value_data; }
 
-    /// The layout of a non-empty `Tuple` result, which `SingleValueDataTuple` keeps, and null for any other
-    /// result type.
+    /// The layout of a `Tuple` result, which `SingleValueDataTuple` keeps, and null for a result type without
+    /// one (see `SingleValueTupleLayout::create`).
     using ResultLayout = std::unique_ptr<const SingleValueTupleLayout>;
     static ResultLayout createResultLayout(const DataTypePtr & result_type) { return SingleValueTupleLayout::create(result_type); }
 
