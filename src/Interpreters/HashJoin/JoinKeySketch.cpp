@@ -53,7 +53,7 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool
     {
         if (!sketch->changed.exchange(false, std::memory_order_acquire))
             continue;
-        alignas(64) std::array<UInt8, num_registers> copy;
+        alignas(64) std::array<UInt8, num_registers> copy{};
         for (size_t i = 0; i < num_rank_words; ++i)
         {
             const UInt64 word = std::atomic_ref<UInt64>(sketch->published[i]).load(std::memory_order_relaxed);

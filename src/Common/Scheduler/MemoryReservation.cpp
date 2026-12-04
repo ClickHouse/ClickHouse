@@ -169,7 +169,7 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
         throwIfNeeded();
 
         // Make sure reservation size is always respected
-        ResourceCost new_actual_size = std::max(std::max(memory_tracker->get(), reserved_size), growth_floor);
+        ResourceCost new_actual_size = std::max({memory_tracker->get(), reserved_size, growth_floor});
 
         // Decreases are approved asynchronously: an increase sized against the current allocated
         // value would end short by the in-flight decrease, and the wait below would never finish.
@@ -227,7 +227,7 @@ bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, R
     /// At most one increase is in flight, as in `syncWithMemoryTracker`.
     cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
     throwIfNeeded();
-    const ResourceCost floor = std::max(std::max(memory_tracker->get(), reserved_size), growth_floor) + bytes;
+    const ResourceCost floor = std::max({memory_tracker->get(), reserved_size, growth_floor}) + bytes;
     if (const ResourceCost increase = floor - (allocated_size - enqueued_decrease); increase > 0)
     {
         enqueued_demand = increase;

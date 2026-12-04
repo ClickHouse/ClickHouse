@@ -1945,7 +1945,7 @@ public:
 
     /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
     Grower & getGrower() noexcept { return grower; }
-    const Grower & getGrower() const noexcept { return grower; }
+    [[nodiscard]] const Grower & getGrower() const noexcept { return grower; }
 
     /// Grows a buffer of fewer than `buf_size` cells, a power of two, to `buf_size` cells, and switches it to the Robin Hood mode
     /// if `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling

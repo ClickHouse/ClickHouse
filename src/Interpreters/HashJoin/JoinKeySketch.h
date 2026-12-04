@@ -45,7 +45,7 @@ public:
         {
             ranks[index] = rank;
             const size_t word_index = index / sizeof(UInt64);
-            UInt64 word;
+            UInt64 word = 0;
             std::memcpy(&word, &ranks[word_index * sizeof(UInt64)], sizeof(word));
             std::atomic_ref<UInt64>(published[word_index]).store(word, std::memory_order_relaxed);
         }
