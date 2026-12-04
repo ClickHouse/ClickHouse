@@ -38,6 +38,13 @@ constexpr UInt64 default_min_bytes_for_wide_part = 10485760lu;
 constexpr UInt64 default_min_bytes_for_wide_part = 1024lu * 1024lu * 1024lu;
 #endif
 
+/// ClickHouse Cloud configures the part formats for object storage on its own.
+#if !CLICKHOUSE_CLOUD
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 1024lu * 1024lu * 1024lu;
+#else
+constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 0;
+#endif
+
 namespace DB
 {
 
@@ -255,6 +262,29 @@ bytes) with some gap to avoid filesystem errors.
     DECLARE(UInt64, min_bytes_for_full_part_storage, 0, R"(
     Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
     )", 0) \
+    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, default_min_bytes_for_full_part_storage_on_object_storage, R"(
+The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
+that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
+in its first volume, where inserts go.
+
+On object storage every file of a data part is a separate object, and reading or writing it takes a
+separate request. A part in packed storage keeps most of its files in a single object, so by default
+such a table keeps the parts smaller than 1 GiB in packed storage.
+
+For such a table this setting is used instead of `min_bytes_for_full_part_storage`, unless
+`min_bytes_for_full_part_storage` is set explicitly (in the `SETTINGS` of the table or in the
+`merge_tree` section of the server configuration) and this setting is not.
+`0` means that there is no separate threshold for object storage.
+
+A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
+cannot be shared with the new part one by one.
+
+The data of a part in packed storage is kept in memory until the part is written completely, so an
+insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
+the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
+temporary files.
+)", 0, \
+        {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
     )", 0, \
@@ -306,8 +336,6 @@ cache during merge.
 If enabled along with [exclude_deleted_rows_for_part_size_in_merge](#exclude_deleted_rows_for_part_size_in_merge),
 deleted rows count for existing data parts will be calculated during table
 starting up. Note that it may slow down start up table loading.
-These exact row counts also allow implicit projections to optimize ungrouped
-`count` queries on parts with lightweight deletes.
 
 Possible values:
 - `true`
@@ -354,20 +382,27 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
     DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
-Controls the serialization format for top-level `String` columns.
+Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
-When set to `with_size_stream`, top-level `String` columns are serialized with a separate
+When set to `with_size_stream`, `String` columns are serialized with a separate
 `.size` subcolumn storing string lengths, rather than inline. This allows real `.size`
 subcolumns and can improve compression efficiency.
 
-Nested `String` types (e.g., inside `Nullable`, `LowCardinality`, `Array`, or `Map`)
-are not affected, except when they appear in a `Tuple`.
+By default, this setting also applies to `String` types inside nested types, such as
+`Array`, `Map`, `Nullable`, `Variant`, and `JSON`. Set
+`propagate_types_serialization_versions_to_nested_types` to `false` to restrict it to
+top-level columns and `Tuple` elements.
+
+A separate `.size` stream can use more disk space than inline lengths when its compression
+codec is ineffective for the string-length distribution. This can be especially noticeable
+for `String` values in `Map` columns using a low-level `ZSTD` codec. Use `single_stream` if
+its lower storage use for your data outweighs the benefits of a `.size` subcolumn.
 
 Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
-- `with_size_stream` — Use a separate size stream for top-level `String` columns.
+- `with_size_stream` — Use a separate size stream for `String` columns.
 )", 0, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
@@ -473,7 +508,10 @@ Possible values:
         {"25.12", "v2", "v3", "Enable v3 serialization version for Dynamic by default for better serialization/deserialization"}, \
         {"25.8", "v2", "v2", "Add a setting to control Dynamic serialization versions"}) \
     DECLARE(Bool, propagate_types_serialization_versions_to_nested_types, true, R"(
-If true, serialization versions like string_serialization_version will be propagated inside nested types like Array/Map/Nullable/JSON/etc. If disabled, the serialization version will take affect only to top-level columns of this type and Tuple el
+Controls whether serialization versions, such as `string_serialization_version`, apply to
+types nested inside `Array`, `Map`, `Nullable`, `Variant`, and `JSON`.
+
+When disabled, serialization versions apply only to top-level columns and `Tuple` elements.
 )", 0, \
         {"26.3", false, true, "Propagate data types serialization version to nested types by default"})\
     DECLARE(MergeTreeMapSerializationVersion, map_serialization_version, "basic", R"(
@@ -1104,9 +1142,6 @@ If enabled, estimated actual size of data parts (i.e., excluding those rows
 that have been deleted through `DELETE FROM`) will be used when selecting
 parts to merge. Note that this behavior is only triggered for data parts
 affected by `DELETE FROM` executed after this setting is enabled.
-The calculated row counts can also optimize ungrouped `count` queries.
-Enabling this setting does not calculate counts for existing parts; use
-`load_existing_rows_count_for_old_parts` when loading those parts.
 
 Possible values:
 - `true`
@@ -2373,11 +2408,31 @@ to apply it to existing parts. `Compact` parts always use adaptive granularity.
 Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with delete TTL.
+Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
-Minimum delay in seconds before repeating a merge with recompression TTL.
+Minimum delay in seconds before repeating a merge with recompression TTL in the same partition.
+With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
+    DECLARE(Bool, persist_ttl_merge_times, false, R"(
+Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+`ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
+from it. Without it, the time is kept only in memory: after a server restart every partition with expired
+rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
+from the TTL merges it assigned itself.
+
+When disabled, the stored times are ignored, and the merges and the mutations that write `ttl.txt` again
+do not carry them over to the new parts.
+
+Enable it only after all replicas are upgraded to a version that knows this setting: the older versions
+write `ttl.txt` without the time, so a TTL merge executed by them is not byte-identical to the same merge
+executed with this setting, and the replica that commits it later has to fetch the merged part.
+
+Use the same value on all replicas: `ALTER TABLE ... MODIFY SETTING` is not replicated, so use `ON CLUSTER`.
+With different values, a merged or mutated part can get a different checksum, and the replica has to fetch it.
+)", 0, \
+        {"26.12", false, false, "New setting to store the time of the last TTL merge in the parts, so that `merge_with_ttl_timeout` survives a restart."}) \
     DECLARE(Bool, ttl_only_drop_parts, false, R"(
 Controls whether data parts are fully dropped in MergeTree tables when all
 rows in that part have expired according to their `TTL` settings.
