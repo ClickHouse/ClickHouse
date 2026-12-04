@@ -467,28 +467,13 @@ SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMem
 }
 
 std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
-SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+SubstraitPlanSerializer::convertRead(const SourceStepWithFilter & read)
 {
     NodeState out;
 
-    if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
-        return blocked("reading from a projection is not supported");
-    if (read.isQueryWithFinal())
-        return blocked("FINAL is not supported");
-    if (read.getQueryInfo().isStream())
-        return blocked("STREAM is not supported");
-    if (read.isQueryWithSampling())
-        return blocked("SAMPLE is not supported");
-    if (!read.getReaderSettings().apply_deleted_mask)
-        return blocked("apply_deleted_mask = 0 is not supported");
-    const auto & settings = read.getContext()->getSettingsRef();
-    if (settings[Setting::apply_mutations_on_fly])
-        return blocked("apply_mutations_on_fly is not supported");
-    if (!settings[Setting::apply_patch_parts])
-        return blocked("apply_patch_parts = 0 is not supported");
-    if (read.getPrewhereInfo() || read.getDeferredPrewhereInfo())
+    if (read.getPrewhereInfo())
         return blocked("PREWHERE is not supported yet");
-    if (read.getRowLevelFilter() || read.getDeferredRowLevelFilter())
+    if (read.getRowLevelFilter())
         return blocked("row-level filters are not supported");
 
     if (const auto & storage_limits = read.getQueryInfo().storage_limits)
@@ -528,8 +513,38 @@ SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read
         *struct_type->add_types() = column.type;
     }
 
+    return out;
+}
+
+std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read)
+{
+    if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
+        return blocked("reading from a projection is not supported");
+    if (read.isQueryWithFinal())
+        return blocked("FINAL is not supported");
+    if (read.getQueryInfo().isStream())
+        return blocked("STREAM is not supported");
+    if (read.isQueryWithSampling())
+        return blocked("SAMPLE is not supported");
+    if (!read.getReaderSettings().apply_deleted_mask)
+        return blocked("apply_deleted_mask = 0 is not supported");
+    const auto & settings = read.getContext()->getSettingsRef();
+    if (settings[Setting::apply_mutations_on_fly])
+        return blocked("apply_mutations_on_fly is not supported");
+    if (!settings[Setting::apply_patch_parts])
+        return blocked("apply_patch_parts = 0 is not supported");
+    if (read.getDeferredPrewhereInfo())
+        return blocked("PREWHERE is not supported yet");
+    if (read.getDeferredRowLevelFilter())
+        return blocked("row-level filters are not supported");
+
+    auto out = convertRead(read);
+    if (!out)
+        return out;
+
     const auto storage_id = read.getStorageID();
-    auto * named_table = read_rel->mutable_named_table();
+    auto * named_table = out->rel.mutable_read()->mutable_named_table();
     named_table->add_names(storage_id.database_name);
     named_table->add_names(storage_id.table_name);
     return out;

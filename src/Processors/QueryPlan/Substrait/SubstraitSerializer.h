@@ -24,6 +24,7 @@ class LimitStep;
 class OffsetStep;
 class ReadFromMergeTree;
 class SortingStep;
+class SourceStepWithFilter;
 
 void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context);
 QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context);
@@ -64,6 +65,7 @@ private:
 
     std::expected<NodeState, SubstraitBlockingReason>
     convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children);
+    std::expected<NodeState, SubstraitBlockingReason> convertRead(const SourceStepWithFilter & read);
     std::expected<NodeState, SubstraitBlockingReason> convertReadFromMergeTree(const ReadFromMergeTree & read);
     std::expected<NodeState, SubstraitBlockingReason> convertFilterOrExpression(
         const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child);
