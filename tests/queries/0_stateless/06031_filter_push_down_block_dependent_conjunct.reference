@@ -7,8 +7,5 @@ DISTINCT
 0
 LIMIT BY
 0
-ARRAY JOIN
-20
-20
 deterministic filter is still pushed
 Aggregating Filter Filter

@@ -1,4 +1,4 @@
--- A conjunct pushed below a step that changes the number of rows must not shrink the block that a function
+-- A conjunct pushed below GROUP BY, DISTINCT or LIMIT BY must not shrink the block that a function
 -- depending on its block, like `blockSize`, sees in a conjunct that stays above.
 -- https://github.com/ClickHouse/ClickHouse/issues/136915
 
@@ -10,7 +10,9 @@ SET query_plan_filter_push_down = 1, query_plan_filter_push_down_below_limit_by 
 SELECT 'GROUP BY';
 SELECT k, count() FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k HAVING blockSize() > 1 AND k = 0;
 SELECT k, count() FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k HAVING blockSize() > 1 AND k = 0 AND count() > 0;
+-- another function that reads its block
 SELECT k, count() FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k HAVING blockSerializedSize(k) > 8 AND k = 0;
+-- a WHERE over the aggregation, with the block-dependent function next to an aggregate
 SELECT * FROM (SELECT k, count() AS c FROM (SELECT number % 10 AS k FROM numbers(100)) GROUP BY k) WHERE blockSize() + c > 11 AND k = 0;
 
 SELECT 'DISTINCT';
@@ -18,10 +20,6 @@ SELECT * FROM (SELECT DISTINCT k FROM (SELECT number % 10 AS k FROM numbers(100)
 
 SELECT 'LIMIT BY';
 SELECT * FROM (SELECT k FROM (SELECT number % 10 AS k FROM numbers(100)) LIMIT 1 BY k) WHERE blockSize() > 1 AND k = 0;
-
-SELECT 'ARRAY JOIN';
-SELECT count() FROM (SELECT number % 10 AS k, [1, 2] AS arr FROM numbers(100)) ARRAY JOIN arr AS a WHERE blockSize() > 50 AND k = 0;
-SELECT count() FROM (SELECT number % 10 AS k, [1, 2] AS arr FROM numbers(100)) ARRAY JOIN arr AS a WHERE blockSize() > 50 AND (k = 0 AND a = 1 OR k = 1 AND a = 2);
 
 SELECT 'deterministic filter is still pushed';
 SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'Aggregating'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')

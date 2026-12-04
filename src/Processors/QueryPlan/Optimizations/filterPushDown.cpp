@@ -182,9 +182,6 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     const auto & filter_column_name = filter->getFilterColumnName();
     const bool removes_filter = filter->removesFilterColumn();
 
-    if (step_changes_the_number_of_rows && dependsOnItsBlock(expression))
-        return {};
-
     const auto & all_inputs = child->getInputHeaders()[child_idx]->getColumnsWithTypeAndName();
     const bool allow_deterministic_functions = !step_changes_the_number_of_rows;
     const bool is_filter_column_const_before = isFilterColumnConst(*filter);
@@ -1495,6 +1492,10 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         if (keys.empty())
             return 0;
 
+        /// A conjunct that stays above, like `blockSize() > 1`, would see only the groups that pass the pushed ones.
+        if (dependsOnItsBlock(filter->getExpression()))
+            return 0;
+
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, index_hints))
             return updated_steps;
     }
@@ -1516,7 +1517,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
         /// `step_changes_the_number_of_rows = true`: LIMIT BY drops rows, so
         /// non-deterministic key predicates must NOT be pushed.
         const auto & keys = limit_by->getColumns();
-        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0)
+        if (keys.empty() || limit_by->getGroupOffset() != 0 || limit_by->getGroupLength() == 0 || dependsOnItsBlock(filter->getExpression()))
             return 0;
 
         if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, keys, ActionsDAG::PushDownIndexHints::Implied))
@@ -1600,7 +1601,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             return updated_steps;
 
         /// e.g. an OR over the elements of several arrays: add the part that the input can compute below, keep the filter above
-        if (!array_join->hasRelaxedFilterBelow() && !dependsOnItsBlock(filter->getExpression()))
+        if (!array_join->hasRelaxedFilterBelow())
         {
             Names safe_inputs;
             for (const auto * input : filter->getExpression().getInputs())
@@ -1617,6 +1618,9 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             }
         }
     }
+
+    if (typeid_cast<DistinctStep *>(child.get()) && dependsOnItsBlock(filter->getExpression()))
+        return 0;
 
     if (auto updated_steps = simplePushDownOverStep<DistinctStep>(parent_node, true, nodes, child))
         return updated_steps;
