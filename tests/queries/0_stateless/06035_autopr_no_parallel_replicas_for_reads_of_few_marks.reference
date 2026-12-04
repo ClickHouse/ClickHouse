@@ -1,0 +1,5 @@
+log_comment	stats_collected	pr_used
+06035_read_few_marks_0	1	0
+06035_read_few_marks_1	0	0
+06035_read_many_marks_0	1	0
+06035_read_many_marks_1	0	1

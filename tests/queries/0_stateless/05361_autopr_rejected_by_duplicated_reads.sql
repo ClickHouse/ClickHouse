@@ -3,6 +3,10 @@
 -- reaching the cost model ends in an event saying why. The setup is the one of
 -- `05293_autopr_duplicated_read_ratio_gate`, which checks the decision itself.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS probe_side_05361;
 DROP TABLE IF EXISTS build_side_05361;
 

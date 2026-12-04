@@ -11,6 +11,10 @@
 -- `force_primary_key = 0`, and `automatic_parallel_replicas_mode = 1` as set for this file. A nested
 -- clause therefore changes nothing but the subquery's hash.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_autopr_subquery_settings;
 DROP TABLE IF EXISTS t_autopr_subquery_settings_mid;
 

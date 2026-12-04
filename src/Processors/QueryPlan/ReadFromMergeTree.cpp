@@ -1512,6 +1512,11 @@ struct PartRangesReadInfo
 
 }
 
+size_t ReadFromMergeTree::getMinMarksForConcurrentRead(const RangesInDataParts & parts_with_ranges) const
+{
+    return PartRangesReadInfo(parts_with_ranges, context->getSettingsRef(), *data_settings).min_marks_for_concurrent_read;
+}
+
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.
 /// It is cut from the analyzed sorting key, whose column names the sort descriptions use: analyzing the key again in
 /// the query context can name them differently, e.g. `nullIn` instead of `in` with `transform_null_in`.

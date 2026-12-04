@@ -1,3 +1,7 @@
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_autopr_identical_subqueries;
 
 CREATE TABLE t_autopr_identical_subqueries (v UInt64) ENGINE = MergeTree ORDER BY v;

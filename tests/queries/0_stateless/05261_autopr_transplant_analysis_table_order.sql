@@ -9,6 +9,10 @@
 -- Three tables with the big one written last is enough to reorder them. The same query with the big
 -- table written first is the control: it was never affected, and must stay unaffected.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_order_big;
 DROP TABLE IF EXISTS t_order_mid;
 DROP TABLE IF EXISTS t_order_small;

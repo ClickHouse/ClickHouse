@@ -468,6 +468,10 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
+    /// The fewest marks the read of the given parts gives to one stream: a read of fewer marks per stream uses fewer
+    /// streams. With parallel replicas, a replica asks the coordinator for that many marks per stream at once.
+    size_t getMinMarksForConcurrentRead(const RangesInDataParts & parts_with_ranges) const;
+
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
     /// without that pass has none of it, and a read handed an analysis result never builds it later

@@ -6,6 +6,10 @@
 -- Occurrences are paired by where they were written in the query, and only when that is certain. Each read of
 -- `t_occ_t` below selects different ranges, so a swap shows in the results.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_occ_d;
 DROP TABLE IF EXISTS t_occ_t;
 

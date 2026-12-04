@@ -1463,11 +1463,18 @@ static bool decideAtBoundary(
             /// Otherwise a read too small to occupy `max_threads` clamps both sides to the same value,
             /// the comparison collapses to `0 > output_bytes / replicas`, and the query is decided here
             /// rather than by the cost model - which is the point of the cap outside of testing.
-            const auto effective_max_reading_threads
-                = (optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                   || !optimization_settings.min_bytes_per_task_for_reading)
+            const bool ignore_thresholds = optimization_settings.automatic_parallel_replicas_ignore_thresholds;
+            const size_t max_reading_threads_by_bytes = (ignore_thresholds || !optimization_settings.min_bytes_per_task_for_reading)
                 ? SIZE_MAX
                 : stats->input_bytes / optimization_settings.min_bytes_per_task_for_reading + 1;
+            /// Bytes alone overestimate a read of few marks with wide rows. The work is handed out in marks: a stream
+            /// gets at least `min_marks_per_task` of them, and a replica asks the coordinator for that many per stream
+            /// at once. A read with fewer tasks than `max_threads` already runs all of them at once on one node, and
+            /// it fits in the first request of a replica, so the others get little or nothing.
+            const size_t min_marks_per_task
+                = std::max<size_t>(source_reading_step->getMinMarksForConcurrentRead(analysis->parts_with_ranges), 1);
+            const size_t max_reading_threads_by_marks = ignore_thresholds ? SIZE_MAX : analysis->selected_marks / min_marks_per_task + 1;
+            const auto effective_max_reading_threads = std::min(max_reading_threads_by_bytes, max_reading_threads_by_marks);
             const auto num_replicas = optimization_settings.max_parallel_replicas;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
@@ -1519,6 +1526,13 @@ static bool decideAtBoundary(
             /// the ones being applied here.
             ProfileEvents::increment(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "The read can occupy at most {} threads by bytes and {} by marks ({} marks in tasks of at least {})",
+                max_reading_threads_by_bytes,
+                max_reading_threads_by_marks,
+                analysis->selected_marks,
+                min_marks_per_task);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
                 "The applied formula: {} / {} ? ({} / {} + {} / {}) ≡ {} ? {}",

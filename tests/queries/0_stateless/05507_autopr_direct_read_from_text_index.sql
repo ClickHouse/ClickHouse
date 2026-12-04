@@ -3,6 +3,10 @@
 -- without that analysis, so its read kept `hasToken`, its steps hashed differently from the single-node
 -- plan's, and the two plans never matched.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS tab;
 
 CREATE TABLE tab

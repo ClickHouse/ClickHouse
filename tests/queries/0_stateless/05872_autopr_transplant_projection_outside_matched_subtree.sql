@@ -4,6 +4,10 @@
 -- read are covered: one chosen by the projection optimization, which comes with its index analysis, and one of
 -- `mergeTreeProjection`, whose analysis is lazy.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t_autopr_proj_left;
 DROP TABLE IF EXISTS t_autopr_proj_right;
 

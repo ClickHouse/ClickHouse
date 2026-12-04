@@ -7,6 +7,10 @@
 -- analysis on the local parallel-replicas reading step to estimate the replica count, so the
 -- step already carries an analysis when automatic parallel replicas reuses the single-replica one.
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS t;
 
 -- The cost model weighs the compressed bytes read against what the replicas would send. `WatchID` is stored

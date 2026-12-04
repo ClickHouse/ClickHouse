@@ -12,6 +12,10 @@
 -- The query below is the reduced fuzzer reproducer; the apply run must complete and stay correct.
 -- CI report: https://s3.amazonaws.com/clickhouse-test-reports/json.html?PR=106073&sha=c691b4191826494e69ec29ab93dc3279da6aaa0f&name_0=PR&name_1=AST%20fuzzer%20%28amd_debug%2C%20targeted%29
 
+-- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
+-- about what happens once the cost model switches the query.
+SET automatic_parallel_replicas_ignore_thresholds = 1;
+
 DROP TABLE IF EXISTS aj_big;
 DROP TABLE IF EXISTS aj_small;
 DROP TABLE IF EXISTS aj_baseline;
