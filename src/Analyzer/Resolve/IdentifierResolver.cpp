@@ -2,6 +2,7 @@
 #include <Analyzer/Identifier.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/NestedUtils.h>
 
 #include <Functions/FunctionFactory.h>
@@ -190,6 +191,16 @@ static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression
 static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
+}
+
+/// A subcolumn read from the storage. Its name drops the redundant `JSON` type hints (see
+/// `DataTypeObject::removeRedundantTypeHints`), so that it matches the index and key expressions over it.
+static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info, const String & identifier_full_name)
+{
+    const auto & column_node = subcolumn_info.column_node;
+    auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*column_node->getResultType(), subcolumn_info.subcolumn_name);
+    auto column_name = subcolumn_name == subcolumn_info.subcolumn_name ? identifier_full_name : column_node->getColumnName() + "." + subcolumn_name;
+    return std::make_shared<ColumnNode>(NameAndTypePair{std::move(column_name), subcolumn_info.subcolumn_type}, column_node->getColumnSource());
 }
 
 /** Wrap expression node in tuple element function calls for nested paths.
@@ -788,7 +799,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
         /// because aliases don't have real subcolumns, they should be extracted
         /// after alias expression evaluation.
         if (scope.table_expression_data_for_alias_resolution->supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-            return std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+            return createStorageSubcolumnNode(*subcolumn_info, identifier_full_name);
 
         return wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
     }
@@ -1009,7 +1020,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
             /// because aliases don't have real subcolumns, they should be extracted
             /// after alias expression evaluation.
             if (table_expression_data.supports_subcolumns && !subcolumn_info->column_node->hasExpression())
-                result_expression = std::make_shared<ColumnNode>(NameAndTypePair{identifier_full_name, subcolumn_info->subcolumn_type}, subcolumn_info->column_node->getColumnSource());
+                result_expression = createStorageSubcolumnNode(*subcolumn_info, identifier_full_name);
             else
                 result_expression = wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
         }

@@ -1,0 +1,39 @@
+Text index
+Granules: 1/1
+Name: idx
+Granules: 0/1
+Granules: 1/1
+Name: idx
+Granules: 0/1
+Results
+3
+7
+3
+7
+10
+Column names in the query tree
+documents.key.id
+documents.d
+documents.d.:`Int64`
+documents.other.:`Array(JSON)`.id
+0	\N	['o-0']	\N
+1	\N	['o-1']	\N
+json.a.:`Array(JSON)`.b
+json.a.b
+[1]	42
+Result column names
+documents.key.:`Array(JSON)`.id	documents.key.id	documents.d.:`Dynamic`
+['e-0']	['e-0']	0
+documents.key.:`Array(JSON)`.id	Array(String)
+documents.key.:`Array(JSON)`.id	Array(String)
+documents.d.:`Dynamic`	Dynamic
+Primary key
+Condition: (j.a in [3, 3])
+Granules: 2/10
+Minmax index
+Condition: true
+Granules: 10/10
+Name: mm
+Condition: (j.s in [\'v3\', \'v3\'])
+Granules: 1/10
+3	v3

@@ -1,0 +1,77 @@
+-- A type hint on a typed `JSON` path of the hinted type reads the same subcolumn as the name without it,
+-- so index analysis matches it to the indexes over that subcolumn.
+
+SET enable_analyzer = 1;
+SET enable_parallel_replicas = 0;
+SET explain_query_plan_default = 'legacy';
+SET use_query_condition_cache = 0;
+SET use_skip_indexes = 1;
+SET use_skip_indexes_on_data_read = 0;
+
+DROP TABLE IF EXISTS events;
+DROP TABLE IF EXISTS t_keys;
+DROP TABLE IF EXISTS t_overlap;
+
+CREATE TABLE events
+(
+    Id String,
+    documents JSON(key Array(JSON(id String)), d Dynamic),
+    INDEX idx documents.key.id TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree ORDER BY Id
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+INSERT INTO events SELECT toString(number), concat('{"key":[{"id":"e-', toString(number), '"}],"other":[{"id":"o-', toString(number), '"}],"d":', toString(number), '}') FROM numbers(10);
+
+SELECT 'Text index';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT Id FROM events WHERE hasAny(documents.key.:`Array(JSON)`.id, ['abc'])) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT Id FROM events WHERE hasAny(documents.key[].id, ['abc'])) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+
+SELECT 'Results';
+SELECT Id FROM events WHERE hasAny(documents.key.:`Array(JSON)`.id, ['e-3', 'e-7']) ORDER BY Id;
+SELECT Id FROM events WHERE hasAny(documents.key.id, ['e-3', 'e-7']) ORDER BY Id;
+SELECT count() FROM events WHERE documents.key.:`Array(JSON)`.id = documents.key.id AND documents.d.:`Dynamic` = documents.d;
+
+SELECT 'Column names in the query tree';
+-- A hint on a dynamic path or of another type than the typed path selects another subcolumn and is kept.
+SELECT extract(explain, 'column_name: (.*), result_type') FROM
+(
+    EXPLAIN QUERY TREE SELECT documents.key.:`Array(JSON)`.id, documents.d.:`Dynamic`, documents.d.:`Int64`, documents.other.:`Array(JSON)`.id FROM events
+)
+WHERE explain LIKE '%COLUMN id%';
+SELECT documents.d.:`Int64`, documents.d.:`String`, documents.other.:`Array(JSON)`.id, documents.other.id FROM events ORDER BY Id LIMIT 2;
+
+-- Without the hint the name reads another typed path, so the hint is kept.
+CREATE TABLE t_overlap (json JSON(a Array(JSON), `a.b` Int64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_overlap VALUES ('{"a":[{"b":1}], "a.b":42}');
+SELECT extract(explain, 'column_name: (.*), result_type') FROM
+(
+    EXPLAIN QUERY TREE SELECT json.a.:`Array(JSON)`.b, json.a.b FROM t_overlap
+)
+WHERE explain LIKE '%COLUMN id%';
+SELECT json.a.:`Array(JSON)`.b, json.a.b FROM t_overlap;
+
+SELECT 'Result column names';
+SELECT documents.key.:`Array(JSON)`.id, documents.key.id, documents.d.:`Dynamic` FROM events ORDER BY Id LIMIT 1 FORMAT TSVWithNames;
+DESCRIBE (SELECT documents.key.:`Array(JSON)`.id, documents.key[].id, documents.d.:`Dynamic` FROM events) SETTINGS describe_compact_output = 1;
+
+CREATE TABLE t_keys
+(
+    j JSON(a UInt32, s String),
+    INDEX mm j.s TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY j.a
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_keys SELECT concat('{"a":', toString(number), ',"s":"v', toString(number), '"}') FROM numbers(10);
+
+SELECT 'Primary key';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_keys WHERE j.a.:`UInt32` = 3) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+
+SELECT 'Minmax index';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_keys WHERE j.s.:`String` = 'v3') WHERE explain LIKE '%Name:%' OR explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+SELECT j.a.:`UInt32`, j.s.:`String` FROM t_keys WHERE j.a.:`UInt32` = 3 AND j.s.:`String` = 'v3';
+
+DROP TABLE events;
+DROP TABLE t_keys;
+DROP TABLE t_overlap;
