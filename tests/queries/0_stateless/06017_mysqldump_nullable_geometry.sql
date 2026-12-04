@@ -4,7 +4,7 @@ SELECT toTypeName(g), isNull(g) FROM format(MySQLDump, $$CREATE TABLE `t` (`g` G
 INSERT INTO `t` VALUES (NULL);
 $$);
 
-SELECT hex(g), toTypeName(g) FROM format(MySQLDump, $$CREATE TABLE `t` (`id` INT NOT NULL, `g` geometry);
+SELECT hex(g), toTypeName(g) FROM format(MySQLDump, $$CREATE TABLE `t` (`id` INT NOT NULL, `g` GEOMETRY);
 INSERT INTO `t` VALUES (1,_binary '\0\0\0\0abc'),(2,NULL);
 $$) ORDER BY id;
 
