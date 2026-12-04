@@ -1,6 +1,9 @@
 -- Tags: no-replicated-database
 -- Tag no-replicated-database: CREATE TABLE ... CLONE AS is not supported with Replicated databases
 
+-- Disable force_primary_key_reverse_order: `CLONE AS` compares the keys of the new table as written with the stored (reversed) keys of the source.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS clone_as_parenthesized_keys_source;
 DROP TABLE IF EXISTS clone_as_parenthesized_keys_target;
 DROP TABLE IF EXISTS clone_as_parenthesized_primary_source;

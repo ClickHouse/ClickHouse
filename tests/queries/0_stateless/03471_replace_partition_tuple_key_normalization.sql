@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: the test compares ascending and descending sorting keys explicitly, the randomized setting would reverse them.
+SET force_primary_key_reverse_order = 0;
+
 -- Single-column partition/sorting key stored as `a` (older versions) vs `tuple(a)` (newer versions)
 -- must be treated as equal by REPLACE PARTITION. Regression for the backward-incompatible reject
 -- introduced when key comparison used the raw definition AST instead of the normalized key expression.

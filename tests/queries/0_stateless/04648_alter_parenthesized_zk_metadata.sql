@@ -3,6 +3,9 @@
 -- and inspects the raw table metadata node written by `ReplicatedMergeTree`.
 -- Tag no-shared-merge-tree: same reason.
 
+-- Disable force_primary_key_reverse_order: `MODIFY ORDER BY` with ascending columns would change the direction of the reversed key columns.
+SET force_primary_key_reverse_order = 0;
+
 -- Same as `04646_projection_ttl_parenthesized_zk_metadata`, but for the `ALTER` write path:
 -- an `ALTER` fills the changed fields of the metadata node itself, and it must use the same
 -- canonical serialization as table creation. Otherwise the redundant parentheses the user wrote

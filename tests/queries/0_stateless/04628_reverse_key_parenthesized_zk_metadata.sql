@@ -3,6 +3,9 @@
 -- and inspects the raw table metadata node written by `ReplicatedMergeTree`.
 -- Tag no-shared-merge-tree: same reason.
 
+-- Disable force_primary_key_reverse_order: the test pins the stored primary key, where the randomized setting reverses every column.
+SET force_primary_key_reverse_order = 0;
+
 -- A reverse sorting key written with redundant parentheses (`ORDER BY (a) DESC`) keeps the
 -- `parenthesized` flag on the expression wrapped inside `ASTStorageOrderByElement`. The metadata
 -- serialized to ZooKeeper must contain the canonical form `a DESC` without the parentheses,
