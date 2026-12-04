@@ -63,7 +63,18 @@ if (USE_MUSL)
     add_contrib (libucontext-cmake libucontext)
 endif()
 add_contrib (abseil-cpp-cmake abseil-cpp)
-add_contrib (zlib-ng-cmake zlib-ng)
+
+# zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
+# which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+# The code generators of this section link with it, so in the clang-tidy build `clickhouse_deflate` is compiled
+# with the original launchers as well: see `src/IO/Deflate/CMakeLists.txt`.
+add_library (_zlib INTERFACE)
+target_link_libraries (_zlib INTERFACE clickhouse_deflate)
+target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
+# `minizip-ng` includes `zlib-ng.h` instead of `zlib.h` unless this is defined.
+target_compile_definitions (_zlib INTERFACE ZLIB_COMPAT)
+add_library (ch_contrib::zlib ALIAS _zlib)
+
 add_contrib (google-protobuf-cmake google-protobuf)
 add_contrib (grpc-cmake grpc)
 # Declared here rather than in `arrow-cmake`, because `flatbuffers-cmake` below builds `flatc` only
@@ -103,7 +114,6 @@ add_contrib (jemalloc-cmake jemalloc)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
-add_contrib (libdeflate-cmake libdeflate)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
 add_contrib (replxx-cmake replxx)
@@ -154,6 +164,7 @@ elseif (ENABLE_RUST)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
@@ -165,7 +176,6 @@ add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
 add_contrib (h3-cmake h3)
-add_contrib (mariadb-connector-c-cmake mariadb-connector-c)
 add_contrib (libfiu-cmake libfiu)
 
 if (ENABLE_TESTS)
@@ -275,8 +285,6 @@ else ()
 endif ()
 
 add_contrib (xxHash-cmake xxHash)
-
-add_contrib (libbcrypt-cmake libbcrypt)
 
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
