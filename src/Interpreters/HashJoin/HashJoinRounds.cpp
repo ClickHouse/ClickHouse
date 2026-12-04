@@ -319,8 +319,8 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
         const double bucket_keys = std::max(
             bucket_share + (buckets > 1 ? 4 * std::sqrt(bucket_share) : 0), static_cast<double>(BuildSlots::min_keys_per_bucket));
         plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / round_target_fill)));
-        /// As `HashTableGrowerWithPrecalculationAndRobinHood::set` decides: by the size in the plain mode, so the Robin Hood size
-        /// can be below `robin_hood_min_buffer_size`.
+        /// Like `HashTableGrowerWithPrecalculationAndRobinHood::set`, by the size in the plain mode, so the Robin Hood size can be
+        /// below `robin_hood_min_buffer_size`.
         if (table.robinHoodBucket(plan.bucket_cells))
         {
             plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / robin_hood_round_target_fill)));
