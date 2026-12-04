@@ -7813,11 +7813,16 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
         const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
         return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
         {
-            /// a filter of the read may read the subcolumn already, and not return it
+            /// the name has to be this subcolumn of this column: another column or another element may answer to it
             const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
-            const auto subcolumn_in_storage = storage_snapshot->tryGetColumn(options, subcolumn_name);
-            return (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name))
-                && subcolumn_in_storage && subcolumn_in_storage->type->equals(*type->getSubcolumnType(subcolumn));
+            const auto resolved = storage_snapshot->tryGetColumn(options, subcolumn_name);
+            if (!resolved || !resolved->isSubcolumn() || !resolved->type->equals(*type->getSubcolumnType(subcolumn)))
+                return false;
+
+            /// a filter of the read may read the subcolumn already, and not return it
+            const auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+            return info && subcolumnDescendsFromColumn(storage_snapshot, column, *resolved, info->substreams_path)
+                && (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name));
         });
     };
 
@@ -7832,8 +7837,10 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
             continue;
         }
 
+        /// the read may return the subcolumn already, or another needed column may have it
         for (const auto & subcolumn : it->second)
-            if (auto subcolumn_name = Nested::concatenateName(column, subcolumn); !std::ranges::contains(all_column_names, subcolumn_name))
+            if (auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+                !std::ranges::contains(all_column_names, subcolumn_name) && !std::ranges::contains(column_names, subcolumn_name))
                 column_names.push_back(std::move(subcolumn_name));
         replaced.insert(*it);
     }

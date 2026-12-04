@@ -3,6 +3,8 @@
 #include <Storages/IStorage.h>
 
 #include <Compression/CompressionFactory.h>
+#include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Compression/ICompressionCodec.h>
 
 #include <Common/quoteString.h>
@@ -246,6 +248,38 @@ std::optional<ColumnDefault> StorageSnapshot::getDefault(const String & column_n
         return column_default;
 
     return metadata->virtuals.getDefault(column_name);
+}
+
+/// Two substreams are the same step only if they are the same kind AND name the same element: `type`
+/// alone cannot tell ``TupleElement(j)`` from ``TupleElement(`j.m`)``, nor one JSON path from another.
+static bool isSameSubstream(const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
+{
+    return lhs.type == rhs.type && lhs.name_of_substream == rhs.name_of_substream
+        && lhs.variant_element_name == rhs.variant_element_name
+        && lhs.object_path_name == rhs.object_path_name && lhs.bucket == rhs.bucket;
+}
+
+bool subcolumnDescendsFromColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const NameAndTypePair & target,
+    const ISerialization::SubstreamPath & target_path)
+{
+    auto source = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), source_column_name);
+    if (!source || source->getNameInStorage() != target.getNameInStorage())
+        return false;
+
+    ISerialization::SubstreamPath source_path;
+    if (source->isSubcolumn())
+    {
+        auto source_info = source->getTypeInStorage()->tryGetSubcolumnInfo(source->getSubcolumnName());
+        if (!source_info)
+            return false;
+        source_path = source_info->substreams_path;
+    }
+
+    return target_path.size() > source_path.size()
+        && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
 }
 
 }

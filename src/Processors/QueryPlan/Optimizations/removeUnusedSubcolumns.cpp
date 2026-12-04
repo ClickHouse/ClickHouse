@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <Common/StackWithMemoryTracking.h>
+#include <Core/Block.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -39,6 +40,7 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
         stack.push({&node, std::move(needed), std::move(needed_of_children), {}});
     };
 
+    const auto header = root.step->getOutputHeader();
     bool changed = false;
     visit(root, {});
     while (!stack.empty())
@@ -64,6 +66,8 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
             stack.top().replaced_in_children.push_back(std::move(replaced));
     }
 
+    /// nothing above the root reads subcolumns in place of its columns
+    assertBlocksHaveEqualStructure(*root.step->getOutputHeader(), *header, "removeUnusedSubcolumns");
     return changed;
 }
 
