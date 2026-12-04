@@ -787,6 +787,19 @@ static void setAnalyzedSkipIndexReadRanges(
     }
 }
 
+/// The upper bound of the task size of a read by parallel replicas.
+/// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
+/// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
+/// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
+/// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
+/// requests to the coordinator.
+static size_t maxMinMarksPerTaskForParallelReplicas(size_t sum_marks, size_t threads, size_t replicas, size_t min_read_task_size)
+{
+    const size_t max_marks_per_batch
+        = std::max<size_t>(sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
+    return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
+}
+
 Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -813,19 +826,13 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             total_rows = query_info.trivial_limit;
     }
 
-    /// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
-    /// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
-    /// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
-    /// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
-    /// requests to the coordinator.
     if (pool_settings.total_query_nodes > 1)
     {
-        const size_t replicas = pool_settings.total_query_nodes;
-        const size_t max_marks_per_batch = std::max<size_t>(
-            pool_settings.sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
-        pool_settings.max_min_marks_per_task = std::max<size_t>(
-            context->getSettingsRef()[Setting::merge_tree_min_read_task_size],
-            max_marks_per_batch / std::max<size_t>(pool_settings.threads, 1));
+        pool_settings.max_min_marks_per_task = maxMinMarksPerTaskForParallelReplicas(
+            pool_settings.sum_marks,
+            pool_settings.threads,
+            pool_settings.total_query_nodes,
+            context->getSettingsRef()[Setting::merge_tree_min_read_task_size]);
         pool_settings.min_marks_for_concurrent_read
             = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
     }
@@ -1529,9 +1536,16 @@ struct PartRangesReadInfo
 
 }
 
-size_t ReadFromMergeTree::getMinMarksForConcurrentRead(const RangesInDataParts & parts_with_ranges) const
+size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
+    const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const
 {
-    return PartRangesReadInfo(parts_with_ranges, context->getSettingsRef(), *data_settings).min_marks_for_concurrent_read;
+    const auto & settings = context->getSettingsRef();
+    const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
+    if (replicas <= 1)
+        return info.min_marks_for_concurrent_read;
+    return std::min(
+        info.min_marks_for_concurrent_read,
+        maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]));
 }
 
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.

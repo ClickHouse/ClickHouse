@@ -1463,8 +1463,8 @@ static bool decideAtBoundary(
             /// replica asks the coordinator for that many per stream at once. This is only a sanity check of that
             /// premise; which reads are too small to be worth distributing is decided by
             /// `automatic_parallel_replicas_min_bytes_per_replica`.
-            const size_t min_marks_per_task
-                = std::max<size_t>(source_reading_step->getMinMarksForConcurrentRead(analysis->parts_with_ranges), 1);
+            const size_t min_marks_per_task = std::max<size_t>(
+                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, max_threads, num_replicas), 1);
             const size_t tasks = analysis->selected_marks / min_marks_per_task;
             const bool enough_tasks
                 = optimization_settings.automatic_parallel_replicas_ignore_thresholds || tasks / num_replicas >= max_threads;
