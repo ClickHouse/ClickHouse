@@ -222,6 +222,11 @@ void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::Zoo
                 killed_versions.push_back(it->first);
                 LOG_INFO(log, "The mutation {} was removed before it was done", MutationEntry::znodeName(it->first));
             }
+            else
+            {
+                /// The mutation is done on all replicas, but a query can still have the parts from before it, see `removed_mutations`.
+                removed_mutations.emplace(it->first, std::move(it->second));
+            }
 
             it = mutations.erase(it);
         }
@@ -282,6 +287,8 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
 
     {
         std::lock_guard lock(state_mutex);
+
+        forgetRemovedMutations();
 
         if (mutations.empty())
             return;
@@ -747,6 +754,25 @@ MutationCounters StorageSimpleReplicatedMergeTree::getMutationCounters() const
     return mutation_counters;
 }
 
+void StorageSimpleReplicatedMergeTree::forgetRemovedMutations()
+{
+    if (removed_mutations.empty())
+        return;
+
+    /// A query has the parts that it has taken from the working set. A part that is replaced after that remains in the table
+    /// while somebody uses it, see `grabOldParts`. So the commands can be needed only for the parts that the table has, in any state.
+    Int64 min_data_version = std::numeric_limits<Int64>::max();
+    {
+        /// The parts are not copied: a part that is used by somebody else is not removed, and it must not be delayed by this check.
+        auto parts_lock = readLockParts();
+        for (const auto & part : data_parts_by_info)
+            min_data_version = std::min(min_data_version, part->info.getDataVersion());
+    }
+
+    /// A removed mutation is only for the parts from before it, see `MutationsSnapshot::getOnFlyMutationCommandsForPart`.
+    removed_mutations.erase(removed_mutations.begin(), removed_mutations.upper_bound(min_data_version));
+}
+
 void StorageSimpleReplicatedMergeTree::clearOldMutationsInKeeper(const zkutil::ZooKeeperPtr & zookeeper)
 {
     const size_t finished_mutations_to_keep = (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
@@ -813,6 +839,12 @@ MutationCommands StorageSimpleReplicatedMergeTree::MutationsSnapshot::getOnFlyMu
     for (const auto & [mutation_version, mutation] : mutations_by_version | std::views::reverse)
     {
         if (mutation_version > max_mutation_version)
+            continue;
+
+        /// A mutation that is removed from Keeper was done on all replicas. It is for the parts that were replaced by it
+        /// and that the query has taken before that. The parts that have appeared later do not get its commands:
+        /// they would stop getting them when the mutation is forgotten.
+        if (mutation.is_removed && mutation_version <= part_data_version)
             continue;
 
         if (mutation.alter_version != -1)
@@ -883,24 +915,37 @@ MergeTreeData::MutationsSnapshotPtr StorageSimpleReplicatedMergeTree::getMutatio
 
     /// Note: the limits of `params.max_mutation_versions` are for partitions, and a partition without a limit has all mutations,
     /// so they are applied when the commands are chosen for a part, see `getOnFlyMutationCommandsForPart`.
-    for (const auto & [version, mutation] : mutations)
+    auto add_mutation = [&](Int64 version, const MutationEntry & mutation, bool is_done, bool is_removed)
     {
+        /// A removed mutation is only for the parts from before it.
+        if (is_removed && version <= min_part_data_version)
+            return;
+
         if (mutation.alter_version != -1)
         {
             if (mutation.alter_version > params.metadata_version || mutation.alter_version <= params.min_part_metadata_version)
-                continue;
+                return;
         }
-        else if (mutation.is_done && version <= min_part_data_version)
+        else if (is_done && version <= min_part_data_version)
         {
-            continue;
+            return;
         }
 
         if (IMutationsSnapshot::needIncludeMutationToSnapshot(params, *mutation.commands))
         {
-            snapshot_mutations.emplace(version, MutationsSnapshot::Mutation{.commands = mutation.commands, .alter_version = mutation.alter_version});
+            snapshot_mutations.emplace(version, MutationsSnapshot::Mutation{
+                .commands = mutation.commands, .alter_version = mutation.alter_version, .is_removed = is_removed});
             incrementMutationsCounters(snapshot_counters, *mutation.commands);
         }
-    }
+    };
+
+    for (const auto & [version, mutation] : mutations)
+        add_mutation(version, mutation, mutation.is_done, /*is_removed=*/ false);
+
+    /// A mutation that is done on all replicas can be removed from Keeper while the query has the parts that were replaced by it:
+    /// such parts are from before the mutation was done on this replica, as above.
+    for (const auto & [version, mutation] : removed_mutations)
+        add_mutation(version, mutation, /*is_done=*/ true, /*is_removed=*/ true);
 
     return std::make_shared<MutationsSnapshot>(params, std::move(snapshot_counters), std::move(snapshot_mutations));
 }

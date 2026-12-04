@@ -97,9 +97,15 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
     {
         NameSet all_block_ids;
         for (const auto & new_part : parts)
+        {
+            /// Such a part is visible for the queries under the name of another part, and nothing can be changed in it.
+            if (new_part.is_stored_as_existing_part)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} is already in the table, it cannot be added as a new part", new_part.part->name);
+
             for (const auto & block_id : new_part.block_ids)
                 if (!all_block_ids.insert(block_id).second)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "The block {} is added to the table more than once by the same query", block_id);
+        }
     }
 
     /// The number of replicas that have to confirm that they have the parts.
@@ -369,10 +375,32 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 for (auto & block_ids : conflicts)
                     std::erase_if(block_ids, [&](const String & block_id) { return new_blocks_of_removed_parts.contains(block_id); });
 
+            /// A part that was stored as the part of its blocks is in the table: all its blocks are duplicates,
+            /// whatever has happened to the blocks after that.
+            bool has_stored_parts = false;
+            for (size_t i = 0; i < parts.size(); ++i)
+            {
+                if (parts[i].is_stored_as_existing_part)
+                {
+                    conflicts[i] = parts[i].block_ids;
+                    has_stored_parts = true;
+                }
+            }
+
+            if (has_stored_parts && !are_duplicates)
+            {
+                /// The other blocks are not checked to the end: the parts of some of them were removed or have to be inserted again.
+                /// The caller skips the parts that are already in the table and commits the rest of the data again,
+                /// so the other blocks are checked again.
+                for (size_t i = 0; i < parts.size(); ++i)
+                    if (!parts[i].is_stored_as_existing_part)
+                        conflicts[i].clear();
+            }
+
             /// If there are other duplicates, they are returned: the caller commits the rest of the data again,
             /// and the blocks that refer to the removed parts are found again and replaced by that transaction.
             const bool has_duplicates = std::ranges::any_of(conflicts, [](const Strings & ids) { return !ids.empty(); });
-            if (!are_duplicates || !has_duplicates)
+            if (!has_stored_parts && (!are_duplicates || !has_duplicates))
                 return commitNewParts(parts, metadata_version_to_check, query_context, new_blocks_of_removed_parts);
 
             if (quorum > 1)
@@ -520,7 +548,9 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
         for (size_t i = 0; i < parts.size(); ++i)
         {
-            if (conflicts[i].empty())
+            /// A part that is already stored as the part of its blocks is not checked again: the replica has had the data,
+            /// and the part is not a new part that could be inserted again.
+            if (conflicts[i].empty() || parts[i].is_stored_as_existing_part)
                 continue;
 
             std::vector<String> block_paths;
@@ -661,6 +691,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                                     auto parts_lock = lockParts();
                                     transaction.commit(parts_lock);
                                     is_committed = true;
+                                    parts[i].is_stored_as_existing_part = true;
                                 }
                             }
 

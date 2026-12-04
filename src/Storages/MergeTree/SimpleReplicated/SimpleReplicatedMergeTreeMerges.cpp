@@ -393,6 +393,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
         MissingPart missing_part;
         missing_part.info = future_part->part_info;
         missing_part.first_seen_time = time(nullptr);
+        missing_part.rows_missing_since = missing_part.first_seen_time;
         missing_parts.emplace(new_part_name, std::move(missing_part));
     }
 
@@ -548,6 +549,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
         MissingPart missing_part;
         missing_part.info = new_part_info;
         missing_part.first_seen_time = time(nullptr);
+        missing_part.rows_missing_since = missing_part.first_seen_time;
         missing_parts.emplace(new_part_name, std::move(missing_part));
     }
 
@@ -581,9 +583,8 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
         String reason;
         if (common_part_name.empty())
         {
-            /// The state in memory can be behind the state in Keeper: a task removes a part from the common set in memory
-            /// when it finds out that the node of the part does not exist, and the part that has replaced it becomes known
-            /// only after the next synchronization, see `selectPartTask`. So whether the data was removed is checked in Keeper.
+            /// The state in memory can be behind the state in Keeper (the partition of the part may be not listed yet,
+            /// for example), so whether the data was removed is checked in Keeper.
             lock.unlock();
 
             if (isPartRemovedFromCommonSet(getZooKeeper(), info))

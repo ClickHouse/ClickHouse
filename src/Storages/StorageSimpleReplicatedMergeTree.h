@@ -339,6 +339,11 @@ private:
     {
         MergeTreePartInfo info;
         time_t first_seen_time = 0;
+        /// The time since which the replica does not have the rows of the part. It is earlier than `first_seen_time`
+        /// if the part was added to the table long before the replica has found out about it (the replica was not running),
+        /// or if the part has replaced the parts that the replica did not have: a merge or a mutation that is assigned
+        /// by another replica does not make this replica less stale, see `forgetReplacedMissingPart`.
+        time_t rows_missing_since = 0;
         /// How the part was created. It is known since the first attempt to obtain the part.
         std::optional<PartEntry::Type> type;
         /// The replica has all source parts of the merge or of the mutation:
@@ -422,6 +427,10 @@ private:
         /// If the part is a duplicate of a part that is already in the table, it is skipped and its data remains where it was
         /// (in the `detached` directory), so there is no need to check that the data of the earlier part is not lost.
         bool is_attach = false;
+        /// The part had exactly the data of a part of the common set that the replica did not have, and it is already in the table
+        /// under the name of that part, see `ensureDuplicatesAreNotLost`. It is a duplicate as a whole, and it is not a new part anymore:
+        /// it must not be committed again.
+        bool is_stored_as_existing_part = false;
     };
 
     using PartsInPartition = std::map<MergeTreePartInfo, String>;
@@ -522,6 +531,13 @@ private:
     SetWithMemoryTracking<String> parts_to_register;
 
     std::map<Int64, MutationEntry> mutations;
+    /// The mutations that were done on all replicas and removed from Keeper, while the replica still has the parts
+    /// that were replaced by them. A query takes its parts first and the mutations after that, so it can have such parts,
+    /// and their rows are read with the commands of these mutations, see `getMutationsSnapshot`.
+    /// The commands are not for the parts that have appeared after the mutation (a part with the older metadata
+    /// that is attached later, for example): for them the mutation is forgotten when it is removed from Keeper, on every replica.
+    /// The mutations are forgotten along with the parts from before them, see `forgetRemovedMutations`.
+    std::map<Int64, MutationEntry> removed_mutations;
     /// The version of the `mutations` node that corresponds to `mutations`.
     Int32 mutations_node_version = -1;
     /// The counters of the mutations that are not done.
@@ -603,6 +619,11 @@ private:
     /// Compare the common set of parts with the local set of parts:
     /// find the parts that the replica has to obtain and remove the parts that were removed from the table.
     void reconcileParts(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Forget about a part that is not in the common set of parts anymore and is not being obtained.
+    /// If the replica does not have the rows of the part, and the part is replaced by a part that the replica has to obtain,
+    /// the latter takes over the time since which the rows are missing. Returns the iterator to the next part.
+    /// Requires `state_mutex`.
+    std::map<String, MissingPart>::iterator forgetReplacedMissingPart(std::map<String, MissingPart>::iterator it);
     /// The time since which the replica does not have the rows of some part of the common set, 0 if it has the rows of all parts.
     /// Requires `state_mutex`.
     time_t getDelayStartTime() const;
@@ -907,6 +928,8 @@ private:
         {
             std::shared_ptr<const MutationCommands> commands;
             Int64 alter_version = -1;
+            /// The mutation is removed from Keeper, see `removed_mutations`: it is only for the parts from before the mutation.
+            bool is_removed = false;
         };
 
         using MutationsByVersion = std::map<Int64, Mutation>;
@@ -925,6 +948,8 @@ private:
     void clearOldPartsFromFilesystem(bool force = false);
     void clearOldBlocksInKeeper(const zkutil::ZooKeeperPtr & zookeeper);
     void clearOldMutationsInKeeper(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Forget the mutations that are removed from Keeper when no part of the replica needs their commands. Requires `state_mutex`.
+    void forgetRemovedMutations();
     void clearProcessedDropMarkers(const zkutil::ZooKeeperPtr & zookeeper);
 };
 

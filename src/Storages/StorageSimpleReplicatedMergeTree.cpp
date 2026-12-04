@@ -1434,15 +1434,17 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
                 MissingPart missing_part;
                 missing_part.info = info;
                 missing_part.first_seen_time = now;
+                missing_part.rows_missing_since = now;
                 missing_parts.emplace(part_name, std::move(missing_part));
             }
         }
 
-        /// Forget about the parts that are not in the common set anymore.
+        /// Forget about the parts that are not in the common set anymore. It is done after the new parts are remembered:
+        /// a new part can be the result of a merge or of a mutation of a part that the replica did not have.
         for (auto it = missing_parts.begin(); it != missing_parts.end();)
         {
             if (!it->second.is_processing && !hasCommonPart(it->second.info, it->first))
-                it = missing_parts.erase(it);
+                it = forgetReplacedMissingPart(it);
             else
                 ++it;
         }
@@ -1608,6 +1610,28 @@ bool StorageSimpleReplicatedMergeTree::hasCommonPart(const MergeTreePartInfo & i
 
     auto part_it = it->second.find(info);
     return part_it != it->second.end() && part_it->second == part_name;
+}
+
+std::map<String, StorageSimpleReplicatedMergeTree::MissingPart>::iterator StorageSimpleReplicatedMergeTree::forgetReplacedMissingPart(
+    std::map<String, MissingPart>::iterator it)
+{
+    const auto & part_state = it->second;
+
+    /// If the replica has the source parts of the part, it has the rows of the part.
+    if (!part_state.has_source_parts)
+    {
+        const String containing_part_name = getContainingCommonPart(part_state.info);
+        if (!containing_part_name.empty() && containing_part_name != it->first)
+        {
+            /// If the replica has the part that contains this part, it has obtained the rows.
+            /// And a marker of a removed range is not in `missing_parts`: the rows are removed from the table.
+            auto containing_it = missing_parts.find(containing_part_name);
+            if (containing_it != missing_parts.end())
+                containing_it->second.rows_missing_since = std::min(containing_it->second.rows_missing_since, part_state.rows_missing_since);
+        }
+    }
+
+    return missing_parts.erase(it);
 }
 
 String StorageSimpleReplicatedMergeTree::getContainingCommonPart(const MergeTreePartInfo & info) const
@@ -2422,12 +2446,21 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
         Coordination::Stat stat;
         if (!zookeeper->tryGet(getPartPath(info, part_name), data, &stat))
         {
-            /// The part was removed from the common set, and the state in memory is not updated yet.
-            std::lock_guard lock(state_mutex);
-            removeCommonPart(part_name);
-            auto it = missing_parts.find(part_name);
-            if (it != missing_parts.end() && !it->second.is_processing)
-                missing_parts.erase(it);
+            /// The part was removed from the common set, and the state in memory is not updated yet. The part is not forgotten here:
+            /// if it was replaced by the result of a merge or of a mutation, that part is not known yet, and it has to take over
+            /// the time since which the replica does not have the rows, see `forgetReplacedMissingPart`.
+            /// It is done when the partition is listed again.
+            {
+                std::lock_guard lock(state_mutex);
+                auto it = missing_parts.find(part_name);
+                if (it != missing_parts.end() && !it->second.is_processing)
+                    it->second.postpone_until_ms = nowMilliseconds() + SYNC_RETRY_PERIOD_MS;
+            }
+            {
+                std::lock_guard lock(changes_in_keeper->mutex);
+                changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+            }
+            sync_task->schedule();
             continue;
         }
 
@@ -2452,6 +2485,11 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                     rows_are_found = has_source_parts && !it->second.has_source_parts;
                     it->second.type = entry.type;
                     it->second.has_source_parts = has_source_parts;
+
+                    /// The replica can find out about a part long after the part was added to the table: when it starts
+                    /// or when it gets a session with Keeper again. The rows are missing since the part was created, at the latest.
+                    if (entry.create_time)
+                        it->second.rows_missing_since = std::min(it->second.rows_missing_since, entry.create_time);
                 }
             }
 
@@ -2743,9 +2781,15 @@ void StorageSimpleReplicatedMergeTree::finishPartTask(const String & target_part
 
             if (success)
             {
-                if (getPartIfExists(part_state.info, {DataPartState::Active}) || !hasCommonPart(part_state.info, target_part_name))
+                if (getPartIfExists(part_state.info, {DataPartState::Active}))
                 {
                     missing_parts.erase(it);
+                }
+                else if (!hasCommonPart(part_state.info, target_part_name))
+                {
+                    /// The part was replaced in the common set while the task was running, and the task has obtained something else
+                    /// (a source part, for example).
+                    forgetReplacedMissingPart(it);
                 }
                 else
                 {
@@ -3510,8 +3554,8 @@ time_t StorageSimpleReplicatedMergeTree::getDelayStartTime() const
         if (missing_part.has_source_parts)
             continue;
 
-        if (!oldest_time || missing_part.first_seen_time < oldest_time)
-            oldest_time = missing_part.first_seen_time;
+        if (!oldest_time || missing_part.rows_missing_since < oldest_time)
+            oldest_time = missing_part.rows_missing_since;
     }
 
     return oldest_time;

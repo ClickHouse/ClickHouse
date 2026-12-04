@@ -4980,7 +4980,9 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 - `CHECK TABLE`: the parts of the replica are checked against their checksums. A broken part is only reported, it is not fetched again.
 - The `system.replicas` table, the `/replicas_status` handler and the `max_replica_delay_for_distributed_queries` setting.
   The parts of the common set that the replica has to obtain are shown in place of the replication queue, and the columns about the replication log are zeros.
-  The delay of a replica is the time since it has learned about the oldest part whose rows it does not have.
+  The delay of a replica is the time since which it does not have the rows of some part: since the part was added to the table,
+  or since the replica has learned about it. A part that replaces such a part by a merge or a mutation on another replica
+  does not make the delay smaller.
   A replica that cannot synchronize with ClickHouse Keeper (it has no session, or its last synchronization has failed) does not know what it is missing,
   so its delay is not less than the time since its last successful synchronization, and it grows until the replica synchronizes again.
   The relative delay, which the `/replicas_status` handler compares with `min_relative_delay_to_close`, is how much the delay of the replica
