@@ -349,7 +349,7 @@ common_stress_job_config = Job.Config(
     timeout=3600 * 3,
 )
 common_integration_test_job_config = Job.Config(
-    pre_hooks=[SELECT_TESTS_HOOK],
+    pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, SELECT_TESTS_HOOK],
     name=JobNames.INTEGRATION,
     runs_on=[],  # from parametrize
     command="python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'",
@@ -358,6 +358,8 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/integration_test_job.py",
             "./ci/jobs/scripts/integration_tests_configs.py",
             "./ci/jobs/scripts/integration_coverage_export.py",
+            "./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py",
+            "./ci/jobs/scripts/log_export.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/find_tests.py",
             # The pre-hook runs that selection host-side; its result decides
