@@ -14,7 +14,7 @@ CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 1.), (toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 2 MINUTE, 2.)]), ('m', map('env', 'dev'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 3 MINUTE, 3.)]);
 SELECT metric_name, tags['env'] AS env FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY env;
 SELECT arrayJoin(arrayMap(x -> x.2, samples)) AS value FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY value;
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts'));
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts'));
 
 SELECT '--- inner target tables get the same rows ---';
 CREATE TABLE ts_ext_tags (id UUID, metric_name LowCardinality(String), tags Map(LowCardinality(String), String), CONSTRAINT c CHECK if(metric_name = 'bad_tags', sleepEachRow(0.2) != 0, 1)) ENGINE = ReplacingMergeTree ORDER BY (metric_name, id);
@@ -42,7 +42,7 @@ SELECT '--- an insert after a failure still writes all three tables ---';
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('env', 'stage'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 4 MINUTE, 5.)]);
 SELECT metric_name, tags['env'] AS env FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts) WHERE tags['env'] = 'stage';
 SELECT arrayJoin(arrayMap(x -> x.2, samples)) AS value FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY value;
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts'));
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts'));
 
 SELECT '--- early block commit still rejects a bad metric name ---';
 CREATE TABLE ext_samples_dest (timestamp DateTime64(3)) ENGINE = MergeTree ORDER BY timestamp;
@@ -83,36 +83,36 @@ INSERT INTO ts_fail (metric_name, tags, samples) VALUES ('ok', map('env', 'prod'
 INSERT INTO ts_fail (metric_name, tags, samples) VALUES ('bad', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 42.)]); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_fail) WHERE metric_name = 'bad';
 SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_fail) WHERE arrayExists(x -> x.2 >= 40, samples);
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_fail')) AND arrayExists(x -> x.2 >= 40, samples);
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_fail')) AND arrayExists(x -> x.2 >= 40, samples);
 SELECT count() FROM fail_mv_dest WHERE metric_name = 'bad';
 SELECT metric_name FROM fail_mv_dest ORDER BY metric_name;
 SELECT '--- max_threads = 1 ---';
 INSERT INTO ts_fail (metric_name, tags, samples) SETTINGS max_threads = 1 VALUES ('bad_sync', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 41.)]); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_fail) WHERE arrayExists(x -> x.2 >= 40, samples);
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_fail')) AND arrayExists(x -> x.2 >= 40, samples);
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_fail')) AND arrayExists(x -> x.2 >= 40, samples);
 SELECT count() FROM fail_mv_dest WHERE metric_name = 'bad_sync';
 SELECT '--- a later block failure leaves no recent rows for that block ---';
 INSERT INTO ts_fail (metric_name, tags, samples) SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0, max_insert_block_size = 1 SELECT if(number = 0, 'good_block', 'bad_block'), map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, if(number = 0, toFloat64(1), toFloat64(42)))] FROM numbers(2); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT arrayJoin(arrayMap(x -> x.2, samples)) AS value FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_fail) ORDER BY value;
-SELECT arrayJoin(arrayMap(x -> x.2, samples)) AS value FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_fail')) ORDER BY value;
+SELECT arrayJoin(arrayMap(x -> x.2, samples)) AS value FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_fail')) ORDER BY value;
 SELECT count() FROM fail_mv_dest WHERE metric_name = 'bad_block';
 
 SELECT '--- a partitioned recent target keeps no rows when samples fail ---';
 CREATE TABLE ts_part ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000, store_time_ranges = 0, recent_samples_partition_by = 'toDate(bucket)' SAMPLES INNER COLUMNS (guard SimpleAggregateFunction(max, UInt8) MATERIALIZED throwIf((sleepEachRow(0.3) + arrayExists(x -> x.2 >= 40, samples)) != 0, 'bad')) TAGS INNER ENGINE = Memory METRIC FAMILIES INNER ENGINE = Memory;
 INSERT INTO ts_part (metric_name, tags, samples) SETTINGS max_insert_delayed_streams_for_parallel_write = 0 VALUES ('m', map('env', 'prod'), [(toDateTime64('2020-01-01 00:00:00', 3), 42.), (toDateTime64('2020-01-02 00:00:00', 3), 43.)]); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_part);
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_part'));
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_part')) AND arrayExists(x -> x.2 = 42, samples);
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_part'));
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_part')) AND arrayExists(x -> x.2 = 42, samples);
 SELECT '--- max_insert_delayed_streams_for_parallel_write = 6 ---';
 INSERT INTO ts_part (metric_name, tags, samples) SETTINGS max_insert_delayed_streams_for_parallel_write = 6 VALUES ('m6', map('env', 'prod'), [(toDateTime64('2020-01-01 00:00:00', 3), 42.), (toDateTime64('2020-01-02 00:00:00', 3), 43.)]); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_part);
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_part'));
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_part')) AND arrayExists(x -> x.2 = 42, samples);
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_part'));
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_part')) AND arrayExists(x -> x.2 = 42, samples);
 
 SELECT '--- a recent target stores a default column ---';
 CREATE TABLE ts_def ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000, store_time_ranges = 0 RECENT SAMPLES INNER COLUMNS (extra UInt8 DEFAULT 7) RECENT SAMPLES INNER ENGINE = AggregatingMergeTree SETTINGS allow_dimensions_outside_sorting_key = 1 TAGS INNER ENGINE = Memory METRIC FAMILIES INNER ENGINE = Memory;
 INSERT INTO ts_def (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(toStartOfHour(now64(3)), 3) + INTERVAL 1 MINUTE, 1.)]);
-SELECT extra FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_def'));
+SELECT extra FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_def'));
 
 SELECT '--- rejected sample ---';
 CREATE TABLE ts_vb_tags (id UUID, metric_name LowCardinality(String), tags Map(LowCardinality(String), String)) ENGINE = Memory;
@@ -165,7 +165,7 @@ SELECT '--- the same insert with a recent samples table ---';
 CREATE TABLE ts_strict_recent ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 864000, store_time_ranges = 0, samples_partition_by = 'toDate(bucket)', recent_samples_partition_by = 'toDate(bucket)' TAGS INNER ENGINE = Memory METRIC FAMILIES INNER ENGINE = Memory;
 INSERT INTO ts_strict_recent (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [('2027-01-01 00:00:00.000', 1.), ('2027-01-02 00:00:00.000', 2.), ('2027-01-03 00:00:00.000', 3.), ('2027-01-04 00:00:00.000', 4.)]);
 SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_strict_recent);
-SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = {CLICKHOUSE_DATABASE:String} AND name = 'ts_strict_recent'));
+SELECT count() FROM merge({CLICKHOUSE_DATABASE:String}, '^\\.inner_id\\.recentsamples\\.') WHERE _table = '.inner_id.recentsamples.' || toString((SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'ts_strict_recent'));
 SET use_strict_insert_block_limits = 0;
 
 SELECT '--- part-count admission is checked once per insert ---';
