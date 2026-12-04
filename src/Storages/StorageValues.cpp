@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Common/typeid_cast.h>
 
 
 namespace DB
@@ -196,6 +197,11 @@ Pipe StorageValues::takePreparedPipe(const Names & column_names, const StorageSn
     });
 
     return std::move(prepared_pipe);
+}
+
+bool StorageValues::isPreparedPipeReadStep(const IQueryPlanStep & step)
+{
+    return typeid_cast<const ReadFromPreparedPipeStep *>(&step) != nullptr;
 }
 
 std::optional<UInt64> StorageValues::totalRows(ContextPtr) const

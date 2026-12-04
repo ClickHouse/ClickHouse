@@ -7,6 +7,8 @@
 namespace DB
 {
 
+class IQueryPlanStep;
+
 /* One block storage used for values table function
  * It's structure is similar to IStorageSystemOneBlock
  */
@@ -66,6 +68,10 @@ public:
 
     /// Unknown for a prepared pipe: its rows are not materialized until it is read.
     std::optional<UInt64> totalRows(ContextPtr) const override;
+
+    /// Whether the step reads the prepared pipe of a `StorageValues`. Its data exists only for the query that reads it,
+    /// as the block of `StorageValues` read through `ReadFromStorageStep`.
+    static bool isPreparedPipeReadStep(const IQueryPlanStep & step);
 
     /// Returns the prepared pipe if no step has taken it.
     std::optional<Pipe> extractPreparedPipe();
