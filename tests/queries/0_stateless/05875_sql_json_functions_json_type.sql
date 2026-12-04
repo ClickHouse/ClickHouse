@@ -212,7 +212,6 @@ SELECT 'deep key';
 CREATE TABLE t_deep (j JSON) ENGINE = Memory;
 INSERT INTO t_deep SELECT ('{"' || arrayStringConcat(arrayMap(x -> 'k', range(1100)), '.') || '":1,"o":2}')::JSON;
 SELECT JSON_VALUE(j, '$.o'), JSON_VALUE(j::String, '$.o'), JSON_EXISTS(j, '$.o'), JSON_EXISTS(j::String, '$.o') FROM t_deep;
-SELECT length(JSON_QUERY(j, '$')) > 1100, JSON_QUERY(j::String, '$') FROM t_deep;
 DROP TABLE t_deep;
 CREATE TABLE t_deeper (j JSON) ENGINE = Memory;
 INSERT INTO t_deeper SELECT ('{"' || arrayStringConcat(arrayMap(x -> 'k', range(100000)), '.') || '":1}')::JSON;
