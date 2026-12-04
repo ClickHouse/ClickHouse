@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <cstddef>
 #include <optional>
@@ -248,7 +249,7 @@ std::vector<RemoteDescriptionShard> parseRemoteDescriptionWithFailover(
     bool limit_total_addresses = true);
 
 /// Parse remote description for external database (MySQL or PostgreSQL).
-std::vector<std::pair<String, uint16_t>> parseRemoteDescriptionForExternalDatabase(
+VectorWithMemoryTracking<std::pair<String, uint16_t>> parseRemoteDescriptionForExternalDatabase(
     const String & description, size_t max_addresses, UInt16 default_port, const RemoteDescriptionCaller & caller);
 
 }

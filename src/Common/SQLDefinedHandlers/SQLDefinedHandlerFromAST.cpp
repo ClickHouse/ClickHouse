@@ -406,7 +406,7 @@ SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
     }
 
     if (create.methods && !create.methods->empty())
-        handler->methods = *create.methods;
+        handler->methods.assign(create.methods->begin(), create.methods->end());
     else
         handler->methods = {"GET"};
 
@@ -521,7 +521,7 @@ SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
     normalized_create.cluster.clear();
     /// PROTOCOL ANY is the same as an omitted clause on CREATE, so it is normalized away.
     normalized_create.reset_protocol = false;
-    normalized_create.methods = handler->methods;
+    normalized_create.methods.emplace(handler->methods.begin(), handler->methods.end());
     normalized_create.handler_type = type;
     handler->create_statement = normalized_create.formatWithSecretsOneLine();
 

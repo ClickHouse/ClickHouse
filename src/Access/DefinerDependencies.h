@@ -2,6 +2,7 @@
 
 #include <Core/UUID.h>
 #include <Interpreters/StorageID.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <memory>
 #include <mutex>
@@ -36,7 +37,7 @@ public:
     bool hasDependencies(const String & definer) const;
 
     /// Replaces the definers of all SQL-defined HTTP handlers (handler name -> definer), releasing the unused ones.
-    void setHandlerDefiners(const std::unordered_map<String, String> & handler_to_definer);
+    void setHandlerDefiners(const UnorderedMapWithMemoryTracking<String, String> & handler_to_definer);
 
     /// Adds a definer of a handler, keeping its other ones, until the next `setHandlerDefiners`.
     void addHandlerDefiner(const String & handler, const String & definer);

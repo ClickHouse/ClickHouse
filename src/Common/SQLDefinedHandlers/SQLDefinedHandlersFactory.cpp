@@ -5,6 +5,9 @@
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTDropHandlerQuery.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
@@ -81,7 +84,7 @@ namespace
 
 void reconcileDefiners(const SQLDefinedHandlers & handlers)
 {
-    std::unordered_map<String, String> handler_definers; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `DefinerDependencies::setHandlerDefiners`
+    UnorderedMapWithMemoryTracking<String, String> handler_definers;
     for (const auto & [name, handler] : handlers)
         if (handler->sql_security_type == SQLSecurityType::DEFINER && handler->definer)
             handler_definers.emplace(name, *handler->definer);
@@ -119,6 +122,8 @@ void SQLDefinedHandlersFactory::resyncAfterUncertainWrite(
         tryLogCurrentException(log, fmt::format(
             "Could not re-read the handlers after an uncertain write of handler `{}`, dropping it from the local snapshot",
             handler_name));
+        /// An exception here would replace the one of the write and skip failing closed
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         loaded_handlers.erase(handler_name);
         rebuildSnapshot(lock, /* reconcile_definers */ false);
         /// The write may be durable, so its definer cannot be dropped either.
@@ -159,7 +164,7 @@ bool protocolsOverlap(const std::optional<String> & a, const std::optional<Strin
     return *a == *b;
 }
 
-bool methodsOverlap(const std::vector<String> & a, const std::vector<String> & b) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `SQLDefinedHandler::methods`
+bool methodsOverlap(const VectorWithMemoryTracking<String> & a, const VectorWithMemoryTracking<String> & b)
 {
     for (const auto & m : a)
         if (std::find(b.begin(), b.end(), m) != b.end())
@@ -253,6 +258,8 @@ void SQLDefinedHandlersFactory::createFromSQL(const ASTCreateHandlerQuery & quer
         loaded_handlers.erase(it);
         throw;
     }
+    /// The handler is stored, so the state in memory must follow it
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     snapshot = std::move(new_snapshot);
     reconcileDefiners(loaded_handlers);
 }
@@ -311,6 +318,8 @@ void SQLDefinedHandlersFactory::createReplicated(const ASTCreateHandlerQuery & q
 
         if (stored)
         {
+            /// The handler is stored, so the state in memory must follow it
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             current.emplace(query.handler_name, handler);
             loaded_handlers = std::move(current);
             rebuildSnapshot(lock, /* reconcile_definers */ true);
@@ -356,6 +365,8 @@ void SQLDefinedHandlersFactory::removeFromSQL(const ASTDropHandlerQuery & query)
         loaded_handlers.insert(std::move(node));
         throw;
     }
+    /// The handler is removed from storage, so the state in memory must follow it
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     snapshot = std::move(new_snapshot);
     reconcileDefiners(loaded_handlers);
     LOG_INFO(log, "Dropped handler `{}`", query.handler_name);
@@ -394,8 +405,11 @@ void SQLDefinedHandlersFactory::removeReplicated(const ASTDropHandlerQuery & que
     /// so that even if that reload throws (a transient Keeper read error, or another stored handler that fails
     /// to parse) this replica fail-closes and stops serving a handler the source of truth no longer has, rather
     /// than keeping it until the background watch eventually fires.
-    loaded_handlers.erase(query.handler_name);
-    rebuildSnapshot(lock, /* reconcile_definers */ false);
+    {
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+        loaded_handlers.erase(query.handler_name);
+        rebuildSnapshot(lock, /* reconcile_definers */ false);
+    }
 
     /// Then rebuild the local snapshot from the now-current persistent state to also pick up any concurrent
     /// changes and re-arm the update watch. This matters in the stale-cache direction too: if this replica
@@ -500,6 +514,8 @@ bool SQLDefinedHandlersFactory::updateFromSQL(
         throw;
     }
 
+    /// The new definition is stored, so the state in memory must follow it
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
     snapshot = std::move(new_snapshot);
     reconcileDefiners(loaded_handlers);
     return true;
@@ -564,6 +580,8 @@ bool SQLDefinedHandlersFactory::updateReplicated(
 
         if (stored)
         {
+            /// The new definition is stored, so the state in memory must follow it
+            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             current[alter_query.handler_name] = updated;
             loaded_handlers = std::move(current);
             rebuildSnapshot(lock, /* reconcile_definers */ true);
