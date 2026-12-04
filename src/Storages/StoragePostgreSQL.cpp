@@ -896,21 +896,44 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         /// translated in full or the query fails (see `transformMutationPredicateForExternalDatabase`),
         /// and each predicate column must be provably equivalent between the two engines, because a
         /// mutation commits whatever the remote matched and cannot re-filter it locally.
+
+        /// The columns the predicate actually references. The structure fetch below is restricted to them,
+        /// because it does more than read catalog attributes — it maps every requested column to a
+        /// ClickHouse type and probes array dimensions — and a column the predicate does not touch must
+        /// not be able to fail the delete (e.g. an unrelated empty array, whose dimensions cannot be
+        /// inferred, or a remote type that does not map). Only the referenced columns are validated.
+        NameSet predicate_column_names;
+        {
+            std::function<void(const ASTPtr &)> collect_identifiers = [&](const ASTPtr & node)
+            {
+                if (const auto * identifier = node->as<ASTIdentifier>())
+                    predicate_column_names.insert(identifier->name());
+                for (const auto & child : node->children)
+                    collect_identifiers(child);
+            };
+            collect_identifiers(alter_command->predicate);
+        }
+
         /// Read the target's structure through the shared catalog fetch, in THIS transaction. It resolves
         /// the same relation the delete targets (from the same table name and schema `quoted_table` above
-        /// is built from, honouring the search path), and returns each column's raw type OID, nullability
-        /// and collation determinism — the untranslated facts the equivalence check needs.
-        const auto remote_structure = fetchPostgreSQLTableStructure(
-            tx, remote_table_or_query.getTableName(), remote_table_schema,
-            /*use_nulls=*/true, /*with_primary_key=*/false, /*with_replica_identity_index=*/false, /*columns=*/{});
-
+        /// is built from, honouring the search path), and returns each referenced column's raw type OID,
+        /// nullability and collation determinism — the untranslated facts the equivalence check needs. A
+        /// predicate with no column reference (e.g. a constant) needs no validation, so the fetch is
+        /// skipped entirely rather than reading the whole table.
         std::unordered_map<String, RemoteColumnForMutation> remote_columns;
-        if (remote_structure.physical_columns)
-            for (const auto & [name, attr] : remote_structure.physical_columns->attributes)
-                remote_columns.emplace(name, RemoteColumnForMutation{
-                    .type_oid = attr.atttypid,
-                    .collation_is_deterministic = attr.collation_is_deterministic,
-                    .is_nullable = !attr.attnotnull});
+        if (!predicate_column_names.empty())
+        {
+            const Strings referenced_columns(predicate_column_names.begin(), predicate_column_names.end());
+            const auto remote_structure = fetchPostgreSQLTableStructure(
+                tx, remote_table_or_query.getTableName(), remote_table_schema,
+                /*use_nulls=*/true, /*with_primary_key=*/false, /*with_replica_identity_index=*/false, referenced_columns);
+            if (remote_structure.physical_columns)
+                for (const auto & [name, attr] : remote_structure.physical_columns->attributes)
+                    remote_columns.emplace(name, RemoteColumnForMutation{
+                        .type_oid = attr.atttypid,
+                        .collation_is_deterministic = attr.collation_is_deterministic,
+                        .is_nullable = !attr.attnotnull});
+        }
 
         const String where = transformMutationPredicateForExternalDatabase(
             *alter_command->predicate,

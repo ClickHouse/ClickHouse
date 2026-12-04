@@ -2196,6 +2196,33 @@ def test_postgres_delete_supported_type_predicates(started_cluster):
     cursor.execute("DROP TABLE test_delete_types")
 
 
+def test_postgres_delete_unrelated_column_not_validated(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_unrelated")
+    # `a` is an empty array created via CREATE TABLE AS, so its `attndims` is 0 and PostgreSQL cannot
+    # infer its dimensions. The structure fetch used to read (and so probe) every column of the table;
+    # a column the predicate does not touch must not be able to fail an otherwise valid delete.
+    cursor.execute(
+        "CREATE TABLE test_delete_unrelated AS "
+        "SELECT g AS id, ARRAY[]::integer[] AS a FROM generate_series(1, 3) AS g"
+    )
+    cursor.execute("ALTER TABLE test_delete_unrelated ALTER COLUMN id SET NOT NULL")
+    node1.query(
+        f"CREATE TABLE test.pg_delete_unrelated (id Int32, a Array(Nullable(Int32))) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_unrelated', 'postgres', '{pg_pass}')"
+    )
+
+    # The predicate only references `id`, so only `id` is validated; the unrelated empty-array column
+    # `a` is not fetched, and the integer delete is pushed down for both syntaxes.
+    node1.query("DELETE FROM test.pg_delete_unrelated WHERE id = 1")
+    node1.query("ALTER TABLE test.pg_delete_unrelated DELETE WHERE id = 2")
+    cursor.execute("SELECT id FROM test_delete_unrelated ORDER BY id")
+    assert cursor.fetchall() == [(3,)]
+
+    node1.query("DROP TABLE test.pg_delete_unrelated")
+    cursor.execute("DROP TABLE test_delete_unrelated")
+
+
 def test_postgres_delete_type_mismatch_rejected(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     cursor.execute("DROP TABLE IF EXISTS test_delete_mismatch")
