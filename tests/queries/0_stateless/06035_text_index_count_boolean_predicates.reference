@@ -59,7 +59,9 @@
 79250
 159100
 159100
--- materialized postings
+-- materialized postings: a predicate tree is read as before, a single predicate is still counted
+0
+1
 81133
 76966
 79850
@@ -123,3 +125,32 @@ Far-apart matches in a large part
 200
 999797
 5
+A rare token with a common one
+1	1	1	300	299	1	1	300
+1
+1
+1
+1
+1
+1
+1
+1
+300
+300
+299
+299
+1
+1
+1
+1
+300
+300
+0
+1
+1
+300
+Uncompressed postings: a predicate tree is read as before, a single predicate is still counted
+0
+1
+334
+334

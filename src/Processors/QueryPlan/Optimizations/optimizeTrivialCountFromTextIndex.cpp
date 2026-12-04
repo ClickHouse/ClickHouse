@@ -23,7 +23,9 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/IPostingListCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 
@@ -40,6 +42,7 @@ namespace Setting
 {
     extern const SettingsBool serialize_query_plan;
     extern const SettingsInt64 max_partitions_to_read;
+    extern const SettingsTextIndexPostingListApplyMode text_index_posting_list_apply_mode;
 }
 namespace MergeTreeSetting
 {
@@ -362,6 +365,16 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     /// In the `All` global mode, the analysis of a part fails all queries once one fails, which is right only for a conjunction.
     if ((has_not || hasPredicateType(resolved.predicate, Predicate::Type::Or)) && resolved.condition->getGlobalSearchMode() != TextSearchMode::Any)
         return {};
+
+    /// Without lazy cursors over compressed postings, a predicate tree would read every posting list whole.
+    if (resolved.predicate.type != Predicate::Type::Query)
+    {
+        const auto * text_index = typeid_cast<const MergeTreeIndexText *>(resolved.index.index.get());
+        const auto * codec = text_index ? text_index->getPostingListCodec() : nullptr;
+        if (resolved.condition->getContext()->getSettingsRef()[Setting::text_index_posting_list_apply_mode] != TextIndexPostingListApplyMode::Lazy
+            || !codec || codec->getType() == IPostingListCodec::Type::None)
+            return {};
+    }
 
     return resolved;
 }

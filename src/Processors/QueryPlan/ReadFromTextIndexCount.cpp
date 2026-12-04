@@ -262,35 +262,68 @@ bool valueWithoutPostings(const PredicateCursors & predicate)
     }
 }
 
-/// The first row at or after `row` that can hold a posting of a query of `predicate`, without moving the cursors.
-size_t nextPostingRow(const PredicateCursors & predicate, size_t row)
+/// The first row at or after `row` where `predicate` can differ from `valueWithoutPostings`, without moving the cursors.
+size_t nextChangingRow(const PredicateCursors & predicate, size_t row)
 {
-    size_t next_row = std::numeric_limits<size_t>::max();
+    constexpr size_t no_row = std::numeric_limits<size_t>::max();
 
-    for (const auto & child : predicate.children)
-        next_row = std::min(next_row, nextPostingRow(child, row));
-
-    for (const auto * token_info : predicate.token_infos)
+    switch (predicate.type)
     {
-        const auto & ranges = token_info->ranges;
-        const auto * it = std::lower_bound(ranges.begin(), ranges.end(), row, [](const RowsRange & range, size_t r) { return range.end < r; });
-        if (it != ranges.end())
-            next_row = std::min(next_row, std::max(row, it->begin));
-    }
+        case Predicate::Type::Query:
+        {
+            /// `Any` can be true from the first posting of any list, `All` only once every list has had a posting.
+            const bool is_all = predicate.search_mode == TextSearchMode::All;
+            size_t next_row = is_all ? 0 : no_row;
+            size_t num_lists = 0;
 
-    if (predicate.folded_postings)
-    {
-        const auto & postings = *predicate.folded_postings;
-        const auto * it = std::lower_bound(postings.begin(), postings.end(), row);
-        if (it != postings.end())
-            next_row = std::min(next_row, static_cast<size_t>(*it));
-    }
+            auto add_list_row = [&](size_t list_row)
+            {
+                next_row = is_all ? std::max(next_row, list_row) : std::min(next_row, list_row);
+                ++num_lists;
+            };
 
-    return next_row;
+            for (const auto * token_info : predicate.token_infos)
+            {
+                const auto & ranges = token_info->ranges;
+                const auto * it = std::lower_bound(ranges.begin(), ranges.end(), row, [](const RowsRange & range, size_t r) { return range.end < r; });
+                add_list_row(it == ranges.end() ? no_row : std::max(row, it->begin));
+            }
+
+            if (predicate.folded_postings)
+            {
+                const auto & postings = *predicate.folded_postings;
+                const auto * it = std::lower_bound(postings.begin(), postings.end(), row);
+                add_list_row(it == postings.end() ? no_row : static_cast<size_t>(*it));
+            }
+
+            return num_lists ? next_row : no_row;
+        }
+        case Predicate::Type::Not:
+            return nextChangingRow(predicate.children.front(), row);
+        case Predicate::Type::And:
+        case Predicate::Type::Or:
+        {
+            /// A false `and` (a true `or`) keeps its value until all its children of that value can change.
+            const bool value = valueWithoutPostings(predicate);
+            const bool use_max = (predicate.type == Predicate::Type::And) != value;
+            size_t next_row = use_max ? 0 : no_row;
+
+            for (const auto & child : predicate.children)
+            {
+                if (use_max && valueWithoutPostings(child) != value)
+                    continue;
+
+                const size_t child_row = nextChangingRow(child, row);
+                next_row = use_max ? std::max(next_row, child_row) : std::min(next_row, child_row);
+            }
+
+            return next_row;
+        }
+    }
 }
 
-/// Counts the rows of the part where `predicate` is true. The windows start at the next posting of any query,
-/// and the rows before it all have the value of the predicate where every query is false.
+/// Counts the rows of the part where `predicate` is true. The windows start at the next row where it can differ
+/// from its value without postings, and the rows before that row all have that value.
 template <typename CheckCancelledCallback>
 UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled)
 {
@@ -305,13 +338,13 @@ UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows,
     {
         check_cancelled();
 
-        const size_t next_posting_row = std::min(nextPostingRow(predicate, row_offset), part_rows);
-        if (next_posting_row > row_offset)
+        const size_t next_changing_row = std::min(nextChangingRow(predicate, row_offset), part_rows);
+        if (next_changing_row > row_offset)
         {
             if (value_without_postings)
-                count += next_posting_row - row_offset;
+                count += next_changing_row - row_offset;
 
-            row_offset = next_posting_row;
+            row_offset = next_changing_row;
             continue;
         }
 

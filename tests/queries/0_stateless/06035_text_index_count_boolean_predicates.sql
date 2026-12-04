@@ -11,6 +11,7 @@ SET max_rows_to_group_by = 0; -- make_distributed_plan rejects a nonzero limit
 SET make_distributed_plan = 0;
 SET serialize_query_plan = 0;
 SET use_query_condition_cache = 0; -- keeps the granules of a repeated filter from being dropped before the optimization runs
+SET text_index_posting_list_apply_mode = 'lazy'; -- a predicate tree is counted only with lazy cursors
 
 DROP TABLE IF EXISTS tab;
 
@@ -111,8 +112,10 @@ SELECT count() FROM tab WHERE NOT hasToken(s, 'missing');
 SELECT count() FROM tab WHERE hasToken(s, 'missing') OR NOT hasAllTokens(s, ['alpha', 'missing']);
 SET text_index_postings_intersection_algorithm = 'auto';
 
-SELECT '-- materialized postings';
+SELECT '-- materialized postings: a predicate tree is read as before, a single predicate is still counted';
 SET text_index_posting_list_apply_mode = 'materialize';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab WHERE hasToken(s, 'alpha')) WHERE explain LIKE '%ReadFromTextIndexCount%';
 SELECT count() FROM tab WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta');
 SELECT count() FROM tab WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'beta');
 SELECT count() FROM tab WHERE NOT hasToken(s, 'alpha');
@@ -171,7 +174,7 @@ ORDER BY id
 SETTINGS add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO tab_partial SELECT number, if(number % 2 = 0, 'alpha beta', 'gamma') FROM numbers(1000);
-ALTER TABLE tab_partial ADD INDEX idx s TYPE text(tokenizer = splitByNonAlpha);
+ALTER TABLE tab_partial ADD INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking');
 SYSTEM STOP MERGES tab_partial;
 INSERT INTO tab_partial SELECT number, if(number % 4 = 0, 'alpha', '') FROM numbers(1000);
 
@@ -253,3 +256,70 @@ SELECT count() FROM tab_sparse WHERE hasAllTokens(s, ['alpha', 'delta']) OR hasA
 SET text_index_posting_list_apply_mode = 'lazy';
 
 DROP TABLE tab_sparse;
+
+SELECT 'A rare token with a common one';
+
+CREATE TABLE tab_common
+(
+    id UInt64,
+    s String,
+    INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', posting_list_block_size = 128)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 0;
+
+-- 300000 rows, about 5 count windows. `normal` is in all rows but 299, `alpha` in two of them, `event` in the other 298.
+INSERT INTO tab_common SELECT number, multiIf(number = 70000, 'alpha', number = 250000, 'alpha normal', number % 1000 = 0, 'event', 'normal') FROM numbers(300000);
+
+SELECT countIf(hasToken(s, 'alpha') AND hasToken(s, 'normal')), countIf(hasToken(s, 'normal') AND hasToken(s, 'alpha')), countIf(hasToken(s, 'alpha') AND NOT hasToken(s, 'normal')), countIf(hasToken(s, 'alpha') OR NOT hasToken(s, 'normal')), countIf((hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal'))), countIf(hasToken(s, 'alpha') AND NOT (hasToken(s, 'normal') OR hasToken(s, 'missing'))), countIf(hasAllTokens(s, ['alpha', 'normal']) OR hasToken(s, 'missing')), countIf(NOT (hasToken(s, 'normal') AND NOT hasToken(s, 'alpha'))) FROM tab_common SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes = 0;
+
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') OR NOT hasToken(s, 'normal')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal');
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE hasToken(s, 'normal') AND hasToken(s, 'alpha');
+SELECT count() FROM tab_common WHERE hasToken(s, 'normal') AND hasToken(s, 'alpha') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal');
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') OR NOT hasToken(s, 'normal');
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') OR NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE (hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal'));
+SELECT count() FROM tab_common WHERE (hasToken(s, 'alpha') AND hasToken(s, 'normal')) OR (hasToken(s, 'event') AND NOT hasToken(s, 'normal')) SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND NOT (hasToken(s, 'normal') OR hasToken(s, 'missing'));
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND NOT (hasToken(s, 'normal') OR hasToken(s, 'missing')) SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE hasAllTokens(s, ['alpha', 'normal']) OR hasToken(s, 'missing');
+SELECT count() FROM tab_common WHERE hasAllTokens(s, ['alpha', 'normal']) OR hasToken(s, 'missing') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_common WHERE NOT (hasToken(s, 'normal') AND NOT hasToken(s, 'alpha'));
+SELECT count() FROM tab_common WHERE NOT (hasToken(s, 'normal') AND NOT hasToken(s, 'alpha')) SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+SET text_index_posting_list_apply_mode = 'materialize';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_common WHERE hasToken(s, 'alpha')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') AND hasToken(s, 'normal');
+SELECT count() FROM tab_common WHERE hasToken(s, 'alpha') OR NOT hasToken(s, 'normal');
+SET text_index_posting_list_apply_mode = 'lazy';
+
+DROP TABLE tab_common;
+
+SELECT 'Uncompressed postings: a predicate tree is read as before, a single predicate is still counted';
+
+CREATE TABLE tab_uncompressed
+(
+    id UInt64,
+    s String,
+    INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'none')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO tab_uncompressed SELECT number, if(number % 3 = 0, 'alpha', 'normal') FROM numbers(1000);
+
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal');
+SELECT count() FROM tab_uncompressed WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'normal') SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+DROP TABLE tab_uncompressed;
