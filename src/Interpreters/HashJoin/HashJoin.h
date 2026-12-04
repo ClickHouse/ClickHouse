@@ -315,7 +315,12 @@ public:
     size_t getTotalByteCount() const final;
     /// Number of right-side rows ingested into the build. Zero once `releaseJoinedBlocks` has taken the data: a query
     /// that fails after that still reports its joins to `system.joins_log`.
-    size_t getRightTableRowCount() const { return data ? data->rows_to_join : 0; }
+    size_t getRightTableRowCount() const
+    {
+        if (!data)
+            return 0;
+        return data->rows_to_join;
+    }
     /// Peak bytes the build occupied
     size_t getPeakBuildBytes() const { return peak_build_bytes; }
 
