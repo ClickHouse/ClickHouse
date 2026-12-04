@@ -9,6 +9,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/joinDispatch.h>
 #include <base/scope_guard.h>
+#include <base/unit.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTracker.h>
@@ -52,6 +53,8 @@ namespace
 constexpr double round_target_fill = 0.53;
 /// The same for a bucket in the Robin Hood mode, which grows only above 0.9.
 constexpr double robin_hood_round_target_fill = 0.8;
+/// The largest tables that `HashJoin::sparserPlan` gives.
+constexpr size_t sparser_round_max_table_bytes = 4_MiB;
 /// A `RowRefList` node in the arena, which an `ALL` map allocates for a repeated key.
 constexpr size_t row_ref_list_node_bytes = sizeof(RowRefList::Batch);
 /// The keys-stopped test asks for an early round after two windows in a row in which fewer than 1 row in 16 brought a new key.
@@ -305,7 +308,23 @@ std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const Roun
     return smaller;
 }
 
-HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, bool grown) const
+std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const RoundPlan & plan) const
+{
+    const HashJoinTable & table = *data->tables.front();
+    const size_t cells = 2 * plan.bucket_cells;
+    const size_t buckets = table.roundBuckets();
+    /// A map of one bucket gets slower lookups once it leaves the L2 cache, whatever its fill.
+    if (buckets <= 1 || !plan.bucket_cells || plan.robin_hood || table.robinHoodBucket(cells))
+        return {};
+    /// Not below the fill of a bucket that grew by 4 times, 1/8.
+    if (static_cast<double>(keys) / static_cast<double>(buckets) <= static_cast<double>(plan.bucket_cells) / 4)
+        return {};
+    if (JoinSpillBudget::mul(JoinSpillBudget::mul(cells, buckets), table.cellSize()) > sparser_round_max_table_bytes)
+        return {};
+    return planRound(keys, /*bucket_cells_limit=*/0, /*grown=*/false, /*min_bucket_cells=*/cells);
+}
+
+HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, bool grown, size_t min_bucket_cells) const
 {
     RoundPlan plan;
     const HashJoinTable & table = *data->tables.front();
@@ -327,6 +346,7 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
             plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / robin_hood_round_target_fill)));
             plan.robin_hood = true;
         }
+        plan.bucket_cells = std::max(plan.bucket_cells, min_bucket_cells);
         /// A bucket grows once it is half full, by 4 times while it is small: then it has fewer than 8 cells per key.
         if (grown)
             plan.bucket_cells = std::max(plan.bucket_cells, 2 * std::bit_ceil(static_cast<size_t>(std::ceil(2 * bucket_keys))));
@@ -1113,6 +1133,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         return candidate;
     };
     RoundPlan plan = with_old_buffers(planRound(keys));
+    /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not.
+    std::optional<RoundPlan> sparser;
+    if (last && !round->checks_limits)
+        if (const auto candidate = sparserPlan(keys, plan))
+            sparser = with_old_buffers(*candidate);
     if (auto query_context = CurrentThread::tryGetQueryContext())
         round->query_status = query_context->getProcessListElement();
     if (checked)
@@ -1132,7 +1157,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             spill_budget->release(candidate.transient_bytes);
             return true;
         };
-        bool admitted = admit(plan);
+        bool admitted = sparser && admit(*sparser);
+        if (admitted)
+            plan = *sparser;
+        else
+            admitted = admit(plan);
         if (!admitted)
         {
             if (const auto smaller = smallerPlan(keys, plan))
@@ -1159,6 +1188,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
+        if (sparser)
+            plan = *sparser;
         spill_budget->acquireUnchecked(plan.reserved_bytes);
     }
 

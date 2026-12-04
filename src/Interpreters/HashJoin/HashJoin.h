@@ -1045,10 +1045,12 @@ private:
         [[nodiscard]] size_t bytes() const;
     };
     /// With `grown`, the most the tables take when their buckets grow as the keys come, as an insert without rounds grows them.
-    RoundPlan planRound(size_t keys, size_t bucket_cells_limit = 0, bool grown = false) const;
+    RoundPlan planRound(size_t keys, size_t bucket_cells_limit = 0, bool grown = false, size_t min_bucket_cells = 0) const;
     /// The plan one table size smaller, if the keys fill it to at most the limit at which an insert grows a bucket. That limit is
     /// higher in the Robin Hood mode, which the plan takes only if the keys need it and the table allows it on memory pressure.
     std::optional<RoundPlan> smallerPlan(size_t keys, const RoundPlan & plan) const;
+    /// The plan one table size larger, if the tables stay small enough that a lower fill makes their lookups faster.
+    std::optional<RoundPlan> sparserPlan(size_t keys, const RoundPlan & plan) const;
 
     void updatePeakBuildBytes(size_t bytes)
     {
