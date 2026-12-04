@@ -370,7 +370,6 @@ ReadRangesRegistry::~ReadRangesRegistry()
 void ReadRangesRegistry::countAndFree()
 {
     size_t bytes = 0;
-    size_t freed = 0;
     for (auto & shard : shards)
     {
         /// Merged and freed after the lock.
@@ -381,13 +380,16 @@ void ReadRangesRegistry::countAndFree()
             ranges.swap(shard.ranges);
             merged = std::exchange(shard.merged, 0);
         }
-        freed += ranges.capacity();
+        const size_t capacity = ranges.capacity();
         merge(ranges, merged);
         for (const auto & range : ranges)
             bytes += range.end - range.begin;
+        /// Given back shard by shard, so that the readers waiting to grow their ranges go on after the first shards
+        /// of a sweep rather than after the whole of it.
+        Ranges().swap(ranges);
+        block->read_ranges.fetch_sub(capacity, std::memory_order_relaxed);
     }
     (duplicated ? block->duplicated_bytes_read : block->input_bytes_read).fetch_add(bytes, std::memory_order_relaxed);
-    block->read_ranges.fetch_sub(freed, std::memory_order_relaxed);
 }
 
 UInt64 ReadRangesRegistry::getFileKey(UInt64 part, std::string_view file_name)
