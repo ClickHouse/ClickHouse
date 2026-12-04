@@ -3,6 +3,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
@@ -104,6 +105,11 @@ std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr 
     const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
     for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
     {
+        /// a recursive CTE plans its reads at execution, so a plan with no read step does not show that the query reads no parts
+        if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->hasRecursiveCTETable())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
+
         StoragePtr storage;
         if (const auto * table = node->as<TableNode>())
             storage = table->getStorage();

@@ -14,3 +14,6 @@ a union of two tables
 a join of two tables
 a table function
 no FROM
+a recursive CTE
+a recursive CTE with a forced index
+a recursive CTE in a subquery
