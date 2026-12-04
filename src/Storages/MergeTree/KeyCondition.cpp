@@ -2244,7 +2244,7 @@ static bool applyFunctionChainToColumn(
 
     /// And cast it to the argument type of the first function in the chain
     auto in_argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*functions[0]));
-    if (mayRepresentedFixedStringFaceString(result_type, in_argument_type))
+    if (mayRepresentedFixedStringFaceString(*result_column, result_type, in_argument_type))
         return false;
     if (canBeSafelyCast(result_type, in_argument_type))
     {
@@ -2286,7 +2286,7 @@ static bool applyFunctionChainToColumn(
             return false;
 
         auto argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*func));
-        if (mayRepresentedFixedStringFaceString(result_type, argument_type) || !canBeSafelyCast(result_type, argument_type))
+        if (mayRepresentedFixedStringFaceString(*result_column, result_type, argument_type) || !canBeSafelyCast(result_type, argument_type))
             return false;
 
         result_column = castColumnAccurate({result_column, result_type, ""}, argument_type);
@@ -3204,7 +3204,7 @@ static bool convertColumnForDeterministicDag(
     /// A `FixedString(N, 'representation')` that faces a `String`, also nested in an `Array`, a `Tuple` or a `Map`, is a value with
     /// several spellings as text (`'ABCD'` and `'abcd'` in Hex). Its conversion is one of them, so it is not a point of the key space.
     if (!input_type->equals(*dag.input_type)
-        && (mayRepresentedFixedStringFaceString(input_type, dag.input_type)
+        && (mayRepresentedFixedStringFaceString(*input_column, input_type, dag.input_type)
             || !castColumnWithoutNulls(input_column, input_type, dag.input_type, out_cast_is_exact)))
         return false;
 
@@ -3890,7 +3890,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
 
         /// A `FixedString(N, 'representation')` element that faces a `String` of the key, also nested in an `Array`, a `Tuple` or a `Map`,
         /// stands for the several spellings of its bytes as text, and the conversion gives one of them.
-        if (mayRepresentedFixedStringFaceString(set_element_type, key_column_type))
+        if (mayRepresentedFixedStringFaceString(*set_column, set_element_type, key_column_type))
             return false;
 
         if (canBeSafelyCast(set_element_type, key_column_type))
@@ -6065,6 +6065,7 @@ std::vector<KeyCondition::ComparisonAtomCandidate> KeyCondition::collectComparis
             .const_value = transformed.value,
             .const_type = transformed.type,
             .const_is_fixed_string = transformed.is_fixed_string,
+            .const_column = nullptr,
             .is_relaxed = is_relaxed,
             .reverse_comparison = transformed.reverse_comparison});
     };
@@ -6125,6 +6126,7 @@ std::vector<KeyCondition::ComparisonAtomCandidate> KeyCondition::collectComparis
                 .const_value = const_value,
                 .const_type = const_type,
                 .const_is_fixed_string = isFixedStringConstant(const_value, *constant_for_transform.column, const_type),
+                .const_column = constant_for_transform.column,
                 .is_relaxed = false});
         }
     }
@@ -6307,7 +6309,8 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
         /// A `FixedString(N, 'representation')` constant that faces a `String` of the key, also nested in an `Array`, a `Tuple` or a `Map`, or carried
         /// by a `Dynamic` or a `Variant`, stands for the several spellings of its bytes as text. A `Field` keeps the bytes of such a value,
         /// and the conversion reads them as the text of one value.
-        if (mayRepresentedFixedStringFaceString(const_type, key_expr_type_not_null))
+        if (candidate.const_column ? mayRepresentedFixedStringFaceString(*candidate.const_column, const_type, key_expr_type_not_null)
+                                   : representedFixedStringFacesString(const_type, key_expr_type_not_null))
             return std::nullopt;
 
         /// The same for a key that holds a `FixedString(N, 'representation')`: a `Dynamic` or a `Variant` element of the constant is

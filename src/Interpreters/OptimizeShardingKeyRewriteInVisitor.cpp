@@ -10,6 +10,8 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context_fwd.h>
@@ -221,12 +223,17 @@ public:
             /// and a rebuilt tuple would lose their types. Leave the list as it is: the shard filters it.
             /// A `Dynamic` or a `Variant` can hold such a value too. The members of an `IN` list are the elements of a `Tuple`.
             const auto constant_type = constant->getResultType();
-            bool member_may_be_represented = mayRepresentedFixedStringFaceString(constant_type, column->getResultType());
-            if (const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get()))
-                for (const auto & element_type : constant_tuple->getElements())
-                    member_may_be_represented |= mayRepresentedFixedStringFaceString(element_type, column->getResultType());
-            if (hasFixedStringWithTextRepresentation(*column->getResultType()) || hasFixedStringWithTextRepresentation(*constant_type)
-                || member_may_be_represented)
+            const auto column_type = column->getResultType();
+            const IColumn & constant_column = *constant->getColumn();
+            bool member_may_be_represented = mayRepresentedFixedStringFaceString(constant_column, constant_type, column_type);
+            const auto * constant_tuple_type = typeid_cast<const DataTypeTuple *>(constant_type.get());
+            const auto * constant_tuple_column = typeid_cast<const ColumnTuple *>(
+                isColumnConst(constant_column) ? &assert_cast<const ColumnConst &>(constant_column).getDataColumn() : &constant_column);
+            if (constant_tuple_type && constant_tuple_column && constant_tuple_column->tupleSize() == constant_tuple_type->getElements().size())
+                for (size_t i = 0; i < constant_tuple_type->getElements().size(); ++i)
+                    member_may_be_represented |= mayRepresentedFixedStringFaceString(
+                        constant_tuple_column->getColumn(i), constant_tuple_type->getElements()[i], column_type);
+            if (hasFixedStringWithTextRepresentation(*column_type) || hasFixedStringWithTextRepresentation(*constant_type) || member_may_be_represented)
                 return;
 
             if (isTuple(constant->getResultType()))

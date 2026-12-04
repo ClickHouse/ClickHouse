@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/IColumn_fwd.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Formats/FormatSettings.h>
@@ -100,10 +101,14 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type);
 /// default value of a NULL row or of the dictionary of a `LowCardinality`.
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
-/// Whether a value of `value_type` that is a `FixedString(N, 'representation')`, or can be one, faces a `String` of `string_type`, also nested
-/// in the elements of an `Array`, a `Tuple` or a `Map`. A `Dynamic` and a `Variant` can be one, as their type does not tell the type of the value.
-/// Converting the value to the `String` gives one spelling of its bytes, so the result is not a bound of the `String`.
-bool mayRepresentedFixedStringFaceString(const DataTypePtr & value_type, const DataTypePtr & string_type);
+/// Whether a value of `value_type` that is a `FixedString(N, 'representation')` faces a `String` of `string_type`, also nested in the elements of
+/// an `Array`, a `Tuple` or a `Map`. Converting the value to the `String` gives one spelling of its bytes, so the result is not a bound of the `String`.
+/// A `Dynamic` or a `Variant` is not looked into: see `mayRepresentedFixedStringFaceString`.
+bool representedFixedStringFacesString(const DataTypePtr & value_type, const DataTypePtr & string_type);
+
+/// The same for the rows of `values` of the type `value_type`. The type of a `Dynamic` or a `Variant` does not tell the type of its value, so the
+/// active alternative of each row is looked at, also as an element of a `Tuple`. A value that is not known, such as an `Array` of `Dynamic`, can be one.
+bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypePtr & value_type, const DataTypePtr & string_type);
 
 /// The type that a value of `lhs_type` is parsed to when it is compared with a value of `member_type`: a `String` that faces a
 /// `FixedString(N, 'representation')`, also nested in an `Array`, a `Tuple` or a `Map`, is replaced by this `FixedString`, so that the values

@@ -343,7 +343,7 @@ bool equalsMatchesSeveralValues(
         return true;
     /// The same for a `FixedString(N, 'representation')`, also nested in an `Array`, a `Tuple` or a `Map`: `equals` parses the text of a `String`
     /// to its bytes, so the column holds several spellings of the constant, which sort differently.
-    if (mayRepresentedFixedStringFaceString(constant_type, column_type))
+    if (representedFixedStringFacesString(constant_type, column_type))
         return true;
     /// A float is compared with a `Decimal`, `DateTime64` or `Time64` in `Float64`, which keeps distinct `Decimal32` values
     /// distinct but not wider ones, so `d = 1.0` matches both `1` and `1.000000000000000001`.

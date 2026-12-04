@@ -22,6 +22,11 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationFixedStringWithTextRepresentation.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
@@ -631,7 +636,7 @@ bool isCarrierOfUnknownType(const IDataType & type)
 
 /// Whether a value of `left_type` that is a `FixedString(N, 'representation')`, or can be one when `include_carriers` is set, faces a `String`
 /// of `right_type`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
-bool representedFixedStringFacesString(const DataTypePtr & left_type, const DataTypePtr & right_type, bool include_carriers)
+bool facesStringImpl(const DataTypePtr & left_type, const DataTypePtr & right_type, bool include_carriers)
 {
     const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
     const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
@@ -647,14 +652,14 @@ bool representedFixedStringFacesString(const DataTypePtr & left_type, const Data
     const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
     const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
     if (left_array && right_array)
-        return representedFixedStringFacesString(left_array->getNestedType(), right_array->getNestedType(), include_carriers);
+        return facesStringImpl(left_array->getNestedType(), right_array->getNestedType(), include_carriers);
 
     const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
     const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
     if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
     {
         for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
-            if (representedFixedStringFacesString(left_tuple->getElements()[i], right_tuple->getElements()[i], include_carriers))
+            if (facesStringImpl(left_tuple->getElements()[i], right_tuple->getElements()[i], include_carriers))
                 return true;
         return false;
     }
@@ -662,22 +667,103 @@ bool representedFixedStringFacesString(const DataTypePtr & left_type, const Data
     const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
     const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
     if (left_map && right_map)
-        return representedFixedStringFacesString(left_map->getKeyType(), right_map->getKeyType(), include_carriers)
-            || representedFixedStringFacesString(left_map->getValueType(), right_map->getValueType(), include_carriers);
+        return facesStringImpl(left_map->getKeyType(), right_map->getKeyType(), include_carriers)
+            || facesStringImpl(left_map->getValueType(), right_map->getValueType(), include_carriers);
 
     return false;
+}
+
+
+/// Whether `type` holds a `Dynamic` or a `Variant` anywhere in the elements of an `Array`, a `Tuple` or a `Map`.
+bool hasCarrier(const IDataType & type)
+{
+    if (WhichDataType(type).isDynamic() || WhichDataType(type).isVariant())
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return hasCarrier(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return hasCarrier(*low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return hasCarrier(*array->getNestedType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::any_of(tuple->getElements(), [](const auto & element) { return hasCarrier(*element); });
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return hasCarrier(*map->getKeyType()) || hasCarrier(*map->getValueType());
+    return false;
+}
+
+/// The type of the value in `row` of `column`, where a `Dynamic` or a `Variant` is replaced by its active alternative, also as an element of a `Tuple`.
+/// A value that is not known stays as it is: the elements of an `Array` or a `Map`.
+DataTypePtr resolveActiveType(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+{
+    const IColumn & column = isColumnConst(column_or_const) ? assert_cast<const ColumnConst &>(column_or_const).getDataColumn() : column_or_const;
+    const size_t data_row = isColumnConst(column_or_const) ? 0 : row;
+    if (data_row >= column.size())
+        return type;
+
+    /// The type of a value of a `Dynamic`, also one in its shared variant. A `NULL` has none and is equal to nothing.
+    if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column))
+    {
+        DataTypePtr active_type = dynamic_column->getTypeAt(data_row);
+        return active_type ? active_type : std::make_shared<DataTypeNothing>();
+    }
+
+    const auto * variant_column = typeid_cast<const ColumnVariant *>(&column);
+    const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get());
+
+    if (variant_column && variant_type)
+    {
+        const auto discriminator = variant_column->globalDiscriminatorAt(data_row);
+        /// A `NULL` is equal to nothing.
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return std::make_shared<DataTypeNothing>();
+        if (discriminator >= variant_type->getVariants().size())
+            return type;
+        return resolveActiveType(variant_column->getVariantByGlobalDiscriminator(discriminator), variant_column->offsetAt(data_row), variant_type->getVariants()[discriminator]);
+    }
+
+    const auto * tuple_column = typeid_cast<const ColumnTuple *>(&column);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+    if (tuple_column && tuple_type && tuple_column->tupleSize() == tuple_type->getElements().size())
+    {
+        DataTypes elements = tuple_type->getElements();
+        bool changed = false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            DataTypePtr resolved = resolveActiveType(tuple_column->getColumn(i), data_row, elements[i]);
+            changed |= resolved != elements[i];
+            elements[i] = std::move(resolved);
+        }
+        if (!changed)
+            return type;
+        return tuple_type->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames()) : std::make_shared<DataTypeTuple>(elements);
+    }
+    return type;
 }
 
 }
 
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
 {
-    return representedFixedStringFacesString(left_type, right_type, false) || representedFixedStringFacesString(right_type, left_type, false);
+    return facesStringImpl(left_type, right_type, false) || facesStringImpl(right_type, left_type, false);
 }
 
-bool mayRepresentedFixedStringFaceString(const DataTypePtr & value_type, const DataTypePtr & string_type)
+bool representedFixedStringFacesString(const DataTypePtr & value_type, const DataTypePtr & string_type)
 {
-    return representedFixedStringFacesString(value_type, string_type, true);
+    return facesStringImpl(value_type, string_type, false);
+}
+
+bool mayRepresentedFixedStringFaceString(const IColumn & values, const DataTypePtr & value_type, const DataTypePtr & string_type)
+{
+    if (!hasCarrier(*value_type))
+        return facesStringImpl(value_type, string_type, false);
+
+    /// A `Dynamic` and a `Variant` hold their type in the value, so every row is asked.
+    const size_t rows = isColumnConst(values) ? 1 : values.size();
+    for (size_t row = 0; row < rows; ++row)
+        if (facesStringImpl(resolveActiveType(values, row, value_type), string_type, true))
+            return true;
+    return false;
 }
 
 /// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so a set or a lookup
