@@ -72,6 +72,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -1133,6 +1134,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
     else
     {
+        /// A definition in the old syntax has no `SETTINGS` clause: the table takes every setting from the server-wide
+        /// `merge_tree` section, and there is nowhere to record `leader_election`, as `loadFromQuery` does for a
+        /// definition in the new syntax. A table that took the setting from there would use leader election only
+        /// until the section changes, and after that it would write to the data that another node leads. So such a
+        /// definition is refused, a new one and a stored one alike.
+        if ((*storage_settings)[MergeTreeSetting::leader_election])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The definition of the table uses the deprecated syntax of the MergeTree engine, which has no `SETTINGS` "
+                "clause to state the `leader_election` setting, while the server-wide default (the `merge_tree` section "
+                "of the configuration) enables it. A table does not take this setting from the server-wide default "
+                "without stating it in its definition, because the ownership of its data must not change with the "
+                "configuration of the server. Remove the setting from the server-wide default, or define the table "
+                "with the `ORDER BY` syntax and state `leader_election` in its `SETTINGS`");
+
         /// Syntax: *MergeTree(..., date, [sample_key], primary_key, index_granularity, ...)
         /// Get date:
         if (!tryGetIdentifierNameInto(engine_args[arg_num], date_column_name))
@@ -2575,6 +2590,7 @@ Unsupported operations under `leader_election`:
 - `RENAME TABLE` and `RENAME DATABASE` — rejected on all `leader_election` tables. The lease path is fixed at startup and there is no protocol to broadcast a new name to the followers, so even under the default `Atomic` database (where the rename would otherwise be a metadata-only operation, because the data path is `UUID`-stable) the followers would keep tracking the old path. This applies both to renaming the table itself and to renaming a database that contains a `leader_election` table. Drop and recreate the table to rename it.
 - `OPTIMIZE ... DRY RUN` — rejected on all nodes with `SUPPORT_IS_DISABLED`. It runs a real merge and commits the temporary merged part on the table's disks, bypassing the admission-epoch fence of a regular `OPTIMIZE`, and there is no node-local scratch path for it yet. Use a regular `OPTIMIZE` on the leader.
 - `SYSTEM UNFREEZE` of a snapshot whose table is not attached on the node executing it — rejected with `SUPPORT_IS_DISABLED`. `SYSTEM UNFREEZE` receives only an on-disk path, so with the table gone there is no lease to check and deleting the shared snapshot could destroy a backup owned by the current leader. `FREEZE` marks its snapshots for this. The guard is not reachable on the currently supported layout, where `FREEZE` itself is rejected (see above); it protects snapshots on a future shared layout that supports them.
+- Transactions — a table with `leader_election` takes no part in a transaction (`BEGIN TRANSACTION`). What a transaction writes when it commits (the commit number of a mutation, for example) is not fenced by the lease, so a leader that lost its lease could finish the operation after a failover. Mutations and partition operations inside a transaction are rejected with `NOT_IMPLEMENTED`, also when the query names an `Alias` table or a materialized view in front of the table and `throw_on_unsupported_query_inside_transaction` is disabled.
 - `ReplicatedMergeTree` — the `leader_election` setting is only honoured by `MergeTree`. Setting it on `ReplicatedMergeTree` is rejected at create/attach because that engine already uses ZooKeeper for active/standby coordination. The check uses the effective value of the setting, so enabling `leader_election` in the server-wide `merge_tree` section also makes every `ReplicatedMergeTree` table on that server fail to attach; enable it per table instead.
 
 Example: enabling leader election on an S3-backed table.

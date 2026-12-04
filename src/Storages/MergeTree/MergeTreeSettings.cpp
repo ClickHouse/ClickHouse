@@ -3138,7 +3138,9 @@ The server-wide `merge_tree` section gives the default only for a new table, and
 the definition of the table, so a later change of the configuration does not change who owns the data of the table.
 A table that already exists does not take the setting from the server-wide default: if its definition does not state
 the setting while the default enables it, the table is not attached until `leader_election = 1` or
-`leader_election = 0` is added to its definition. So do not enable the setting in the server-wide `merge_tree` section
+`leader_election = 0` is added to its definition. A definition in the deprecated syntax of the engine
+(`MergeTree(date, key, 8192)`) has no `SETTINGS` clause to state the setting, so it is refused whenever the default
+enables it, a new definition and an existing one alike. So do not enable the setting in the server-wide `merge_tree` section
 on a server that already has tables of the `MergeTree` family, the tables of the `system` database included: they
 would fail to attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to
 `0` in the `replicated_merge_tree` section for the `ReplicatedMergeTree` tables).

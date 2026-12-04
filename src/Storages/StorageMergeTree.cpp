@@ -1923,6 +1923,17 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     TransactionID current_tid = Tx::NonTransactionalTID;
     String additional_info;
     auto txn = query_context->getCurrentTransaction();
+
+    /// The entry of a mutation started inside a transaction is written twice: here, and when the transaction commits
+    /// and stores its CSN into the file (`setMutationCSN`). The second write is not fenced by the leadership lease and
+    /// cannot be: it runs in the commit callback of the transaction, which cannot fail. The file name is reused after
+    /// a failover (the next leader counts the versions from the beginning once the table is empty), so that write
+    /// would replace the file of a mutation that the next leader has accepted. So no entry is created for a
+    /// transaction. The interpreters refuse a query inside a transaction for a table with `leader_election` anyway,
+    /// because its disks do not support transactions, but a query that names another table in front of it (an `Alias`
+    /// table, a materialized view) with `throw_on_unsupported_query_inside_transaction` disabled gets here.
+    throwIfTransactionalPartitionOpUnderLeaderElection(txn, "A mutation");
+
     if (txn)
     {
         current_tid = txn->tid;
@@ -2239,6 +2250,10 @@ void StorageMergeTree::waitForMutation(Int64 version, const String & mutation_id
 void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::setMutationCSN");
+
+    /// This write is not fenced by the leadership lease, so a table with `leader_election` has no mutations of
+    /// transactions at all, see `prepareMutationEntry`.
+    chassert(!leader_election_ptr);
 
     LOG_INFO(log, "Writing CSN {} for mutation {}", csn, mutation_id);
     UInt64 version = MergeTreeMutationEntry::parseFileName(mutation_id);
