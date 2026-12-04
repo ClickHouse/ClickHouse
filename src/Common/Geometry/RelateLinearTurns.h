@@ -3,7 +3,7 @@
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/SegmentIntersection.h>
 #include <Common/Geometry/Side.h>
-#include <Common/Geometry/SphericalTraverseStrategies.h>
+#include <Common/Geometry/SphericalTraverseStrategies.h> // IWYU pragma: keep
 #include <Common/Geometry/TraverseStrategies.h>
 #include <Common/Geometry/TurnInfo.h>
 

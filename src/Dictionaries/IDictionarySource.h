@@ -3,6 +3,7 @@
 #include <Columns/IColumn_fwd.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/types.h>
 
 
 namespace DB

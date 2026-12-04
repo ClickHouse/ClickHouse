@@ -1,6 +1,7 @@
 #pragma once
 
 
+#include <base/types.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 

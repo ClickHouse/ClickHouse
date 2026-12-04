@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <Processors/Transforms/Window/SlidingBlocks.h>
 
 namespace DB

@@ -3,6 +3,7 @@
 #include <limits>
 #include <base/DecomposedFloat.h>
 #include <base/extended_types.h>
+#include <base/types.h>
 #include <Common/NaNUtils.h>
 
 /** Preceptually-correct number comparisons.
@@ -11,9 +12,6 @@
 
 namespace accurate
 {
-
-using namespace DB;
-
 
 template <typename A, typename B>
 bool lessOp(A a, B b)

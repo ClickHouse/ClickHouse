@@ -29,6 +29,7 @@
 #include <Common/ThreadStatus.h>
 #include <Processors/Sources/MySQLSource.h>
 
+#include <boost/algorithm/string/split.hpp>
 #include <fmt/ranges.h>
 
 

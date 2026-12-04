@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/QueueWithMemoryTracking.h>
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <Processors/Executors/Runtime/V1/ExecutionThreadContext.h>
 #include <Processors/Executors/Runtime/V1/PollingQueue.h>

@@ -3,6 +3,7 @@
 #include <zlib.h>
 
 #include <IO/Deflate/Deflate.h>
+#include <IO/Deflate/Checksums.h>
 #include <IO/Deflate/FormatConstants.h>
 
 #include <algorithm>

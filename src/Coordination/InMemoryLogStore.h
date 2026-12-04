@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <atomic>
 #include <map>
 #include <mutex>

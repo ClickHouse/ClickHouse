@@ -2,7 +2,6 @@
 
 #include <Core/ColumnWithTypeAndName.h>
 
-#include <boost/geometry.hpp> // IWYU pragma: keep
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>

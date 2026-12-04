@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 

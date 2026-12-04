@@ -3,7 +3,6 @@
 #include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/DisjointPartsRangesSet.h>
 #include <Storages/MergeTree/Compaction/PartitionStatistics.h>
-#include <map>
 
 namespace DB
 {

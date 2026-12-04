@@ -1,4 +1,5 @@
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/DeletionVectorWriter.h>
 
 #if USE_AVRO

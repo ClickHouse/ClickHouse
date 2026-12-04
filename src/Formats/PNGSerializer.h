@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <functional>
 
 #include <Columns/IColumn_fwd.h>

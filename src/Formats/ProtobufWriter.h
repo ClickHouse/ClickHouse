@@ -5,7 +5,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
-#include <vector>
 #   include <Common/PODArray.h>
 
 

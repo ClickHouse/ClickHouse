@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeNullable.h>
+#include <Processors/Formats/IOutputFormat.h>
 #include <Formats/ColumnNameMaps.h>
 #include <vector>
 #include <Columns/ColumnLowCardinality.h>

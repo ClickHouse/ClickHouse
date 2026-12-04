@@ -3,13 +3,10 @@
 #include <list>
 #include <mutex>
 #include <unordered_map>
-#include <unordered_set>
 #include <Core/SortDescription.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <Functions/IFunction.h>
 #include <IO/CompressionMethod.h>
-#include <IO/WriteBuffer.h>
 #include <Processors/Chunk.h>
 #include <Storages/IStorageWriteSession.h>
 #include <Storages/KeyDescription.h>
@@ -20,12 +17,10 @@
 #if USE_AVRO
 
 #include <Interpreters/Context_fwd.h>
-#include <Processors/Formats/IOutputFormat.h>
 
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/DataFileStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>

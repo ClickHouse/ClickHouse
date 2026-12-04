@@ -3,8 +3,8 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/Types.h>
 
-#include <compare>
-#include <new>
+#include <compare> // IWYU pragma: keep
+#include <new> // IWYU pragma: keep
 
 /** The data that the stages of the overlay of two areal geometries (union, intersection, difference) pass to each other.
   *

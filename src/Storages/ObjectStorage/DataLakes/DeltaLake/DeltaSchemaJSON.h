@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Poco/JSON/Object.h>
 

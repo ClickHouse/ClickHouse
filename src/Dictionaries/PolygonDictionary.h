@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <boost/geometry.hpp> // IWYU pragma: keep
 
 #include <Common/Geometry/Float32Types.h>
 #include <Dictionaries/DictionaryStructure.h>
