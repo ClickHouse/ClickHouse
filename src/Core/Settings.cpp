@@ -2301,7 +2301,7 @@ Possible values:
 - 0 — Load statistics regardless of the size of the read.
 - Positive integer — The number of marks per data part.
 )", 0, \
-        {"26.11", 0, 64, "New setting to skip loading statistics when the primary key leaves only a small read."}) \
+        {"26.10", 0, 64, "New setting to skip loading statistics when the primary key leaves only a small read."}) \
     DECLARE(Bool, use_statistics_for_min_max_aggregation, true, R"(
 Answer `min`, `max` and `count` aggregations from per-part column statistics instead of reading data.
 
