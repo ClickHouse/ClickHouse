@@ -87,6 +87,18 @@ struct TopicProducer::Impl
                 topic);
     }
 
+    /// The time for a step that works for the records that wait for the partitions of the topic (a request,
+    /// a pause): not longer than the oldest of them can wait. Whether they are too old is checked between
+    /// the steps, so a step that went on after that moment would keep the error from the caller for as
+    /// long as its own timeout: 30 seconds for a broker that takes a connection and does not answer.
+    [[nodiscard]] std::chrono::milliseconds withinDeliveryTimeout(std::chrono::milliseconds timeout) const
+    {
+        if (!options.delivery_timeout)
+            return timeout;
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(unrouted_since + *options.delivery_timeout - Clock::now());
+        return std::min(timeout, std::max(left, std::chrono::milliseconds::zero()));
+    }
+
     /// Asks the brokers how many partitions the topic has.
     void requestPartitionCount()
     {
@@ -96,7 +108,7 @@ struct TopicProducer::Impl
             {topic},
             options.allow_auto_create_topics,
             /* tolerate_topic_errors = */ false,
-            Deadline::after(cluster.getConfig().request_timeout));
+            Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)));
         const auto metadata = cluster.cachedTopic(topic);
         /// A topic that is being created has no partitions in the first answers.
         if (!metadata || metadata->partitions.empty())
@@ -141,9 +153,11 @@ struct TopicProducer::Impl
 
             if (now < retry_at)
             {
-                const auto pause = std::chrono::ceil<std::chrono::milliseconds>(retry_at - now);
+                const auto pause = withinDeliveryTimeout(std::chrono::ceil<std::chrono::milliseconds>(retry_at - now));
                 cluster.backoff(deadline.remainingClamped(pause), Deadline::never());
-                if (Clock::now() < retry_at)
+                /// The pause ended before its time either because the time of the caller is over, or because
+                /// the records cannot wait any longer: the next pass gives them up.
+                if (Clock::now() < retry_at && deadline.expired())
                     throwPartitionsNotKnown();
                 continue;
             }

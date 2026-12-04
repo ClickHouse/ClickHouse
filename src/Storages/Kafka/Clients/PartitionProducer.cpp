@@ -76,8 +76,33 @@ struct PartitionProducer::Impl
     /// What made the producer send a batch again the last time, for the message about the delivery timeout.
     String last_error;
 
-    [[nodiscard]] Deadline connectDeadline() const { return Deadline::after(cluster.getConfig().connect_timeout); }
-    [[nodiscard]] Deadline requestDeadline() const { return Deadline::after(cluster.getConfig().request_timeout); }
+    /// When the oldest batch was accepted, if there is a batch.
+    [[nodiscard]] std::optional<Clock::time_point> oldestAcceptedAt() const
+    {
+        std::optional<Clock::time_point> oldest;
+        if (!unsent.empty())
+            oldest = unsent.front().accepted_at;
+        for (const auto & entry : in_flight)
+            if (!oldest || entry.batch.accepted_at < *oldest)
+                oldest = entry.batch.accepted_at;
+        return oldest;
+    }
+
+    /// The time for a step that works for the batches (a connection, a request, a wait): not longer than
+    /// the oldest batch can wait. Whether a batch is too old is checked between the steps, so a step that
+    /// went on after that moment would keep the error from the caller for as long as its own timeout:
+    /// 30 seconds for a broker that takes a connection and does not answer.
+    [[nodiscard]] std::chrono::milliseconds withinDeliveryTimeout(std::chrono::milliseconds timeout) const
+    {
+        const auto oldest = oldestAcceptedAt();
+        if (!oldest || !options.delivery_timeout)
+            return timeout;
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(*oldest + *options.delivery_timeout - Clock::now());
+        return std::min(timeout, std::max(left, std::chrono::milliseconds::zero()));
+    }
+
+    [[nodiscard]] Deadline connectDeadline() const { return Deadline::after(withinDeliveryTimeout(cluster.getConfig().connect_timeout)); }
+    [[nodiscard]] Deadline requestDeadline() const { return Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)); }
 
     /// How long the broker may wait for the replicas before it answers with an error.
     [[nodiscard]] std::chrono::milliseconds brokerTimeout() const
@@ -125,13 +150,14 @@ struct PartitionProducer::Impl
                 ErrorKind::NotSupported, "The broker is too old for the zstd compression (it requires Produce v7, Kafka 2.1)");
     }
 
-    /// Waits for `time`, but not longer than the deadline.
+    /// Waits for `time`, but not longer than the deadline, and not longer than the oldest batch can wait.
     void waitUntil(Clock::time_point time, const Deadline & deadline) const
     {
         const auto now = Clock::now();
         if (now >= time)
             return;
-        const auto pause = std::chrono::duration_cast<std::chrono::milliseconds>(time - now) + std::chrono::milliseconds{1};
+        const auto pause = withinDeliveryTimeout(
+            std::chrono::duration_cast<std::chrono::milliseconds>(time - now) + std::chrono::milliseconds{1});
         cluster.backoff(deadline.remainingClamped(pause), Deadline::never());
     }
 
@@ -167,12 +193,7 @@ struct PartitionProducer::Impl
     /// Throws the final error if a batch cannot be delivered: it is too old, or it was sent too many times.
     void checkLimits()
     {
-        std::optional<Clock::time_point> oldest;
-        if (!unsent.empty())
-            oldest = unsent.front().accepted_at;
-        for (const auto & entry : in_flight)
-            if (!oldest || entry.batch.accepted_at < *oldest)
-                oldest = entry.batch.accepted_at;
+        const auto oldest = oldestAcceptedAt();
 
         String reason;
         if (oldest && options.delivery_timeout && Clock::now() - *oldest >= *options.delivery_timeout)
@@ -230,8 +251,8 @@ struct PartitionProducer::Impl
                     tp.partition,
                     response_timeout.count());
 
-            const auto wait = deadline.remainingClamped(
-                std::chrono::duration_cast<std::chrono::milliseconds>(response_deadline - now) + std::chrono::milliseconds{1});
+            const auto wait = withinDeliveryTimeout(deadline.remainingClamped(
+                std::chrono::duration_cast<std::chrono::milliseconds>(response_deadline - now) + std::chrono::milliseconds{1}));
             auto & transport = connection().getTransport();
             if (transport.getPollFD() >= 0)
             {

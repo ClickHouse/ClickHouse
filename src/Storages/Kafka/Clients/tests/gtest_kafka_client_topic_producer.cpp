@@ -421,6 +421,61 @@ TEST(KafkaClientTopicProducer, TheDeliveryTimeoutIsFinalForTheRecordsThatWaitFor
     EXPECT_EQ(producer.queued(), 0u);
 }
 
+TEST(KafkaClientTopicProducer, ABrokerThatDoesNotAnswerIsNotWaitedForLongerThanTheRecordsCanWait)
+{
+    /// A broker that takes a connection and does not answer is waited for as long as the timeout of the step
+    /// says: 30 seconds for a request, 10 seconds for a connection. The records are given up between the
+    /// steps, so a step must end when they cannot wait any longer.
+    const auto delivery_timeout = std::chrono::seconds{5};
+    const TopicProducer::Options options{.delivery_timeout = delivery_timeout, .retry_backoff = std::chrono::milliseconds{1}};
+
+    auto expect_timeout = [](TopicProducer & producer)
+    {
+        try
+        {
+            producer.send(makeUnkeyedRecords(1), std::chrono::milliseconds{1});
+            FAIL() << "expected a timeout";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+        }
+    };
+
+    {
+        /// The bootstrap broker does not answer the handshake: the records wait for the partitions of the topic.
+        Rig rig(std::vector<std::vector<String>>{});
+        rig.add({});
+        TopicProducer producer(rig.cluster, "t", options);
+        expect_timeout(producer);
+        ASSERT_FALSE(rig.transports[0]->waits.empty());
+        EXPECT_LE(rig.transports[0]->waits.front(), delivery_timeout);
+        EXPECT_GT(rig.transports[0]->waits.front(), delivery_timeout / 2);
+    }
+    {
+        /// The leader of the partition does not answer the handshake: the batch waits for the connection.
+        Rig rig({
+            {apiVersionsFrame(), metadataFrame(2, 1)},
+        });
+        rig.add({});
+        TopicProducer producer(rig.cluster, "t", options);
+        expect_timeout(producer);
+        ASSERT_FALSE(rig.transports[1]->waits.empty());
+        EXPECT_LE(rig.transports[1]->waits.front(), delivery_timeout);
+        EXPECT_GT(rig.transports[1]->waits.front(), delivery_timeout / 2);
+    }
+    {
+        /// Records without a limit of the delivery wait as long as the request does.
+        Rig rig(std::vector<std::vector<String>>{});
+        rig.add({});
+        TopicProducer producer(rig.cluster, "t", {.delivery_timeout = std::nullopt, .retry_backoff = std::chrono::milliseconds{1}});
+        expect_timeout(producer);
+        ASSERT_FALSE(rig.transports[0]->waits.empty());
+        EXPECT_LE(rig.transports[0]->waits.front(), rig.cluster.getConfig().request_timeout);
+        EXPECT_GT(rig.transports[0]->waits.front(), rig.cluster.getConfig().request_timeout / 2);
+    }
+}
+
 TEST(KafkaClientTopicProducer, WithoutADeliveryTimeoutTheRecordsWaitForTheBrokers)
 {
     /// No broker is reachable.

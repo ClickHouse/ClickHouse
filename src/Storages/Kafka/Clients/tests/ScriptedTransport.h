@@ -10,6 +10,7 @@
 #include <base/types.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -68,10 +69,16 @@ public:
     /// How many times the connection has told that the peer is a working broker.
     size_t confirmations = 0;
 
-    size_t readSome(char * data, size_t size, const Net::Deadline &) override
+    /// How long every read that found no data would have waited for a broker that does not answer.
+    std::vector<std::chrono::milliseconds> waits;
+
+    size_t readSome(char * data, size_t size, const Net::Deadline & deadline) override
     {
         if (actions.empty())
+        {
+            waits.push_back(deadline.remainingClamped(std::chrono::hours{24}));
             throw Exception(ErrorKind::Timeout, "Scripted transport has no more data");
+        }
         if (std::holds_alternative<Eof>(actions.front()))
             throw Exception(ErrorKind::Connection, "Connection closed by broker");
         auto & chunk = std::get<Chunk>(actions.front());
