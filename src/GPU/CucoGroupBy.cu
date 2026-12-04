@@ -12,6 +12,7 @@
 #include <thrust/iterator/counting_iterator.h>
 
 #include <cuda/std/bit>
+#include <cuda/std/inplace_vector>
 #include <cuda/stream>
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <type_traits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -65,27 +67,6 @@ enum class Op : uint8_t
     MaxUnsigned,
 };
 
-/// At most `N` values, filled on the host and passed to a kernel by value. A kernel indexes it: an iterator would be an
-/// address of the kernel parameters, which the compiler copies to the local memory of each thread for it.
-template <typename T, uint32_t N>
-struct FixedVector
-{
-    T values[N] = {};
-    uint32_t count = 0;
-
-    __host__ void push_back(const T & value)
-    {
-        if (count == N)
-            throwGPUError("more columns for a `GROUP BY` in a hash table than it takes");
-        values[count++] = value;
-    }
-
-    __host__ __device__ uint32_t size() const { return count; }
-    __host__ __device__ T operator[](uint32_t index) const { return values[index]; }
-    __host__ const T * begin() const { return values; }
-    __host__ const T * end() const { return values + count; }
-};
-
 struct Column
 {
     const char * data = nullptr;
@@ -100,8 +81,8 @@ struct State
 
 struct Batch
 {
-    FixedVector<Column, max_keys> keys;
-    FixedVector<State, max_states> states;
+    cuda::std::inplace_vector<Column, max_keys> keys;
+    cuda::std::inplace_vector<State, max_states> states;
     /// The bits of the kept rows, or none for all.
     const uint32_t * kept = nullptr;
 };
@@ -125,12 +106,16 @@ struct Result
 
 struct Output
 {
-    FixedVector<OutputKey, max_keys> keys;
-    FixedVector<Result, max_results> results;
+    cuda::std::inplace_vector<OutputKey, max_keys> keys;
+    cuda::std::inplace_vector<Result, max_results> results;
 };
 
 /// The initial words of a row of aggregates: the count, then the identity of each state.
-using AggregatesRow = FixedVector<unsigned long long, 1 + max_states>;
+using AggregatesRow = cuda::std::inplace_vector<unsigned long long, 1 + max_states>;
+
+/// Kernels take these by value, and index them: an iterator would be an address of the kernel parameters, which the compiler
+/// copies to the local memory of each thread for it.
+static_assert(std::is_trivially_copyable_v<Batch> && std::is_trivially_copyable_v<Output> && std::is_trivially_copyable_v<AggregatesRow>);
 
 enum Counter : uint32_t
 {
@@ -282,7 +267,7 @@ __global__ void initAggregatesKernel(unsigned long long * aggregates, size_t row
 {
     const size_t total = rows * initial.size();
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < total; i += size_t(gridDim.x) * blockDim.x)
-        aggregates[i] = initial[static_cast<uint32_t>(i % initial.size())];
+        aggregates[i] = initial[i % initial.size()];
 }
 
 /// Rows whose key finds no slot within the limit go to `kept_aside`.
@@ -301,7 +286,7 @@ __global__ void addRowsKernel(
     uint32_t * kept_aside,
     unsigned long long * num_kept_aside)
 {
-    const uint32_t words = 1 + batch.states.size();
+    const auto words = static_cast<uint32_t>(1 + batch.states.size());
     const unsigned lane = threadIdx.x & 31;
     const size_t stride = size_t(gridDim.x) * blockDim.x;
     for (size_t base = blockIdx.x * size_t(blockDim.x) + (threadIdx.x & ~31u); base < rows; base += stride)
