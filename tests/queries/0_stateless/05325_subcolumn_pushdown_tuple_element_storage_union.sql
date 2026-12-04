@@ -1,13 +1,13 @@
--- `optimize_push_subcolumns_into_subqueries`: a storage that can read only tuple elements (`file`) gets a named
--- tuple element pushed into it, but no other subcolumn, and a `UNION` source is left alone.
+-- `optimize_push_subcolumns_into_subqueries`: nothing is pushed into a storage that reads files (`file`), whose
+-- schema can have more fields than the declared structure, and a `UNION` source is left alone.
 
 SET enable_analyzer = 1;
 
 INSERT INTO FUNCTION file(currentDatabase() || '_05325.tsv', 'TSV', 'tup Tuple(a String, b Int32), arr Array(UInt32), ntup Nullable(Tuple(a String)), utup Tuple(String, Int32)')
 SETTINGS engine_file_truncate_on_insert = 1 VALUES (('x', 1), [1, 2], ('p'), ('u', 1)), (('y', 2), [3], NULL, ('v', 2));
 
-SELECT 'named tuple element';
-SELECT countIf(explain LIKE '%column_name: tup.a,%'), countIf(explain LIKE '%column_name: tup,%')
+SELECT 'named tuple element is not pushed';
+SELECT countIf(explain LIKE '%column_name: tup.a,%')
 FROM (EXPLAIN QUERY TREE SELECT tup.a FROM (SELECT tup FROM file(currentDatabase() || '_05325.tsv', 'TSV', 'tup Tuple(a String, b Int32), arr Array(UInt32), ntup Nullable(Tuple(a String)), utup Tuple(String, Int32)')));
 SELECT tup.a FROM (SELECT tup FROM file(currentDatabase() || '_05325.tsv', 'TSV', 'tup Tuple(a String, b Int32), arr Array(UInt32), ntup Nullable(Tuple(a String)), utup Tuple(String, Int32)')) ORDER BY ALL;
 SELECT tup.a FROM (SELECT tup FROM file(currentDatabase() || '_05325.tsv', 'TSV', 'tup Tuple(a String, b Int32), arr Array(UInt32), ntup Nullable(Tuple(a String)), utup Tuple(String, Int32)')) ORDER BY ALL SETTINGS optimize_push_subcolumns_into_subqueries = 0;

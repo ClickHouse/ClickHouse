@@ -19,18 +19,12 @@
 #include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/StorageFile.h>
-#include <Storages/StorageURL.h>
 #include <Storages/StorageSnapshot.h>
-
-#include <boost/algorithm/string/predicate.hpp>
 
 namespace DB
 {
@@ -68,41 +62,75 @@ StorageSnapshotPtr getStorageSnapshotForColumnSource(const QueryTreeNodePtr & co
     return nullptr;
 }
 
-/// Whether a storage that serves only tuple elements (see `IStorage::supportsOptimizationToTupleElementSubcolumns`),
-/// such as `file`, `url` or object storages, can serve `<column>.<subcolumn_name>` as the element `subcolumn_name`
-/// of the tuple `column`. Such a storage matches the flattened name against the schema of the file by string, so
-/// the same guards apply as for `tupleElement` in `FunctionToSubcolumnsPass`: the element has to be named
-/// explicitly, the name must not be ambiguous after flattening, and no column of the storage may claim the
-/// flattened name, not even up to case.
-bool storageCanReadTupleElement(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column, const String & subcolumn_name)
+/// Resolves subcolumns of types. Resolving a subcolumn of a wide type (a `Tuple` with hundreds of elements) is
+/// expensive: every lookup builds the serialization of the whole type and enumerates all of its substreams. A query
+/// reading many distinct subcolumns of one column resolves all of them against the same few types, so from the second
+/// lookup on, the subcolumns of a type are enumerated once and then looked up by name.
+class SubcolumnResolver
 {
-    if (!storage_snapshot->storage.supportsOptimizationToTupleElementSubcolumns())
-        return false;
-
-    /// A `Nullable(Tuple(...))` is not accepted: the element of a NULL tuple is not the same in every reader.
-    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(column.type.get());
-    if (!tuple_type || !tuple_type->hasExplicitNames())
-        return false;
-
-    /// A nested element (`tup.a.b`) or a dotted element name can be bound to a different path of the file schema.
-    if (subcolumn_name.contains('.') || !tuple_type->tryGetPositionByName(subcolumn_name))
-        return false;
-
-    for (const auto & element_name : tuple_type->getElementNames())
+public:
+    std::optional<IDataType::SubcolumnInfo> tryGetSubcolumnInfo(const DataTypePtr & type, const String & subcolumn_name)
     {
-        if (element_name != subcolumn_name && boost::iequals(element_name, subcolumn_name))
-            return false;
+        auto & entry = types[type.get()];
+        if (!entry.type)
+            entry.type = type;
+
+        if (!entry.subcolumns && ++entry.lookups > 1 && !entry.has_dynamic_subcolumns)
+            enumerateSubcolumns(entry);
+
+        if (!entry.subcolumns)
+            return type->tryGetSubcolumnInfo(subcolumn_name);
+
+        auto it = entry.subcolumns->find(subcolumn_name);
+        if (it == entry.subcolumns->end())
+            return {};
+        return it->second;
     }
 
-    const String full_subcolumn_name = column.name + "." + subcolumn_name;
-    for (const auto & storage_column : storage_snapshot->getColumns(GetColumnsOptions::All))
+    DataTypePtr tryGetSubcolumnType(const DataTypePtr & type, const String & subcolumn_name)
     {
-        if (boost::iequals(storage_column.name, full_subcolumn_name))
-            return false;
+        auto info = tryGetSubcolumnInfo(type, subcolumn_name);
+        return info ? info->data.type : nullptr;
     }
 
-    return true;
-}
+private:
+    struct TypeSubcolumns
+    {
+        /// Keeps the type alive, so that its address is not reused by another type.
+        DataTypePtr type;
+        size_t lookups = 0;
+        bool has_dynamic_subcolumns = false;
+        std::optional<std::unordered_map<String, IDataType::SubcolumnInfo>> subcolumns;
+    };
+
+    /// The same enumeration `IDataType::getSubcolumnInfo` does, where the first subcolumn under a name wins. A type with
+    /// dynamic subcolumns (`JSON`, `Dynamic`, ...) can resolve a name that is not enumerated, or resolve an enumerated
+    /// name differently, so it is always resolved by `IDataType::tryGetSubcolumnInfo`.
+    static void enumerateSubcolumns(TypeSubcolumns & entry)
+    {
+        if (entry.type->hasDynamicSubcolumnsData())
+        {
+            entry.has_dynamic_subcolumns = true;
+            return;
+        }
+
+        std::unordered_map<String, IDataType::SubcolumnInfo> subcolumns;
+        bool has_dynamic_subcolumns = false;
+        auto data = ISerialization::SubstreamData(entry.type->getDefaultSerialization()).withType(entry.type);
+        IDataType::forEachSubcolumn([&](const ISerialization::SubstreamPath & path, const String & name, const ISerialization::SubstreamData & subcolumn_data)
+        {
+            has_dynamic_subcolumns |= subcolumn_data.type && subcolumn_data.type->hasDynamicSubcolumnsData();
+            subcolumns.try_emplace(name, IDataType::SubcolumnInfo{.data = subcolumn_data, .substreams_path = path});
+        }, data);
+
+        if (has_dynamic_subcolumns)
+            entry.has_dynamic_subcolumns = true;
+        else
+            entry.subcolumns = std::move(subcolumns);
+    }
+
+    std::unordered_map<const IDataType *, TypeSubcolumns> types;
+};
 
 bool isSameSubstream(const ISerialization::Substream & lhs, const ISerialization::Substream & rhs)
 {
@@ -120,7 +148,8 @@ bool storageResolvesToSubcolumn(
     const StorageSnapshotPtr & storage_snapshot,
     const NameAndTypePair & column_in_table,
     const String & subcolumn_name,
-    const DataTypePtr & subcolumn_type)
+    const DataTypePtr & subcolumn_type,
+    SubcolumnResolver & subcolumn_resolver)
 {
     auto resolved = storage_snapshot->tryGetColumn(
         GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column_in_table.name + "." + subcolumn_name);
@@ -130,7 +159,7 @@ bool storageResolvesToSubcolumn(
     if (!resolved->type->equals(*subcolumn_type))
         return false;
 
-    auto resolved_info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+    auto resolved_info = subcolumn_resolver.tryGetSubcolumnInfo(resolved->getTypeInStorage(), resolved->getSubcolumnName());
     if (!resolved_info)
         return false;
 
@@ -139,13 +168,13 @@ bool storageResolvesToSubcolumn(
     ISerialization::SubstreamPath expected_path;
     if (column_in_table.isSubcolumn())
     {
-        auto column_info = column_in_table.getTypeInStorage()->tryGetSubcolumnInfo(column_in_table.getSubcolumnName());
+        auto column_info = subcolumn_resolver.tryGetSubcolumnInfo(column_in_table.getTypeInStorage(), column_in_table.getSubcolumnName());
         if (!column_info)
             return false;
         expected_path = column_info->substreams_path;
     }
 
-    auto subcolumn_info = column_in_table.type->tryGetSubcolumnInfo(subcolumn_name);
+    auto subcolumn_info = subcolumn_resolver.tryGetSubcolumnInfo(column_in_table.type, subcolumn_name);
     if (!subcolumn_info)
         return false;
     expected_path.insert(expected_path.end(), subcolumn_info->substreams_path.begin(), subcolumn_info->substreams_path.end());
@@ -293,67 +322,18 @@ bool isKeyColumn(const StorageMetadataPtr & metadata, const NameAndTypePair & co
 /// converted as a whole, or to a column used by a primary key or skip index that the metadata of the forwarding
 /// storage does not have, so that the index would no longer be used. None of this can be checked from the
 /// metadata of the forwarding storage, so such storages are not accepted.
+/// The storages that read files (`file`, `url`, object storages) are not accepted either: they serve a subcolumn by
+/// matching its flattened name against the schema of the file, which can have more fields than the structure of the
+/// table declares (a top-level field `` `tup.a` `` next to the tuple `tup`), so the name can be ambiguous in the file
+/// even if it is not in the metadata.
 bool storageReadsItsOwnData(const IStorage & storage)
 {
     /// NOLINT(storage-cast): a lazily loaded table is a proxy that forwards the read, so it must fail this cast and be rejected.
     if (dynamic_cast<const MergeTreeData *>(&storage))
         return true;
 
-    /// NOLINT(storage-cast): as above, a proxy in front of these storages forwards the read and must fail the cast.
-    if (dynamic_cast<const StorageFile *>(&storage) || dynamic_cast<const IStorageURLBase *>(&storage)
-        || dynamic_cast<const StorageObjectStorage *>(&storage)) /// NOLINT(storage-cast)
-        return true;
-
     const auto & name = storage.getName();
     return name == "Memory" || name == "Log" || name == "TinyLog" || name == "StripeLog";
-}
-
-/// Whether the storage behind `proj_column` can serve its subcolumn `subcolumn_name` directly. This is the same
-/// gate `FunctionToSubcolumnsPass` applies before reading a subcolumn instead of the whole column: some storages
-/// (system tables, ...) report `supportsOptimizationToSubcolumns` = false, others (`file`, `url`, ...) can serve
-/// only tuple elements, virtual columns and columns the storage does not know under that exact type cannot be
-/// read as subcolumns either.
-bool storageCanReadSubcolumn(
-    const ColumnNode & proj_column,
-    const String & subcolumn_name,
-    const DataTypePtr & subcolumn_type,
-    const QueryTreeNodePtr & proj_source,
-    const ContextPtr & context)
-{
-    auto storage_snapshot = getStorageSnapshotForColumnSource(proj_source);
-    if (!storage_snapshot)
-        return false;
-
-    const auto & storage = storage_snapshot->storage;
-
-    if (!storageReadsItsOwnData(storage))
-        return false;
-
-    /// The storage is replaced with the view source only after the passes, see `FunctionToSubcolumnsPass`.
-    auto view_source = context->getViewSource();
-    if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage.getStorageID().getFullNameNotQuoted())
-        return false;
-
-    const auto & column = proj_column.getColumn();
-    if (storage_snapshot->metadata->isVirtualColumn(column.name))
-        return false;
-
-    auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
-    if (!column_in_table || !column_in_table->type->equals(*column.type))
-        return false;
-
-    if (storageMayChangeColumnOnFly(storage_snapshot, *column_in_table, context))
-        return false;
-
-    if (isKeyColumn(storage_snapshot->metadata, *column_in_table))
-        return false;
-
-    if (storage.supportsOptimizationToSubcolumns())
-        return storageResolvesToSubcolumn(storage_snapshot, *column_in_table, subcolumn_name, subcolumn_type)
-            && partsResolveToSubcolumn(storage_snapshot, *column_in_table, subcolumn_name)
-            && storageReadsDynamicSubcolumnWithoutConversion(storage_snapshot, *column_in_table);
-
-    return storageCanReadTupleElement(storage_snapshot, column, subcolumn_name);
 }
 
 bool columnSourceHasFinal(const QueryTreeNodePtr & column_source)
@@ -365,37 +345,92 @@ bool columnSourceHasFinal(const QueryTreeNodePtr & column_source)
     return false;
 }
 
-/// Check if a projection column can be optimized and return the new projection node.
-/// Returns nullptr if optimization is not possible.
-/// `context` must be the context of the source query the projection column belongs to: the table is read
-/// with its settings (`apply_mutations_on_fly`, ...), which can differ from the settings of the outer query.
-QueryTreeNodePtr tryCreateSubcolumnProjectionNode(
+/// The column of a table that a projection column of the source query reads.
+struct TableColumn
+{
+    StorageSnapshotPtr storage_snapshot;
+    NameAndTypePair column_in_table;
+};
+
+/// The checks of `storageCanReadSubcolumn` that depend only on the column, not on the subcolumn: they are done once
+/// per column, however many of its subcolumns are read. Returns the column of the table if its subcolumns can be
+/// read directly at all. This is the same gate `FunctionToSubcolumnsPass` applies before reading a subcolumn instead
+/// of the whole column: some storages (system tables, ...) report `supportsOptimizationToSubcolumns` = false, virtual
+/// columns and columns the storage does not know under that exact type cannot be read as subcolumns either.
+/// With `FINAL` the rows are merged by the engine, and the merge of a subcolumn is not necessarily that subcolumn of
+/// the merge of the column (`SimpleAggregateFunction(sumMap, ...)`, `CoalescingMergeTree`), see `FunctionToSubcolumnsPass`.
+/// `context` must be the context of the source query the projection column belongs to: the table is read with its
+/// settings (`apply_mutations_on_fly`, ...), which can differ from the settings of the outer query.
+std::optional<TableColumn> tryGetTableColumnWithReadableSubcolumns(
+    const ColumnNode & proj_column, const QueryTreeNodePtr & proj_source, const ContextPtr & context)
+{
+    if (proj_column.hasExpression() || columnSourceHasFinal(proj_source))
+        return {};
+
+    auto storage_snapshot = getStorageSnapshotForColumnSource(proj_source);
+    if (!storage_snapshot)
+        return {};
+
+    const auto & storage = storage_snapshot->storage;
+
+    if (!storageReadsItsOwnData(storage) || !storage.supportsOptimizationToSubcolumns())
+        return {};
+
+    /// The storage is replaced with the view source only after the passes, see `FunctionToSubcolumnsPass`.
+    auto view_source = context->getViewSource();
+    if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage.getStorageID().getFullNameNotQuoted())
+        return {};
+
+    const auto & column = proj_column.getColumn();
+    if (storage_snapshot->metadata->isVirtualColumn(column.name))
+        return {};
+
+    auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
+    if (!column_in_table || !column_in_table->type->equals(*column.type))
+        return {};
+
+    if (storageMayChangeColumnOnFly(storage_snapshot, *column_in_table, context))
+        return {};
+
+    if (isKeyColumn(storage_snapshot->metadata, *column_in_table))
+        return {};
+
+    if (!storageReadsDynamicSubcolumnWithoutConversion(storage_snapshot, *column_in_table))
+        return {};
+
+    return TableColumn{.storage_snapshot = std::move(storage_snapshot), .column_in_table = std::move(*column_in_table)};
+}
+
+/// Whether the table can serve the subcolumn `subcolumn_name` of a column accepted by `tryGetTableColumnWithReadableSubcolumns` directly.
+bool storageCanReadSubcolumn(
+    const TableColumn & table_column,
+    const String & subcolumn_name,
+    const DataTypePtr & subcolumn_type,
+    SubcolumnResolver & subcolumn_resolver)
+{
+    return storageResolvesToSubcolumn(table_column.storage_snapshot, table_column.column_in_table, subcolumn_name, subcolumn_type, subcolumn_resolver)
+        && partsResolveToSubcolumn(table_column.storage_snapshot, table_column.column_in_table, subcolumn_name);
+}
+
+/// Create the projection node that reads the subcolumn `subcolumn_name` of the projection column `proj_column`,
+/// which has been validated by `CollectSubcolumnAccessesVisitor::validateAccesses`.
+/// Returns nullptr if the source of the column is neither a table nor a subquery.
+QueryTreeNodePtr createSubcolumnProjectionNode(
     const ColumnNode * proj_column,
     const String & subcolumn_name,
-    DataTypePtr subcolumn_type,
-    ContextPtr context)
+    const DataTypePtr & subcolumn_type,
+    const ContextPtr & context)
 {
     auto proj_source = proj_column->getColumnSourceOrNull();
-
-    /// The projection column must have a valid source to determine how to create the subcolumn node
     if (!proj_source)
         return nullptr;
 
     auto proj_source_type = proj_source->getNodeType();
 
     /// Case 1: Projection column comes directly from a table or table function.
-    /// We can create a direct ColumnNode for the subcolumn (e.g., tup.a) if the storage supports it.
+    /// A direct ColumnNode for the subcolumn (e.g., tup.a) is created.
     if (proj_source_type == QueryTreeNodeType::TABLE || proj_source_type == QueryTreeNodeType::TABLE_FUNCTION)
     {
-        /// Some storage engines don't support subcolumn optimization (e.g., system tables), or support it only
-        /// for tuple elements (e.g., `file`). Skip optimization for those to avoid errors.
-        /// With `FINAL` the rows are merged by the engine, and the merge of a subcolumn is not necessarily that
-        /// subcolumn of the merge of the column (`SimpleAggregateFunction(sumMap, ...)`, `CoalescingMergeTree`),
-        /// see `FunctionToSubcolumnsPass`.
-        if (proj_column->hasExpression() || columnSourceHasFinal(proj_source)
-            || !storageCanReadSubcolumn(*proj_column, subcolumn_name, subcolumn_type, proj_source, context))
-            return nullptr;
-
         /// The name has to be built from the name of the column in the table, which is not necessarily
         /// the name the subquery exposes it under (`SELECT v AS u FROM t` has to read `v.a`, not `u.a`).
         NameAndTypePair subcolumn_name_and_type{proj_column->getColumnName() + "." + subcolumn_name, subcolumn_type};
@@ -404,7 +439,7 @@ QueryTreeNodePtr tryCreateSubcolumnProjectionNode(
     /// Case 2: Projection column comes from a nested subquery or union.
     /// We need to create a getSubcolumn function call, which is pushed further down when the pass is run
     /// on the rewritten source query, see `SubcolumnPushdownPass::run`.
-    else if (proj_source_type == QueryTreeNodeType::QUERY || proj_source_type == QueryTreeNodeType::UNION)
+    if (proj_source_type == QueryTreeNodeType::QUERY || proj_source_type == QueryTreeNodeType::UNION)
     {
         auto get_subcolumn_func = std::make_shared<FunctionNode>("getSubcolumn");
         auto & func_args = get_subcolumn_func->getArguments().getNodes();
@@ -715,7 +750,7 @@ public:
     }
 
     /// The number of recorded accesses of each column of the source.
-    std::unordered_map<String, size_t> countPendingAccessesByBaseColumn() const
+    [[nodiscard]] std::unordered_map<String, size_t> countPendingAccessesByBaseColumn() const
     {
         std::unordered_map<String, size_t> result;
         for (const auto & pending : pending_accesses)
@@ -809,48 +844,57 @@ private:
         size_t projection_index = 0;
     };
 
-    static SubcolumnValidation validateSubcolumnAccess(
-        const QueryNode & query_source, const String & base_column_name, const String & subcolumn_name, const DataTypePtr & column_type)
+    /// The result of the checks of a column of the source query that do not depend on the subcolumn.
+    struct BaseColumnValidation
     {
-        SubcolumnValidation result{.column_type = column_type, .subcolumn_type = nullptr, .projection_index = 0};
-        const String full_subcolumn_name = base_column_name + "." + subcolumn_name;
+        bool valid = false;
+        size_t projection_index = 0;
+        /// Set if the column is read directly from a table.
+        std::optional<TableColumn> table_column;
+    };
 
-        const auto & source_projection_columns = query_source.getProjectionColumns();
-
-        /// Adding a projection column under a name the source query already exposes would shadow it.
-        for (const auto & source_projection_column : source_projection_columns)
-        {
-            if (source_projection_column.name == full_subcolumn_name)
-                return result;
-        }
+    /// The checks are done once per column: a query can read hundreds of distinct subcolumns of one wide column.
+    const BaseColumnValidation & validateBaseColumn(const QueryNode & query_source, const String & base_column_name)
+    {
+        auto [validation_it, inserted] = validated_base_columns.try_emplace(base_column_name);
+        auto & result = validation_it->second;
+        if (!inserted)
+            return result;
 
         /// Find the matching projection column in the source query. The match has to be done on the
         /// name the source query exposes the column under, which is what the outer query refers to -
         /// it is not necessarily the name of the underlying column (`SELECT v AS u FROM t`).
+        const auto & source_projection_columns = query_source.getProjectionColumns();
         const auto & projection_nodes = query_source.getProjection().getNodes();
         for (size_t i = 0; i < projection_nodes.size() && i < source_projection_columns.size(); ++i)
         {
             if (source_projection_columns[i].name != base_column_name)
                 continue;
 
-            const auto * proj_column = projection_nodes[i]->as<ColumnNode>();
-
             /// Only a plain column reference can be turned into a subcolumn reference
+            const auto * proj_column = projection_nodes[i]->as<ColumnNode>();
             if (!proj_column)
                 return result;
 
-            /// The column type must support this subcolumn (e.g., Tuple has .a, Map has .keys/.values).
-            /// The type is computed only here, after the cheap checks above: for a wide `Tuple` it is expensive
-            /// (it builds the serialization of the whole type).
-            auto subcolumn_type = column_type->tryGetSubcolumnType(subcolumn_name);
-            if (!subcolumn_type)
+            auto proj_source = proj_column->getColumnSourceOrNull();
+            if (!proj_source)
                 return result;
 
-            /// Verify this can actually be optimized
-            if (!tryCreateSubcolumnProjectionNode(proj_column, subcolumn_name, subcolumn_type, query_source.getContext()))
+            auto proj_source_type = proj_source->getNodeType();
+            if (proj_source_type == QueryTreeNodeType::TABLE || proj_source_type == QueryTreeNodeType::TABLE_FUNCTION)
+            {
+                result.table_column = tryGetTableColumnWithReadableSubcolumns(*proj_column, proj_source, query_source.getContext());
+                if (!result.table_column)
+                    return result;
+            }
+            /// A column of a nested subquery is read through `getSubcolumn`, which is pushed further down
+            /// when the pass is run on the rewritten source query, see `createSubcolumnProjectionNode`.
+            else if (proj_source_type != QueryTreeNodeType::QUERY && proj_source_type != QueryTreeNodeType::UNION)
+            {
                 return result;
+            }
 
-            result.subcolumn_type = std::move(subcolumn_type);
+            result.valid = true;
             result.projection_index = i;
             return result;
         }
@@ -858,10 +902,46 @@ private:
         return result;
     }
 
+    SubcolumnValidation validateSubcolumnAccess(
+        const QueryNode & query_source, const String & base_column_name, const String & subcolumn_name, const DataTypePtr & column_type)
+    {
+        SubcolumnValidation result{.column_type = column_type, .subcolumn_type = nullptr, .projection_index = 0};
+
+        /// Adding a projection column under a name the source query already exposes would shadow it.
+        if (!source_projection_names)
+        {
+            source_projection_names.emplace();
+            for (const auto & source_projection_column : query_source.getProjectionColumns())
+                source_projection_names->insert(source_projection_column.name);
+        }
+        if (source_projection_names->contains(base_column_name + "." + subcolumn_name))
+            return result;
+
+        const auto & base_column_validation = validateBaseColumn(query_source, base_column_name);
+        if (!base_column_validation.valid)
+            return result;
+
+        /// The column type must support this subcolumn (e.g., Tuple has .a, Map has .keys/.values).
+        auto subcolumn_type = subcolumn_resolver.tryGetSubcolumnType(column_type, subcolumn_name);
+        if (!subcolumn_type)
+            return result;
+
+        if (base_column_validation.table_column
+            && !storageCanReadSubcolumn(*base_column_validation.table_column, subcolumn_name, subcolumn_type, subcolumn_resolver))
+            return result;
+
+        result.subcolumn_type = std::move(subcolumn_type);
+        result.projection_index = base_column_validation.projection_index;
+        return result;
+    }
+
     NodeSet nodes_to_skip;
     const IQueryTreeNode * rewritable_source;
     std::vector<PendingAccess> pending_accesses;
     std::map<std::pair<String, String>, SubcolumnValidation> validated_subcolumns;
+    std::unordered_map<String, BaseColumnValidation> validated_base_columns;
+    std::optional<NameSet> source_projection_names;
+    SubcolumnResolver subcolumn_resolver;
     std::unordered_map<IQueryTreeNode *, std::vector<SubcolumnAccess>> subcolumn_accesses_by_source;
     std::unordered_map<IQueryTreeNode *, std::vector<ColumnNode *>> all_columns_by_source;
 };
@@ -1120,7 +1200,7 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
             continue;
 
         /// Create the subcolumn projection node
-        auto new_proj_node = tryCreateSubcolumnProjectionNode(
+        auto new_proj_node = createSubcolumnProjectionNode(
             proj_column, access.subcolumn_name, access.subcolumn_type, cloned_query_source->getContext());
 
         /// Skip if we couldn't create the projection node
@@ -1186,7 +1266,7 @@ void SubcolumnPushdownPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
     cloned_query_source->resolveProjectionColumns(std::move(projection_columns));
 
     /// If the source reads the column from a subquery itself, the projection got a `getSubcolumn` call
-    /// (see `tryCreateSubcolumnProjectionNode`) that can be pushed one level further down:
+    /// (see `createSubcolumnProjectionNode`) that can be pushed one level further down:
     /// `SELECT tup.a FROM (SELECT tup FROM (SELECT tup FROM t))` has to read only `tup.a` from `t`.
     /// Each level clones its own source, so this terminates at the depth of the nested subqueries.
     QueryTreeNodePtr cloned_source_node = cloned_source;
