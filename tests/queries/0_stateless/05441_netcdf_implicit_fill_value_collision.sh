@@ -39,16 +39,21 @@ $CLICKHOUSE_LOCAL -q "
 echo "--- without the setting"
 $CLICKHOUSE_LOCAL -q "SELECT * FROM file('$FILE', NetCDF)"
 
-echo "--- UInt16 taking every value: nothing is left, no attribute"
+# A column that takes every value of its type has no value left for the attribute, and the readers
+# would take its default fill value as missing data, so it is refused instead of written ambiguously.
+echo "--- UInt16 taking every value: nothing is left, refused"
 rm -f "$FILE"
-$CLICKHOUSE_LOCAL -q "SELECT toUInt16(number) AS x FROM numbers(65536) INTO OUTFILE '$FILE' FORMAT NetCDF"
-$CLICKHOUSE_LOCAL -q "
-    SELECT toTypeName(x), count(), uniqExact(x) FROM file('$FILE', NetCDF)
-    GROUP BY 1 SETTINGS input_format_netcdf_fill_value_as_null = 1"
+$CLICKHOUSE_LOCAL -q "SELECT toUInt16(number) AS x FROM numbers(65536) INTO OUTFILE '$FILE' FORMAT NetCDF" 2>&1 \
+    | grep -c "take every value of its type"
 
-echo "--- UInt8 taking every value: nothing is left, no attribute"
+echo "--- UInt8 taking every value: nothing is left, refused"
 rm -f "$FILE"
-$CLICKHOUSE_LOCAL -q "SELECT toUInt8(number) AS x FROM numbers(256) INTO OUTFILE '$FILE' FORMAT NetCDF"
+$CLICKHOUSE_LOCAL -q "SELECT toUInt8(number) AS x FROM numbers(256) INTO OUTFILE '$FILE' FORMAT NetCDF" 2>&1 \
+    | grep -c "take every value of its type"
+
+echo "--- UInt8 taking every value but the default fill value: written without the attribute"
+rm -f "$FILE"
+$CLICKHOUSE_LOCAL -q "SELECT toUInt8(number) AS x FROM numbers(255) INTO OUTFILE '$FILE' FORMAT NetCDF"
 $CLICKHOUSE_LOCAL -q "
     SELECT toTypeName(x), count(), uniqExact(x) FROM file('$FILE', NetCDF)
     GROUP BY 1 SETTINGS input_format_netcdf_fill_value_as_null = 1"

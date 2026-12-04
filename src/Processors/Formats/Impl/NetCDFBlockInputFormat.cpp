@@ -1455,12 +1455,16 @@ not `Nullable`, unless its data contains the default fill value of its type: the
 format take that value as missing even without the attribute, so then the column is written with a
 `_FillValue` that its data does not contain, the same as a column with a `NULL`. This applies to
 the types of one byte as well: the netCDF conventions exempt them, but `netCDF4` masks their default
-fill values in the classic formats all the same. A String column works the same way: the `_FillValue` of a `char` variable is a
+fill values in the classic formats all the same. A column without `NULL`s that takes every value of
+its type, such as a `UInt8` column with all of the 256 values, has no value left for the attribute,
+and the readers would take one of its values as missing either way, so it cannot be written and
+throws an exception; cast it to a wider type. A String column works the same way: the `_FillValue` of a `char` variable is a
 single character other than the zero byte, chosen so that it does not occur anywhere in the data of
 the column, so a `NULL` and an empty string stay different values. A column that contains a `NULL`
 and all of the 255 such characters cannot be written, and throws an exception. A String column
 without `NULL`s gets the attribute when its values contain a zero byte, which is the default fill
-value of `char`, so that the readers do not take that byte as missing.
+value of `char`, so that the readers do not take that byte as missing; when its values contain
+every byte, it cannot be written, and throws an exception.
 
 ## Format settings {#format-settings}
 

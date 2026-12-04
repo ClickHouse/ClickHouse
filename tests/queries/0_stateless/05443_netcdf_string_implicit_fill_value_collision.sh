@@ -27,12 +27,10 @@ $CLICKHOUSE_LOCAL -q "
 $CLICKHOUSE_LOCAL -q "
     SELECT hex(s), hex(ns), hex(fs), plain FROM file('$FILE', NetCDF) SETTINGS input_format_netcdf_fill_value_as_null = 1"
 
-echo "--- every byte occurs: nothing is left, no attribute"
+echo "--- every byte occurs: nothing is left, refused"
 rm -f "$FILE"
 $CLICKHOUSE_LOCAL -q "
     SELECT concat(char(0), arrayStringConcat(arrayMap(x -> char(x), range(1, 256)))) AS s
-    INTO OUTFILE '$FILE' FORMAT NetCDF"
-$CLICKHOUSE_LOCAL -q "
-    SELECT toTypeName(s), length(s) FROM file('$FILE', NetCDF) SETTINGS input_format_netcdf_fill_value_as_null = 1"
+    INTO OUTFILE '$FILE' FORMAT NetCDF" 2>&1 | grep -c "has no character left for the \`_FillValue\` attribute"
 
 rm -f "$FILE"

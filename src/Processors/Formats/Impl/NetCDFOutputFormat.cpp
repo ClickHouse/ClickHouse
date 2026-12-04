@@ -26,6 +26,7 @@
 #include <bit>
 #include <bitset>
 #include <limits>
+#include <optional>
 
 #if USE_ICU
 #include <unicode/unorm2.h>
@@ -270,9 +271,10 @@ struct FillValueKeys
 /// The values of a decimal column, such as `DateTime64`, are taken from its underlying integers.
 ///
 /// With `only_if_default_is_taken`, the result is empty when the preferred value is free, because
-/// then no attribute is needed at all.
+/// then no attribute is needed at all. The result is `std::nullopt` when the data takes every value
+/// of the type, and there is nothing to choose.
 template <typename T, typename Source>
-String chooseFillValue(const Source * data, size_t size, const UInt8 * null_map, T preferred, bool only_if_default_is_taken)
+std::optional<String> chooseFillValue(const Source * data, size_t size, const UInt8 * null_map, T preferred, bool only_if_default_is_taken)
 {
     using Keys = FillValueKeys<T>;
     using Bits = typename Keys::Bits;
@@ -320,7 +322,7 @@ String chooseFillValue(const Source * data, size_t size, const UInt8 * null_map,
         /// be past the end, and then every candidate is taken.
         UInt64 offset = word * bits_in_word + std::countr_one(taken[word]);
         if (offset == 0 && only_if_default_is_taken)
-            return {};
+            return String{};
         if (offset < num_candidates)
         {
             UInt64 distance_to_min_key = first_key - Keys::min_key;
@@ -330,7 +332,7 @@ String chooseFillValue(const Source * data, size_t size, const UInt8 * null_map,
     }
 
     /// The data takes every value of the type, which is only possible for the small types.
-    return {};
+    return std::nullopt;
 }
 
 /// The CF conventions name only the units of the scales 0, 3, 6 and 9, and a made-up string in the
@@ -439,7 +441,7 @@ void writeDateTime64Column(WriteBuffer & out, const IColumn & column, const UInt
 }
 
 /// Picks the value to write the NULLs of a column as, looking at the data that the column holds.
-String chooseFillValue(const IColumn & column, const UInt8 * null_map, const String & name, bool only_if_default_is_taken)
+std::optional<String> chooseFillValue(const IColumn & column, const UInt8 * null_map, const String & name, bool only_if_default_is_taken)
 {
     size_t size = column.size();
 
@@ -550,7 +552,7 @@ void writeStringColumn(WriteBuffer & out, const IColumn & column, const UInt8 * 
 template <typename T>
 String chooseNetCDFFillValue(const T * data, size_t size, const UInt8 * null_map, T preferred, bool only_if_default_is_taken)
 {
-    return chooseFillValue<T, T>(data, size, null_map, preferred, only_if_default_is_taken);
+    return chooseFillValue<T, T>(data, size, null_map, preferred, only_if_default_is_taken).value_or(String{});
 }
 
 template String chooseNetCDFFillValue<Int8>(const Int8 *, size_t, const UInt8 *, Int8, bool);
@@ -737,9 +739,15 @@ void NetCDFOutputFormat::finalizeImpl()
                 /// inside a value. The values never end in a zero byte (see above), so the zero
                 /// bytes in them are real. Then an explicit `_FillValue` that the data does not
                 /// contain is written, the same as for the numeric types below. When the data
-                /// contains every other byte, there is nothing to choose, and the attribute is not
-                /// written, as it would mark a real character as missing either way.
+                /// contains every other byte, there is nothing to choose: with or without the
+                /// attribute, a real character would be read as missing, so the column is refused.
                 variable.fill_value = chooseStringFillValue(taken_bytes);
+
+                if (variable.fill_value.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The values of the column {} contain the zero byte and every other byte, so the NetCDF format "
+                        "has no character left for the `_FillValue` attribute, and the readers of the format would take "
+                        "the zero bytes as missing data", variable.name);
             }
 
             /// A dimension of a length of zero is only allowed for the unlimited dimension.
@@ -787,14 +795,16 @@ void NetCDFOutputFormat::finalizeImpl()
 
             if (has_nulls)
             {
-                variable.fill_value = chooseFillValue(*variable.data, null_map, variable.name, /*only_if_default_is_taken=*/ false);
+                auto fill_value = chooseFillValue(*variable.data, null_map, variable.name, /*only_if_default_is_taken=*/ false);
 
                 /// The data can only take every value of the type when the type is small, and
                 /// then there is nothing to write a NULL as.
-                if (variable.fill_value.empty())
+                if (!fill_value)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The column {} is Nullable and its values take every value of its type, so the NetCDF "
                         "format has no value left to write the NULLs as", variable.name);
+
+                variable.fill_value = std::move(*fill_value);
             }
             else
             {
@@ -805,9 +815,17 @@ void NetCDFOutputFormat::finalizeImpl()
                 /// the same, so they are no exception here. When the data contains that value, an
                 /// explicit `_FillValue` that the data does not contain is written, and the value
                 /// stays a value.
-                /// When the data takes every value of the type, there is nothing to choose, and the
-                /// attribute is not written, as it would mark a real value as missing either way.
-                variable.fill_value = chooseFillValue(*variable.data, null_map, variable.name, /*only_if_default_is_taken=*/ true);
+                /// When the data takes every value of the type, there is nothing to choose: with or
+                /// without the attribute, a real value would be read as missing, so the column is
+                /// refused rather than written ambiguously.
+                auto fill_value = chooseFillValue(*variable.data, null_map, variable.name, /*only_if_default_is_taken=*/ true);
+                if (!fill_value)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The values of the column {} take every value of its type, so the NetCDF format has no value "
+                        "left for the `_FillValue` attribute, and the readers of the format would take the default fill "
+                        "value of the type as missing data. Cast the column to a wider type", variable.name);
+
+                variable.fill_value = std::move(*fill_value);
             }
         }
 

@@ -25,14 +25,11 @@ $CLICKHOUSE_LOCAL -q "
     SELECT count(), countIf(x IS NULL), min(x), max(x)
     FROM file('$FILE', NetCDF) SETTINGS input_format_netcdf_fill_value_as_null = 1"
 
-echo "--- a Nullable column of all 256 values but no NULL: written without the attribute"
+echo "--- a Nullable column of all 256 values but no NULL: the readers would mask one of them"
 rm -f "$FILE"
 $CLICKHOUSE_LOCAL -q "
     SELECT if(number = 1000, NULL, toUInt8(number)) AS x
-    FROM numbers(256) INTO OUTFILE '$FILE' FORMAT NetCDF"
-$CLICKHOUSE_LOCAL -q "
-    SELECT count(), countIf(x IS NULL), min(x), max(x)
-    FROM file('$FILE', NetCDF) SETTINGS input_format_netcdf_fill_value_as_null = 1"
+    FROM numbers(256) INTO OUTFILE '$FILE' FORMAT NetCDF" 2>&1 | grep -c "no value left for the \`_FillValue\` attribute"
 
 echo "--- a wider type always has a value to spare"
 rm -f "$FILE"

@@ -6,5 +6,5 @@ fs	Nullable(String)
 plain	String
 410042	410042	0001	AB
 410042	410042	0001	AB
---- every byte occurs: nothing is left, no attribute
-String	256
+--- every byte occurs: nothing is left, refused
+1
