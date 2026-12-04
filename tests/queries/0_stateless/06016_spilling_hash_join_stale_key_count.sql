@@ -6,7 +6,8 @@ SET max_rows_in_join = 0, max_bytes_in_join = 0, collect_hash_table_stats_during
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 1450000, grace_hash_join_initial_buckets = 2;
 
 CREATE TABLE rhs (seq UInt64, k UInt64, v UInt64) ENGINE = MergeTree ORDER BY seq
-    SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0,
+    ratio_of_defaults_for_sparse_serialization = 1;
 -- The first eight blocks each add a key, so all eight are kept. They fit with a table for 1032 keys, not one for 32768.
 CREATE VIEW low_keys AS SELECT number AS seq,
     if(seq % 8192 = 0 AND seq < 8 * 8192, 1024 + intDiv(seq, 8192), seq % 1024) AS k, k + 1 AS v
