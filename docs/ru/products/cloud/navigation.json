@@ -52,6 +52,7 @@
             "ru/products/cloud/features/compute-generations",
             "ru/products/cloud/features/infrastructure/cross-region-replication",
             "ru/products/cloud/features/infrastructure/parallel-replicas",
+            "ru/products/cloud/features/infrastructure/automatic-parallel-replicas",
             "ru/products/cloud/features/infrastructure/replica-aware-routing",
             "ru/products/cloud/features/infrastructure/shared-catalog",
             "ru/products/cloud/features/infrastructure/shared-merge-tree",

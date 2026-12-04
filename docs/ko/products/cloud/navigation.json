@@ -52,6 +52,7 @@
             "ko/products/cloud/features/compute-generations",
             "ko/products/cloud/features/infrastructure/cross-region-replication",
             "ko/products/cloud/features/infrastructure/parallel-replicas",
+            "ko/products/cloud/features/infrastructure/automatic-parallel-replicas",
             "ko/products/cloud/features/infrastructure/replica-aware-routing",
             "ko/products/cloud/features/infrastructure/shared-catalog",
             "ko/products/cloud/features/infrastructure/shared-merge-tree",

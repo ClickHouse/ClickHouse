@@ -7,44 +7,44 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T18:49:01.349Z",
+          "updatedAt": "2026-12-04T19:15:08.089Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "es": {
-          "updatedAt": "2026-12-04T18:49:00.784Z",
+          "updatedAt": "2026-12-04T19:15:07.690Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "zh": {
-          "updatedAt": "2026-12-04T18:49:01.192Z",
+          "updatedAt": "2026-12-04T19:15:07.978Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T18:49:01.036Z",
+          "updatedAt": "2026-12-04T19:15:07.865Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ja": {
-          "updatedAt": "2026-12-04T18:49:00.879Z",
+          "updatedAt": "2026-12-04T19:15:07.751Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ru": {
-          "updatedAt": "2026-12-04T18:49:01.113Z",
+          "updatedAt": "2026-12-04T19:15:07.922Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ar": {
-          "updatedAt": "2026-12-04T18:49:01.270Z",
+          "updatedAt": "2026-12-04T19:15:08.034Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ko": {
-          "updatedAt": "2026-12-04T18:49:00.957Z",
+          "updatedAt": "2026-12-04T19:15:07.809Z",
           "fileName": "docs.json",
-          "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
+          "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         }
       },
       "fileName": "docs.json"
@@ -81913,47 +81913,47 @@
     },
     {
       "fileId": "db24e6b926762f24c4dd1e12c855fc6b1d385c7f7f680ee9efa91170dd86ea6a",
-      "versionId": "5ed0439e93055b5585bf52a67a28ded88c888a0fb5710371d5675cc768c736bf",
+      "versionId": "4fb1b22ffb1253bc91a3bfe867730f7e8320e267575f27785181205cf4679e2e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.538Z",
-          "fileName": "es/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "acfd9f9e3b8f731f18adadbe6cc6ea65a80890e4c031fce934cdb3575154c8e0"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.539Z",
-          "fileName": "ja/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "2dbfa9801a81bbc911dc995dd43bf0fc195a5773871e261d971ed18210fc81ee"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.539Z",
-          "fileName": "ko/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "85bbc15a52fc47f2afbc547ca9f4bbcfd1dcdf7c16db43e672498e568dd13f60"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.539Z",
-          "fileName": "pt-BR/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "d0953c341ed0c519a27cb78701568abdd7b0d0e02d6793716d762f41ae9182bf"
+        "fr": {
+          "updatedAt": "2026-12-04T19:15:12.600Z",
+          "fileName": "fr/products/cloud/features/infrastructure/parallel-replicas.mdx",
+          "postProcessHash": "c99aaf08f422ca235b10eca797b11669380f96ad4ce6e8d2850a8b9b79eefb7a"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.540Z",
+          "updatedAt": "2026-12-04T19:15:12.600Z",
           "fileName": "ru/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "a719d9d33640f0067b12d236fe3e561b5130931c6290bd30cb95361146026c7d"
+          "postProcessHash": "f67f65453422fb23ed4f46fce8a549a34d03a3dbead1aca4ab509d870586ad94"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.540Z",
+          "updatedAt": "2026-12-04T19:15:12.601Z",
           "fileName": "zh/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "e043a568de7543e4e1d1479fb73daadc063bd986cc4a5eaab11220de444195a5"
+          "postProcessHash": "3ca87c1dc2744975c8056d88c377ade24df7bfcbfd4ee86dcc3427054d78b48e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T19:15:12.602Z",
+          "fileName": "pt-BR/products/cloud/features/infrastructure/parallel-replicas.mdx",
+          "postProcessHash": "e43181577ad655a7ec3d94e9c35052dda2a89afbf0f20e905315ef6a2b305ab1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T19:15:12.603Z",
+          "fileName": "ja/products/cloud/features/infrastructure/parallel-replicas.mdx",
+          "postProcessHash": "e63bf132cb2aa5a6d360f3152d44c19ef4c4e558f03952ceb30c057a04de28b2"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T19:15:12.604Z",
+          "fileName": "es/products/cloud/features/infrastructure/parallel-replicas.mdx",
+          "postProcessHash": "f916bfdeef6d87b0c07373df1aa7a5859b14863a5eeb34837339b347fda5605e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T19:15:12.604Z",
+          "fileName": "ko/products/cloud/features/infrastructure/parallel-replicas.mdx",
+          "postProcessHash": "d16068733fe55fd94fa3cd85d7304947ff8279f0eeab577b6bbb8075e012d869"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.540Z",
+          "updatedAt": "2026-12-04T19:15:12.605Z",
           "fileName": "ar/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "6fbd46fc27c68f14e1d09ed927afa1dc7c246bab9f566f289e65269bfcc1dfd7"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:09.541Z",
-          "fileName": "fr/products/cloud/features/infrastructure/parallel-replicas.mdx",
-          "postProcessHash": "6307ca6a62fd5cd5c16f33e1cdb87e5c9b28d9eefbd54e858abc91f6d5916840"
+          "postProcessHash": "cb5f398e4e552734e7ff3903cda508b52f701f2333c3f7578c2a749d109ce715"
         }
       },
       "fileName": "products/cloud/features/infrastructure/parallel-replicas.mdx"
@@ -158326,6 +158326,53 @@
         }
       },
       "fileName": "clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless.mdx"
+    },
+    {
+      "fileId": "5d8468b81a25933c48b2851c826426667e6f294b6631571db92f5e28ed6aae12",
+      "versionId": "72cfd0048e72a38a2bb2e149eca29dcfec4b4802beda12cf29685d0857824684",
+      "translations": {
+        "fr": {
+          "updatedAt": "2026-12-04T19:15:12.601Z",
+          "fileName": "fr/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "56fd790a798a2eead1957efac5221ea211e9f1f7f44abd18fdd41b9c37607e31"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T19:15:12.602Z",
+          "fileName": "es/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "6c9b7593f199ce28bbe1ed4139bb43337d16de94f7e36f5fe3f38bace5a56ac5"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T19:15:12.602Z",
+          "fileName": "ja/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "d8d980b05a2af6b756ccf66d53942f2c3dc69b5105794645b77357e03f0e835a"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T19:15:12.603Z",
+          "fileName": "ru/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "58f099747753db35ba3b7bae433c3d590c3b72c926619887216eb7ee73cb6337"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T19:15:12.603Z",
+          "fileName": "zh/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "898731c34a0aa4b9bab32eb766caf2bd0db07ec09415184114810a7a440c35d7"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T19:15:12.604Z",
+          "fileName": "ko/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "c001dfdc62e095abe1739a9b70e1abf63b43aa09f1859286a1f119abc77f8268"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T19:15:12.604Z",
+          "fileName": "ar/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "f5a222db94c2ffd89f4ed6b0990057f95939d0637cf8acde57e24af23d1dda95"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T19:15:12.604Z",
+          "fileName": "pt-BR/products/cloud/features/infrastructure/automatic-parallel-replicas.mdx",
+          "postProcessHash": "1e2c0026782f913a85b27515fc10521ba4d8edb5fca0028af8f6bc728ec05f51"
+        }
+      },
+      "fileName": "products/cloud/features/infrastructure/automatic-parallel-replicas.mdx"
     }
   ]
 }

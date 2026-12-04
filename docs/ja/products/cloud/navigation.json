@@ -52,6 +52,7 @@
             "ja/products/cloud/features/compute-generations",
             "ja/products/cloud/features/infrastructure/cross-region-replication",
             "ja/products/cloud/features/infrastructure/parallel-replicas",
+            "ja/products/cloud/features/infrastructure/automatic-parallel-replicas",
             "ja/products/cloud/features/infrastructure/replica-aware-routing",
             "ja/products/cloud/features/infrastructure/shared-catalog",
             "ja/products/cloud/features/infrastructure/shared-merge-tree",
