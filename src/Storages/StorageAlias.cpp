@@ -39,6 +39,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -506,6 +507,18 @@ bool StorageAlias::optimize(
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::OPTIMIZE});
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    if (deduplicate)
+    {
+        const auto & columns = target_metadata->getColumns();
+        local_context->checkAccess(
+            AccessType::SELECT,
+            target_database,
+            target_table,
+            columns.getColumnNamesForSelectAccessCheck(
+                deduplicate_by_columns.empty() ? columns.getNamesOfPhysical() : deduplicate_by_columns,
+                local_context,
+                StorageID(target_database, target_table)));
+    }
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
@@ -554,6 +567,30 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
     pipeline.addResources(std::move(target_resources));
 
     return pipeline;
+}
+
+bool StorageAlias::hasUniqueKey() const
+{
+    /// A lazily loaded target reports no keys until it is loaded.
+    auto target = tryGetTargetTable();
+    return target && resolveStorageProxyLoading(target)->hasUniqueKey();
+}
+
+void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context)
+{
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    /// The caller refused a Replicated database for the alias's own database, not for the target's.
+    if (DatabaseCatalog::instance().getDatabase(target_storage->getStorageID().database_name)->shouldReplicateQuery(local_context, query_ptr))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "DELETE on UNIQUE KEY tables is not supported inside a Replicated database");
+
+    /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
+    const auto & settings = local_context->getSettingsRef();
+    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto loaded_target = resolveStorageProxyLoading(target_storage);
+    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+
+    loaded_target->deleteByUniqueKey(query_ptr, local_context);
 }
 
 CancellationCode StorageAlias::killMutation(const String & mutation_id)
@@ -758,8 +795,8 @@ void registerStorageAlias(StorageFactory & factory)
 
         // Storage Alias does not support explicit column definitions
         // Columns are always dynamically fetched from the target table
-        // Only check for CREATE, not for ATTACH/RESTORE
-        if (!args.columns.empty() && args.mode == LoadingStrictnessLevel::CREATE)
+        // Only check a fresh definition, not a replay. A backup of an older server is stripped of them on restore.
+        if (!args.columns.empty() && isFreshDefinition(args.mode))
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Storage Alias does not support explicit column definitions");
@@ -772,8 +809,7 @@ void registerStorageAlias(StorageFactory & factory)
         /// an already accepted definition must stay loadable, because a rejection while loading
         /// metadata fails the whole load rather than the one table. They run after the access check
         /// so that a caller without access to the target cannot learn its engine from the message.
-        bool fresh_user_definition = args.mode == LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        bool fresh_user_definition = isFreshDefinition(args.mode);
         if (fresh_user_definition)
         {
             StorageID target_id(target_database, target_table);

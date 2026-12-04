@@ -12,18 +12,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/range.h>
 
-/// Warning in boost::geometry during template strategy substitution.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-parameter"
-#include <boost/geometry.hpp>
-#pragma clang diagnostic pop
-
-#include <boost/geometry/geometries/multi_polygon.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
-#include <boost/geometry/geometries/segment.hpp>
-#include <boost/geometry/index/rtree.hpp>
-#include <boost/geometry/strategy/cartesian/side_robust.hpp>
+#include <Common/Geometry/BoxIndex.h>
+#include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/Types.h>
 
 #include <array>
 #include <vector>
@@ -49,22 +41,18 @@ inline constexpr Float64 max_abs_polygon_coordinate = 1e150;
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Polygon is not valid: a coordinate exceeds {} in absolute value", max_abs_polygon_coordinate);
 }
 
-namespace bgi = boost::geometry::index;
 
 template <typename Polygon>
 UInt64 getPolygonAllocatedBytes(const Polygon & polygon)
 {
     UInt64 size = 0;
 
-    using RingType = typename Polygon::ring_type;
-    using ValueType = typename RingType::value_type;
+    auto size_of_ring = [](const Geo::Ring & ring) { return sizeof(ring) + ring.capacity() * sizeof(Geo::Point); };
 
-    auto size_of_ring = [](const RingType & ring) { return sizeof(ring) + ring.capacity() * sizeof(ValueType); };
+    size += size_of_ring(polygon.outer);
 
-    size += size_of_ring(polygon.outer());
-
-    const auto & inners = polygon.inners();
-    size += sizeof(inners) + inners.capacity() * sizeof(RingType);
+    const auto & inners = polygon.inners;
+    size += sizeof(inners) + inners.capacity() * sizeof(Geo::Ring);
     for (auto & inner : inners)
         size += size_of_ring(inner);
 
@@ -84,79 +72,7 @@ UInt64 getMultiPolygonAllocatedBytes(const MultiPolygon & multi_polygon)
 }
 
 
-/// This algorithm can be used as a baseline for comparison.
-template <typename CoordinateType>
-class PointInPolygonTrivial
-{
-public:
-    using Point = boost::geometry::model::d2::point_xy<CoordinateType>;
-    /// Counter-Clockwise ordering.
-    using Polygon = boost::geometry::model::polygon<Point, false>;
-    using MultiPolygon = boost::geometry::model::multi_polygon<Polygon>;
-    using Box = boost::geometry::model::box<Point>;
-    using Segment = boost::geometry::model::segment<Point>;
-
-    explicit PointInPolygonTrivial(const Polygon & polygon_)
-        : polygon(polygon_) {}
-
-    /// True if bound box is empty.
-    [[nodiscard]] bool hasEmptyBound() const { return false; }
-
-    [[nodiscard]] UInt64 getAllocatedBytes() const { return 0; }
-
-    bool contains(CoordinateType x, CoordinateType y) const
-    {
-        return boost::geometry::covered_by(Point(x, y), polygon);
-    }
-
-private:
-    Polygon polygon;
-};
-
-
-/// Simple algorithm with bounding box.
-template <typename Strategy, typename CoordinateType>
-class PointInPolygon
-{
-public:
-    using Point = boost::geometry::model::d2::point_xy<CoordinateType>;
-    /// Counter-Clockwise ordering.
-    using Polygon = boost::geometry::model::polygon<Point, false>;
-    using Box = boost::geometry::model::box<Point>;
-
-    explicit PointInPolygon(const Polygon & polygon_) : polygon(polygon_)
-    {
-        boost::geometry::envelope(polygon, box);
-
-        const Point & min_corner = box.min_corner();
-        const Point & max_corner = box.max_corner();
-
-        if (min_corner.x() == max_corner.x() || min_corner.y() == max_corner.y())
-            has_empty_bound = true;
-    }
-
-    [[nodiscard]] bool hasEmptyBound() const { return has_empty_bound; }
-
-    inline bool contains(CoordinateType x, CoordinateType y) const
-    {
-        Point point(x, y);
-
-        if (!boost::geometry::within(point, box))
-            return false;
-
-        return boost::geometry::covered_by(point, polygon, strategy);
-    }
-
-    [[nodiscard]] UInt64 getAllocatedBytes() const { return sizeof(*this); }
-
-private:
-    const Polygon & polygon;
-    Box box;
-    bool has_empty_bound = false;
-    Strategy strategy;
-};
-
-/// Optimized algorithm with R-tree of bounding boxes of polygons.
+/// Optimized algorithm with an index of the bounding boxes of polygons.
 template <typename PointInPolygonImpl>
 class PointInMultiPolygonRTree
 {
@@ -164,44 +80,29 @@ public:
     using Point = typename PointInPolygonImpl::Point;
     using Polygon = typename PointInPolygonImpl::Polygon;
     using Box = typename PointInPolygonImpl::Box;
-    using MultiPolygon = boost::geometry::model::multi_polygon<Polygon>;
-    using CoordinateType = decltype(std::declval<Point>().x());
-
-    using PolyBox = std::pair<Box, std::size_t>;
-
-    /// Max children per R-tree node before splitting.
-    /// — Larger value -> shallower tree, fewer node visits per query, but each
-    ///   visit scans a longer list and node splits are more expensive.
-    /// ─ Smaller value -> deeper tree, more pointer hops per query, yet each hop
-    ///   touches fewer boxes and nodes fit cache lines better
-    /// ─ Default value is 16, which is a good compromise for most cases.
-    static constexpr std::size_t max_elements_per_rtree_node = 16;
+    using MultiPolygon = Geo::MultiPolygon;
+    using CoordinateType = decltype(std::declval<Point>().x);
 
     explicit PointInMultiPolygonRTree(const MultiPolygon & multi_polygon, UInt16 grid_size_ = 8)
     {
         build(multi_polygon, grid_size_);
     }
 
-    /// O(log N + K) where K = polygons that contain the point.
+    /// O(log N + K) where K = polygons whose bounding box has the point strictly inside.
     [[nodiscard]] bool contains(CoordinateType x, CoordinateType y) const
     {
         if (has_empty_bound || !isFinite(x) || !isFinite(y))
             return false;
 
-        for (auto it = rtree.qbegin(bgi::contains(Point(x, y))); it != rtree.qend(); ++it)
-        {
-            if (polygon_impls[it->second].contains(x, y))
-                return true;
-        }
-
-        return false;
+        return index.anyOfBoxesContaining(x, y, [&](size_t box) { return polygon_impls[box_polygons[box]].contains(x, y); });
     }
 
     [[nodiscard]] bool hasEmptyBound() const { return has_empty_bound; }
 
     [[nodiscard]] UInt64 getAllocatedBytes() const
     {
-        UInt64 size = sizeof(*this) + polygon_impls.capacity() * sizeof(PointInPolygonImpl) + rtree.size() * sizeof(PolyBox);
+        UInt64 size = sizeof(*this) + polygon_impls.capacity() * sizeof(PointInPolygonImpl)
+            + index.allocatedBytes() + box_polygons.capacity() * sizeof(size_t);
 
         for (const auto & impl : polygon_impls)
             size += impl.getAllocatedBytes();
@@ -212,26 +113,23 @@ public:
 private:
     VectorWithMemoryTracking<PointInPolygonImpl> polygon_impls;
 
-    /// Boost.Geometry split policy choices
-    ///   linear     — quick to build, queries slowest
-    ///   quadratic  — build cost medium, queries medium
-    ///   rstar      — build slowest, queries fastest
-    /// With the default block size, the quadratic split was the fastest in performance tests, so we use it.
-    using RTree = bgi::rtree<PolyBox, bgi::quadratic<max_elements_per_rtree_node>>;
-    RTree rtree;
+    /// The bounding boxes of the polygons that have a non-empty one, and the polygon of every box.
+    Geo::BoxIndex index;
+    VectorWithMemoryTracking<size_t> box_polygons;
 
     /// Only becomes true if all polygons have empty bounding box.
     bool has_empty_bound = false;
 
-    /// The input multipolygon is consumed only to build the per-polygon impls and the R-tree; it is
-    /// intentionally not retained (contains() needs only the impls and the tree), which avoids keeping
+    /// The input multipolygon is consumed only to build the per-polygon impls and the index; it is
+    /// intentionally not retained (contains() needs only the impls and the index), which avoids keeping
     /// a second full copy of every vertex alongside the per-polygon copies in polygon_impls.
     void build(const MultiPolygon & multi_polygon, UInt16 grid_size)
     {
         polygon_impls.reserve(multi_polygon.size());
 
-        VectorWithMemoryTracking<PolyBox> boxes; // bulk-build container
+        VectorWithMemoryTracking<Box> boxes;
         boxes.reserve(multi_polygon.size());
+        box_polygons.reserve(multi_polygon.size());
 
         std::size_t idx = 0;
         for (const auto & poly : multi_polygon)
@@ -240,14 +138,14 @@ private:
 
             if (!polygon_impls.back().hasEmptyBound())
             {
-                Box box = boost::geometry::return_envelope<Box>(poly);
-                boxes.emplace_back(box, idx);
+                boxes.push_back(Geo::envelope(poly));
+                box_polygons.push_back(idx);
             }
 
             ++idx;
         }
 
-        /// All polygons have empty bounding boxes; skip R-tree building
+        /// All polygons have empty bounding boxes; skip building the index
         /// and mark the multipolygon as having an empty bound.
         if (boxes.empty())
         {
@@ -255,7 +153,7 @@ private:
             return;
         }
 
-        rtree = RTree(boxes.begin(), boxes.end());
+        index = Geo::BoxIndex(std::span<const Box>(boxes.data(), boxes.size()));
     }
 };
 
@@ -265,12 +163,12 @@ class PointInPolygonWithGrid
 {
 public:
     using CoordinateType = TCoordinateType;
-    using Point = boost::geometry::model::d2::point_xy<CoordinateType>;
+    using Point = Geo::Point;
     /// Counter-Clockwise ordering.
-    using Polygon = boost::geometry::model::polygon<Point, false>;
-    using MultiPolygon = boost::geometry::model::multi_polygon<Polygon>;
-    using Box = boost::geometry::model::box<Point>;
-    using Ring = typename Polygon::ring_type;
+    using Polygon = Geo::Polygon;
+    using MultiPolygon = Geo::MultiPolygon;
+    using Box = Geo::Box;
+    using Ring = Geo::Ring;
 
     explicit PointInPolygonWithGrid(const Polygon & polygon_, UInt16 grid_size_ = 8)
         : grid_size(std::max<UInt16>(1, grid_size_)), polygon(polygon_)
@@ -310,10 +208,10 @@ private:
         /// Take left half-plane.
         HalfPlane(const Point & from, const Point & to)
         {
-            x0 = from.x();
-            y0 = from.y();
-            dx = to.x() - from.x();
-            dy = to.y() - from.y();
+            x0 = from.x;
+            y0 = from.y;
+            dx = to.x - from.x;
+            dy = to.y - from.y;
         }
 
         /// Inner part of the HalfPlane is the left side of initialized vector.
@@ -350,15 +248,26 @@ private:
     CoordinateType x_scale;
     CoordinateType y_scale;
 
+    /// Cell (row, col) is [x_bounds[col], x_bounds[col + 1]] x [y_bounds[row], y_bounds[row + 1]].
+    VectorWithMemoryTracking<CoordinateType> x_bounds;
+    VectorWithMemoryTracking<CoordinateType> y_bounds;
+
+    Box bounding_box;
+
     bool has_empty_bound = false;
 
     void buildGrid();
 
-    /// Calculate bounding box and shift/scale of cells.
+    /// Calculate bounding box, shift/scale and bounds of cells.
     void calcGridAttributes(Box & box);
 
     template <typename T>
     [[nodiscard]] T getCellIndex(T row, T col) const { return row * grid_size + col; }
+
+    ALWAYS_INLINE bool cellContains(const Cell & cell, CoordinateType x, CoordinateType y) const;
+
+    /// `contains` for a point outside the bounds of the cell (row, col). Out of line, so that `contains` has no loops.
+    NO_INLINE bool containsNearCell(CoordinateType x, CoordinateType y, size_t row, size_t col) const;
 
     /// Complex case. Will check intersection directly.
     inline void addComplexPolygonCell(size_t index, const Box & box);
@@ -388,6 +297,7 @@ UInt64 PointInPolygonWithGrid<CoordinateType>::getAllocatedBytes() const
 
     size += cells.capacity() * sizeof(Cell);
     size += polygons.capacity() * sizeof(Polygon);
+    size += (x_bounds.capacity() + y_bounds.capacity()) * sizeof(CoordinateType);
     size += getPolygonAllocatedBytes(polygon);
 
     for (const auto & elem : polygons)
@@ -402,21 +312,21 @@ void PointInPolygonWithGrid<CoordinateType>::calcGridAttributes(
 {
     auto is_too_large = [](const Point & point)
     {
-        return std::abs(point.x()) > max_abs_polygon_coordinate || std::abs(point.y()) > max_abs_polygon_coordinate;
+        return std::abs(point.x) > max_abs_polygon_coordinate || std::abs(point.y) > max_abs_polygon_coordinate;
     };
-    if (std::ranges::any_of(polygon.outer(), is_too_large)
-        || std::ranges::any_of(polygon.inners(), [&](const auto & ring) { return std::ranges::any_of(ring, is_too_large); }))
+    if (std::ranges::any_of(polygon.outer, is_too_large)
+        || std::ranges::any_of(polygon.inners, [&](const auto & ring) { return std::ranges::any_of(ring, is_too_large); }))
         throwPolygonCoordinateIsTooLarge();
 
-    boost::geometry::envelope(polygon, box);
+    box = Geo::envelope(polygon);
 
-    const Point & min_corner = box.min_corner();
-    const Point & max_corner = box.max_corner();
+    const Point & min_corner = box.min_corner;
+    const Point & max_corner = box.max_corner;
 
-    cell_width = (max_corner.x() - min_corner.x()) / grid_size;
-    cell_height = (max_corner.y() - min_corner.y()) / grid_size;
+    cell_width = (max_corner.x - min_corner.x) / grid_size;
+    cell_height = (max_corner.y - min_corner.y) / grid_size;
 
-    /// Negative spans come from the inverse box boost::geometry::envelope leaves for an empty
+    /// Negative spans come from the inverse box that `Geo::envelope` gives for an empty
     /// geometry. NaN is not <= 0, so it reaches the finiteness check below.
     if (cell_width <= 0 || cell_height <= 0)
     {
@@ -430,8 +340,8 @@ void PointInPolygonWithGrid<CoordinateType>::calcGridAttributes(
 
     x_scale = 1 / cell_width;
     y_scale = 1 / cell_height;
-    x_shift = -min_corner.x();
-    y_shift = -min_corner.y();
+    x_shift = -min_corner.x;
+    y_shift = -min_corner.y;
 
     if (!(isFinite(x_scale)
         && isFinite(y_scale)
@@ -439,6 +349,18 @@ void PointInPolygonWithGrid<CoordinateType>::calcGridAttributes(
         && isFinite(y_shift)
         && isFinite(grid_size)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Polygon is not valid: bounding box is unbounded");
+
+    /// The last bound is the box side: min + grid_size * cell_width can round to either side of it.
+    x_bounds.resize(grid_size + 1);
+    y_bounds.resize(grid_size + 1);
+    for (size_t i = 0; i < grid_size; ++i)
+    {
+        x_bounds[i] = min_corner.x + static_cast<CoordinateType>(i) * cell_width;
+        y_bounds[i] = min_corner.y + static_cast<CoordinateType>(i) * cell_height;
+    }
+    x_bounds[grid_size] = max_corner.x;
+    y_bounds[grid_size] = max_corner.y;
+    bounding_box = box;
 }
 
 template <typename CoordinateType>
@@ -457,26 +379,19 @@ void PointInPolygonWithGrid<CoordinateType>::buildGrid()
     auto check_ring = [&](const Ring & ring)
     {
         for (const Point & point : ring)
-            for (CoordinateType coordinate : {point.x(), point.y()})
+            for (CoordinateType coordinate : {point.x, point.y})
                 if (coordinate != 0 && !(std::abs(coordinate) >= 0x1p-300 && std::abs(coordinate) <= 0x1p300))
                     exact_sides = false;
     };
-    check_ring(polygon.outer());
-    for (const auto & inner : polygon.inners())
+    check_ring(polygon.outer);
+    for (const auto & inner : polygon.inners)
         check_ring(inner);
-
-    const Point & min_corner = box.min_corner();
 
     for (size_t row = 0; row < grid_size; ++row)
     {
-        CoordinateType y_min = min_corner.y() + static_cast<CoordinateType>(row) * cell_height;
-        CoordinateType y_max = min_corner.y() + static_cast<CoordinateType>(row + 1) * cell_height;
-
         for (size_t col = 0; col < grid_size; ++col)
         {
-            CoordinateType x_min = min_corner.x() + static_cast<CoordinateType>(col) * cell_width;
-            CoordinateType x_max = min_corner.x() + static_cast<CoordinateType>(col + 1) * cell_width;
-            Box cell_box(Point(x_min, y_min), Point(x_max, y_max));
+            Box cell_box(Point(x_bounds[col], y_bounds[row]), Point(x_bounds[col + 1], y_bounds[row + 1]));
 
             size_t cell_index = getCellIndex(row, col);
             auto & cell = cells[cell_index];
@@ -489,8 +404,8 @@ void PointInPolygonWithGrid<CoordinateType>::buildGrid()
                     if (crossesBox(ring[i], ring[i + 1], cell_box, exact_sides))
                         crossings[num_crossings++] = {&ring, i};
             };
-            add_crossings(polygon.outer());
-            for (const auto & inner : polygon.inners())
+            add_crossings(polygon.outer);
+            for (const auto & inner : polygon.inners)
                 add_crossings(inner);
 
             /// Rings are corrected, so the interior is on the left of every edge.
@@ -560,23 +475,46 @@ bool PointInPolygonWithGrid<CoordinateType>::contains(CoordinateType x, Coordina
     if (has_empty_bound)
         return false;
 
-    if (!isFinite(x) || !isFinite(y))
+    /// Also false for NaN and infinities.
+    if (!(x >= bounding_box.min_corner.x && x <= bounding_box.max_corner.x
+        && y >= bounding_box.min_corner.y && y <= bounding_box.max_corner.y))
         return false;
 
-    CoordinateType float_row = (y + y_shift) * y_scale;
-    CoordinateType float_col = (x + x_shift) * x_scale;
+    /// It is in [0, grid_size] here; converting through int is one instruction, unlike a conversion to size_t.
+    const size_t last = grid_size - 1;
+    size_t row = std::min<size_t>(static_cast<size_t>(static_cast<int>((y + y_shift) * y_scale)), last);
+    size_t col = std::min<size_t>(static_cast<size_t>(static_cast<int>((x + x_shift) * x_scale)), last);
 
-    if (float_row < 0 || float_row > grid_size)
-        return false;
-    if (float_col < 0 || float_col > grid_size)
-        return false;
+    /// Raw pointers: the hardened operator[] would add a bounds check to every access on this hot path.
+    const CoordinateType * xb = x_bounds.data();
+    const CoordinateType * yb = y_bounds.data();
 
-    int row = std::min<int>(static_cast<int>(float_row), grid_size - 1);
-    int col = std::min<int>(static_cast<int>(float_col), grid_size - 1);
+    /// The scaled coordinate can round across a cell boundary, and the half-open bounds miss the top and right sides of the box.
+    if (unlikely(!((y >= yb[row]) & (y < yb[row + 1]) & (x >= xb[col]) & (x < xb[col + 1]))))
+        return containsNearCell(x, y, row, col);
 
-    int index = getCellIndex(row, col);
-    const auto & cell = cells[index];
+    return cellContains(cells[getCellIndex(row, col)], x, y);
+}
 
+template <typename CoordinateType>
+bool PointInPolygonWithGrid<CoordinateType>::containsNearCell(CoordinateType x, CoordinateType y, size_t row, size_t col) const
+{
+    const size_t last = grid_size - 1;
+    while (y < y_bounds[row])
+        --row;
+    while (y >= y_bounds[row + 1] && row < last)
+        ++row;
+    while (x < x_bounds[col])
+        --col;
+    while (x >= x_bounds[col + 1] && col < last)
+        ++col;
+
+    return cellContains(cells[getCellIndex(row, col)], x, y);
+}
+
+template <typename CoordinateType>
+bool PointInPolygonWithGrid<CoordinateType>::cellContains(const Cell & cell, CoordinateType x, CoordinateType y) const
+{
     switch (cell.type)
     {
         case CellType::inner:
@@ -600,21 +538,21 @@ template <typename CoordinateType>
 bool PointInPolygonWithGrid<CoordinateType>::crossesBox(
         const Point & from, const Point & to, const Box & box, bool exact_sides)
 {
-    const Point & low = box.min_corner();
-    const Point & high = box.max_corner();
+    const Point & low = box.min_corner;
+    const Point & high = box.max_corner;
 
-    if (std::max(from.x(), to.x()) <= low.x() || std::min(from.x(), to.x()) >= high.x()
-        || std::max(from.y(), to.y()) <= low.y() || std::min(from.y(), to.y()) >= high.y())
+    if (std::max(from.x, to.x) <= low.x || std::min(from.x, to.x) >= high.x
+        || std::max(from.y, to.y) <= low.y || std::min(from.y, to.y) >= high.y)
         return false;
 
     /// A zero-length segment is strictly inside here.
-    if (!exact_sides || (from.x() == to.x() && from.y() == to.y()))
+    if (!exact_sides || (from.x == to.x && from.y == to.y))
         return true;
 
     /// Otherwise the segment enters the open box if and only if its line strictly separates two corners.
     bool left = false;
     bool right = false;
-    for (const Point & corner : {low, Point(high.x(), low.y()), high, Point(low.x(), high.y())})
+    for (const Point & corner : {low, Point(high.x, low.y), high, Point(low.x, high.y)})
     {
         int corner_side = side(from, to, corner);
         left |= corner_side > 0;
@@ -627,8 +565,7 @@ bool PointInPolygonWithGrid<CoordinateType>::crossesBox(
 template <typename CoordinateType>
 int PointInPolygonWithGrid<CoordinateType>::side(const Point & a, const Point & b, const Point & c)
 {
-    using Side = boost::geometry::strategy::side::side_robust<CoordinateType, boost::geometry::strategy::side::fp_equals_policy>;
-    return Side::apply(a, b, c);
+    return Geo::sideExact(a, b, c);
 }
 
 template <typename CoordinateType>
@@ -637,20 +574,22 @@ bool PointInPolygonWithGrid<CoordinateType>::isInside(const Polygon & poly, Coor
     auto inside_ring = [x, y](const Ring & ring)
     {
         bool inside = false;
+        if (ring.empty())
+            return inside;
         for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
         {
             const Point & a = ring[i];
             const Point & b = ring[j];
-            if ((a.y() > y) != (b.y() > y) && x < (b.x() - a.x()) * (y - a.y()) / (b.y() - a.y()) + a.x())
+            if ((a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x)
                 inside = !inside;
         }
         return inside;
     };
 
-    if (!inside_ring(poly.outer()))
+    if (!inside_ring(poly.outer))
         return false;
 
-    for (const auto & inner : poly.inners())
+    for (const auto & inner : poly.inners)
         if (inside_ring(inner))
             return false;
 
@@ -669,7 +608,7 @@ PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & 
 
     auto clip = [&](size_t axis, CoordinateType bound, bool keep_greater)
     {
-        auto coordinate = [axis](const Point & point) { return axis == 0 ? point.x() : point.y(); };
+        auto coordinate = [axis](const Point & point) { return axis == 0 ? point.x : point.y; };
         auto inside = [&](const Point & point) { return keep_greater ? coordinate(point) >= bound : coordinate(point) <= bound; };
 
         clipped.clear();
@@ -684,11 +623,11 @@ PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & 
             if (inside(from) != inside(to))
             {
                 CoordinateType t = (bound - coordinate(from)) / (coordinate(to) - coordinate(from));
-                Point crossing(from.x() + t * (to.x() - from.x()), from.y() + t * (to.y() - from.y()));
+                Point crossing(from.x + t * (to.x - from.x), from.y + t * (to.y - from.y));
                 if (axis == 0)
-                    crossing.x(bound);
+                    crossing.x = bound;
                 else
-                    crossing.y(bound);
+                    crossing.y = bound;
                 clipped.push_back(crossing);
             }
         }
@@ -696,10 +635,10 @@ PointInPolygonWithGrid<CoordinateType>::clipRing(const Ring & ring, const Box & 
         points.swap(clipped);
     };
 
-    clip(0, box.min_corner().x(), true);
-    clip(0, box.max_corner().x(), false);
-    clip(1, box.min_corner().y(), true);
-    clip(1, box.max_corner().y(), false);
+    clip(0, box.min_corner.x, true);
+    clip(0, box.max_corner.x, false);
+    clip(1, box.min_corner.y, true);
+    clip(1, box.max_corner.y, false);
 
     if (points.size() < 3)
         return {};
@@ -719,20 +658,20 @@ void PointInPolygonWithGrid<CoordinateType>::addComplexPolygonCell(
 
     /// Expand box in (1 + eps_factor) times to eliminate errors for points on box bound.
     static constexpr CoordinateType eps_factor = 0.01;
-    auto x_eps = eps_factor * (box.max_corner().x() - box.min_corner().x());
-    auto y_eps = eps_factor * (box.max_corner().y() - box.min_corner().y());
+    auto x_eps = eps_factor * (box.max_corner.x - box.min_corner.x);
+    auto y_eps = eps_factor * (box.max_corner.y - box.min_corner.y);
 
-    Point min_corner(box.min_corner().x() - x_eps, box.min_corner().y() - y_eps);
-    Point max_corner(box.max_corner().x() + x_eps, box.max_corner().y() + y_eps);
+    Point min_corner(box.min_corner.x - x_eps, box.min_corner.y - y_eps);
+    Point max_corner(box.max_corner.x + x_eps, box.max_corner.y + y_eps);
     Box box_with_eps_bound(min_corner, max_corner);
 
     Polygon clipped;
-    clipped.outer() = clipRing(polygon.outer(), box_with_eps_bound);
-    for (const auto & inner : polygon.inners())
+    clipped.outer = clipRing(polygon.outer, box_with_eps_bound);
+    for (const auto & inner : polygon.inners)
     {
         Ring clipped_inner = clipRing(inner, box_with_eps_bound);
         if (!clipped_inner.empty())
-            clipped.inners().push_back(std::move(clipped_inner));
+            clipped.inners.push_back(std::move(clipped_inner));
     }
 
     polygons.push_back(std::move(clipped));
@@ -742,12 +681,12 @@ template <typename CoordinateType>
 void PointInPolygonWithGrid<CoordinateType>::addCell(
         size_t index, const PointInPolygonWithGrid<CoordinateType>::Box & empty_box)
 {
-    const auto & min_corner = empty_box.min_corner();
-    const auto & max_corner = empty_box.max_corner();
+    const auto & min_corner = empty_box.min_corner;
+    const auto & max_corner = empty_box.max_corner;
 
-    Point center((min_corner.x() + max_corner.x()) / 2, (min_corner.y() + max_corner.y()) / 2);
+    Point center((min_corner.x + max_corner.x) / 2, (min_corner.y + max_corner.y) / 2);
 
-    if (isInside(polygon, center.x(), center.y()))
+    if (isInside(polygon, center.x, center.y))
         cells[index].type = CellType::inner;
     else
         cells[index].type = CellType::outer;

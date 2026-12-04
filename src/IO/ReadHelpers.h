@@ -52,6 +52,7 @@ class PeekableReadBuffer;
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_NUMBER;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_PARSE_DATETIME;
     extern const int CANNOT_PARSE_UUID;
@@ -75,7 +76,7 @@ inline char parseEscapeSequence(char c)
         case 'b':
             return '\b';
         case 'e':
-            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by gcc and clang.
+            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by clang.
         case 'f':
             return '\f';
         case 'n':
@@ -1493,6 +1494,9 @@ inline bool tryReadTime64Text(Time64 & time64, UInt32 scale, ReadBuffer & buf, c
     return readTimeTextImpl<bool>(time64, scale, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
 }
 
+/// Whether the whole `text` is a `DateTime64` value, so that a conversion to `Date` can ignore its time of day.
+bool isDateTimeText(std::string_view text);
+
 /// Reading a `DateTime`/`DateTime64` column from an unquoted number in the `JSON`, `Values` and similar text
 /// formats (see `SerializationDateTime`/`SerializationDateTime64`). The number is a Unix timestamp (seconds
 /// since the epoch, with optional sub-second precision for `DateTime64`), consistent with `CAST`,
@@ -2078,7 +2082,7 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
-    readIntText(x, buf);
+    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
@@ -2086,16 +2090,28 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
     auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
+        UInt64 multiplier = 0;
         if (buf.eof())
         {
-            x *= base; /// For decimal suffixes, such as k, M, G etc.
+            multiplier = base; /// For decimal suffixes, such as k, M, G etc.
         }
         else if (*buf.position() == 'i')
         {
-            x = (x << power_of_two); // NOLINT /// For binary suffixes, such as ki, Mi, Gi, etc.
+            multiplier = 1ULL << power_of_two; /// For binary suffixes, such as ki, Mi, Gi, etc.
             ++buf.position();
         }
-        return;
+        else
+            return;
+
+        if (x == 0)
+            return;
+
+        /// The multiplier can be wider than T (e.g. 'T' or 'Ti' for a 32-bit setting).
+        bool overflow = false;
+        if constexpr (sizeof(T) < sizeof(UInt64))
+            overflow = multiplier > static_cast<UInt64>(std::numeric_limits<T>::max());
+        if (overflow || common::mulOverflow(x, static_cast<T>(multiplier), x))
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number with a size suffix");
     };
 
     switch (*buf.position())
@@ -2225,7 +2241,17 @@ void saveUpToPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char *
   * of our buffer and the current cursor in the end of the buffer. When we call eof() it calls next().
   * And this function can fill the buffer with new data, so we will lose the data from previous buffer state.
   */
-bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+bool loadAtPositionSlow(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+
+inline bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current)
+{
+    chassert(current <= in.buffer().end());
+
+    if (current < in.buffer().end())
+        return true;
+
+    return loadAtPositionSlow(in, memory, current);
+}
 
 /// Skip data until start of the next row or eof (the end of row is determined by two delimiters:
 /// row_after_delimiter and row_between_delimiter).
