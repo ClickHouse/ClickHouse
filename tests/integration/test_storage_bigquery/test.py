@@ -1808,6 +1808,24 @@ def test_storage_read_api_pushdown():
         "AND (`bignum` >= BIGNUMERIC '3') AND ((`i` = 1) OR (`s` IS NULL))\n" in plan
     ), plan
 
+    # A column may be declared with another time zone than its field is mapped to. A string constant is
+    # then a time in that zone, and BigQuery gets the same point in time.
+    engine = bq_storage("test_types").replace("bigquery(", "BigQuery(", 1)
+    node.query("DROP TABLE IF EXISTS bq_storage_time_zone")
+    node.query(
+        "CREATE TABLE bq_storage_time_zone (i Int64, ts Nullable(DateTime64(6, 'Asia/Tokyo'))) "
+        f"ENGINE = {engine}"
+    )
+    plan = node.query(
+        "EXPLAIN actions = 1 SELECT i FROM bq_storage_time_zone "
+        "WHERE ts >= '2024-01-01 09:00:00' FORMAT TSVRaw",
+        settings=STORAGE_READ,
+    )
+    assert (
+        "Row restriction: `ts` >= TIMESTAMP '2024-01-01 00:00:00.000000+00'\n" in plan
+    ), plan
+    node.query("DROP TABLE bq_storage_time_zone")
+
 
 def test_storage_read_api_streams():
     # The 10 rows are split into 3 streams of record batches of 2 rows. Every stream breaks once after its
@@ -1826,11 +1844,19 @@ def test_storage_read_api_streams():
         offsets.setdefault(request["read_stream"], []).append(request["offset"])
     assert sorted(offsets.values()) == [[0, 2], [0, 2], [0, 2]]
 
-    # A query that needs only a few rows does not have to read the streams to the end.
+    # A query that needs only a few rows does not read the streams to the end, and does not wait for the
+    # streams that have returned nothing yet. Here all the streams but the first one are silent, as the
+    # streams whose rows the row restriction rejects are, and the first one returns its rows when the
+    # others are already being read. (Without a condition the query would read the streams in turn.)
+    storage_mock.reset()
+    storage_mock.hold_streams = True
     result = node.query(
-        f"SELECT i FROM {bq_storage('test_paging')} LIMIT 1", settings=STORAGE_READ
+        f"SELECT i FROM {bq_storage('test_paging')} WHERE i >= 0 LIMIT 1",
+        settings=STORAGE_READ,
     )
     assert result.count("\n") == 1
+    assert len({request["read_stream"] for request in storage_mock.read_requests}) == 3
+    storage_mock.reset()
 
 
 def test_storage_read_api_project():
@@ -1896,4 +1922,16 @@ def test_storage_read_api_errors():
     )
     assert "INCORRECT_DATA" in error
     assert "changed between query analysis and execution" in error
+    storage_mock.reset()
+
+    # The same for a type that differs only in its parameters: a decimal of another scale would be rounded.
+    schema = json.loads(json.dumps(bigquery_storage_mock.rest_mock.TYPES_SCHEMA))
+    position = [field["name"] for field in schema].index("num")
+    schema[position]["type"] = "BIGNUMERIC"
+    storage_mock.set_schema("test_types", schema)
+    error = node.query_and_get_error(
+        f"SELECT num FROM {bq_storage('test_types')}", settings=STORAGE_READ
+    )
+    assert "INCORRECT_DATA" in error
+    assert "was NUMERIC(38, 9), and is now read as the Arrow type" in error
     storage_mock.reset()

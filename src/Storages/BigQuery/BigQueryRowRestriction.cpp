@@ -40,6 +40,10 @@ constexpr size_t MAX_PUSHED_DOWN_SET_SIZE = 1000;
 constexpr Int64 MIN_DATETIME64_SECONDS = -2208988800LL; /// 1900-01-01 00:00:00
 constexpr Int64 MAX_DATETIME64_SECONDS = 10413791999LL; /// 2299-12-31 23:59:59
 
+/// How many digits before the decimal point a literal of `NUMERIC` and of `BIGNUMERIC` can have.
+constexpr size_t MAX_NUMERIC_INTEGER_DIGITS = 29;
+constexpr size_t MAX_BIGNUMERIC_INTEGER_DIGITS = 38;
+
 /// A column a condition can be pushed down on: a top-level column that is not an array.
 struct ResolvedColumn
 {
@@ -211,13 +215,18 @@ private:
             return {};
 
         const auto * field = findBigQueryField(fields, dag_node->result_name);
-        /// The column is compared as the type its field is mapped to. A column that the query reads as another
-        /// type, if there is ever such a thing, is not what the server compares.
+        /// A column that the query reads as another type than its field is mapped to, if there is ever such a
+        /// thing, is not what the server compares.
         if (!field || field->repeated || !isPlainIdentifier(field->name) || !dag_node->result_type
             || !dag_node->result_type->equals(*field->data_type))
             return {};
 
-        return ResolvedColumn{.field = field, .identifier = "`" + field->name + "`", .cmp_type = removeNullable(field->data_type)};
+        /// The constants are converted to the type of the column in the query, not to the type of the field: the
+        /// two are equal, but a `DateTime64` of the table may be declared with another time zone than UTC, and
+        /// then it is the time zone that ClickHouse parses a string constant in. The values are the same points
+        /// in time in both, so a literal made of a converted constant means the same in BigQuery.
+        return ResolvedColumn{
+            .field = field, .identifier = "`" + field->name + "`", .cmp_type = removeNullable(dag_node->result_type)};
     }
 
     /// The literal of `value` for a comparison with `column`, or nothing if the comparison cannot be pushed down.
@@ -347,7 +356,8 @@ private:
                 if (decimal.getScale() != 6)
                     return {};
                 const Int64 ticks = decimal.getValue().value;
-                const Int64 seconds = ticks >= 0 ? ticks / 1'000'000 : -((-ticks + 999'999) / 1'000'000);
+                /// Rounded down, without negating a value that may be the minimum of the type.
+                const Int64 seconds = ticks / 1'000'000 - (ticks % 1'000'000 < 0 ? 1 : 0);
                 if (seconds < MIN_DATETIME64_SECONDS || seconds > MAX_DATETIME64_SECONDS)
                     return {};
                 WriteBufferFromOwnString out;
@@ -366,8 +376,19 @@ private:
                 holder->insert(converted);
                 WriteBufferFromOwnString out;
                 column.cmp_type->getDefaultSerialization()->serializeText(*holder, 0, out, getDefaultFormatSettings());
-                return fmt::format(
-                    "{} '{}'", column.field->type == BigQueryField::Type::Numeric ? "NUMERIC" : "BIGNUMERIC", out.str());
+                const String text = out.str();
+
+                /// A decimal of ClickHouse holds every value of its underlying integer, which may have more digits
+                /// than the type of BigQuery has, and BigQuery refuses a literal out of the range of its type.
+                const bool is_numeric = column.field->type == BigQueryField::Type::Numeric;
+                std::string_view digits = text;
+                if (digits.starts_with('-'))
+                    digits.remove_prefix(1);
+                const size_t integer_digits = std::min(digits.find('.'), digits.size());
+                if (integer_digits > (is_numeric ? MAX_NUMERIC_INTEGER_DIGITS : MAX_BIGNUMERIC_INTEGER_DIGITS))
+                    return {};
+
+                return fmt::format("{} '{}'", is_numeric ? "NUMERIC" : "BIGNUMERIC", text);
             }
             default:
                 return {};

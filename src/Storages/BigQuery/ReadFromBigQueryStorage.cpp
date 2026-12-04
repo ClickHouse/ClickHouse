@@ -133,7 +133,7 @@ public:
 protected:
     Chunk generate() override
     {
-        while (!isCancelled())
+        while (!isStopped())
         {
             if (!reading && !openNextStream())
                 return {};
@@ -143,7 +143,7 @@ protected:
             {
                 closeStream();
                 /// A cancelled stream ends as if it had no more rows.
-                if (!isCancelled())
+                if (!isStopped())
                     onStreamFinished();
                 continue;
             }
@@ -171,12 +171,32 @@ protected:
 
     void onCancel() noexcept override
     {
+        cancelStream();
+    }
+
+    /// The query may need no more rows (a `LIMIT`) while this source waits for the next record batch, which
+    /// takes long when the condition sent to BigQuery is selective. Without this, the source would notice it
+    /// only when the stream returns rows or ends, that is, after BigQuery has scanned its whole share.
+    /// It is called by another thread while `generate` runs.
+    void onUpdatePorts() override
+    {
+        if (!getPort().isFinished())
+            return;
+        output_is_finished.store(true, std::memory_order_release);
+        cancelStream();
+    }
+
+private:
+    /// No more rows are needed: the query is cancelled, or nobody reads the output.
+    [[nodiscard]] bool isStopped() const { return isCancelled() || output_is_finished.load(std::memory_order_acquire); }
+
+    void cancelStream() noexcept
+    {
         std::lock_guard lock(stream_mutex);
         if (stream)
             stream->cancel();
     }
 
-private:
     /// A stream being read, and what decodes it. The members are destroyed in the reverse order: each of them
     /// reads from the one before it.
     struct Reading
@@ -197,8 +217,8 @@ private:
             std::lock_guard lock(stream_mutex);
             stream = std::move(new_stream);
         }
-        /// `onCancel` that came before the stream was published found nothing to cancel.
-        if (isCancelled())
+        /// `onCancel` or `onUpdatePorts` that came before the stream was published found nothing to cancel.
+        if (isStopped())
             stream->cancel();
 
         auto new_reading = std::make_unique<Reading>();
@@ -244,7 +264,9 @@ private:
     const std::shared_ptr<BigQueryStorageReadState> state;
     const size_t max_block_size;
 
-    /// The stream is replaced only by the thread that reads it; the mutex is for `onCancel`.
+    std::atomic<bool> output_is_finished = false;
+
+    /// The stream is replaced only by the thread that reads it; the mutex is for `onCancel` and `onUpdatePorts`.
     std::mutex stream_mutex;
     std::unique_ptr<BigQueryStorageReadClient::Stream> stream;
     std::unique_ptr<Reading> reading;

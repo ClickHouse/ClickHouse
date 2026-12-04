@@ -47,6 +47,7 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
+    extern const int INVALID_CONFIG_PARAMETER;
     extern const int NETWORK_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
@@ -62,8 +63,12 @@ constexpr auto CREATE_READ_SESSION_TIMEOUT = std::chrono::seconds(600);
 /// The server does not split a session into more streams than this.
 constexpr size_t MAX_STREAM_COUNT = 1000;
 
+/// How long a connection with an open call may be silent before it is probed, and how long the answer is waited for.
+constexpr int KEEPALIVE_TIME_MS = 60'000;
+constexpr int KEEPALIVE_TIMEOUT_MS = 30'000;
+
 /// A stream that breaks is reopened at the row it stopped at. This is how many times in a row it may break
-/// without having returned a single response in between.
+/// without having returned a single row in between.
 constexpr size_t MAX_STREAM_FAILURES_WITHOUT_PROGRESS = 5;
 constexpr auto STREAM_RETRY_INITIAL_BACKOFF = std::chrono::milliseconds(100);
 constexpr auto STREAM_RETRY_MAX_BACKOFF = std::chrono::seconds(10);
@@ -173,12 +178,20 @@ BigQueryStorageReadClient::BigQueryStorageReadClient(
     use_tls = uri.getScheme() == "https";
     if (use_tls)
     {
-        /// The CA certificates configured for the HTTPS clients of the server (a file with certificates in the
-        /// PEM format) are trusted here as well, so that the two APIs of BigQuery are verified the same way.
-        /// Without them gRPC uses the certificates of the system.
-        const String ca_config = context->getConfigRef().getString("openSSL.client.caConfig", "");
-        if (!ca_config.empty() && std::filesystem::is_regular_file(ca_config))
+        /// gRPC verifies the server with the CA certificates of the system, unless it is given certificates of
+        /// its own, which then replace those of the system. The HTTPS clients of the server trust the
+        /// certificates of the system as well, with the certificates of `openSSL.client.caConfig` added to them,
+        /// and that addition cannot be expressed here. But when the server is configured to trust nothing but
+        /// `caConfig` (`loadDefaultCAFile` is disabled), this client must not trust more than that.
+        const auto & config = context->getConfigRef();
+        if (!config.getBool("openSSL.client.loadDefaultCAFile", true))
         {
+            const String ca_config = config.getString("openSSL.client.caConfig", "");
+            if (ca_config.empty() || !std::filesystem::is_regular_file(ca_config))
+                throw Exception(
+                    ErrorCodes::INVALID_CONFIG_PARAMETER,
+                    "The BigQuery Storage Read API needs the CA certificates as a file in the PEM format in "
+                    "`openSSL.client.caConfig` when `openSSL.client.loadDefaultCAFile` is disabled");
             ReadBufferFromFile in(ca_config);
             readStringUntilEOF(root_certificates, in);
         }
@@ -208,6 +221,11 @@ std::shared_ptr<BigQueryStorageReadClient::Channel> BigQueryStorageReadClient::c
     /// Channels to one target share their connections by default, and all the streams of a query would then be
     /// multiplexed over a single connection, which limits the throughput to what one connection gives.
     arguments.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+    /// A stream is silent while BigQuery scans the rows that the row restriction rejects, which may take long.
+    /// A connection that is dropped without a notice in the meantime (by a NAT, for example) would leave the read
+    /// waiting forever; with the keepalive it fails, and the stream is continued over a new connection.
+    arguments.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, KEEPALIVE_TIME_MS);
+    arguments.SetInt(GRPC_ARG_KEEPALIVE_TIMEOUT_MS, KEEPALIVE_TIMEOUT_MS);
 
     std::shared_ptr<grpc::ChannelCredentials> credentials;
     if (use_tls)
@@ -452,8 +470,13 @@ bool BigQueryStorageReadClient::Stream::read(String & record_batch)
         bigquery_storage::ReadRowsResponse response;
         if (impl->reader->Read(&response))
         {
-            impl->failures_without_progress = 0;
-            impl->retried_with_new_token = false;
+            /// Only rows are progress: a stream that sends its statistics and breaks, again and again, is not
+            /// continued forever.
+            if (response.row_count() > 0)
+            {
+                impl->failures_without_progress = 0;
+                impl->retried_with_new_token = false;
+            }
             impl->offset += response.row_count();
             /// A response may carry no rows, only the statistics of the stream.
             if (!response.has_arrow_record_batch() || response.arrow_record_batch().serialized_record_batch().empty())

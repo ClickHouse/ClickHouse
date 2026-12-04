@@ -152,6 +152,11 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             # The streams (by name) that break with UNAVAILABLE after their first response, once.
             self.break_streams_once = False
             self.broken_streams = set()
+            # All the streams of a session but the first one send nothing until the client gives them up, and
+            # the first one sends its rows when the others are being read.
+            self.hold_streams = False
+            self.held_streams = 0
+            self.all_streams_held = threading.Event()
 
     def add_table(self, name, schema, rows):
         with self.lock:
@@ -265,6 +270,23 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             session = self.sessions.get(session_name)
         if session is None or not stream.isdigit() or int(stream) >= len(session.streams):
             context.abort(grpc.StatusCode.NOT_FOUND, f"Stream {request.read_stream} is not found")
+
+        with self.lock:
+            hold_streams = self.hold_streams
+            all_streams_held = self.all_streams_held
+        if hold_streams and int(stream) > 0:
+            # As a stream whose rows are all rejected by the row restriction so far.
+            with self.lock:
+                self.held_streams += 1
+                if self.held_streams == len(session.streams) - 1:
+                    all_streams_held.set()
+            terminated = threading.Event()
+            if context.add_callback(terminated.set):
+                terminated.wait()
+            return
+        if hold_streams:
+            # The timeout is for a query that does not read the streams in parallel: it must not hang.
+            all_streams_held.wait(timeout=30)
 
         position = 0
         sent = 0

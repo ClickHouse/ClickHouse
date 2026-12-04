@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCMessages.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Storages/BigQuery/BigQueryConversions.h>
@@ -189,9 +190,24 @@ const char * bigQueryTypeName(BigQueryField::Type type)
     }
 }
 
+/// The type of a value of the field in ClickHouse: without the array of a REPEATED field and without `Nullable`.
+DataTypePtr valueTypeOfField(const BigQueryField & field)
+{
+    DataTypePtr type = field.data_type;
+    if (!type)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The BigQuery field '{}' has no ClickHouse type", field.name);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        type = array->getNestedType();
+    return removeNullable(type);
+}
+
 /// https://cloud.google.com/bigquery/docs/reference/storage#arrow_schema_details
-/// Only the kind of a type is compared: its parameters (the unit of a timestamp, the precision and the scale
-/// of a decimal) do not change what a value means, and the Arrow reader converts them to the declared type.
+/// The parameters that change what the Arrow reader makes of a value are compared as well: a decimal of
+/// another scale would be rounded to the scale of the declared type, and a civil time would be taken for a
+/// point in time. The unit of a time is not one of them: the reader converts it.
+/// A `STRING`, a `JSON` and a `GEOGRAPHY` are the same type in Arrow, so one replaced with another is not
+/// noticed here: the column gets the text, which is not a valid value only for a `GEOGRAPHY`, and there
+/// the conversion of the text fails.
 bool arrowTypeMatches(const ArrowType & type, const BigQueryField & field)
 {
     switch (field.type)
@@ -209,15 +225,24 @@ bool arrowTypeMatches(const ArrowType & type, const BigQueryField & field)
         case BigQueryField::Type::Boolean:
             return type.kind == TypeKind::Bool;
         case BigQueryField::Type::Timestamp:
+            /// A point in time has a time zone (UTC), and a civil time has none.
+            return type.kind == TypeKind::Timestamp && !type.timezone.empty();
         case BigQueryField::Type::DateTime:
-            return type.kind == TypeKind::Timestamp;
+            return type.kind == TypeKind::Timestamp && type.timezone.empty();
         case BigQueryField::Type::Date:
             return type.kind == TypeKind::Date;
         case BigQueryField::Type::Time:
             return type.kind == TypeKind::Time;
         case BigQueryField::Type::Numeric:
         case BigQueryField::Type::BigNumeric:
-            return type.kind == TypeKind::Decimal;
+        {
+            if (type.kind != TypeKind::Decimal)
+                return false;
+            const auto value_type = valueTypeOfField(field);
+            return isDecimal(value_type) && type.precision >= 0 && type.scale >= 0
+                && static_cast<UInt32>(type.precision) == getDecimalPrecision(*value_type)
+                && static_cast<UInt32>(type.scale) == getDecimalScale(*value_type);
+        }
         case BigQueryField::Type::Record:
             return type.kind == TypeKind::Struct;
         case BigQueryField::Type::Interval:
@@ -253,9 +278,21 @@ void checkArrowField(const ArrowField & arrow_field, const BigQueryField & field
     }
 
     if (!arrowTypeMatches(*type, field))
-        throwSchemaChanged(
-            table_name, path,
-            fmt::format("was {}, and is now read as the Arrow type '{}'", bigQueryTypeName(field.type), arrowTypeName(type->kind)));
+    {
+        /// With the parameters that are compared.
+        String expected = bigQueryTypeName(field.type);
+        if (field.type == BigQueryField::Type::Numeric || field.type == BigQueryField::Type::BigNumeric)
+        {
+            const auto value_type = valueTypeOfField(field);
+            expected += fmt::format("({}, {})", getDecimalPrecision(*value_type), getDecimalScale(*value_type));
+        }
+        String actual = arrowTypeName(type->kind);
+        if (type->kind == TypeKind::Decimal)
+            actual += fmt::format("({}, {})", type->precision, type->scale);
+        else if (type->kind == TypeKind::Timestamp)
+            actual += type->timezone.empty() ? " without a time zone" : " with a time zone";
+        throwSchemaChanged(table_name, path, fmt::format("was {}, and is now read as the Arrow type '{}'", expected, actual));
+    }
 
     if (field.type != BigQueryField::Type::Record)
         return;
