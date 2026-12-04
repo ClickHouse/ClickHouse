@@ -140,7 +140,7 @@ constexpr PropertyInfo property_table[] = {
     {"metadata.broker.list", PropertyScope::Any, PropertyType::String, PropertyUse::Mapped},
     {"message.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1000, 1000000000},
     {"message.copy.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 0, 1000000000},
-    {"receive.message.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 1000, 2147483647},
+    {"receive.message.max.bytes", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1000, 2147483647},
     {"max.in.flight.requests.per.connection", PropertyScope::Any, PropertyType::Integer, PropertyUse::Mapped, 1, 1000000},
     {"metadata.recovery.strategy", PropertyScope::Any, PropertyType::Enum, PropertyUse::Ignored, 0, 0, "none,rebootstrap"},
     {"metadata.recovery.rebootstrap.trigger.ms", PropertyScope::Any, PropertyType::Integer, PropertyUse::Ignored, 0, 2147483647},
@@ -1535,6 +1535,9 @@ void fillClientConfig(
         client.connect_timeout = std::chrono::milliseconds(properties.getInt("socket.connection.setup.timeout.ms", 0));
     client.metadata_max_age = getMetadataMaxAge(properties);
     client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
+    /// A consumer makes room in it for its fetches, see `getConsumerConfiguration`.
+    client.receive_message_max_bytes
+        = static_cast<Int32>(properties.getInt("receive.message.max.bytes", client.receive_message_max_bytes));
 
     /// The client refuses a configuration of TLS or of SASL together with a protocol that does not use it.
     /// In the configuration of a table it is common: the properties of the `<kafka>` section are for
@@ -1680,6 +1683,26 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     /// A response has to have room for a message of the maximum size, as in librdkafka.
     group.fetch_max_bytes
         = std::max(static_cast<Int32>(properties.getInt("fetch.max.bytes", group.fetch_max_bytes)), group.max_partition_fetch_bytes);
+
+    /// The client refuses a response above `receive.message.max.bytes`, so a response to the largest fetch
+    /// has to fit there, with the 512 bytes that librdkafka adds to `fetch.max.bytes` for the rest of the
+    /// response. As in librdkafka, the limit grows by itself if it is not set, and a limit that is set and
+    /// is too low is an error of the configuration: otherwise the fetch that the configuration asks for
+    /// would end with a protocol error when a broker answers it in full.
+    static constexpr Int64 response_overhead = 512;
+    const Int64 largest_fetch_response = Int64{group.fetch_max_bytes} + response_overhead;
+    if (!properties.has("receive.message.max.bytes"))
+        res.client.receive_message_max_bytes
+            = static_cast<Int32>(std::max<Int64>(res.client.receive_message_max_bytes, largest_fetch_response));
+    else if (res.client.receive_message_max_bytes < largest_fetch_response)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Kafka property `receive.message.max.bytes` ({}) must be at least {}: the largest of `fetch.max.bytes` and"
+            " `fetch.message.max.bytes` ({}) plus {} bytes for the rest of a response",
+            res.client.receive_message_max_bytes,
+            largest_fetch_response,
+            group.fetch_max_bytes,
+            response_overhead);
 
     group.client_rack = properties.getString("client.rack");
     /// The engine that keeps the offsets in Keeper reads without a consumer group, with this part of the configuration.

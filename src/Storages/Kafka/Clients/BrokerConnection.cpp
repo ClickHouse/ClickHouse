@@ -16,17 +16,22 @@ namespace DB::Kafka
 namespace
 {
 
-/// Guard against garbage in the size prefix (e.g. talking to a TLS listener).
-constexpr Int32 max_frame_size = 512 << 20;
-
 /// The size of a frame from its prefix of four bytes: an `INT32` of the protocol, which is decoded by the
 /// reader of the protocol (it assembles the bytes as an unsigned value). A negative size and a size above
-/// the limit are refused.
-size_t decodeFrameSize(const char * prefix)
+/// the limit of the connection are refused. The limit is a guard against garbage in the prefix (the client
+/// talks to a TLS listener, for example), and it is as large as the configuration says, because a response
+/// to a fetch is as large as the client asked for.
+size_t decodeFrameSize(const char * prefix, Int32 limit)
 {
     const Int32 size = Protocol::Reader(std::string_view(prefix, 4)).readInt32();
-    if (size < 0 || size > max_frame_size)
+    if (size < 0)
         throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
+    if (size > limit)
+        throw Exception(
+            ErrorKind::Protocol,
+            "Invalid frame size {} (a response has at most {} bytes, the Kafka property `receive.message.max.bytes`):"
+            " the property is too low for the messages of the topic, or this is not a Kafka PLAINTEXT listener",
+            size, limit);
     return static_cast<size_t>(size);
 }
 
@@ -99,7 +104,7 @@ std::string_view BrokerConnection::recvFrame(const Net::Deadline & deadline)
 {
     char size_buf[4];
     readExact(size_buf, 4, deadline);
-    const size_t size = decodeFrameSize(size_buf);
+    const size_t size = decodeFrameSize(size_buf, options.receive_message_max_bytes);
     readFrameBody(size, deadline);
     return {recv_buffer.data(), size};
 }
@@ -123,7 +128,7 @@ std::string_view BrokerConnection::recvFrameResumable(const Net::Deadline & dead
             throw;
         }
     }
-    const size_t size = decodeFrameSize(size_buf);
+    const size_t size = decodeFrameSize(size_buf, options.receive_message_max_bytes);
     readFrameBody(size, deadline);
     return {recv_buffer.data(), size};
 }

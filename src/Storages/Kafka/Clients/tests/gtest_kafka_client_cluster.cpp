@@ -250,6 +250,23 @@ TEST(KafkaClientCluster, ABootstrapBrokerGivenAsAnIPv6LiteralIsConnectedByTheAdd
     EXPECT_EQ(rig.transports[0]->connected_port, 9093);
 }
 
+TEST(KafkaClientCluster, TheLimitOfAResponseIsTheOneOfTheConfiguration)
+{
+    /// The answer to the handshake is larger than the limit of the configuration.
+    ClientConfig config = Rig::makeConfig();
+    config.receive_message_max_bytes = 16;
+    Rig rig({{apiVersionsFrame()}}, config);
+    try
+    {
+        Ops::getMetadata(rig.cluster, {"t"}, Net::Deadline::after(std::chrono::milliseconds{200}));
+        FAIL() << "expected throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_TRUE(String(e.message()).contains("receive.message.max.bytes")) << e.message();
+    }
+}
+
 TEST(KafkaClientCluster, FetchRoutesToThePartitionLeaderAndFlattensRecords)
 {
     Rig rig({

@@ -1,0 +1,7 @@
+--- A limit with room for the message ---
+1	200000
+--- A limit without room for the message ---
+consumers with the error about the limit: 1
+0
+--- A limit without room for the largest fetch ---
+Kafka property `receive.message.max.bytes` (600000000) must be at least 600000512

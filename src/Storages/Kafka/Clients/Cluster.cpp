@@ -133,6 +133,7 @@ std::unique_ptr<BrokerConnection> Cluster::makeConnection() const
     ConnectionOptions options;
     options.client_id = config.client_id;
     options.sasl = config.sasl;
+    options.receive_message_max_bytes = config.receive_message_max_bytes;
     options.log = config.log;
     return std::make_unique<BrokerConnection>(factory(), std::move(options));
 }

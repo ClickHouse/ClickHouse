@@ -12,6 +12,7 @@
 #include "ScriptedTransport.h"
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -307,25 +308,98 @@ TEST(KafkaClientConnection, ASizePrefixWithTheHighBitSetIsANegativeSize)
 TEST(KafkaClientConnection, ASizePrefixDoesNotSizeTheBufferBeforeTheFrameArrives)
 {
     /// What a TLS listener answers a plaintext client with: an alert (`protocol_version`), and the end of
-    /// the connection. Its first four bytes read as a frame of 336 MiB, which is under the limit of a frame.
-    const String alert("\x15\x03\x03\x00\x02\x02\x46", 7);
-
-    const Int64 peak = DB::Kafka::Tests::peakMemoryOf([&]
+    /// the connection. Its first four bytes read as a frame of 336 MiB. The second prefix is a frame of
+    /// 600 MB. Both are under the limit of a connection whose client fetches as much as the protocol allows.
+    for (const auto & answer : {String("\x15\x03\x03\x00\x02\x02\x46", 7), String("\x23\xC3\x46\x00 and nothing else", 21)})
     {
-        Rig rig;
-        rig.transport->script(alert);
-        rig.transport->scriptEof();
+        const Int64 peak = DB::Kafka::Tests::peakMemoryOf([&]
+        {
+            ConnectionOptions options;
+            options.receive_message_max_bytes = std::numeric_limits<Int32>::max();
+            Rig rig(options);
+            rig.transport->script(answer);
+            rig.transport->scriptEof();
+            try
+            {
+                rig.connection.open("broker", 9092, forever);
+                FAIL() << "expected throw";
+            }
+            catch (const Exception & e)
+            {
+                /// The size is taken, and the frame does not arrive.
+                EXPECT_EQ(e.getKind(), ErrorKind::Connection) << e.message();
+            }
+        });
+        EXPECT_LE(peak, Int64{1} << 20);
+    }
+}
+
+TEST(KafkaClientConnection, TheAnswerOfATLSListenerIsAboveTheDefaultLimitOfAResponse)
+{
+    /// With the default limit the client does not wait for the 336 MiB that the alert of a TLS listener
+    /// reads as: it says at once what is wrong.
+    Rig rig;
+    rig.transport->script(String("\x15\x03\x03\x00\x02\x02\x46", 7));
+    try
+    {
+        rig.connection.open("broker", 9092, forever);
+        FAIL() << "expected throw";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+        EXPECT_TRUE(String(e.message()).contains("Invalid frame size 352518912 ")) << e.message();
+        EXPECT_TRUE(String(e.message()).contains("PLAINTEXT")) << e.message();
+    }
+}
+
+TEST(KafkaClientConnection, TheLimitOfAResponseIsTheOneOfTheConnection)
+{
+    MetadataResponse scripted;
+    scripted.throttle_time_ms = 0;
+    for (Int32 i = 0; i < 100; ++i)
+        scripted.brokers.push_back({i, fmt::format("broker-{:05}.example.com", i), 9092, std::nullopt});
+    scripted.cluster_id = "cid";
+    scripted.controller_id = 1;
+    const String frame = frameResponse(2, true, [&](Writer & w) { scripted.encode(w, 12); });
+    const Int32 size = static_cast<Int32>(frame.size() - 4);
+    ASSERT_LT(apiVersionsFrame().size(), frame.size());
+
+    MetadataRequest request;
+    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+
+    {
+        /// A response of the size of the limit is read.
+        ConnectionOptions options;
+        options.receive_message_max_bytes = size;
+        Rig rig(options);
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker", 9092, forever);
+        rig.transport->script(frame);
+        EXPECT_EQ(rig.connection.call(request, forever), scripted);
+    }
+
+    {
+        /// A response that is one byte larger is not, and the message names the property to change.
+        ConnectionOptions options;
+        options.receive_message_max_bytes = size - 1;
+        Rig rig(options);
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker", 9092, forever);
+        rig.transport->script(frame);
         try
         {
-            rig.connection.open("broker", 9092, forever);
+            rig.connection.call(request, forever);
             FAIL() << "expected throw";
         }
         catch (const Exception & e)
         {
-            EXPECT_EQ(e.getKind(), ErrorKind::Connection);
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+            EXPECT_TRUE(String(e.message()).contains(fmt::format("Invalid frame size {} ", size))) << e.message();
+            EXPECT_TRUE(String(e.message()).contains(fmt::format("at most {} bytes", size - 1))) << e.message();
+            EXPECT_TRUE(String(e.message()).contains("receive.message.max.bytes")) << e.message();
         }
-    });
-    EXPECT_LE(peak, Int64{1} << 20);
+    }
 }
 
 TEST(KafkaClientConnection, AFrameLargerThanTheBufferIsAssembledAsItArrives)

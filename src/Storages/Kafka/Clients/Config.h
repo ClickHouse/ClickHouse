@@ -163,6 +163,13 @@ struct ClientConfig
     /// bound open a short-lived extra connection rather than block.
     size_t max_connections_per_broker = 3;
 
+    /// The largest response that the client takes from a broker (`receive.message.max.bytes` of librdkafka,
+    /// with its default). A response starts with its size, and a size above this one is a protocol error.
+    /// It bounds the memory that a response takes, and it tells a broker from something else that listens
+    /// on the port: the first bytes of a TLS alert read as a size of 336 MiB. A client that fetches needs
+    /// room here for the response to its largest fetch.
+    Int32 receive_message_max_bytes = 100'000'000;
+
     /// The client never writes to stderr on its own; all messages go to this
     /// logger on the thread that runs the operation (the client owns no threads).
     LoggerPtr log = getLogger("KafkaClient");

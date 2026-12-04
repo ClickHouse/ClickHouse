@@ -29,6 +29,8 @@ struct ConnectionOptions
 {
     String client_id = "ClickHouse";
     std::optional<SASLConfig> sasl;
+    /// A response above this size is refused, see `ClientConfig::receive_message_max_bytes`.
+    Int32 receive_message_max_bytes = 100'000'000;
     /// Never null: the connection logs through it unconditionally.
     LoggerPtr log = getLogger("KafkaClient");
 };
