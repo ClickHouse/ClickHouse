@@ -2329,6 +2329,27 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertNumericGeneral(
             return std::move(col_to);
     }
 
+    /// `accurateCast` between integer types: a value is in the range of the result type if and only if it is equal
+    /// to its conversion. Otherwise the loop below reports the first value out of range. Not from 64-bit to 8-bit and
+    /// 16-bit types: their vectorized narrowing is slower than the scalar loop.
+    if constexpr (std::is_same_v<Additions, AccurateConvertStrategyAdditions>
+        && is_integer<FromFieldType> && is_integer<ToFieldType>
+        && !is_big_int_v<FromFieldType> && !is_big_int_v<ToFieldType>
+        && !(sizeof(FromFieldType) == 8 && sizeof(ToFieldType) <= 2))
+    {
+        const auto * from = vec_from.data();
+        auto * to = vec_to.data();
+        bool all_converted = true;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            const auto value = static_cast<ToFieldType>(from[i]);
+            all_converted &= accurate::equalsOp(from[i], value);
+            to[i] = value;
+        }
+        if (all_converted)
+            return std::move(col_to);
+    }
+
     /// NaN/Inf cannot be converted from float to integer. Unless they become NULL, look for them in a separate
     /// pass over the column: the check is then a reduction without a branch, and the conversion loop below
     /// has neither a check nor an exit per row (`intDiv` #2, `toUInt32` of `Float64`).
