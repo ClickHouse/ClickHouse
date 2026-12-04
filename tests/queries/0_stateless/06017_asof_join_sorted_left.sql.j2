@@ -1,0 +1,99 @@
+-- A hash ASOF join starts the search for the closest right row at the previous match of the key when the left rows of a
+-- block look sorted. Every row must get the same match as with the left rows in random order, which use the plain search.
+
+SET join_algorithm = 'hash', max_threads = 1, max_insert_threads = 1, query_plan_join_swap_table = 'false', join_use_nulls = 0;
+
+DROP TABLE IF EXISTS r;
+DROP TABLE IF EXISTS walk;
+DROP TABLE IF EXISTS res;
+{% set types = [('u32', 'UInt32'), ('i128', 'Int128'), ('d64', 'Decimal64(3)'), ('dt64', "DateTime64(3, 'UTC')"), ('f64', 'Float64')] -%}
+{% set lefts = [('l_7', 7), ('l_199', 199), ('l_65409', 65409), ('l_shuffled', 199)] -%}
+{% for l, _ in lefts -%}
+DROP TABLE IF EXISTS {{ l }};
+{% endfor %}
+
+-- Right entries at 1000 + 10 * m: key 1 has 2500 of them, key 2 has 20 (two rows per value), key 3 has 300.
+CREATE TABLE r (k UInt32{% for name, type in types %}, t_{{ name }} {{ type }}{% endfor %}, v UInt32) ENGINE = Memory;
+INSERT INTO r SELECT k{% for name, type in types %}, x{% endfor %}, v
+FROM
+(
+    SELECT 1 AS k, 1000 + 10 * number AS x, number + 1 AS v FROM numbers(2500)
+    UNION ALL SELECT 2, 1000 + 10 * intDiv(number, 2), 10001 + number FROM numbers(20)
+    UNION ALL SELECT 3, 1000 + 10 * number, 20001 + number FROM numbers(300)
+)
+ORDER BY cityHash64(v);
+
+-- Left rows: walks over the entries of a key, up and down, from below the first entry to above the last one. A row at
+-- position p has the value of entry p for an even p and lies between entries p and p + 1 for an odd p. The steps between
+-- neighbouring rows of a walk cycle through a list, so that the match moves by 0 to 301 entries.
+CREATE TABLE walk (n UInt64, k UInt32, pos Int64) ENGINE = Memory;
+{% set keys = [(1, 2500, 13, 10, [0, 1, 1, 2, 3, 0, 4, 5, 6, 7, 1, 8, 9, 12, 15, 2, 16, 20, 24, 31, 0, 32, 40, 3, 64, 1, 100, 2, 301, 0]),
+               (2, 10, 6, 4, [0, 0, 1, 0, 1, 1, 0, 0, 2, 0, 1, 3]),
+               (3, 300, 4, 2, [0, 1, 2, 3, 4, 0, 5, 1, 6, 0, 0, 2, 7, 1, 3, 40]),
+               (4, 10, 1, 1, [1])] -%}
+{% for k, entries, walks, ascending, steps in keys -%}
+INSERT INTO walk
+SELECT {{ k }}000000 + 10000 * w + j, {{ k }}, if(w < {{ ascending }}, p - 3, {{ entries + 3 }} - p)
+FROM
+(
+    SELECT number AS w, arrayPushBack(arrayPushFront(arrayFilter(p -> p < {{ entries + 6 }},
+        arrayCumSum(arrayMap(i -> {{ steps }}[(i + 7 * number) % {{ steps | length }} + 1], range({{ entries + 6 }})))), 0), {{ entries + 6 }}) AS ps
+    FROM numbers({{ walks }})
+)
+ARRAY JOIN ps AS p, arrayEnumerate(ps) AS j;
+{% endfor %}
+
+{% for l, block in lefts -%}
+CREATE TABLE {{ l }} (n UInt64, k UInt32{% for name, type in types %}, t_{{ name }} {{ type }}{% endfor %}) ENGINE = Memory;
+INSERT INTO {{ l }} SELECT n, k{% for name, type in types %}, x{% endfor %}
+FROM (SELECT n, k, 1000 + 10 * pos + 5 * abs(pos % 2) AS x FROM walk)
+ORDER BY {% if l == 'l_shuffled' %}cityHash64(n){% else %}n{% endif %}
+SETTINGS max_block_size = {{ block }}, max_insert_block_size = {{ block }}, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+{% endfor %}
+
+CREATE TABLE res (algorithm String, t String, op String, kind String, l String, n UInt64, rt String, rv UInt32) ENGINE = Memory;
+
+{% for name, type in types -%}
+{% for op in ['>=', '>', '<=', '<'] -%}
+{% for kind in ['ASOF', 'LEFT ASOF'] -%}
+{% for l, _ in lefts -%}
+INSERT INTO res SELECT 'hash', '{{ name }}', '{{ op }}', '{{ kind }}', '{{ l }}', l.n, toString(r.t_{{ name }}), r.v
+FROM {{ l }} AS l {{ kind }} JOIN r ON l.k = r.k AND l.t_{{ name }} {{ op }} r.t_{{ name }};
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+
+-- With several threads, which of the rows with an equal value is matched can vary: compare the matched value only.
+SET join_algorithm = 'parallel_hash', max_threads = 4;
+{% for name, type in [('u32', 'UInt32'), ('dt64', "DateTime64(3, 'UTC')")] -%}
+{% for op in ['>=', '>', '<=', '<'] -%}
+{% for kind in ['ASOF', 'LEFT ASOF'] -%}
+{% for l, _ in lefts if l != 'l_7' -%}
+INSERT INTO res SELECT 'parallel_hash', '{{ name }}', '{{ op }}', '{{ kind }}', '{{ l }}', l.n, toString(r.t_{{ name }}), 0
+FROM {{ l }} AS l {{ kind }} JOIN r ON l.k = r.k AND l.t_{{ name }} {{ op }} r.t_{{ name }};
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
+
+-- Per combination: the left rows in the result, how many of them matched, and how many got another result from a left
+-- table than from the others (each left row must be in the result of every left table once, with the same match).
+SELECT algorithm, t, op, kind, count() AS left_rows, countIf(matched) AS matched_rows, countIf(NOT same) AS mismatches
+FROM
+(
+    SELECT algorithm, t, op, kind, n,
+        count() = if(algorithm = 'parallel_hash', {{ lefts | length - 1 }}, {{ lefts | length }}) AND uniqExact(l) = count() AND uniqExact(rt, rv) = 1 AS same,
+        any(rt) NOT IN ('0', '0.000', '1970-01-01 00:00:00.000') AS matched
+    FROM res
+    GROUP BY algorithm, t, op, kind, n
+)
+GROUP BY algorithm, t, op, kind
+ORDER BY algorithm, t, op, kind;
+
+DROP TABLE r;
+DROP TABLE walk;
+DROP TABLE res;
+{% for l, _ in lefts -%}
+DROP TABLE {{ l }};
+{% endfor %}
