@@ -5,6 +5,7 @@
 #include <utility>
 
 #include <Processors/Transforms/BufferingFileTransforms.h>
+#include <Processors/Transforms/PartialSortingTransform.h>
 #include <Processors/Merges/DistinctSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Common/Exception.h>
@@ -51,6 +52,22 @@ MergeSortingTransform::MergeSortingTransform(
     , external_merge_event(external_merge_event_)
 {
     chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
+
+    for (const auto & column : header_without_constants)
+    {
+        ColumnPtr full = column.column->convertToFullColumnIfSparse()->convertToFullColumnIfConst();
+        const bool sorted_by = std::any_of(description.begin(), description.end(), [&](const SortColumnDescription & d)
+        {
+            return d.column_name == column.name;
+        });
+        if (sorted_by)
+            full = full->convertToFullColumnIfReplicated();
+        auto empty = full->cloneEmpty();
+        empty->reserve(1);
+        const size_t one_row = empty->allocatedBytes();
+        empty->reserve(2);
+        merged_reserve_bytes_per_row += empty->allocatedBytes() - one_row;
+    }
 }
 
 void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
@@ -101,6 +118,13 @@ void MergeSortingTransform::consume(Chunk chunk)
       * - at the end, merge all sorted streams from temporary files and also from rest of blocks in memory.
       */
 
+    /// Taken even with nothing to sort: the chunk is passed on as is to a nested sort.
+    if (auto input = chunk.getChunkInfos().extract<ChunkInfoSortInputRows>())
+    {
+        sort_input_rows += input->input_rows;
+        rows_after_partial_sort += chunk.getNumRows();
+    }
+
     /// If there were only const columns in sort description, then there is no need to sort.
     /// Return the chunk as is.
     if (description.empty())
@@ -113,13 +137,22 @@ void MergeSortingTransform::consume(Chunk chunk)
     compactReplicatedColumns(chunk);
 
     sum_rows_in_blocks += chunk.getNumRows();
-    sum_bytes_in_blocks += chunk.allocatedBytes();
+    const size_t chunk_bytes = chunk.allocatedBytes();
+    sum_bytes_in_blocks += chunk_bytes;
+    full_threshold_new_bytes += chunk_bytes;
+    full_threshold_new_rows += chunk.getNumRows();
     chunks.push_back(std::move(chunk));
 
     /** If significant amount of data was accumulated, perform preliminary merging step.
       * When a spill is due, the kept bytes count too, so that a useful re-merge runs before spilling.
       */
     const size_t bytes_for_remerge = isSpillDue() ? sum_bytes_in_blocks : sum_bytes_in_blocks - bytes_kept_by_remerge;
+    /// The same for the full-threshold window.
+    const size_t full_threshold_bytes_for_remerge
+        = isSpillDue() ? full_threshold_kept_bytes + full_threshold_new_bytes : full_threshold_new_bytes;
+    const bool full_threshold_due = full_threshold_bytes_for_remerge > max_bytes_before_remerge;
+    const bool forced_by_threshold_tracker
+        = threshold_tracker && (static_cast<double>(sum_rows_in_blocks) > static_cast<double>(limit) * 1.5);
     if ((chunks.size() > 1
         && limit
         /// Equivalent to `limit * 2 < sum_rows_in_blocks`, which wraps for the huge limits that
@@ -127,9 +160,9 @@ void MergeSortingTransform::consume(Chunk chunk)
         && limit < (sum_rows_in_blocks + 1) / 2
         && remerge_is_useful
         && max_bytes_before_remerge
-        && bytes_for_remerge > max_bytes_before_remerge) || (threshold_tracker && (static_cast<double>(sum_rows_in_blocks) > static_cast<double>(limit) * 1.5)))
+        && (full_threshold_due || loweredThresholdRemergeDue(bytes_for_remerge))) || forced_by_threshold_tracker)
     {
-        remerge();
+        remerge(full_threshold_due || forced_by_threshold_tracker);
     }
 
     /** If too many of them and if external sorting is enabled,
@@ -148,7 +181,9 @@ void MergeSortingTransform::consume(Chunk chunk)
 
 bool MergeSortingTransform::isSpillDue() const
 {
-    return max_bytes_in_block_before_external_sort && sum_bytes_in_blocks > max_bytes_in_block_before_external_sort
+    /// On the full-threshold window: held less, the spill would come later, under a block costly to sort.
+    const size_t held_without_lowering = full_threshold_kept_bytes + full_threshold_new_bytes;
+    return max_bytes_in_block_before_external_sort && held_without_lowering > max_bytes_in_block_before_external_sort
         && (!max_bytes_in_query_before_external_sort
             || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
 }
@@ -255,6 +290,13 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     sum_bytes_in_blocks = 0;
     sum_rows_in_blocks = 0;
     bytes_kept_by_remerge = 0;
+    sort_input_rows = 0;
+    rows_after_partial_sort = 0;
+    full_threshold_kept_bytes = 0;
+    full_threshold_new_bytes = 0;
+    full_threshold_kept_rows = 0;
+    full_threshold_new_rows = 0;
+    lowered_result_known = false;
     return sink;
 }
 
@@ -339,28 +381,148 @@ void MergeSortingTransform::generate()
     }
 }
 
-void MergeSortingTransform::remerge()
+size_t MergeSortingTransform::remergeThreshold() const
+{
+    /// Nothing to lower: the partial sort did not cut the blocks since the previous re-merge.
+    if (rows_after_partial_sort >= sort_input_rows)
+        return max_bytes_before_remerge;
+
+    /// A re-merge copies `limit` rows: the fewer reach it per input row, the lower the threshold for the same copy
+    /// work. In `double`: the maximum setting value overflows `size_t`.
+    const double scaled = static_cast<double>(max_bytes_before_remerge) * static_cast<double>(rows_after_partial_sort)
+        / static_cast<double>(sort_input_rows);
+    const size_t scaled_bytes = scaled >= static_cast<double>(max_bytes_before_remerge)
+        ? max_bytes_before_remerge
+        : static_cast<size_t>(scaled);
+    /// At least a few chunks of `limit` rows between re-merges, or 1 MiB: each costs a merge and a log record.
+    constexpr size_t min_bytes = 1024 * 1024;
+    const size_t few_chunks = 4 * limit * (sum_bytes_in_blocks / std::max<size_t>(1, sum_rows_in_blocks));
+    return std::min(max_bytes_before_remerge, std::max({scaled_bytes, few_chunks, min_bytes}));
+}
+
+bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
+{
+    /// A spill follows this chunk whatever is held: only the full-threshold re-merge is made before it.
+    if (isSpillDue() || bytes_for_remerge <= remergeThreshold())
+        return false;
+
+    /// The rows the re-merge would keep may be the widest ones; found without copying, they decide whether it is
+    /// made. They only change when a chunk brings a row that ranks before the last of them.
+    if (!lowered_result_known
+        || MergeSorter::firstRowRanksBefore(
+            header_without_constants, lowered_last_kept_row, chunks.back(), description))
+    {
+        const size_t rows = static_cast<size_t>(std::min<UInt64>(limit, sum_rows_in_blocks));
+        lowered_result_bytes = MergeSorter::byteSizeOfMergedRows(
+            header_without_constants, chunks, description, rows, &lowered_last_kept_row);
+        lowered_result_known = true;
+    }
+    const double result = static_cast<double>(lowered_result_bytes);
+    const double input = static_cast<double>(sum_bytes_in_blocks);
+
+    /// It must lower the memory by the ratio, as the full-threshold re-merge is judged; a NaN or huge ratio never
+    /// passes, a non-positive one always does.
+    const bool pays_off = remerge_lowered_memory_bytes_ratio <= 0.0
+        || result * remerge_lowered_memory_bytes_ratio <= input;
+    if (!pays_off)
+        return false;
+
+    /// The merge reserves its input rows, up to `limit`, and holds up to 3x its result (a merged `ColumnString`
+    /// grows by reallocation, old and new buffer at once, to up to twice its bytes); without the lowering the sort
+    /// then holds at least `max_bytes_before_remerge`, or the chunks and one block at a spill.
+    const double reserved_rows
+        = static_cast<double>(std::min<UInt64>({sum_rows_in_blocks, max_merged_block_size, limit}));
+    const double held_next = max_bytes_in_block_before_external_sort
+            && max_bytes_in_block_before_external_sort < max_bytes_before_remerge
+        ? static_cast<double>(max_bytes_in_block_before_external_sort) + spillBlockBytes()
+        : static_cast<double>(max_bytes_before_remerge);
+    return input + reserved_rows * static_cast<double>(merged_reserve_bytes_per_row) + 3.0 * result <= held_next;
+}
+
+double MergeSortingTransform::spillBlockBytes() const
+{
+    const size_t rows = full_threshold_kept_rows + full_threshold_new_rows;
+    if (!rows)
+        return 0.0;
+    const size_t bytes = full_threshold_kept_bytes + full_threshold_new_bytes;
+    /// The block a spill merges: cut down to `max_block_bytes` by the average row, reserved by the row and filled
+    /// with up to twice the bytes of its rows.
+    const size_t block_rows
+        = MergeSorter::calculateMaxMergedBlockSize(max_merged_block_size, max_block_bytes, rows, bytes);
+    const double average_row = static_cast<double>(bytes) / static_cast<double>(rows);
+    return static_cast<double>(std::min(rows, block_rows))
+        * (static_cast<double>(merged_reserve_bytes_per_row) + 2.0 * average_row);
+}
+
+void MergeSortingTransform::remerge(bool at_full_threshold)
 {
     LOG_DEBUG(log, "Re-merging intermediate ORDER BY data ({} blocks with {} rows) to save memory consumption", chunks.size(), sum_rows_in_blocks);
 
+    /// The window of the full-threshold re-merge.
+    const size_t full_threshold_window = full_threshold_kept_bytes + full_threshold_new_bytes;
+    /// Spare capacity is released only when the blocks were cut to `limit` rows; with full blocks the re-merge
+    /// keeps its cost.
+    const bool cut_by_partial_sort = rows_after_partial_sort < sort_input_rows;
+
     /// NOTE Maybe concat all blocks and partial sort will be faster than merge?
-    MergeSorter remerge_sorter(std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit);
+    /// A re-merge at the lowered threshold keeps `limit` rows: its block is cut to them, so that the merged columns
+    /// reserve no more.
+    const size_t remerge_block_size = at_full_threshold
+        ? max_merged_block_size
+        : static_cast<size_t>(
+              std::max<UInt64>(1, std::min<UInt64>({max_merged_block_size, limit, sum_rows_in_blocks})));
+    MergeSorter remerge_sorter(
+        std::make_shared<const Block>(header_without_constants),
+        std::move(chunks),
+        description,
+        remerge_block_size,
+        limit);
 
     Chunks new_chunks;
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
+    /// Before the spare capacity is released: what the sort keeps without the lowering.
+    size_t new_sum_bytes_unshrunk = 0;
 
     while (auto chunk = remerge_sorter.read())
     {
-        new_sum_rows_in_blocks += chunk.getNumRows();
+        const size_t num_rows = chunk.getNumRows();
+        new_sum_bytes_unshrunk += chunk.allocatedBytes();
+
+        if (cut_by_partial_sort)
+        {
+            Columns columns = chunk.detachColumns();
+            for (auto & column : columns)
+            {
+                if (auto mutable_column = IColumn::mutate(std::move(column)))
+                {
+                    mutable_column->shrinkToFit();
+                    column = std::move(mutable_column);
+                }
+            }
+            chunk.setColumns(std::move(columns), num_rows);
+        }
+
+        new_sum_rows_in_blocks += num_rows;
         new_sum_bytes_in_blocks += chunk.allocatedBytes();
         new_chunks.emplace_back(std::move(chunk));
     }
 
     LOG_DEBUG(log, "Memory usage is lowered from {} to {}", ReadableSize(sum_bytes_in_blocks), ReadableSize(new_sum_bytes_in_blocks));
 
+    /// A re-merge without the lowering keeps its result and judges the chunks since; one at the lowered threshold
+    /// leaves the window alone.
+    if (at_full_threshold)
+    {
+        full_threshold_kept_bytes = new_sum_bytes_unshrunk;
+        full_threshold_new_bytes = 0;
+        full_threshold_kept_rows = new_sum_rows_in_blocks;
+        full_threshold_new_rows = 0;
+    }
+
     /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
-    if (remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(sum_bytes_in_blocks)))
+    /// Only a re-merge at the full threshold is judged, on the window the sort would see without the lowering.
+    if (at_full_threshold && remerge_lowered_memory_bytes_ratio > 0.0 && (static_cast<double>(new_sum_bytes_in_blocks) * remerge_lowered_memory_bytes_ratio > static_cast<double>(full_threshold_window)))
     {
         remerge_is_useful = false;
         LOG_DEBUG(log, "Re-merging is not useful (memory usage was not lowered by remerge_sort_lowered_memory_bytes_ratio={})", remerge_lowered_memory_bytes_ratio);
@@ -370,6 +532,10 @@ void MergeSortingTransform::remerge()
     sum_rows_in_blocks = new_sum_rows_in_blocks;
     sum_bytes_in_blocks = new_sum_bytes_in_blocks;
     bytes_kept_by_remerge = new_sum_bytes_in_blocks;
+    /// The next re-merge judges the chunks accumulated since this one.
+    sort_input_rows = 0;
+    rows_after_partial_sort = 0;
+    lowered_result_known = false;
 
     /// Publish the updated TopK value if optimization is ON
     if (threshold_tracker && sum_rows_in_blocks == limit && chunks.size() == 1)

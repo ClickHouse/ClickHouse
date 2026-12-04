@@ -70,6 +70,23 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
+    /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
+    size_t sort_input_rows = 0;
+    size_t rows_after_partial_sort = 0;
+    /// What the sort would hold without the lowering: the chunk its last re-merge kept, unshrunk, and the chunks
+    /// since. Left alone by a re-merge at the lowered threshold.
+    size_t full_threshold_kept_bytes = 0;
+    size_t full_threshold_new_bytes = 0;
+    /// The rows of the same window: a spill merges them in blocks of at most `max_merged_block_size` rows.
+    size_t full_threshold_kept_rows = 0;
+    size_t full_threshold_new_rows = 0;
+    /// What the columns of a merged block reserve per row, whatever rows the merge keeps.
+    size_t merged_reserve_bytes_per_row = 0;
+    /// The rows a re-merge at the lowered threshold would keep, found without copying: their bytes and the last
+    /// of them. They only change when a chunk brings a row that ranks before that last one.
+    size_t lowered_result_bytes = 0;
+    Columns lowered_last_kept_row;
+    bool lowered_result_known = false;
     double remerge_lowered_memory_bytes_ratio;
     size_t max_bytes_in_block_before_external_sort;
     size_t max_bytes_in_query_before_external_sort;
@@ -87,8 +104,18 @@ private:
     /// If remerge doesn't save memory at least several times, mark it as useless and don't do it anymore.
     bool remerge_is_useful = true;
 
-    /// Merge all accumulated blocks to keep no more than limit rows.
-    void remerge();
+    /// Merge all accumulated blocks to keep no more than limit rows. `at_full_threshold`: a re-merge the sort makes
+    /// without the lowering; only that one is judged by the ratio.
+    void remerge(bool at_full_threshold);
+
+    size_t remergeThreshold() const;
+
+    /// A re-merge at the lowered threshold holds its input and its result at once: made only when the result is
+    /// known to pay off and to fit.
+    bool loweredThresholdRemergeDue(size_t bytes_for_remerge);
+
+    /// What a spill without the lowering holds besides its chunks: the block it merges.
+    double spillBlockBytes() const;
 
     bool isSpillDue() const;
 
