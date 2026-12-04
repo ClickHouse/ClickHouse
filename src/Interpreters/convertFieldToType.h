@@ -96,9 +96,13 @@ Field convertFieldToType(
 /// so the type of a value that already holds bytes must be passed as `from_type_hint`.
 bool hasFixedStringWithTextRepresentation(const IDataType & type);
 
-/// The same for the value in `row` of `column_or_const`: the type of a `Dynamic` or a `Variant` does not tell the type of its value, so the active
-/// alternative is looked at, also as an element of a `Tuple`.
-bool hasFixedStringWithTextRepresentationInValue(const IColumn & column_or_const, size_t row, const DataTypePtr & type);
+/// Whether `type` holds a `Dynamic` or a `Variant`, also in the elements of an `Array`, a `Tuple`, a `Map`, a `Nullable` or a `LowCardinality`.
+bool hasDynamicOrVariant(const IDataType & type);
+
+/// Whether a value of `column_or_const` is, or has in an element, a `FixedString(N, 'representation')`. The type of a `Dynamic` or a `Variant`
+/// does not tell the type of its value, so the active alternative of each value is looked at, also in the elements of an `Array`, a `Tuple` or a `Map`.
+/// A `Field` has no type, so such a value must be given as its text where it is read from a `Field` again.
+bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const DataTypePtr & type);
 
 /// Whether a `String` faces a `FixedString(N, 'representation')`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
 /// The `String` is then parsed as a text representation, which throws on an empty string, so a function that does so must not run on the

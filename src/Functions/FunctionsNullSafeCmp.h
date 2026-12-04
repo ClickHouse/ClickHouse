@@ -359,7 +359,10 @@ public:
             const bool has_zero_padded_strings = (isStringOrFixedString(left_nested_type) && isStringOrFixedString(right_nested_type))
                 || hasAlignedStringVsFixedStringElement(left_nested_type, right_nested_type)
                 || hasAlignedStringVsFixedStringElement(right_nested_type, left_nested_type);
-            if (common_type->isNullable() && has_zero_padded_strings)
+            // A `String` that faces a `FixedString(N, 'representation')` is parsed, which throws on the value that a NULL row hides,
+            // so only the rows without a NULL are compared. The cast to the common type below would parse every row.
+            if (common_type->isNullable()
+                && (has_zero_padded_strings || isStringFacingTextRepresentation(left_nested_type, right_nested_type)))
                 return executeNullableWithoutSupertype(arguments, input_rows_count);
             if (common_type->isNullable())
             {

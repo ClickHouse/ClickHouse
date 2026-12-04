@@ -660,3 +660,34 @@ INSERT INTO t_fs_bloom_map_buckets VALUES (map('k', CAST('abcd' AS FixedString(2
 SELECT v FROM t_fs_bloom_map_buckets WHERE m['k'] = 'ABCD' ORDER BY v;
 SELECT v FROM t_fs_bloom_map_buckets WHERE m['k'] = 'abcd' ORDER BY v SETTINGS use_skip_indexes = 0;
 DROP TABLE t_fs_bloom_map_buckets;
+
+SELECT '-- A NULL tuple compared null-safe with a String tuple does not parse the String';
+SELECT isNotDistinctFrom(CAST(NULL AS Nullable(Tuple(FixedString(2, 'Hex')))), tuple('zz'));
+SELECT isNotDistinctFrom(tuple('zz'), CAST(NULL AS Nullable(Tuple(FixedString(2, 'Hex')))));
+SELECT isDistinctFrom(CAST(NULL AS Nullable(Tuple(FixedString(2, 'Hex')))), tuple('zz'));
+SELECT isNotDistinctFrom(CAST(NULL AS Nullable(FixedString(2, 'Hex'))), 'zz');
+SELECT isNotDistinctFrom(tuple(CAST('6162' AS FixedString(2, 'Hex'))), arrayJoin([tuple('6162'), NULL]));
+
+SELECT '-- A represented value inside an Array held by a Dynamic keeps its text';
+SELECT groupArrayInsertAt([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)], 2)([CAST('zz' AS FixedString(2, 'Base58'))], 1);
+SELECT groupArrayInsertAt(map('k', CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+SELECT groupArrayInsertAt(map('k', CAST('AKb' AS FixedString(2, 'Base58'))), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+SELECT groupArrayInsertAt(tuple(CAST('AKb' AS FixedString(2, 'Base58')), [map('k', CAST('AKb' AS FixedString(2, 'Base58')))]), 2)(tuple(CAST('zz' AS FixedString(2, 'Base58')), [map('k', CAST('zz' AS FixedString(2, 'Base58')))]), 1);
+SELECT * FROM values('v Array(String)', [CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)]);
+SELECT CAST([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)] AS Array(String));
+SELECT * FROM values('v Tuple(String, UInt8)', (CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic), 1));
+SELECT * FROM values('v Array(String)', [CAST(CAST('abc' AS String) AS Dynamic), CAST(5 AS Dynamic)]);
+
+SELECT '-- sumMapFiltered matches the represented keys by their bytes';
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT sumMapFiltered([x])([x], [toUInt64(1)]);
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT sumMapFiltered(['6162'])([x], [toUInt64(1)]);
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT sumMapFiltered(['6364'])([x], [toUInt64(1)]);
+WITH CAST('6162' AS FixedString(2, 'Hex')) AS x SELECT sumMapFilteredWithOverflow([x])([x], [toUInt64(1)]);
+WITH toFixedString('ab', 2) AS x SELECT sumMapFiltered([x])([x], [toUInt64(1)]);
+
+SELECT '-- A Map lookup by a nullable represented key does not parse the keys of the NULL rows';
+SELECT map(if(number = 0, 'zz', 'abcd'), 7)[if(number = 0, NULL, CAST('abcd' AS FixedString(2, 'Hex')))] FROM numbers(2);
+SELECT map(if(number = 0, 'zz', 'abcd'), 7)[if(number = 0, NULL, CAST('ABCD' AS FixedString(2, 'Hex')))] FROM numbers(2);
+SELECT map('zz', 7)[CAST(NULL AS Nullable(FixedString(2, 'Hex')))];
+SELECT map('zz', 7)[CAST('zz' AS Nullable(String))];
+SELECT map(if(number = 0, 'zz', 'abcd'), 7)[if(number = 0, 'zz', 'ABCD')::Nullable(String)] FROM numbers(2);

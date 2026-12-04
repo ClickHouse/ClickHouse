@@ -3548,7 +3548,40 @@ ColumnPtr FunctionArrayElement<mode>::executeImpl(
                 }
             }
 
-            auto result = executeImpl(nested_arguments, removeNullableOrLowCardinalityNullable(result_type), input_rows_count);
+            /// A map with `String` keys indexed by a FixedString(N, 'representation') parses its keys as the text representation. A NULL
+            /// index row is compared with nothing, so the keys of its map must not be parsed: look up the other rows, and give the default
+            /// value to the NULL rows, which the Nullable wrapper below turns to NULL.
+            PaddedPODArray<UInt8> rows_with_index;
+            size_t rows_with_index_count = 0;
+            if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get());
+                map_type && isString(removeLowCardinality(map_type->getKeyType())))
+            {
+                const auto * fixed_string_index_type
+                    = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(removeNullable(arguments[1].type)).get());
+                if (fixed_string_index_type && fixed_string_index_type->hasCustomTextRepresentation())
+                {
+                    const ColumnPtr full_index = arguments[1].column->convertToFullColumnIfConst();
+                    const auto & index_null_map = assert_cast<const ColumnNullable &>(*full_index).getNullMapData();
+                    rows_with_index.resize(index_null_map.size());
+                    for (size_t i = 0; i < index_null_map.size(); ++i)
+                    {
+                        rows_with_index[i] = !index_null_map[i];
+                        rows_with_index_count += rows_with_index[i];
+                    }
+                    nested_arguments[0].column = nested_arguments[0].column->convertToFullColumnIfConst()->filter(rows_with_index, rows_with_index_count);
+                    nested_arguments[1].column = nested_arguments[1].column->convertToFullColumnIfConst()->filter(rows_with_index, rows_with_index_count);
+                }
+            }
+
+            const bool filtered_by_index = !rows_with_index.empty();
+            auto result = executeImpl(
+                nested_arguments, removeNullableOrLowCardinalityNullable(result_type), filtered_by_index ? rows_with_index_count : input_rows_count);
+            if (filtered_by_index)
+            {
+                MutableColumnPtr expanded = IColumn::mutate(result->convertToFullColumnIfConst());
+                expanded->expand(rows_with_index, /* inverted = */ false);
+                result = std::move(expanded);
+            }
             /// `Nullable` inside `LowCardinality` lives in the dictionary, so the promotion is a dictionary
             /// rewrite, not an added null map. The only source that declares such a result here is a JSON
             /// path, and its key must be a constant `String`, so no NULL index row needs merging.

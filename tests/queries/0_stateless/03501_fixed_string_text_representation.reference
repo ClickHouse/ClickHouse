@@ -458,6 +458,7 @@ abcd
 1
 1
 -- Distributed IN list of Map keys carried by Dynamic is not rewritten
+2
 -- A bloom filter index on Map keys or values does not skip the rows matched by a decoded value
 1
 1
@@ -489,3 +490,34 @@ abcd	1	1
 -- A bloom filter index of bucketed Map values does not skip the rows matched by a decoded value
 1
 1
+-- A NULL tuple compared null-safe with a String tuple does not parse the String
+0
+0
+1
+0
+1
+0
+-- A represented value inside an Array held by a Dynamic keeps its text
+[['AKb'],['zz']]
+[{'k':'AKb'},{'k':'zz'}]
+[{'k':'AKb'},{'k':'zz'}]
+[('AKb',[{'k':'AKb'}]),('zz',[{'k':'zz'}])]
+['6162']
+['6162']
+('6162',1)
+['abc','5']
+-- sumMapFiltered matches the represented keys by their bytes
+(['6162'],[1])
+(['6162'],[1])
+([],[])
+(['6162'],[1])
+(['ab'],[1])
+-- A Map lookup by a nullable represented key does not parse the keys of the NULL rows
+\N
+7
+\N
+7
+\N
+7
+7
+0

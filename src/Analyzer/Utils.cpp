@@ -1796,13 +1796,67 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
     return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, date_time_as_numbers);
 }
 
+namespace
+{
+
+/// `getFieldFromColumnForASTLiteral` gives a `Map` as an `Array` of `Tuple`, which a literal prints in the same way. A function parameter
+/// of the type `Map` must be a `Map` field, so restore it, also in the elements of an `Array`, a `Tuple` or a `Map`.
+void restoreMapFields(Field & field, const IDataType & type)
+{
+    if (field.isNull())
+        return;
+
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return restoreMapFields(field, *nullable->getNestedType());
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        if (field.getType() == Field::Types::Array)
+            for (auto & element : field.safeGet<Array>())
+                restoreMapFields(element, *array_type->getNestedType());
+        return;
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        if (field.getType() == Field::Types::Tuple)
+        {
+            auto & tuple = field.safeGet<Tuple>();
+            for (size_t i = 0; i < tuple.size() && i < tuple_type->getElements().size(); ++i)
+                restoreMapFields(tuple[i], *tuple_type->getElement(i));
+        }
+        return;
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        if (field.getType() != Field::Types::Array)
+            return;
+
+        Map map;
+        for (auto & entry : field.safeGet<Array>())
+        {
+            auto & tuple = entry.safeGet<Tuple>();
+            restoreMapFields(tuple[0], *map_type->getKeyType());
+            restoreMapFields(tuple[1], *map_type->getValueType());
+            map.push_back(std::move(entry));
+        }
+        field = std::move(map);
+    }
+}
+
+}
+
 Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
 {
     /// A `Field` has no type, so the value of a `FixedString(N, 'representation')` is given as its text, which the function parameter parses.
-    /// A `Dynamic` or a `Variant` holds such a value in its active alternative.
-    if (!hasFixedStringWithTextRepresentationInValue(*constant_node.getColumn(), 0, constant_node.getResultType()))
+    /// A `Dynamic` or a `Variant` holds such a value in its active alternative, also in the elements of an `Array`, a `Tuple` or a `Map`.
+    if (!columnHoldsRepresentedFixedString(*constant_node.getColumn(), constant_node.getResultType()))
         return constant_node.getValue();
-    return getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, constant_node.getResultType(), /* date_time_as_numbers = */ false);
+
+    Field field = getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, constant_node.getResultType(), /* date_time_as_numbers = */ false);
+    restoreMapFields(field, *constant_node.getResultType());
+    return field;
 }
 
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:

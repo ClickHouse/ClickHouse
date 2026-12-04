@@ -24,6 +24,9 @@
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
@@ -739,9 +742,65 @@ DataTypePtr resolveActiveType(const IColumn & column_or_const, size_t row, const
 
 }
 
-bool hasFixedStringWithTextRepresentationInValue(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+bool hasDynamicOrVariant(const IDataType & type)
 {
-    return hasFixedStringWithTextRepresentation(*resolveActiveType(column_or_const, row, type));
+    return hasCarrier(type);
+}
+
+bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const DataTypePtr & type)
+{
+    if (hasFixedStringWithTextRepresentation(*type))
+        return true;
+    if (!hasCarrier(*type))
+        return false;
+
+    checkStackSize();
+    const IColumn & column = isColumnConst(column_or_const) ? assert_cast<const ColumnConst &>(column_or_const).getDataColumn() : column_or_const;
+
+    if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column))
+    {
+        for (size_t i = 0; i < dynamic_column->size(); ++i)
+            if (DataTypePtr active_type = dynamic_column->getTypeAt(i); active_type && hasFixedStringWithTextRepresentation(*active_type))
+                return true;
+        return false;
+    }
+
+    if (const auto * variant_column = typeid_cast<const ColumnVariant *>(&column))
+    {
+        const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get());
+        if (!variant_type)
+            return true;
+        for (size_t i = 0; i < variant_type->getVariants().size(); ++i)
+            if (columnHoldsRepresentedFixedString(variant_column->getVariantByGlobalDiscriminator(i), variant_type->getVariants()[i]))
+                return true;
+        return false;
+    }
+
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(&column))
+        return columnHoldsRepresentedFixedString(nullable_column->getNestedColumn(), removeNullable(type));
+
+    if (const auto * array_column = typeid_cast<const ColumnArray *>(&column))
+        return columnHoldsRepresentedFixedString(array_column->getData(), assert_cast<const DataTypeArray &>(*type).getNestedType());
+
+    if (const auto * map_column = typeid_cast<const ColumnMap *>(&column))
+    {
+        const auto & map_type = assert_cast<const DataTypeMap &>(*type);
+        const auto & nested = map_column->getNestedData();
+        return columnHoldsRepresentedFixedString(nested.getColumn(0), map_type.getKeyType())
+            || columnHoldsRepresentedFixedString(nested.getColumn(1), map_type.getValueType());
+    }
+
+    if (const auto * tuple_column = typeid_cast<const ColumnTuple *>(&column))
+    {
+        const auto & elements = assert_cast<const DataTypeTuple &>(*type).getElements();
+        for (size_t i = 0; i < elements.size() && i < tuple_column->tupleSize(); ++i)
+            if (columnHoldsRepresentedFixedString(tuple_column->getColumn(i), elements[i]))
+                return true;
+        return false;
+    }
+
+    /// A column that is not known: it can hold one.
+    return true;
 }
 
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
