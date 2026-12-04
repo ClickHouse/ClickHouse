@@ -146,6 +146,72 @@ const ASTs * tryGetLambdaParameters(const ASTFunction & function)
     return &parameters->arguments->children;
 }
 
+/// Calls `callback(ast, identifier)` for every identifier of a default expression that is not bound to an alias
+/// or to a lambda parameter of the expression itself, i.e. may reference a column of the table or its subcolumn.
+/// The callback may replace `ast`. Subqueries have their own scope and are not visited.
+template <typename Callback>
+void forEachUnboundIdentifier(ASTPtr & ast, const BoundNames & bound_names, Callback && callback)
+{
+    /// A subquery has its own scope.
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTTableIdentifier>())
+        return;
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (!isBoundInExpression(*identifier, bound_names))
+            callback(ast, *identifier);
+        return;
+    }
+
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (const auto * parameters = tryGetLambdaParameters(*function))
+        {
+            /// Do not visit the declarations of the parameters, and let them shadow the columns in the body.
+            BoundNames body_bound_names = bound_names;
+            for (const auto & parameter : *parameters)
+                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                    body_bound_names.insert(parameter_identifier->name());
+
+            forEachUnboundIdentifier(function->arguments->children[1], body_bound_names, callback);
+            return;
+        }
+    }
+
+    for (auto & child : ast->children)
+        forEachUnboundIdentifier(child, bound_names, callback);
+}
+
+template <typename Callback>
+void forEachUnboundIdentifier(ASTPtr & ast, Callback && callback)
+{
+    BoundNames aliases;
+    collectExpressionAliases(ast, aliases);
+    forEachUnboundIdentifier(ast, aliases, callback);
+}
+
+}
+
+std::vector<std::pair<String, String>> getReferencesToSubcolumns(const ASTPtr & expression, const ColumnsDescription & columns)
+{
+    std::vector<std::pair<String, String>> references;
+    auto ast = expression->clone();
+    forEachUnboundIdentifier(ast, [&](ASTPtr &, const ASTIdentifier & identifier)
+    {
+        /// An exact column name takes precedence over a subcolumn.
+        const String & name = identifier.name();
+        if (columns.has(name))
+            return;
+
+        if (auto owner = tryGetColumnOwningSubcolumn(columns, name))
+            references.emplace_back(name, std::move(owner->first));
+    });
+    return references;
+}
+
+namespace
+{
+
 /// A default expression may reference a subcolumn of another column, e.g. `c.n.x` of the column `c.n`.
 /// When that column is missing from the block, it is computed by its own default expression under its
 /// name as an alias. An identifier is bound to an alias by its first part, so `c.n.x` cannot be bound to
@@ -157,17 +223,12 @@ const ASTs * tryGetLambdaParameters(const ASTFunction & function)
 /// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
 /// Only a reference which is itself a column of the block is left as is.
 /// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
-void replaceReferencesToSubcolumnsOfMissingColumnsImpl(
-    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const BoundNames & bound_names)
+void replaceReferencesToSubcolumnsOfMissingColumns(ASTPtr & ast, const Block & block, const ColumnsDescription & columns)
 {
-    /// A subquery has its own scope.
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTTableIdentifier>())
-        return;
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
+    forEachUnboundIdentifier(ast, [&](ASTPtr & identifier_ast, const ASTIdentifier & identifier)
     {
-        const String & name = identifier->name();
-        if (block.has(name) || columns.has(name) || isBoundInExpression(*identifier, bound_names))
+        const String & name = identifier.name();
+        if (block.has(name) || columns.has(name))
             return;
 
         auto owner = tryGetColumnOwningSubcolumn(columns, name);
@@ -178,35 +239,9 @@ void replaceReferencesToSubcolumnsOfMissingColumnsImpl(
             "getSubcolumn",
             make_intrusive<ASTIdentifier>(owner->first),
             make_intrusive<ASTLiteral>(owner->second));
-        subcolumn->setAlias(identifier->tryGetAlias());
-        ast = std::move(subcolumn);
-        return;
-    }
-
-    if (const auto * function = ast->as<ASTFunction>())
-    {
-        if (const auto * parameters = tryGetLambdaParameters(*function))
-        {
-            /// Do not rewrite the declarations of the parameters, and let them shadow the columns in the body.
-            BoundNames body_bound_names = bound_names;
-            for (const auto & parameter : *parameters)
-                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                    body_bound_names.insert(parameter_identifier->name());
-
-            replaceReferencesToSubcolumnsOfMissingColumnsImpl(function->arguments->children[1], block, columns, body_bound_names);
-            return;
-        }
-    }
-
-    for (auto & child : ast->children)
-        replaceReferencesToSubcolumnsOfMissingColumnsImpl(child, block, columns, bound_names);
-}
-
-void replaceReferencesToSubcolumnsOfMissingColumns(ASTPtr & ast, const Block & block, const ColumnsDescription & columns)
-{
-    BoundNames aliases;
-    collectExpressionAliases(ast, aliases);
-    replaceReferencesToSubcolumnsOfMissingColumnsImpl(ast, block, columns, aliases);
+        subcolumn->setAlias(identifier.tryGetAlias());
+        identifier_ast = std::move(subcolumn);
+    });
 }
 
 /// Add all required expressions for missing columns calculation

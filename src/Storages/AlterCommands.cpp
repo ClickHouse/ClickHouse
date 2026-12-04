@@ -24,7 +24,6 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/RenameColumnVisitor.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -120,18 +119,11 @@ void checkDefaultDoesNotReferenceOwnSubcolumn(const ColumnsDescription & columns
     if (!column_default || !column_default->expression)
         return;
 
-    auto expression = column_default->expression->clone();
-    RequiredSourceColumnsVisitor::Data data;
-    RequiredSourceColumnsVisitor(data).visit(expression);
-
-    for (const auto & name : data.requiredColumns())
+    /// Identifiers bound to aliases or lambda parameters of the expression itself, e.g. `` (1 AS `c.a`) + `c.a` ``,
+    /// are not references to subcolumns.
+    for (const auto & [name, owner] : getReferencesToSubcolumns(column_default->expression, columns))
     {
-        /// An exact column name takes precedence over a subcolumn.
-        if (name == column_name || columns.has(name))
-            continue;
-
-        auto owner = tryGetColumnOwningSubcolumn(columns, name);
-        if (owner && owner->first == column_name)
+        if (owner == column_name)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The default expression of column {} references its own subcolumn {}. "
                 "A default expression cannot depend on the column it defines.",

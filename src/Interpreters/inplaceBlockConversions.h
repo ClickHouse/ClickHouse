@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace DB
 {
@@ -54,6 +55,11 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 /// type has the rest of `name` as a subcolumn, as the analyzer resolves it), and the name of the subcolumn inside it.
 /// `ALIAS` columns are considered as well.
 std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(const ColumnsDescription & columns, const String & name);
+
+/// The references of a default expression to subcolumns of the columns of `columns`, as pairs of the referenced name
+/// and the column that owns it (see `tryGetColumnOwningSubcolumn`). Identifiers bound to aliases or lambda parameters
+/// of the expression itself, and identifiers naming a column exactly, are not references to subcolumns.
+std::vector<std::pair<String, String>> getReferencesToSubcolumns(const ASTPtr & expression, const ColumnsDescription & columns);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
