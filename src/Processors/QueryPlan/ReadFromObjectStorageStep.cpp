@@ -229,9 +229,13 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
         String name;
         DataTypePtr type;
         UInt64 rows = 0;
-        /// All files have the column, and all its column chunks are dictionary-encoded.
+        /// All files have the column, all its column chunks are dictionary-encoded, and a dictionary of each file was read.
         bool fully_dictionary_encoded = true;
-        std::optional<UInt64> max_dictionary_values = {};
+        /// The order of the bounds of the column in all files; nullopt if they are not usable or differ between files.
+        std::optional<ParquetValueOrder> order = {};
+        bool has_files = false;
+        /// The row groups of all files.
+        VectorWithMemoryTracking<ParquetRowGroupColumnSummary> row_groups = {};
         bool has_statistics = false;
         /// The rows of the files that give no NULL count of the column: without the column, or without the count.
         UInt64 rows_without_null_count = 0;
@@ -292,9 +296,15 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
             }
             const auto & column = it->second;
             target.rows += column.rows;
-            target.fully_dictionary_encoded = target.fully_dictionary_encoded && column.fully_dictionary_encoded && column.max_dictionary_values;
-            if (column.max_dictionary_values)
-                target.max_dictionary_values = std::max(target.max_dictionary_values.value_or(0), *column.max_dictionary_values);
+            const bool has_dictionary = std::ranges::any_of(column.row_groups, [](const auto & row_group) { return row_group.dictionary_values.has_value(); });
+            target.fully_dictionary_encoded = target.fully_dictionary_encoded && column.fully_dictionary_encoded && has_dictionary;
+            if (!target.has_files)
+                target.order = column.order;
+            else if (target.order != column.order)
+                target.order.reset();
+            target.has_files = true;
+            if (target.fully_dictionary_encoded && target.order)
+                target.row_groups.insert(target.row_groups.end(), column.row_groups.begin(), column.row_groups.end());
 
             /// As for Iceberg, a file without the NULL count adds no statistics; see below for a column without any.
             if (column.nulls)
@@ -308,17 +318,18 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
         }
     }
 
-    /// A dictionary page has the distinct values of its column chunk, a sample of the rows; the files mostly share their
-    /// values, so the largest estimate from a dictionary counts them. Other columns get no number. The compressed size,
-    /// as `estimate_distinct_values_from_metadata` takes it for `MergeTree`, is not used: a general purpose codec also
-    /// compresses the runs of equal values of sorted rows (100000 rows of 5000 sorted values take 10 KB, which would
-    /// say 2 values), and unlike the sorting key of a `MergeTree` table, the order of the rows of a file is unknown.
+    /// A dictionary page has the distinct values of its column chunk, a part of the rows, which overlaps the other row
+    /// groups of all files as their bounds tell, see `estimateDistinctValuesFromDictionaries`. Other columns get no
+    /// number. The compressed size, as `estimate_distinct_values_from_metadata` takes it for `MergeTree`, is not used:
+    /// a general purpose codec also compresses the runs of equal values of sorted rows (100000 rows of 5000 sorted values
+    /// take 10 KB, which would say 2 values), and unlike the sorting key of a `MergeTree` table, the order of the rows of
+    /// a file is unknown.
     VectorWithMemoryTracking<std::optional<UInt64>> distinct_values(targets.size());
     for (size_t i = 0; i < targets.size(); ++i)
     {
         auto & target = targets[i];
-        if (target.fully_dictionary_encoded && target.max_dictionary_values)
-            distinct_values[i] = target.max_dictionary_values;
+        if (target.fully_dictionary_encoded && target.order)
+            distinct_values[i] = estimateDistinctValuesFromDictionaries(*target.order, target.row_groups);
 
         /// A column without the NULL counts (the writer may omit them) still has its number of distinct values, so it
         /// gets the statistics with an unknown NULL count, as an Iceberg column with only the sizes of its files.

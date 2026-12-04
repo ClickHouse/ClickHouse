@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <type_traits>
 
 namespace DB
 {
@@ -97,7 +98,104 @@ struct LeafColumn
     size_t index = 0;
     /// A `REQUIRED` column has no NULLs, and writers may omit its NULL count.
     bool required = false;
+    /// The order of `min_value` / `max_value`; nullopt if they have no defined order.
+    std::optional<ParquetValueOrder> order;
 };
+
+/// The order of `min_value` / `max_value` of a leaf column, by the sort order of its type (parquet.thrift).
+std::optional<ParquetValueOrder> getValueOrder(const parq::FileMetaData & metadata, const parq::SchemaElement & element, size_t leaf_index)
+{
+    /// Without the `TYPE_ORDER` column order, `min_value` / `max_value` have no defined meaning.
+    if (!metadata.__isset.column_orders || leaf_index >= metadata.column_orders.size()
+        || !metadata.column_orders[leaf_index].__isset.TYPE_ORDER)
+        return std::nullopt;
+
+    const bool has_logical = element.__isset.logicalType;
+    const auto & logical = element.logicalType;
+    const Int32 converted = element.__isset.converted_type ? thriftEnumValue(element.converted_type) : -1;
+    const bool is_unsigned = has_logical ? (logical.__isset.INTEGER && !logical.INTEGER.isSigned)
+                                         : (converted >= parq::ConvertedType::UINT_8 && converted <= parq::ConvertedType::UINT_64);
+    const bool is_decimal = has_logical ? logical.__isset.DECIMAL : converted == parq::ConvertedType::DECIMAL;
+
+    switch (thriftEnumValue(element.type))
+    {
+        case parq::Type::BOOLEAN:
+            return ParquetValueOrder::Boolean;
+        case parq::Type::INT32:
+            return is_unsigned ? ParquetValueOrder::UnsignedInt32 : ParquetValueOrder::SignedInt32;
+        case parq::Type::INT64:
+            return is_unsigned ? ParquetValueOrder::UnsignedInt64 : ParquetValueOrder::SignedInt64;
+        case parq::Type::FLOAT:
+            return ParquetValueOrder::Float;
+        case parq::Type::DOUBLE:
+            return ParquetValueOrder::Double;
+        case parq::Type::BYTE_ARRAY:
+        case parq::Type::FIXED_LEN_BYTE_ARRAY:
+            /// The order of these is not bytewise, or undefined.
+            if (converted == parq::ConvertedType::INTERVAL
+                || (has_logical && (logical.__isset.FLOAT16 || logical.__isset.GEOMETRY || logical.__isset.GEOGRAPHY)))
+                return std::nullopt;
+            return is_decimal ? ParquetValueOrder::SignedBigEndianBytes : ParquetValueOrder::UnsignedBytes;
+        default:
+            /// `INT96` has no defined order.
+            return std::nullopt;
+    }
+}
+
+template <typename T>
+std::optional<T> readStatisticsValue(std::string_view value)
+{
+    if (value.size() != sizeof(T))
+        return std::nullopt;
+    T result;
+    std::memcpy(&result, value.data(), sizeof(T));
+    if constexpr (std::is_floating_point_v<T>)
+        if (std::isnan(result))
+            return std::nullopt;
+    return result;
+}
+
+template <typename T>
+std::optional<int> compareStatisticsValues(std::string_view lhs, std::string_view rhs)
+{
+    const auto l = readStatisticsValue<T>(lhs);
+    const auto r = readStatisticsValue<T>(rhs);
+    if (!l || !r)
+        return std::nullopt;
+    return (*l > *r) - (*l < *r);
+}
+
+int compareBytes(std::string_view lhs, std::string_view rhs)
+{
+    /// `std::string_view::compare` compares `char`, which may be signed.
+    const int result = std::memcmp(lhs.data(), rhs.data(), std::min(lhs.size(), rhs.size()));
+    if (result != 0)
+        return result < 0 ? -1 : 1;
+    return (lhs.size() > rhs.size()) - (lhs.size() < rhs.size());
+}
+
+/// Big-endian two's complement integers of any lengths.
+int compareSignedBigEndian(std::string_view lhs, std::string_view rhs)
+{
+    const bool lhs_negative = !lhs.empty() && (static_cast<UInt8>(lhs[0]) & 0x80);
+    const bool rhs_negative = !rhs.empty() && (static_cast<UInt8>(rhs[0]) & 0x80);
+    if (lhs_negative != rhs_negative)
+        return lhs_negative ? -1 : 1;
+
+    /// Sign-extended to the same length, they compare bytewise.
+    const size_t size = std::max(lhs.size(), rhs.size());
+    const UInt8 extension = lhs_negative ? 0xFF : 0;
+    for (size_t i = 0; i < size; ++i)
+    {
+        const size_t lhs_padding = size - lhs.size();
+        const size_t rhs_padding = size - rhs.size();
+        const UInt8 l = i < lhs_padding ? extension : static_cast<UInt8>(lhs[i - lhs_padding]);
+        const UInt8 r = i < rhs_padding ? extension : static_cast<UInt8>(rhs[i - rhs_padding]);
+        if (l != r)
+            return l < r ? -1 : 1;
+    }
+    return 0;
+}
 
 UnorderedMapWithMemoryTracking<String, LeafColumn> getTopLevelLeafColumns(const parq::FileMetaData & metadata, bool case_insensitive)
 {
@@ -121,7 +219,10 @@ UnorderedMapWithMemoryTracking<String, LeafColumn> getTopLevelLeafColumns(const 
             if (is_top_level && element.__isset.type && repetition != parq::FieldRepetitionType::REPEATED)
                 result.emplace(
                     case_insensitive ? Poco::toLower(element.name) : element.name,
-                    LeafColumn{.index = leaf_index, .required = repetition == parq::FieldRepetitionType::REQUIRED});
+                    LeafColumn{
+                        .index = leaf_index,
+                        .required = repetition == parq::FieldRepetitionType::REQUIRED,
+                        .order = getValueOrder(metadata, element, leaf_index)});
             ++leaf_index;
         }
         else
@@ -137,14 +238,100 @@ UnorderedMapWithMemoryTracking<String, LeafColumn> getTopLevelLeafColumns(const 
 
 }
 
-UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distinct_values, UInt64 max_distinct_values)
+std::optional<int> compareParquetStatisticsValues(ParquetValueOrder order, std::string_view lhs, std::string_view rhs)
 {
-    max_distinct_values = std::max(max_distinct_values, sample_distinct_values);
+    switch (order)
+    {
+        case ParquetValueOrder::SignedInt32:
+            return compareStatisticsValues<Int32>(lhs, rhs);
+        case ParquetValueOrder::UnsignedInt32:
+            return compareStatisticsValues<UInt32>(lhs, rhs);
+        case ParquetValueOrder::SignedInt64:
+            return compareStatisticsValues<Int64>(lhs, rhs);
+        case ParquetValueOrder::UnsignedInt64:
+            return compareStatisticsValues<UInt64>(lhs, rhs);
+        case ParquetValueOrder::Float:
+            return compareStatisticsValues<Float32>(lhs, rhs);
+        case ParquetValueOrder::Double:
+            return compareStatisticsValues<Float64>(lhs, rhs);
+        case ParquetValueOrder::Boolean:
+            return compareStatisticsValues<UInt8>(lhs, rhs);
+        case ParquetValueOrder::UnsignedBytes:
+            return compareBytes(lhs, rhs);
+        case ParquetValueOrder::SignedBigEndianBytes:
+            return compareSignedBigEndian(lhs, rhs);
+    }
+    return std::nullopt;
+}
+
+std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder order, const VectorWithMemoryTracking<ParquetRowGroupColumnSummary> & row_groups)
+{
+    UInt64 total_rows = 0;
+    UInt64 max_dictionary_values = 0;
+    bool has_dictionary = false;
+    for (const auto & row_group : row_groups)
+    {
+        total_rows += row_group.non_null_rows;
+        if (row_group.dictionary_values)
+        {
+            has_dictionary = true;
+            max_dictionary_values = std::max(max_dictionary_values, *row_group.dictionary_values);
+        }
+        if (row_group.non_null_rows == 0)
+            continue;
+        /// Without the bounds of a row group, it may have the values of any other.
+        if (!row_group.bounds)
+            return std::nullopt;
+        const auto min_max = compareParquetStatisticsValues(order, row_group.bounds->first, row_group.bounds->second);
+        if (!min_max || *min_max > 0)
+            return std::nullopt;
+    }
+    if (!has_dictionary)
+        return std::nullopt;
+
+    /// The sum of the shares of the sampled row groups of the distinct values of the rows that overlap them.
+    double shares = 0;
+    UInt64 sampled_rows = 0;
+    for (const auto & sample : row_groups)
+    {
+        if (!sample.dictionary_values || sample.non_null_rows == 0)
+            continue;
+        UInt64 overlapping_rows = 0;
+        for (const auto & other : row_groups)
+        {
+            if (other.non_null_rows == 0)
+                continue;
+            /// Touching bounds overlap: the row groups may share the value.
+            const auto other_max_sample_min = compareParquetStatisticsValues(order, other.bounds->second, sample.bounds->first);
+            const auto sample_max_other_min = compareParquetStatisticsValues(order, sample.bounds->second, other.bounds->first);
+            if (!other_max_sample_min || !sample_max_other_min)
+                return std::nullopt;
+            if (*other_max_sample_min >= 0 && *sample_max_other_min >= 0)
+                overlapping_rows += other.non_null_rows;
+        }
+        const UInt64 distinct_values = estimateDistinctValuesFromSample(sample.non_null_rows, *sample.dictionary_values, overlapping_rows);
+        shares += static_cast<double>(distinct_values) * static_cast<double>(sample.non_null_rows) / static_cast<double>(overlapping_rows);
+        sampled_rows += sample.non_null_rows;
+    }
+    if (sampled_rows == 0)
+        return max_dictionary_values;
+
+    const double estimate = shares * static_cast<double>(total_rows) / static_cast<double>(sampled_rows);
+    return std::clamp<UInt64>(static_cast<UInt64>(std::llround(estimate)), max_dictionary_values, std::max(total_rows, max_dictionary_values));
+}
+
+UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distinct_values, UInt64 population_rows)
+{
+    const UInt64 max_distinct_values = std::max(population_rows, sample_distinct_values);
     if (sample_distinct_values == 0 || sample_rows == 0)
         return std::max<UInt64>(sample_distinct_values, 1);
+    /// The sample is the whole population.
+    if (sample_rows >= population_rows)
+        return sample_distinct_values;
 
     const double n = static_cast<double>(sample_rows);
     const double d = static_cast<double>(sample_distinct_values);
+    const double population = static_cast<double>(population_rows);
 
     /// No value repeats in the sample, so there is no solution. `n` rows of `D` equally frequent values have no repeats
     /// with a probability of about `exp(-n * (n - 1) / (2 * D))`; take the `D` at which it is 1/2. A small sample, such
@@ -156,7 +343,10 @@ UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distin
         const double bounded = std::min(no_repeats_median, static_cast<double>(max_distinct_values));
         return std::clamp<UInt64>(static_cast<UInt64>(bounded), sample_distinct_values, max_distinct_values);
     }
-    auto expected_distinct_values = [n](double values) { return values * -std::expm1(-n / values); };
+    /// Each of `D` values has `population / D` rows, and a sampled fraction of the rows misses all of them with a
+    /// probability of `(1 - n / population) ^ (population / D)`.
+    const double log_missed_row = std::log1p(-n / population);
+    auto expected_distinct_values = [&](double values) { return values * -std::expm1(population / values * log_missed_row); };
 
     /// The expected number of distinct values of the sample grows with `D` towards `n`.
     double high = static_cast<double>(max_distinct_values);
@@ -213,10 +403,10 @@ ParquetFileSummary summarizeParquetFile(
     const auto leaves = getTopLevelLeafColumns(metadata, case_insensitive);
 
     /// The requested columns by their column chunk index, sorted, as `deserializeColumnChunks` needs.
-    MapWithMemoryTracking<size_t, std::pair<String, bool>> columns_by_index;
+    MapWithMemoryTracking<size_t, std::pair<String, const LeafColumn *>> columns_by_index;
     for (const auto & column_name : column_names)
         if (auto it = leaves.find(case_insensitive ? Poco::toLower(column_name) : column_name); it != leaves.end())
-            columns_by_index.emplace(it->second.index, std::pair{column_name, it->second.required});
+            columns_by_index.emplace(it->second.index, std::pair{column_name, &it->second});
     if (columns_by_index.empty())
         return result;
 
@@ -231,44 +421,55 @@ ParquetFileSummary summarizeParquetFile(
     size_t k = 0;
     for (const auto & [index, column] : columns_by_index)
     {
-        const auto & [column_name, required] = column;
+        const auto & [column_name, leaf] = column;
         auto & summary = result.columns[column_name];
-        size_t dictionary_pages_read = 0;
+        summary.order = leaf->order;
         auto & chunks = parsed[k++].chunks;
+        /// The column chunks of the row groups in `summary.row_groups`.
+        VectorWithMemoryTracking<const parq::ColumnMetaData *> chunks_meta;
         for (size_t row_group = 0; row_group < chunks.size() && row_group < metadata.row_groups.size(); ++row_group)
         {
             auto & chunk = chunks[row_group];
             Parquet::Reader::fixUpColumnChunk(chunk, written_by_old_duckdb);
             if (!chunk.__isset.meta_data)
+            {
+                /// The values of the row group are unknown, so are the overlaps of the others with it.
+                summary.order.reset();
                 continue;
+            }
             const auto & meta = chunk.meta_data;
 
-            summary.rows += static_cast<UInt64>(std::max<Int64>(metadata.row_groups[row_group].num_rows, 0));
-            if (!required)
+            const UInt64 row_group_rows = static_cast<UInt64>(std::max<Int64>(metadata.row_groups[row_group].num_rows, 0));
+            summary.rows += row_group_rows;
+            auto & row_group_summary = summary.row_groups.emplace_back();
+            row_group_summary.non_null_rows = row_group_rows;
+            const bool has_null_count = meta.__isset.statistics && meta.statistics.__isset.null_count && meta.statistics.null_count >= 0;
+            if (!leaf->required)
             {
-                if (summary.nulls && meta.__isset.statistics && meta.statistics.__isset.null_count && meta.statistics.null_count >= 0)
+                if (summary.nulls && has_null_count)
                     *summary.nulls += static_cast<UInt64>(meta.statistics.null_count);
                 else
                     summary.nulls.reset();
+                if (has_null_count)
+                    row_group_summary.non_null_rows -= std::min(row_group_rows, static_cast<UInt64>(meta.statistics.null_count));
             }
+            if (meta.__isset.statistics && meta.statistics.__isset.min_value && meta.statistics.__isset.max_value)
+                row_group_summary.bounds.emplace(meta.statistics.min_value, meta.statistics.max_value);
+            chunks_meta.push_back(&meta);
 
-            if (!summary.fully_dictionary_encoded)
-                continue;
-            if (!isFullyDictionaryEncoded(meta))
-            {
+            if (summary.fully_dictionary_encoded && !isFullyDictionaryEncoded(meta))
                 summary.fully_dictionary_encoded = false;
-                continue;
-            }
-            if (dictionary_pages_read < max_dictionary_pages_to_read)
-            {
-                ++dictionary_pages_read;
-                /// The row group is taken as a random sample of the rows of the file.
-                if (auto values = readDictionaryPageValues(prefetcher, meta, file_size))
-                    summary.max_dictionary_values = std::max(
-                        summary.max_dictionary_values.value_or(0),
-                        estimateDistinctValuesFromSample(
-                            static_cast<UInt64>(std::max<Int64>(metadata.row_groups[row_group].num_rows, 0)), *values, result.rows));
-            }
+        }
+
+        if (!summary.fully_dictionary_encoded || chunks_meta.empty() || max_dictionary_pages_to_read == 0)
+            continue;
+        /// The dictionaries of row groups spread over the file, as its parts may differ.
+        const size_t count = chunks_meta.size();
+        const size_t to_read = std::min(count, max_dictionary_pages_to_read);
+        for (size_t i = 0; i < to_read; ++i)
+        {
+            const size_t position = to_read == 1 ? 0 : i * (count - 1) / (to_read - 1);
+            summary.row_groups[position].dictionary_values = readDictionaryPageValues(prefetcher, *chunks_meta[position], file_size);
         }
     }
     return result;
