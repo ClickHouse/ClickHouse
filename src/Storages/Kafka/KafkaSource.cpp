@@ -90,19 +90,6 @@ bool KafkaSource::checkTimeLimit() const
 
 Chunk KafkaSource::generateImpl()
 {
-    if (!consumer)
-    {
-        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
-        consumer = storage.popConsumer(timeout);
-
-        if (!consumer)
-            return {};
-
-        consumer->subscribe();
-
-        broken = true;
-    }
-
     if (is_finished)
         return {};
 
@@ -176,6 +163,20 @@ Chunk KafkaSource::generateImpl()
     };
 
     StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), std::move(on_error));
+
+    /// Taken after the format is created: a format that cannot be created must not make the consumer rejoin its group.
+    if (!consumer)
+    {
+        auto timeout = saturatedMilliseconds(context->getSettingsRef()[Setting::kafka_max_wait_ms].totalMilliseconds());
+        consumer = storage.popConsumer(timeout);
+
+        if (!consumer)
+            return {};
+
+        consumer->subscribe();
+
+        broken = true;
+    }
 
     const auto storage_id = storage.getStorageID();
     const Field table_name = storage_id.getTableName();

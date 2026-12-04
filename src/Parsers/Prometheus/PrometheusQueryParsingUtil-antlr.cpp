@@ -385,11 +385,11 @@ namespace
             return true;
         }
 
-        bool parseDuration(const antlr4::tree::TerminalNode * ctx, DurationType & result)
+        bool parseOffset(const antlr4::tree::TerminalNode * ctx, DurationType & result)
         {
             String error_message;
             size_t error_pos = 0;
-            if (!PrometheusQueryParsingUtil::tryParseDuration(
+            if (!PrometheusQueryParsingUtil::tryParseOffset(
                     getText(ctx), time_scale, result, &error_message, &error_pos, /* allow_octal_literals */ true))
             {
                 error_listener.setError(error_message, error_pos + getStartPos(ctx));
@@ -732,6 +732,8 @@ namespace
                     new_node->at_modifier = Offset::AtModifier::Timestamp;
                     auto & timestamp = new_node->at_timestamp.emplace();
                     ok &= parseTimestamp(number_ctx, timestamp);
+                    if (ok && timestamp_ctx->SUB())
+                        timestamp = -timestamp;
                 }
                 else if (timestamp_ctx->START())
                 {
@@ -751,7 +753,7 @@ namespace
                 if (!number_ctx)
                     throwInconsistentSchema("OffsetOp", ctx->getText());
                 auto & offset_value = new_node->offset_value.emplace();
-                ok &= parseDuration(number_ctx, offset_value);
+                ok &= parseOffset(number_ctx, offset_value);
                 if (ok && offset_value_ctx->SUB())
                     offset_value = -offset_value;
             }
