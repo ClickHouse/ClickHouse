@@ -29,8 +29,23 @@
     <query>SELECT sum(l.v) FROM lck_str_probe AS l ALL INNER JOIN lck_str_build AS r ON l.k = r.k FORMAT Null</query>
     <query>SELECT sum(l.v) FROM lck_fs_probe AS l ALL INNER JOIN lck_fs_build AS r ON l.k = r.k FORMAT Null</query>
 
+    <!-- A right side of one million keys builds the hash tables of the parallel layout, and an ASOF join never uses the
+         dictionary-aware map: the probe looks each dictionary value of a left block up once. -->
+    <create_query>CREATE TABLE lck_str_build_1m (k LowCardinality(String), w UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE lck_asof_probe (k LowCardinality(String), t UInt32, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE lck_asof_build (k LowCardinality(String), t UInt32, w UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO lck_str_build_1m SELECT toString(number), number FROM numbers_mt(1000000)</fill_query>
+    <fill_query>INSERT INTO lck_asof_probe SELECT toString(number % 100), number % 1000000, number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO lck_asof_build SELECT toString(number % 100), number, number FROM numbers_mt(1000000)</fill_query>
+    <query>SELECT sum(l.v) FROM lck_str_probe AS l ALL INNER JOIN lck_str_build_1m AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM lck_str_probe AS l ANY LEFT JOIN lck_str_build_1m AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+    <query>SELECT sum(r.w) FROM lck_asof_probe AS l ASOF JOIN lck_asof_build AS r ON l.k = r.k AND l.t >= r.t FORMAT Null</query>
+
     <drop_query>DROP TABLE IF EXISTS lck_str_build</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_str_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_fs_build</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_fs_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lck_str_build_1m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lck_asof_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lck_asof_build</drop_query>
 </test>
