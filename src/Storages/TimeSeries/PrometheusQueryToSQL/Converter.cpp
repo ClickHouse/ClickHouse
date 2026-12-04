@@ -152,7 +152,7 @@ ASTPtr Converter::getSQL(Annotations * annotations) const
     {
         /// Prometheus evaluates every operand and retains its annotations even if the final vector is empty, so collect
         /// them from the original tree, independently of the result-only pushdown of label matchers.
-        ConverterContext annotation_context{promql_tree, settings};
+        ConverterContext annotation_context{promql_tree, settings, getResultColumns()};
         annotation_context.annotations = annotations;
         visitNode(promql_tree->getRoot(), annotation_context);
     }
