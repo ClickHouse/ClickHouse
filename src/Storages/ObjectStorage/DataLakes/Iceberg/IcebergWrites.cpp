@@ -106,6 +106,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
     extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
     extern const SettingsUInt64 iceberg_insert_max_sort_buffer_bytes;
+    extern const SettingsFloat iceberg_insert_snapshot_interval_minutes;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 iceberg_insert_commit_retry_initial_backoff_ms;
     extern const SettingsUInt64 iceberg_insert_commit_retry_max_backoff_ms;
@@ -381,11 +382,13 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
-    if (!is_retry)
+    if (is_retry)
+        filename_generator.setCompressionMethod(compression_method);
+    else
         filename_generator = FileNamesGenerator(
             persistent_table_components.path_resolver.getTableLocation(),
             /* use_uuid_in_metadata */ catalog != nullptr, metadata_compression_method, write_format);
-    filename_generator.setBaseMetadataFile(last_version, metadata_path);
+    filename_generator.setVersion(last_version + 1);
 
     /// A change of the schema between the attempts conflicts with this insert.
     const auto schema_id = metadata->getValue<Int64>(Iceberg::f_current_schema_id);
@@ -458,19 +461,14 @@ void IcebergWriteSession::readLatestMetadata()
 IcebergWriteSession::~IcebergWriteSession()
 {
     /// Covers every way an insert can stop without committing, including cancellation.
-    /// Not if the snapshot which references the files may be published.
-    if (!committed && !commit_outcome_unknown)
-    {
-        removeDataFilesAndManifests();
-        return;
-    }
-
-    /// The files of the cancelled writers were not committed.
+    /// Not the files of a committed snapshot, nor of the snapshot which may be published.
     for (auto & partition_writer : partition_writers)
     {
-        if (partition_writer.writer.isCancelled())
+        if (!partition_writer.committed && !(partition_writer.in_commit && commit_outcome_unknown))
             removeDataFiles(partition_writer);
     }
+    if (!commit_outcome_unknown)
+        removeManifests();
 }
 
 SinkToStoragePtr IcebergWriteSession::createSink()
@@ -493,24 +491,28 @@ std::unique_ptr<IcebergColumnSketches> IcebergWriteSession::createColumnSketches
     return std::make_unique<IcebergColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields));
 }
 
-void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
+IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(IcebergColumnSketches & sketches) const
 {
     /// A failure must not fail the write, so it only stops the statistics from being written.
-    IcebergColumnSketches::Finished finished;
     try
     {
-        finished = sketches.finish();
+        return sketches.finish();
     }
     catch (...)
     {
         tryLogCurrentException(log, "Cannot finish the column sketches, no statistics will be written");
+        return {};
     }
+}
 
-    std::lock_guard lock(column_sketches_mutex);
+void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
+{
+    auto finished = finishColumnSketches(sketches);
+    std::lock_guard lock(sinks_mutex);
     column_sketches.push_back(std::move(finished));
 }
 
-MultipleFileWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads)
+IcebergWriteSession::PartitionWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::PartitionKey & partition_key, DataFileUploads & data_file_uploads)
 {
     MultipleFileWriter writer(
         context->getSettingsRef()[Setting::iceberg_insert_max_rows_in_data_file],
@@ -525,8 +527,24 @@ MultipleFileWriter & IcebergWriteSession::addWriter(const ChunkPartitioner::Part
         write_format,
         sample_block);
 
-    std::lock_guard lock(writers_mutex);
-    return partition_writers.emplace_back(partition_key, std::move(writer)).writer;
+    std::lock_guard lock(sinks_mutex);
+    return partition_writers.emplace_back(partition_key, std::move(writer));
+}
+
+namespace
+{
+
+UInt64 snapshotIntervalNanoseconds(Float64 minutes)
+{
+    const Float64 nanoseconds = minutes * 60e9;
+    if (!std::isfinite(nanoseconds) || nanoseconds < 0 || nanoseconds >= static_cast<Float64>(std::numeric_limits<UInt64>::max()))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The setting `iceberg_insert_snapshot_interval_minutes` must be a non-negative number of minutes, got {}",
+            minutes);
+    return static_cast<UInt64>(nanoseconds);
+}
+
 }
 
 IcebergStorageSink::IcebergStorageSink(
@@ -548,6 +566,7 @@ IcebergStorageSink::IcebergStorageSink(
     , partitioner(std::move(partitioner_))
     , data_file_uploads(max_data_files_in_upload)
     , column_sketches(session->createColumnSketches())
+    , snapshot_interval_ns(snapshotIntervalNanoseconds(static_cast<Float64>(context->getSettingsRef()[Setting::iceberg_insert_snapshot_interval_minutes])))
 {
 }
 
@@ -625,6 +644,37 @@ void IcebergStorageSink::consume(Chunk & chunk)
     auto new_chunk = Chunk(withoutSortColumns(chunk.getColumns(), start_columns_size), chunk.getNumRows());
     new_chunk.setChunkInfos(chunk.getChunkInfos());
     chunk = std::move(new_chunk);
+
+    commitEarlyIfDue();
+}
+
+void IcebergStorageSink::commitEarlyIfDue()
+{
+    /// The cursor of an incremental refresh commits atomically with all the data of the refresh.
+    if (context->getStreamingCursor())
+        return;
+
+    if (snapshot_interval_ns == 0 || snapshot_watch.elapsedNanoseconds() < snapshot_interval_ns)
+        return;
+
+    for (auto & [partition_key, pending_file] : sorted_pending_file_per_partition_key)
+        if (pending_file.rows)
+            writePendingFile(partition_key, pending_file);
+    sorted_pending_file_per_partition_key.clear();
+
+    std::vector<IcebergWriteSession::PartitionWriter *> writers;
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+    {
+        partition_writer->writer.finalize();
+        writers.push_back(partition_writer);
+    }
+    data_file_uploads.finalize();
+    releaseBuffers();
+    writer_per_partition_key.clear();
+
+    auto sketches = std::exchange(column_sketches, session->createColumnSketches());
+    snapshot_watch.restart();
+    session->commitEarly(std::move(writers), sketches.get());
 }
 
 MultipleFileWriter & IcebergStorageSink::getWriter(const ChunkPartitioner::PartitionKey & partition_key)
@@ -632,7 +682,7 @@ MultipleFileWriter & IcebergStorageSink::getWriter(const ChunkPartitioner::Parti
     auto it = writer_per_partition_key.find(partition_key);
     if (it == writer_per_partition_key.end())
         it = writer_per_partition_key.emplace(partition_key, &session->addWriter(partition_key, data_file_uploads)).first;
-    return *it->second;
+    return it->second->writer;
 }
 
 void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file)
@@ -680,8 +730,8 @@ void IcebergStorageSink::onException(std::exception_ptr /* exception */)
 
 void IcebergStorageSink::finalizeBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->finalize();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.finalize();
     /// The session commits only uploaded files.
     data_file_uploads.finalize();
     /// A sink which got an error does not get here: neither its files nor its sketches are committed.
@@ -694,56 +744,117 @@ void IcebergStorageSink::finalizeBuffers()
 
 void IcebergWriteSession::commit()
 {
-    /// A sink which got an error has cancelled its writers.
-    for (const auto & partition_writer : partition_writers)
+    std::vector<PartitionWriter *> writers;
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
     {
-        if (!partition_writer.writer.isCancelled())
-            writers_to_commit.emplace_back(&partition_writer.partition_key, &partition_writer.writer);
+        std::lock_guard lock(sinks_mutex);
+        /// A sink which got an error has cancelled its writers.
+        for (auto & partition_writer : partition_writers)
+        {
+            if (!partition_writer.writer.isCancelled() && !partition_writer.committed)
+                writers.push_back(&partition_writer);
+        }
+        sketches = std::move(column_sketches);
     }
 
-    if (writers_to_commit.empty())
+    std::lock_guard lock(commit_mutex);
+    commitWriters(std::move(writers), sketches);
+}
+
+void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
+{
+    VectorWithMemoryTracking<IcebergColumnSketches::Finished> finished_sketches;
+    if (sketches)
+        finished_sketches.push_back(finishColumnSketches(*sketches));
+
+    std::lock_guard lock(commit_mutex);
+    commitWriters(std::move(writers), finished_sketches);
+}
+
+void IcebergWriteSession::commitWriters(
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+{
+    if (writers.empty())
         return;
 
-    for (const auto & [_, writer] : writers_to_commit)
+    /// The files of the failed snapshot may still be published, and a later commit would reset the state that keeps them.
+    if (commit_failed)
+        throw Exception(
+            ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Cannot commit a snapshot of the insert into the Iceberg table {}: the commit of an earlier one failed",
+            table_id.getNameForLogs());
+
+    try
     {
-        for (UInt64 rows : writer->getDataFileRowCounts())
-            total_rows += static_cast<Int64>(rows);
-        total_chunks_size += static_cast<Int64>(writer->getResultBytes());
-    }
-
-    snapshot_id = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateSnapshotId();
-
-    const auto & settings = context->getSettingsRef();
-    const UInt64 max_backoff_ms = settings[Setting::iceberg_insert_commit_retry_max_backoff_ms];
-    UInt64 backoff_ms = std::min<UInt64>(settings[Setting::iceberg_insert_commit_retry_initial_backoff_ms], max_backoff_ms);
-
-    for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
-    {
-        if (attempt > 0)
-        {
-            /// The writers that lost the same race would otherwise look up the new base and commit at the same moment
-            /// again, and only one of them would win again. The delay is taken before the lookup, so that the base
-            /// the next attempt commits on is as recent as possible.
-            UInt64 delay_ms = 0;
-            if (backoff_ms > 0)
-            {
-                delay_ms = std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng);
-                backoff_ms = backoff_ms > max_backoff_ms / 2 ? max_backoff_ms : backoff_ms * 2;
-            }
-            waitBeforeCommitRetry(delay_ms);
-
+        /// The previous snapshot of this insert advanced the table: base the next one on it, and on the catalog pointer to it.
+        if (committed_any_snapshot)
             readLatestMetadata();
-        }
 
-        if (initializeMetadata())
+        writers_to_commit = std::move(writers);
+        commit_outcome_unknown = false;
+        total_rows = 0;
+        total_chunks_size = 0;
+        committed = false;
+        manifest_entries_in_storage.clear();
+        statistics_file_path.reset();
+        written_manifests.clear();
+
+        for (auto * partition_writer : writers_to_commit)
         {
-            return;
+            partition_writer->in_commit = true;
+            for (UInt64 rows : partition_writer->writer.getDataFileRowCounts())
+                total_rows += static_cast<Int64>(rows);
+            total_chunks_size += static_cast<Int64>(partition_writer->writer.getResultBytes());
         }
-    }
 
-    /// The last conflict kept the files for a retry that will not happen.
-    removeDataFilesAndManifests();
-    throw Exception(ErrorCodes::DATALAKE_DATABASE_ERROR, "Write into iceberg was not successful");
+        snapshot_id = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateSnapshotId();
+
+        const auto & settings = context->getSettingsRef();
+        const UInt64 max_backoff_ms = settings[Setting::iceberg_insert_commit_retry_max_backoff_ms];
+        UInt64 backoff_ms = std::min<UInt64>(settings[Setting::iceberg_insert_commit_retry_initial_backoff_ms], max_backoff_ms);
+
+        for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
+        {
+            if (attempt > 0)
+            {
+                /// The writers that lost the same race would otherwise look up the new base and commit at the same moment
+                /// again, and only one of them would win again. The delay is taken before the lookup, so that the base
+                /// the next attempt commits on is as recent as possible.
+                UInt64 delay_ms = 0;
+                if (backoff_ms > 0)
+                {
+                    delay_ms = std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng);
+                    backoff_ms = backoff_ms > max_backoff_ms / 2 ? max_backoff_ms : backoff_ms * 2;
+                }
+                waitBeforeCommitRetry(delay_ms);
+
+                readLatestMetadata();
+            }
+
+            if (initializeMetadata(sketches))
+            {
+                for (auto * partition_writer : writers_to_commit)
+                {
+                    partition_writer->in_commit = false;
+                    partition_writer->committed = true;
+                }
+                writers_to_commit.clear();
+                manifest_entries_in_storage.clear();
+                statistics_file_path.reset();
+                committed_any_snapshot = true;
+                return;
+            }
+        }
+
+        /// The last conflict kept the files for a retry that will not happen.
+        removeDataFilesAndManifests();
+        throw Exception(ErrorCodes::DATALAKE_DATABASE_ERROR, "Write into iceberg was not successful");
+    }
+    catch (...)
+    {
+        commit_failed = true;
+        throw;
+    }
 }
 
 void IcebergWriteSession::waitBeforeCommitRetry(UInt64 delay_ms)
@@ -767,14 +878,14 @@ void IcebergWriteSession::waitBeforeCommitRetry(UInt64 delay_ms)
 
 void IcebergStorageSink::releaseBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->release();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.release();
 }
 
 void IcebergStorageSink::cancelBuffers()
 {
-    for (auto & [_, writer] : writer_per_partition_key)
-        writer->cancel();
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+        partition_writer->writer.cancel();
     data_file_uploads.cancel();
 }
 
@@ -795,9 +906,13 @@ void IcebergWriteSession::removeDataFiles(PartitionWriter & partition_writer)
 
 void IcebergWriteSession::removeDataFilesAndManifests()
 {
-    for (auto & partition_writer : partition_writers)
-        removeDataFiles(partition_writer);
+    for (auto * partition_writer : writers_to_commit)
+        removeDataFiles(*partition_writer);
+    removeManifests();
+}
 
+void IcebergWriteSession::removeManifests()
+{
     for (const auto & manifest_filename_in_storage : manifest_entries_in_storage)
     {
         try
@@ -846,7 +961,7 @@ void IcebergWriteSession::writeManifest(Iceberg::Manifest manifest, const Poco::
     written_manifests.emplace_back(manifest);
 }
 
-bool IcebergWriteSession::initializeMetadata()
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
@@ -858,10 +973,10 @@ bool IcebergWriteSession::initializeMetadata()
 
     Int64 total_data_files = 0;
     std::unordered_set<ChunkPartitioner::PartitionKey, ChunkPartitioner::PartitionKeyHasher> partition_keys;
-    for (const auto & [partition_key, writer] : writers_to_commit)
+    for (const auto * partition_writer : writers_to_commit)
     {
-        total_data_files += static_cast<Int64>(writer->getDataFiles().size());
-        partition_keys.insert(*partition_key);
+        total_data_files += static_cast<Int64>(partition_writer->writer.getDataFiles().size());
+        partition_keys.insert(partition_writer->partition_key);
     }
 
     /// Incremental refreshable-MV write: the streaming source filled the cursor on the query context;
@@ -916,8 +1031,8 @@ bool IcebergWriteSession::initializeMetadata()
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
                 writers_per_partition;
-            for (const auto & [partition_key, writer] : writers_to_commit)
-                writers_per_partition[*partition_key].push_back(writer);
+            for (const auto * partition_writer : writers_to_commit)
+                writers_per_partition[partition_writer->partition_key].push_back(&partition_writer->writer);
 
             /// Either one manifest for every partition the insert touched, or one manifest per partition.
             if (context->getSettingsRef()[Setting::iceberg_insert_single_manifest_for_all_partitions])
@@ -952,7 +1067,7 @@ bool IcebergWriteSession::initializeMetadata()
 
         if (write_column_sketches)
             statistics_file_path = writeIcebergTableStatisticsNdv(
-                column_sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
+                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
                 context);
 
         {

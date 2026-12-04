@@ -276,7 +276,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndexRow(const B
     for (size_t i = 0; i < index_block.columns(); ++i)
     {
         const auto & column = index_block.getByPosition(i).column;
-        index_serializations[i]->serializeBinary(*column, row, index_stream, {});
+        index_serializations[i]->serializeBinary(*column, row, index_stream, getDefaultFormatSettings());
 
         if (settings.save_primary_index_in_memory)
             index_columns[i]->insertFrom(*column, row);
