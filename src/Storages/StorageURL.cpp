@@ -62,6 +62,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/NetException.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/NamedCollections/NamedCollections.h>
@@ -184,6 +185,33 @@ static constexpr auto bad_arguments_error_message = "Storage URL requires 1-4 ar
 
 namespace
 {
+    /// The request body of `url` may contain secrets (e.g. a token in the payload). The masking of secret arguments
+    /// applies to the formatted `url` call, but errors that happen while the expression or the query in `body` is
+    /// analyzed, planned or executed print it on their own (e.g. the scope of an unknown identifier, or a value that
+    /// cannot be converted), and the message reaches the client, `system.query_log.exception` and the server log.
+    /// Replace the message of such errors with a generic one, keeping the error code. Network errors are passed as is:
+    /// they happen while the body is written to the request, do not include it, and their type decides whether the
+    /// request is retried.
+    template <typename F>
+    decltype(auto) hideSecretsInBodyErrors(std::string_view action, F && f)
+    {
+        try
+        {
+            return std::forward<F>(f)();
+        }
+        catch (const NetException &)
+        {
+            throw;
+        }
+        catch (const Exception & e)
+        {
+            throw Exception(e.code(),
+                "Cannot {} the `body` argument of table function `url`. The error message is hidden, because the argument "
+                "may contain secrets. Run the expression separately to see the error",
+                action);
+        }
+    }
+
     ContextMutablePtr getBodyFormatContext(const IStorageURLBase::Body & body, const ContextPtr & context)
     {
         /// Use the query's effective settings for both the serializer and Content-Type. A resolved
@@ -261,7 +289,7 @@ namespace
     /// When the analyzer has resolved the body in the scope of the enclosing query, the resolved query tree is planned
     /// directly: the AST printed from it has positional arguments already substituted (so they would be resolved again)
     /// and lost the context of inlined `SQL SECURITY DEFINER` views.
-    QueryPipelineBuilder buildBodyQueryPipeline(const IStorageURLBase::Body & body, const ContextPtr & context)
+    QueryPipelineBuilder buildBodyQueryPipelineImpl(const IStorageURLBase::Body & body, const ContextPtr & context)
     {
         auto body_context = Context::createCopy(context);
         Settings body_settings = context->getSettingsCopy();
@@ -317,6 +345,11 @@ namespace
         if (const auto * subquery = query->as<ASTSubquery>())
             query = subquery->children.at(0);
         return InterpreterSelectWithUnionQuery(query, body_context, subquery_options).buildQueryPipeline();
+    }
+
+    QueryPipelineBuilder buildBodyQueryPipeline(const IStorageURLBase::Body & body, const ContextPtr & context)
+    {
+        return hideSecretsInBodyErrors("analyze", [&] { return buildBodyQueryPipelineImpl(body, context); });
     }
 
     /// Holds the pipeline built for the output-format preflight, so that the first request the read
@@ -412,7 +445,7 @@ std::function<void(WriteBuffer &)> IStorageURLBase::Body::makeCallback(const Con
         pipeline.setNumThreads(1);
         pipeline.setConcurrencyControl(false);
         CompletedPipelineExecutor executor(pipeline);
-        executor.execute();
+        hideSecretsInBodyErrors("execute", [&] { executor.execute(); });
     };
 }
 
@@ -3024,7 +3057,8 @@ size_t StorageURL::evalArgsAndCollectHeadersAndBody(
 
                 /// Do not turn a bare identifier into a string, as it is done for the other arguments: it is more likely a
                 /// reference to an alias (e.g. from `WITH`) than the intended payload, and sending its name silently would be wrong.
-                auto ast_literal = evaluateConstantExpressionAsLiteral(input_argument, context);
+                auto ast_literal = hideSecretsInBodyErrors(
+                    "evaluate", [&] { return evaluateConstantExpressionAsLiteral(input_argument, context); });
                 auto literal_value = ast_literal->as<ASTLiteral>()->value;
                 if (literal_value.getType() != Field::Types::Which::String)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as body argument");
