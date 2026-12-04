@@ -19,3 +19,14 @@
 []
 [1]
 []
+-- Array(String), nullIf(toString(toUInt64(arr)), \'0\')
+0
+[1]
+[1]
+[2]
+-- splitByString, nullIf(toString(toUInt64(s)), \'0\')
+0
+-- mapKeys(m), nullIf(toString(toUInt64(mapKeys(m))), \'0\')
+0
+[1]
+[2]

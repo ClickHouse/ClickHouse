@@ -942,19 +942,11 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
 
 bool MergeTreeIndexConditionText::preprocessorMakesNull(const Field & needle) const
 {
-    /// Do not evaluate a preprocessor that cannot make NULL: it may throw on a needle that the caller does not preprocess.
+    /// The caller preprocesses the needle next, so do not evaluate a preprocessor that cannot make NULL twice.
     if (!has_preprocessor || !preprocessor->canProduceNull())
         return false;
 
-    auto makes_null = [&](const Field & value)
-    {
-        return value.getType() == Field::Types::String && !preprocessor->processConstant(value.safeGet<String>());
-    };
-
-    if (needle.getType() == Field::Types::Array)
-        return std::ranges::any_of(needle.safeGet<Array>(), makes_null);
-
-    return makes_null(needle);
+    return needle.getType() == Field::Types::String && !preprocessor->processConstant(needle.safeGet<String>());
 }
 
 String MergeTreeIndexConditionText::preprocessNeedle(const String & needle) const
@@ -1449,11 +1441,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
     }
 
-    /// Only the needle of an argument of this index, as it is searched after the conversions above.
-    /// The array needle of a text-search function is a list of tokens, searched verbatim without the preprocessor.
-    const bool is_verbatim_needle = value_field.getType() == Field::Types::Array && isPreprocessedFunction(function_name);
-    if (!is_verbatim_needle && preprocessorMakesNull(value_field))
-        return false;
+    /// Each branch below checks `preprocessorMakesNull` right before it preprocesses the needle, not here: the preprocessor
+    /// may throw on a needle that a branch rejects or searches verbatim, e.g. `arr = ['hello']` or `hasAnyTokens(s, ['hello'])`.
 
     const auto & settings = getContext()->getSettingsRef();
 
@@ -1520,7 +1509,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (has_map_keys_column)
         {
             if (function_name == "mapContainsKey" || function_name == "has")
-                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+                return !preprocessorMakesNull(value_field) && make_map_function(stringToTokens(value_field, /*compact=*/ true));
             if (function_name == "mapContainsKeyLike" && tokenizer->supportsStringLike())
                 return make_map_function(stringLikeToTokens(value_field));
         }
@@ -1529,7 +1518,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (has_map_values_column)
         {
             if (function_name == "mapContainsValue")
-                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+                return !preprocessorMakesNull(value_field) && make_map_function(stringToTokens(value_field, /*compact=*/ true));
             if (function_name == "mapContainsValueLike" && tokenizer->supportsStringLike())
                 return make_map_function(stringLikeToTokens(value_field));
         }
@@ -1548,7 +1537,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         ///   is disabled, i.e. `col = ''` is _not_ rewritten into `empty(col)`. The latter doesn't
         ///   use the index (because it doesn't support `empty`). For consistency, make sure `equals('')`
         ///   behaves the same.
-        if (value_field.safeGet<String>().empty() || (padded && isDefaultValue(value_field.safeGet<String>(), header)))
+        if (value_field.safeGet<String>().empty() || (padded && isDefaultValue(value_field.safeGet<String>(), header))
+            || preprocessorMakesNull(value_field))
             return false;
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
@@ -1563,6 +1553,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         // hasAny/AllTokens funcs accept either string which will be tokenized or array of strings to be used as-is
         if (value_data_type.isString())
         {
+            if (preprocessorMakesNull(value_field))
+                return false;
+
             search_tokens = stringToTokens(value_field, /*compact=*/ function_name == "hasAllTokens");
         }
         else
@@ -1614,7 +1607,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             for (const auto & element : elements)
             {
-                if (element.getType() != Field::Types::String)
+                if (element.getType() != Field::Types::String || preprocessorMakesNull(element))
                     return false;
 
                 VectorWithMemoryTracking<String> element_tokens = stringToTokens(element, /*compact=*/ true);
@@ -1640,7 +1633,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             /// Produce one TextSearchQuery per needle element.
             for (const auto & element : elements)
             {
-                if (element.getType() != Field::Types::String)
+                if (element.getType() != Field::Types::String || preprocessorMakesNull(element))
                 {
                     out.text_search_queries.clear();
                     return false;
@@ -1677,6 +1670,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// The scan raises BAD_ARGUMENTS for a needle with a separator, and the exact direct read of `hasToken`
         /// would replace the predicate and hide it. `hasTokenOrNull` returns NULL for such a needle instead.
         if (function_name == "hasToken" && std::ranges::any_of(value_field.safeGet<String>(), isTokenSeparator))
+            return false;
+
+        if (preprocessorMakesNull(value_field))
             return false;
 
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
@@ -1758,6 +1754,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             return true;
         }
+
+        if (preprocessorMakesNull(value_field))
+            return false;
 
         const String value = preprocessNeedle(value_field.safeGet<String>());
 
@@ -2041,6 +2040,9 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     if (function_name == "has")
     {
+        if (preprocessorMakesNull(value_field))
+            return false;
+
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
 
         /// Empty needles produce no tokens that can be searched for, fall back to brute force scan.
