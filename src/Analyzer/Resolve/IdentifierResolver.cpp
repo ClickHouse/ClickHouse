@@ -202,9 +202,9 @@ static bool isReadByKeysOrIndices(const StorageInMemoryMetadata & metadata, cons
         || std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index) { return reads(index.expression->getRequiredColumns()); });
 }
 
-/// A subcolumn read from the storage. Its name drops the redundant `JSON` type hints (see
-/// `DataTypeObject::removeRedundantTypeHints`), so that it matches the index and key expressions over it,
-/// unless a key or a skip index of the table reads the subcolumn by the name as written.
+/// A subcolumn read from the storage. In a `MergeTree` table its name drops the redundant `JSON` type hints (see
+/// `DataTypeObject::removeRedundantTypeHints`) to match the keys and skip indexes over the subcolumn, unless one of them
+/// reads it by the name as written. Other storages pass the name to the tables they read from, which decide.
 static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info, const String & identifier_full_name)
 {
     const auto & column_node = subcolumn_info.column_node;
@@ -215,7 +215,7 @@ static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionDat
     {
         const auto * table_node = column_source->as<TableNode>();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : column_source->as<TableFunctionNode &>().getStorageSnapshot();
-        if (!isReadByKeysOrIndices(*storage_snapshot->metadata, identifier_full_name))
+        if (storage_snapshot->storage.isMergeTree() && !isReadByKeysOrIndices(*storage_snapshot->metadata, identifier_full_name))
             column_name = column_node->getColumnName() + "." + subcolumn_name;
     }
     return std::make_shared<ColumnNode>(NameAndTypePair{std::move(column_name), subcolumn_info.subcolumn_type}, std::move(column_source));

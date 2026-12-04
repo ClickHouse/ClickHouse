@@ -123,6 +123,12 @@ SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partitio
 SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partition WHERE j.a % 2 = 1) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Parts:%';
 SELECT j.a.:`UInt32` AS a FROM t_hinted_partition WHERE j.a.:`UInt32` % 2 = 1 ORDER BY a;
 
+-- `Distributed` and `Merge` pass the name to the tables they read, which match it to their keys.
+SELECT 'Tables read through other storages';
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_hinted_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_keys) WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
+SELECT count() FROM merge(currentDatabase(), '^t_hinted_keys$') WHERE j.a.:`UInt32` = 3 SETTINGS force_primary_key = 1;
+
 DROP TABLE events;
 DROP TABLE t_keys;
 DROP TABLE t_overlap;
