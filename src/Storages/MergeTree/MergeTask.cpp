@@ -1020,7 +1020,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         const auto & columns = global_ctx->metadata_snapshot->getColumns();
         global_ctx->gathered_data.statistics = ColumnsStatistics(columns);
         /// Before the statistics of the source parts are merged: the uniq statistics of a source part are then not merged,
-        /// and those that a source part does not have are not built from its rows.
+        /// and those that a source part does not have are not built from its rows. This only saves work: the merged part
+        /// decides again from its own `basic` statistics (`MergedBlockOutputStream`), but can then only leave out a sketch.
+        /// So if a merge drops rows or a source part has no statistics, a merged part whose values are short on average can
+        /// be left without one until it is merged again or its statistics are materialized.
+        /// The loop below reads the statistics of the source parts again: they are small next to the data the merge reads.
         MergeTreeData::leaveOutImplicitUniqOfLongStringsOfParts(
             global_ctx->gathered_data.statistics,
             columns,

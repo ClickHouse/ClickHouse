@@ -2693,7 +2693,8 @@ values of such a column and the parts have `basic` statistics but no sketch of i
 of these parts are distinct if they are on average at least this number of bytes long. Zero disables both.
 
 - The average length is taken from the inserted rows on insert, and from the `basic` statistics of the merged parts
-  on merge, so a merged part has the sketch again if the merged values are shorter on average.
+  on merge, so a merged part has the sketch again if the merged values are shorter on average. A merge that drops
+  rows (e.g. of `ReplacingMergeTree`) decides before the rows are dropped.
 - The table still declares the implicit statistics (see `system.columns`); `system.parts_columns` shows which parts
   have them.
 - If only some of the parts have a sketch, the number of distinct values is the number the sketches count plus the
