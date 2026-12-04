@@ -7,7 +7,6 @@
 #include <Common/checkStackSize.h>
 #include <Databases/DatabaseFactory.h>
 #include <Disks/getDiskConfigurationFromAST.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -182,7 +181,8 @@ void collectDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRest
 
 /// Walks the whole query: disk functions and table functions can be anywhere in it, settings values included. A table
 /// function is a call the parser marks as one, or a direct argument of a table function or an engine whose name is a
-/// table function and not a user-defined function: a scalar function of the same name elsewhere (a UDF `url`) is not one.
+/// table function. Only the text decides, never the state of a server (its user-defined functions): the initiator and the
+/// hosts must derive the same rights.
 void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result, bool table_function_argument)
 {
     checkStackSize();
@@ -219,8 +219,7 @@ void collectQuery(const ASTPtr & ast, NamedCollectionsOfQuery & result, bool tab
     }
     else if (const auto * function = ast->as<ASTFunction>();
              function && (function->getKind() == ASTFunction::Kind::TABLE_FUNCTION
-                          || (table_function_argument && TableFunctionFactory::instance().isTableFunctionName(function->name)
-                              && !UserDefinedSQLFunctionFactory::instance().has(function->name))))
+                          || (table_function_argument && TableFunctionFactory::instance().isTableFunctionName(function->name))))
     {
         collectTableFunction(*function, result);
         return;
