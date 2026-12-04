@@ -28,6 +28,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/assert_cast.h>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -332,15 +333,12 @@ static Block checkAndRemoveFilterColumn(Block result, const String & filter_colu
     return result;
 }
 
-/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
-static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & checked)
+using AlwaysFalseByEmptySet = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
+
+static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked);
+
+static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
 {
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.at(0);
-
-    if (!checked.insert(node).second)
-        return false;
-
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return false;
 
@@ -348,16 +346,16 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetW
 
 #if USE_EMBEDDED_COMPILER
     if (node->is_function_compiled)
-    {
-        auto conjuncts = ActionsDAG::getCompiledConjuncts(*node);
-        return std::any_of(conjuncts.begin(), conjuncts.end(), is_always_false);
-    }
+        return ActionsDAG::isCompiledAlwaysFalse(*node, is_always_false);
 #endif
 
     const auto & function_name = node->function_base->getName();
 
     if (function_name == "and")
         return std::any_of(node->children.begin(), node->children.end(), is_always_false);
+
+    if (function_name == "or")
+        return std::all_of(node->children.begin(), node->children.end(), is_always_false);
 
     /// The negative variants never make the filter always false, and the -IgnoreSet variants must not fold
     if (function_name != "in" && function_name != "globalIn" && function_name != "nullIn" && function_name != "globalNullIn")
@@ -381,6 +379,21 @@ static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, UnorderedSetW
 
     auto set = future_set->get();
     return set && set->getTotalRowCount() == 0;
+}
+
+/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
+static bool isAlwaysFalseByEmptySet(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.at(0);
+
+    /// A node shared by several branches of an `or` must give the same answer on every visit.
+    if (auto it = checked.find(node); it != checked.end())
+        return it->second;
+
+    bool always_false = isAlwaysFalseByEmptySetImpl(node, checked);
+    checked.emplace(node, always_false);
+    return always_false;
 }
 
 Block FilterTransform::transformHeader(
@@ -482,7 +495,7 @@ IProcessor::Status FilterTransform::prepare()
         if (!always_false && expression && !on_totals)
         {
             const auto & actions_dag = expression->getActionsDAG();
-            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> checked;
+            AlwaysFalseByEmptySet checked;
             always_false = isAlwaysFalseByEmptySet(&actions_dag.findInOutputs(filter_column_name), checked);
 
             if (!always_false)
