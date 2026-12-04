@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -19,7 +20,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB::ErrorCodes
@@ -802,17 +802,18 @@ static bool isConstantExpression(const ActionsDAG::Node * root, NodeMap & consta
         size_t next_child = 0;
     };
 
-    std::stack<Frame> nodes;
-    nodes.push({root});
+    PODArrayWithStackMemory<Frame, 32 * sizeof(Frame)> nodes;
+    nodes.push_back(Frame{.node = root});
     auto finish = [&](bool is_constant)
     {
-        constant_expressions[nodes.top().node] = is_constant;
-        nodes.pop();
+        constant_expressions[nodes.back().node] = is_constant;
+        nodes.pop_back();
     };
 
     while (!nodes.empty())
     {
-        auto & frame = nodes.top();
+        /// `push_back` may reallocate, so `frame` must not be used after pushing a child.
+        auto & frame = nodes.back();
         const auto * node = frame.node;
 
         if (node->column)
@@ -828,7 +829,7 @@ static bool isConstantExpression(const ActionsDAG::Node * root, NodeMap & consta
         {
             const auto * child = node->children[frame.next_child];
             if (auto it = constant_expressions.find(child); it == constant_expressions.end())
-                nodes.push({child});
+                nodes.push_back(Frame{.node = child});
             else if (!it->second)
                 finish(false);
             else
