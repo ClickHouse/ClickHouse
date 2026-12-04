@@ -493,6 +493,8 @@ UseProjectionsResult optimizeUseNormalProjections(
     auto parent_reading_select_result = reading->getAnalyzedResult();
     if (!parent_reading_select_result)
         parent_reading_select_result = reading->selectRangesToRead();
+    if (hypothetical)
+        hypothetical->outcome.parent_read = parent_reading_select_result->parts_with_ranges;
 
     if (!relax_projection_checks)
     {

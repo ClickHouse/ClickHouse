@@ -42,7 +42,7 @@ struct HypotheticalProjection
         String reason;
         /// parent part name -> granules read from its projection part
         std::unordered_map<String, MarkRanges> ranges;
-        /// the read of the base table that the optimizer weighs an aggregate projection against
+        /// the read of the base table that the optimizer weighs the projection against
         RangesInDataParts parent_read;
     };
     Outcome outcome;

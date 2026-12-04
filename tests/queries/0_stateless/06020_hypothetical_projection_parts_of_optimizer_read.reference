@@ -1,0 +1,19 @@
+-- the skip index removes one part of two
+parts: 1
+status: applicable
+verdict: chosen
+reason: 102 marks would be read instead of 2000 from the base table
+-- the skip index removes all parts
+parts: 0
+status: applicable
+verdict: chosen
+reason: 102 marks would be read instead of 2000 from the base table
+-- an aggregate projection, the skip index removes all parts
+parts: 0
+status: applicable
+verdict: chosen
+reason: 2 marks would be read instead of 2000 from the base table
+-- the projections that the twin table read
+one_part	['p_b']
+no_part	['p_b']
+aggregate_no_part	['p_c']

@@ -1386,13 +1386,6 @@ WhatIfCandidateResult evaluateProjection(
         return result;
     }
 
-    /// with no parts the optimizer finds no projection parts to read, whatever the settings
-    if (baseline_parts.empty())
-    {
-        result.not_applicable_reason = "The query reads no parts, so the optimizer would not consider a projection";
-        return result;
-    }
-
     /// the optimization of aggregate projections matches the aggregation of the query, not the columns that the query reads
     for (const auto & column_name : aggregate ? Names{} : read_step->getAllColumnNames())
     {
@@ -1473,6 +1466,14 @@ WhatIfCandidateResult evaluateProjection(
     /// with no parts, the optimizer still rejects a projection that the query cannot use, and WHATIF reads no data
     auto probe = std::make_shared<HypotheticalProjection>(projection->clone());
     weigh(probe);
+
+    /// neither the baseline nor the read of the optimizer has parts: the optimizer finds no projection parts to read, whatever the settings
+    if (baseline_parts.empty() && probe->outcome.parent_read.empty())
+    {
+        result.not_applicable_reason = "The query reads no parts, so the optimizer would not consider a projection";
+        return result;
+    }
+
     if (!probe->outcome.weighed)
     {
         result.not_applicable_reason = aggregate
@@ -1490,8 +1491,8 @@ WhatIfCandidateResult evaluateProjection(
 
     if (settings.empirical)
     {
-        /// an exact count can remove parts from the base read, but the optimizer weighs an aggregate projection on all of them
-        const auto & parts_to_scan = aggregate ? probe->outcome.parent_read : baseline_parts;
+        /// the optimizer weighs a projection on its own read: an exact count and deferred skip indexes remove parts only from the baseline
+        const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
                 result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
                 settings.projection_scan_budget_rows, weigh))
