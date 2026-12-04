@@ -885,7 +885,8 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
     }
 
     return {
-        .consumer_id = consumer_stat.consumer_id,
+        /// The consumer id is the id of a member of a consumer group, and the consumer is not a member of one.
+        .consumer_id = {},
         .assignments = std::move(assignments),
         .last_poll_time = last_poll_timestamp.load(),
         .num_messages_read = consumer_stat.num_messages_read,

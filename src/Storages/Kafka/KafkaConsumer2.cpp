@@ -80,7 +80,6 @@ void KafkaConsumer2::createConsumer(Configuration configuration)
     if (client)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KafkaConsumer2::createConsumer called when consumer already exists");
 
-    client_id = configuration.client.client_id;
     group = std::move(configuration.group_id);
     fetch_max_bytes = configuration.fetch_max_bytes;
     fetch_min_bytes = configuration.fetch_min_bytes;
@@ -415,7 +414,6 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
                 std::lock_guard lock(offsets_snapshot_mutex);
                 return offsets_snapshot;
             }),
-        .consumer_id = client_id,
         .num_messages_read = num_messages_read.load(),
         .exceptions_buffer = std::invoke(
             [&]()

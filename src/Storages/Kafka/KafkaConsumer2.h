@@ -79,7 +79,6 @@ public:
     struct Stat
     {
         CurrentOffsetsMap current_offsets;
-        std::string consumer_id;
         UInt64 num_messages_read{};
         ExceptionsBuffer exceptions_buffer;
     };
@@ -188,9 +187,6 @@ private:
     Int32 fetch_max_bytes = 1 << 20;
     Int32 fetch_min_bytes = 1;
     Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
-    /// Reported as the consumer id of system.kafka_consumers (there is no
-    /// group member id: the client never joins a consumer group).
-    String client_id;
     LoggerPtr log;
     const size_t batch_size = 1;
     const size_t poll_timeout = 0;
