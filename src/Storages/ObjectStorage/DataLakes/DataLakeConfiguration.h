@@ -60,6 +60,7 @@ namespace ErrorCodes
 namespace DataLakeStorageSetting
 {
     extern const DataLakeStorageSettingsDatabaseDataLakeCatalogType storage_catalog_type;
+    extern const DataLakeStorageSettingsString iceberg_metadata_file_path;
     extern const DataLakeStorageSettingsString object_storage_endpoint;
     extern const DataLakeStorageSettingsString storage_aws_access_key_id;
     extern const DataLakeStorageSettingsSecretString storage_aws_secret_access_key;
@@ -149,10 +150,16 @@ public:
 
     void setExplicitMetadataFilePath(const String & path) override
     {
-        /// Remember the path so that metadata recreated later by `update` or lazy initialization
-        /// (which read the original path from the settings) still follows the catalog pointer.
+        /// Store the path in the settings (copy-on-write, readers hold their own snapshot), so that
+        /// metadata recreated later by `update` or lazy initialization reads the catalog pointer
+        /// from the start instead of the original, possibly deleted, metadata file.
+        {
+            std::lock_guard lock(settings_mutex);
+            auto updated = std::make_shared<DataLakeStorageSettings>(*settings);
+            (*updated)[DataLakeStorageSetting::iceberg_metadata_file_path] = path;
+            settings = std::move(updated);
+        }
         std::lock_guard lock(metadata_mutex);
-        explicit_metadata_file_path = path;
         if (current_metadata)
             current_metadata->setExplicitMetadataFilePath(path);
     }
@@ -183,7 +190,6 @@ public:
         std::shared_ptr<IDataLakeMetadata> displaced;
         {
             std::lock_guard lock(metadata_mutex);
-            applyExplicitMetadataFilePath(*fresh);
             displaced = std::exchange(current_metadata, std::move(fresh));
         }
     }
@@ -200,10 +206,7 @@ public:
             std::lock_guard lock(metadata_mutex);
             /// Compare-and-set: another thread may have published fresher metadata meanwhile.
             if (!current_metadata)
-            {
-                applyExplicitMetadataFilePath(*fresh);
                 current_metadata = std::move(fresh);
-            }
             else
                 displaced = std::move(fresh);
         }
@@ -577,8 +580,6 @@ private:
     /// Readers take a copy of this pointer under the lock and use that copy, so a concurrent
     /// republish in update() cannot destroy the object they are still calling into.
     std::shared_ptr<IDataLakeMetadata> current_metadata TSA_GUARDED_BY(metadata_mutex);
-    /// Last path passed to `setExplicitMetadataFilePath`, reapplied to every newly published metadata.
-    std::optional<String> explicit_metadata_file_path TSA_GUARDED_BY(metadata_mutex);
     LoggerPtr log = getLogger("DataLakeConfiguration");
 
 #if USE_AVRO && USE_PARQUET
@@ -607,12 +608,6 @@ private:
                 throw Exception(
                     ErrorCodes::PATH_ACCESS_DENIED, "File path {} is not inside {}", table_path, user_files_path);
         }
-    }
-
-    void applyExplicitMetadataFilePath(IDataLakeMetadata & metadata) TSA_REQUIRES(metadata_mutex)
-    {
-        if (explicit_metadata_file_path)
-            metadata.setExplicitMetadataFilePath(*explicit_metadata_file_path);
     }
 
     std::shared_ptr<IDataLakeMetadata> tryGetMetadata() const
@@ -647,10 +642,7 @@ private:
             {
                 std::lock_guard lock(metadata_mutex);
                 if (!current_metadata)
-                {
-                    applyExplicitMetadataFilePath(*fresh);
                     current_metadata = std::move(fresh);
-                }
                 else
                     displaced = std::move(fresh);
                 metadata = current_metadata;
