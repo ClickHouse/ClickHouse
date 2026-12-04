@@ -1780,10 +1780,11 @@ size_t FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 
     try
     {
-        if (eviction_pool->getMaxThreads() != eviction_threads)
+        if (const size_t pool_threads = eviction_pool->getMaxThreads(); pool_threads != eviction_threads)
         {
             eviction_pool->setMaxThreads(eviction_threads);
             eviction_pool->setQueueSize(eviction_threads);
+            LOG_DEBUG(log, "Resized the eviction pool from {} to {} threads", pool_threads, eviction_pool->getMaxThreads());
         }
 
         for (size_t i = 0; i < eviction_threads; ++i)

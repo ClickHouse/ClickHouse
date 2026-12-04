@@ -2370,6 +2370,25 @@ SELECT * FROM test FORMAT Null;
                 break
             time.sleep(0.2)
         assert elements() <= 10
+
+        # The run above left the eviction pool with 4 threads. The pool is resized by the next
+        # run which has something to evict, so the cache is filled again after the reload.
+        resized = "Resized the eviction pool from 4 to 2 threads"
+        resized_before = int(node.count_in_log(resized))
+        reload_dynamic_settings(
+            node,
+            {
+                **DYNAMIC_SETTINGS_BASELINE,
+                "keep_free_space_elements_ratio": 0.9,
+                "keep_free_space_eviction_threads": 2,
+            },
+        )
+        node.query("SELECT * FROM test FORMAT Null")
+        for _ in range(100):
+            if int(node.count_in_log(resized)) > resized_before:
+                break
+            time.sleep(0.2)
+        assert int(node.count_in_log(resized)) > resized_before
     finally:
         node.query("DROP TABLE IF EXISTS test SYNC")
         node.replace_config(
