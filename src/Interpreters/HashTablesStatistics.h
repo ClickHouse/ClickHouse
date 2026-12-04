@@ -126,7 +126,6 @@ struct HashJoinEntry
             new_entry.unfiltered_source_rows = unfiltered_source_rows;
     }
 
-    /// The rows of a build input that is, or is not, reduced by a runtime filter built outside it.
     [[nodiscard]] std::optional<size_t> rowsForInput(bool input_filtered_from_outside) const
     {
         return input_filtered_from_outside ? std::optional<size_t>(source_rows) : unfiltered_source_rows;
