@@ -113,7 +113,7 @@ def execute_query_in_prometheus(query, timestamp):
 # Executes a prometheus query in ClickHouse
 def execute_query_in_clickhouse(query, timestamp):
     return node.query(
-        f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"
+        f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"
     )
 
 
