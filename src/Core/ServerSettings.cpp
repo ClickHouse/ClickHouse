@@ -1884,6 +1884,14 @@ such a node against an already-upgraded node would have its `TablesStatusRequest
 rejected. If you must run a mixed-version cluster, set this to `false` on the upgraded
 nodes until every node is upgraded, then remove the override.
 )", 0) \
+    DECLARE(Bool, require_cluster_secret_for_read_tasks, false, R"(
+Accept the read tasks of cluster table functions (`s3Cluster`, `urlCluster`, etc.) and of
+parallel replicas only from a server authenticated with the cluster `<secret>`.
+
+A server that executes a part of such a query asks the initiator what to read. Without
+the setting, any client can declare itself the initiator of the query and name what the
+server reads. With the setting, such queries work only on clusters with a `<secret>`.
+)", 0) \
     DECLARE(String, interserver_http_host, "", R"(
 The hostname that can be used by other servers to access this server.
 
