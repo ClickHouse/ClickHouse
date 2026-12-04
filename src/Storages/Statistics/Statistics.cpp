@@ -282,6 +282,20 @@ static bool canAssumeAllDistinctByType(const DataTypePtr & type)
     return type && WhichDataType(removeNullable(type)).isNativeFloat();
 }
 
+/// `LowCardinality(String)` and `FixedString` don't count as long strings.
+static bool isLongStringType(const DataTypePtr & type)
+{
+    return type && isString(removeNullable(type));
+}
+
+UInt64 StringValuesSize::averageLength() const
+{
+    if (values == 0)
+        return 0;
+    const UInt64 average_bytes = bytes / values;
+    return average_bytes > sizeof(UInt64) ? average_bytes - sizeof(UInt64) : 0;
+}
+
 IStatistics::IStatistics(const SingleStatisticsDescription & stat_)
     : stat(stat_)
 {
@@ -543,9 +557,23 @@ ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() con
 {
     if (external_cardinality || findUniqStats(stats) != nullptr)
         return CardinalitySource::Counted;
-    if (assume_all_distinct && stats.contains(StatisticsType::Basic) && canAssumeAllDistinctByType(stats_desc.data_type))
+    if (canAssumeDistinct(assume_distinct))
         return CardinalitySource::AssumedDistinct;
     return CardinalitySource::Unknown;
+}
+
+bool ColumnStatistics::canAssumeDistinct(const AssumeDistinctSettings & settings) const
+{
+    if (!stats.contains(StatisticsType::Basic))
+        return false;
+    if (settings.floats && canAssumeAllDistinctByType(stats_desc.data_type))
+        return true;
+    if (settings.strings_min_avg_length && isLongStringType(stats_desc.data_type))
+    {
+        const auto values_size = getStringValuesSize();
+        return values_size && values_size->values && values_size->averageLength() >= settings.strings_min_avg_length;
+    }
+    return false;
 }
 
 std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
@@ -628,6 +656,19 @@ std::optional<Float64> ColumnStatistics::getAvgStringBytes() const
         const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
         if (basic.hasStringLengthAvg())
             return static_cast<Float64>(basic.getStringLengthAvg());
+    }
+    return std::nullopt;
+}
+
+std::optional<StringValuesSize> ColumnStatistics::getStringValuesSize() const
+{
+    if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
+    {
+        const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
+        if (basic.hasStringLengthAvg())
+            return StringValuesSize{
+                .values = basic.getRowCount() - std::min(basic.getNullCount(), basic.getRowCount()),
+                .bytes = basic.getStringTotalBytes()};
     }
     return std::nullopt;
 }

@@ -1597,6 +1597,19 @@ std::vector<Field> distinctFloats(size_t count)
     return values;
 }
 
+/// `count` distinct strings of `length` bytes, or fewer if `length` is too short for all of them.
+std::vector<Field> distinctStrings(size_t count, size_t length)
+{
+    std::vector<Field> values;
+    for (size_t i = 0; i < count; ++i)
+    {
+        String value = std::to_string(i);
+        value.resize(std::max(length, value.size()), 'x');
+        values.emplace_back(std::move(value));
+    }
+    return values;
+}
+
 UInt64 ndvOf(const ConditionSelectivityEstimatorPtr & estimator, const String & column_name)
 {
     const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
@@ -1665,7 +1678,7 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(stats->estimateCardinality(), static_cast<UInt64>(1000 * placeholder_ratio));
         EXPECT_FALSE(stats->estimateEqual(Field(Float64(10))).has_value());
 
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
         EXPECT_EQ(stats->tryEstimateCardinality(), 1000u);
         EXPECT_EQ(stats->estimateCardinality(), 1000u);
@@ -1683,7 +1696,7 @@ TEST(Statistics, AssumedDistinctCardinality)
         for (size_t i = 0; i < 1000; ++i)
             values.push_back(i % 5 == 0 ? Field() : Field(static_cast<Float64>(i)));
         auto stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", values);
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
         EXPECT_EQ(stats->estimateCardinality(), 800u);
 
@@ -1698,7 +1711,7 @@ TEST(Statistics, AssumedDistinctCardinality)
         for (size_t i = 0; i < 100; ++i)
             values.push_back(i < 60 ? Field(Float64(0)) : Field(static_cast<Float64>(i)));
         auto stats = buildStats({StatisticsType::Basic}, "Nullable(Float32)", values);
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->estimateCardinality(), 100u);
     }
 
@@ -1707,13 +1720,13 @@ TEST(Statistics, AssumedDistinctCardinality)
         for (const auto & value : distinctFloats(400))
             values.push_back(value);
         auto stats = buildStats({StatisticsType::Basic}, "Float32", values);
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->estimateCardinality(), 401u);
         EXPECT_EQ(stats->estimateEqual(Field(Float64(0))), 600.0);
         EXPECT_EQ(stats->estimateEqual(Field(Float64(10))), 1.0);
 
         auto only_zeros = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(50, Field(Float64(0))));
-        only_zeros->setAssumeAllDistinct(true);
+        only_zeros->setAssumeDistinct({.floats = true});
         EXPECT_EQ(only_zeros->estimateCardinality(), 1u);
         EXPECT_EQ(only_zeros->estimateEqual(Field(Float64(10))), 0.0);
 
@@ -1721,33 +1734,33 @@ TEST(Statistics, AssumedDistinctCardinality)
         std::vector<Field> zeros_and_nans(50, Field(Float64(0)));
         zeros_and_nans.insert(zeros_and_nans.end(), 50, Field(std::numeric_limits<Float64>::quiet_NaN()));
         auto zeros_and_nans_stats = buildStats({StatisticsType::Basic}, "Float64", zeros_and_nans);
-        zeros_and_nans_stats->setAssumeAllDistinct(true);
+        zeros_and_nans_stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(zeros_and_nans_stats->estimateCardinality(), 1u);
         EXPECT_EQ(zeros_and_nans_stats->estimateEqual(Field(Float64(10))), 0.0);
     }
 
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(Float64(7.5))));
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->estimateCardinality(), 1u);
 
         std::vector<Field> values(100, Field(Float64(7.5)));
         values.insert(values.end(), 100, Field());
         auto nullable_stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", values);
-        nullable_stats->setAssumeAllDistinct(true);
+        nullable_stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(nullable_stats->estimateCardinality(), 1u);
     }
 
     /// NaN: `min == max` says nothing.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(std::numeric_limits<Float64>::quiet_NaN())));
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->estimateCardinality(), 100u);
     }
 
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", {});
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->estimateCardinality(), 0u);
     }
 
@@ -1755,7 +1768,7 @@ TEST(Statistics, AssumedDistinctCardinality)
     for (auto type : {StatisticsType::TDigest, StatisticsType::MinMax})
     {
         auto stats = buildStats({type}, "Float64", distinctFloats(100));
-        stats->setAssumeAllDistinct(true);
+        stats->setAssumeDistinct({.floats = true});
         EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
     }
 }
@@ -1770,7 +1783,7 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         {"f64", "Float64"}, {"nf64", "Nullable(Float64)"}, {"lcf64", "LowCardinality(Float64)"}, {"u64", "UInt64"}};
     auto build_estimator = [&](bool assume_floats_distinct)
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, assume_floats_distinct);
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, {.floats = assume_floats_distinct});
         for (const auto & [column_name, type_name] : columns)
             builder.addStatistics(column_name, buildStats({StatisticsType::Basic}, type_name, distinctFloats(1000)));
         builder.incrementRowCount(1000);
@@ -1806,7 +1819,7 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
 
     /// The flag is set only on the estimator's copy, not on the possibly cached statistics passed in.
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, /*assume_floats_distinct=*/true);
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, {.floats = true});
         auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(10));
         builder.addStatistics("f64", stats);
         auto estimator = builder.getEstimator();
@@ -1820,7 +1833,7 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         values.emplace_back(static_cast<Float64>(i % 10 + 1));
     for (auto uniq_type : {StatisticsType::Uniq, StatisticsType::UniqV2})
     {
-        ConditionSelectivityEstimatorBuilder builder(getContext().context, /*assume_floats_distinct=*/true);
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, {.floats = true});
         builder.incrementRowCount(1000);
         builder.addStatistics("f64", buildStats({StatisticsType::Basic, uniq_type}, "Float64", values));
         auto estimator = builder.getEstimator();
@@ -1828,6 +1841,78 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         EXPECT_NEAR(static_cast<Float64>(ndvOf(estimator, "f64")), 10.0, 1.0);
         EXPECT_EQ(estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("f64").ndv_provenance.origin,
                   ColumnStatsOrigin::MeasuredStatistics);
+    }
+}
+
+TEST(Statistics, AssumedDistinctLongStrings)
+{
+    tryRegisterAggregateFunctions();
+    using Source = ColumnStatistics::CardinalitySource;
+    const AssumeDistinctSettings long_strings{.strings_min_avg_length = 100};
+
+    StringValuesSize size{.values = 4, .bytes = 4 * (100 + 8)};
+    EXPECT_EQ(size.averageLength(), 100u);
+    EXPECT_EQ(StringValuesSize{}.averageLength(), 0u);
+    EXPECT_EQ((StringValuesSize{.values = 2, .bytes = 10}).averageLength(), 0u);
+
+    {
+        auto stats = buildStats({StatisticsType::Basic}, "String", distinctStrings(1000, 100));
+        ASSERT_TRUE(stats->getStringValuesSize().has_value());
+        EXPECT_EQ(stats->getStringValuesSize()->values, 1000u);
+        EXPECT_EQ(stats->getStringValuesSize()->averageLength(), 100u);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+
+        stats->setAssumeDistinct({.floats = true});
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+
+        stats->setAssumeDistinct(long_strings);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
+        EXPECT_EQ(stats->estimateCardinality(), 1000u);
+        auto equal = stats->estimateEqual(Field(String("7") + String(99, 'x')));
+        ASSERT_TRUE(equal.has_value());
+        EXPECT_NEAR(*equal, 1.0, 1e-9);
+
+        stats->setAssumeDistinct({.strings_min_avg_length = 101});
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+    }
+
+    /// The NULLs are not counted, neither in the average length nor as values.
+    {
+        std::vector<Field> values = distinctStrings(500, 100);
+        values.insert(values.end(), 500, Field());
+        auto stats = buildStats({StatisticsType::Basic}, "Nullable(String)", values);
+        stats->setAssumeDistinct(long_strings);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
+        EXPECT_EQ(stats->estimateCardinality(), 500u);
+
+        auto only_nulls = buildStats({StatisticsType::Basic}, "Nullable(String)", std::vector<Field>(10, Field()));
+        only_nulls->setAssumeDistinct(long_strings);
+        EXPECT_EQ(only_nulls->getCardinalitySource(), Source::Unknown);
+    }
+
+    /// The empty strings of a column that is not `Nullable` count as one value.
+    {
+        std::vector<Field> values = distinctStrings(500, 300);
+        values.insert(values.end(), 500, Field(String()));
+        auto stats = buildStats({StatisticsType::Basic}, "String", values);
+        stats->setAssumeDistinct(long_strings);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
+        EXPECT_EQ(stats->estimateCardinality(), 501u);
+        EXPECT_EQ(stats->estimateEqual(Field(String())), 500.0);
+        EXPECT_EQ(stats->estimateEqual(Field(String("7") + String(299, 'x'))), 1.0);
+    }
+
+    for (const String & type_name : {"LowCardinality(String)", "FixedString(200)"})
+    {
+        auto stats = buildStats({StatisticsType::Basic}, type_name, distinctStrings(100, 200));
+        stats->setAssumeDistinct(long_strings);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown) << type_name;
+    }
+
+    {
+        auto stats = buildStats({StatisticsType::Basic, StatisticsType::UniqV2}, "String", distinctStrings(1000, 100));
+        stats->setAssumeDistinct(long_strings);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Counted);
     }
 }
 

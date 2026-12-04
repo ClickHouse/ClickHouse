@@ -180,6 +180,32 @@ struct Estimate
 
 using Estimates = std::unordered_map<String, Estimate>;
 
+/// When the optimizer assumes that the non-NULL values of a column without a uniq sketch are all distinct, from the
+/// MergeTree settings `auto_statistics_assume_floats_distinct` and `auto_statistics_assume_strings_distinct_min_avg_length`.
+struct AssumeDistinctSettings
+{
+    bool floats = false;
+    /// The minimum average length in bytes of the values of a `String` column; 0 for never.
+    UInt64 strings_min_avg_length = 0;
+};
+
+/// The non-NULL values of a `String` column as `basic` statistics count them: their number and their total size in
+/// memory, which includes an offset of 8 bytes per value.
+struct StringValuesSize
+{
+    UInt64 values = 0;
+    UInt64 bytes = 0;
+
+    void add(const StringValuesSize & other)
+    {
+        values += other.values;
+        bytes += other.bytes;
+    }
+
+    /// The average length of the values in bytes, without the offsets; 0 without values.
+    [[nodiscard]] UInt64 averageLength() const;
+};
+
 /// All statistics objects for a column in a part
 class ColumnStatistics
 {
@@ -208,6 +234,8 @@ public:
     [[nodiscard]] bool hasNullCount() const;
     /// Average byte size of a non-NULL `String` or `FixedString` value when `Basic` statistics are present.
     [[nodiscard]] std::optional<Float64> getAvgStringBytes() const;
+    /// The non-NULL values of a `String` column when `Basic` statistics are present.
+    [[nodiscard]] std::optional<StringValuesSize> getStringValuesSize() const;
     /// True iff loaded statistics include a source of numeric min/max values
     /// (`MinMax`, or `Basic` on a numeric/temporal column).
     [[nodiscard]] bool hasMinMax() const;
@@ -224,8 +252,7 @@ public:
     /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
     [[nodiscard]] UInt64 estimateCardinality() const;
     [[nodiscard]] std::optional<UInt64> tryEstimateCardinality() const;
-    /// From the MergeTree setting `auto_statistics_assume_floats_distinct`.
-    void setAssumeAllDistinct(bool value) { assume_all_distinct = value; }
+    void setAssumeDistinct(const AssumeDistinctSettings & value) { assume_distinct = value; }
     /// Sets the number of distinct values `estimateCardinality` returns, known outside the statistics objects (from data
     /// lake metadata).
     void setCardinality(UInt64 value) { external_cardinality = value; }
@@ -252,6 +279,9 @@ public:
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
 private:
+    /// Whether `settings` assume the non-NULL values of the column to be distinct without a uniq sketch: the column is a
+    /// `Float32` / `Float64` or a `String` column with long enough values, and has `Basic`.
+    [[nodiscard]] bool canAssumeDistinct(const AssumeDistinctSettings & settings) const;
     /// The non-NULL rows, capped using `Basic`: in a column that is not `Nullable`, rows equal to the type default count as
     /// one value, and `min == max` means one value.
     [[nodiscard]] UInt64 estimateAssumedDistinctCardinality() const;
@@ -260,7 +290,7 @@ private:
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
     UInt64 rows = 0; /// the number of rows in the column
-    bool assume_all_distinct = false;
+    AssumeDistinctSettings assume_distinct;
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
 };

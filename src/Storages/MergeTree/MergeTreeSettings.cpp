@@ -2683,6 +2683,16 @@ has one value.
   `ALTER TABLE ... MATERIALIZE STATISTICS`.
 )", 0, \
         {"26.12", false, true, "Do not build implicit uniq statistics for Float columns; assume distinct values instead"}) \
+    DECLARE(UInt64, auto_statistics_assume_strings_distinct_min_avg_length, 0, R"(
+If the non-`NULL` values of a `String` or `Nullable(String)` column are on average at least this number of bytes long,
+wherever the optimizer needs the number of distinct values of the column and the parts have `basic` statistics but no
+`uniq` or `uniq_v2` statistics of it, it assumes that all non-`NULL` values are distinct. The average length is taken
+from the `basic` statistics. Zero disables the assumption.
+
+- In a column that is not `Nullable`, the empty strings count as one value.
+- `LowCardinality(String)` and `FixedString` columns are not affected.
+)", 0, \
+        {"26.12", 0, 0, "New setting to assume that the values of long strings are distinct"}) \
     DECLARE(UInt64, packed_skip_index_max_bytes, 1024 * 1024, R"(
 Threshold (serialized on-disk bytes, i.e. after the substream's compression and hashing
 chain) below which a skip-index substream is bundled into a single `skp_idx.packed`

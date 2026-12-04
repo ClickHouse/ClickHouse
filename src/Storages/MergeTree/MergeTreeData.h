@@ -599,6 +599,8 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return true; }
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const override;
+    /// When the selectivity estimator assumes the values of a column to be distinct, from the table settings.
+    AssumeDistinctSettings getAssumeDistinctSettings() const;
 
     /// Calls `load_part(part_index)` for every part index in `[0, num_parts)`, using up to `max_threads`
     /// threads, and `consume_part(part_index)` for every part index in their order in the calling thread.

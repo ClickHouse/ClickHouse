@@ -694,8 +694,8 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     return false;
 }
 
-ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_, bool assume_floats_distinct_)
-    : assume_floats_distinct(assume_floats_distinct_)
+ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_, const AssumeDistinctSettings & assume_distinct_)
+    : assume_distinct(assume_distinct_)
     , estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
 {
 }
@@ -727,7 +727,7 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
-        column_estimator.stats->setAssumeAllDistinct(assume_floats_distinct);
+        column_estimator.stats->setAssumeDistinct(assume_distinct);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
     {
