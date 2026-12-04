@@ -1273,18 +1273,15 @@ class JobConfigs:
     # the entire suite, so a test newly added on `master` and a pull request that
     # changes that test's output cannot both pass on their own and then break once
     # combined in the queue. This exercises the actual release binary (PGO/BOLT); PRs
-    # run the plain `arm_release` jobs of `functional_tests_jobs`. Split into 2 batches
-    # per parallel/sequential flavor. See `ci/workflows/merge_queue.py`.
+    # run the plain `arm_release` jobs of `functional_tests_jobs`. The parallel flavor
+    # runs as a single job (it is fast enough not to need batching); the sequential
+    # flavor is split into 2 batches. See `ci/workflows/merge_queue.py`.
     functional_tests_full_mq_jobs = common_ft_job_config.parametrize(
-        *[
-            Job.ParamSet(
-                parameter=f"amd_release, parallel, {batch}/{total_batches}",
-                runs_on=RunnerLabels.AMD_MEDIUM_CPU,
-                requires=[ArtifactNames.CH_AMD_RELEASE],
-            )
-            for total_batches in (2,)
-            for batch in range(1, total_batches + 1)
-        ],
+        Job.ParamSet(
+            parameter="amd_release, parallel",
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
+            requires=[ArtifactNames.CH_AMD_RELEASE],
+        ),
         *[
             Job.ParamSet(
                 parameter=f"amd_release, sequential, {batch}/{total_batches}",

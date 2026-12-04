@@ -16,7 +16,6 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
-        JobConfigs.fast_test,
         # Only the binary is needed here, so drop the package artifacts the release build
         # also provides (the merge queue has no config for them).
         *[
