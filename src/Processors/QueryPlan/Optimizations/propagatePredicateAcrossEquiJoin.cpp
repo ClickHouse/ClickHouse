@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <optional>
@@ -61,11 +62,14 @@ VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquiJoinKey
 }
 
 /// Keep in sync with what `optimizePrimaryKeyConditionAndLimit` walks up through, or the copy never prunes
+/// A stateful function would see fewer rows if the copy pruned the read below it
 bool isTransparentForPropagation(const IQueryPlanStep * step)
 {
     if (const auto * expr = typeid_cast<const ExpressionStep *>(step))
-        return !expr->getExpression().hasArrayJoin();
-    return typeid_cast<const FilterStep *>(step) != nullptr;
+        return !expr->getExpression().hasArrayJoin() && !hasRowDependentFunctions(expr->getExpression());
+    if (const auto * filter = typeid_cast<const FilterStep *>(step))
+        return !hasRowDependentFunctions(filter->getExpression());
+    return false;
 }
 
 /// Walk down transparent steps until `predicate` matches or the chain ends
@@ -108,6 +112,9 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
     {
         /// Without `use_primary_key` the copy would just be a full scan filter
         if (!merge_tree->getContext()->getSettingsRef()[Setting::use_primary_key])
+            return {};
+        /// The reader would fill such a default only on the rows the primary key keeps
+        if (hasStatefulDefaultOfMissingColumns(*merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns()))
             return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
@@ -253,6 +260,9 @@ size_t tryPropagateToSide(
 {
     auto * target_root = join_node->children[target_idx];
     if (!source_filter)
+        return 0;
+    /// The join's own expressions also run on the rows the copy leaves
+    if (hasRowDependentFunctions(typeid_cast<const JoinStepLogical &>(*join_node->step).getActionsDAG()))
         return 0;
     const auto prunable_columns = getTargetPrunableColumns(target_root, substitution);
     if (prunable_columns.empty())
