@@ -52,24 +52,25 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 ORDER BY event_time_microseconds"
 
 # The round of a `UInt8` key reserves nothing, as the map has all its cells, so the workload's allocation follows the
-# query's memory when the build blocks are freed.
+# query's memory when the build blocks are freed. The probe sleeps far longer than the wait.
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '500Mi', max_memory_before_spill = 0, max_memory_to_spill_ratio = 0"
 query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_floor"
 $CLICKHOUSE_CLIENT --workload "$workload" --query_id "$query_id" -q "
-SELECT sum(sleepEachRow(0.0005)) FROM (SELECT toUInt8(number % 256) AS k FROM numbers(100000)) AS l
+SELECT sum(sleepEachRow(0.01)) FROM (SELECT toUInt8(number % 256) AS k FROM numbers(100000)) AS l
 LEFT SEMI JOIN (SELECT toUInt8(number % 256) AS k FROM numbers(20000000)) AS r USING (k)
 SETTINGS max_threads = 1, max_block_size = 20000000, function_sleep_max_microseconds_per_block = 0,
     max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Ti', query_plan_join_swap_table = 'false',
     enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0" > /dev/null 2>&1 &
 
 follows=0
-for _ in {1..600}; do
-  probing=$($CLICKHOUSE_CLIENT -q "SELECT ProfileEvents['HashJoinRounds'] > 0 AND memory_usage < 10000000 FROM system.processes WHERE query_id = '$query_id'")
-  allocated=$($CLICKHOUSE_CLIENT -q "SELECT allocated FROM system.scheduler WHERE resource = 'memory' AND type = 'allocation_queue' AND path LIKE '/$workload/%'")
-  if [ "$probing" = 1 ] && [ -n "$allocated" ] && [ "$allocated" -lt 10000000 ]; then
-    follows=1
-    break
-  fi
+deadline=$((SECONDS + 120))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  follows=$($CLICKHOUSE_CLIENT -q "
+    SELECT (SELECT count() FROM system.processes
+            WHERE query_id = '$query_id' AND ProfileEvents['HashJoinRounds'] > 0 AND memory_usage < 10000000)
+      * (SELECT count() FROM system.scheduler
+         WHERE resource = 'memory' AND type = 'allocation_queue' AND path LIKE '/$workload/%' AND allocated < 10000000)")
+  [ "$follows" = 1 ] && break
   sleep 0.1
 done
 echo "floor $follows"

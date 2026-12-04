@@ -1145,8 +1145,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         {
             LOG_DEBUG(
                 log,
-                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes and {} of row-list nodes, {} used "
-                "of {}",
+                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes and {} bytes of row-list nodes, "
+                "{} used of {}",
                 instance_log_id,
                 keys,
                 plan.bytes(),

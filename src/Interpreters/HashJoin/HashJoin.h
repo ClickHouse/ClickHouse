@@ -1038,7 +1038,7 @@ private:
         size_t reserved_bytes = 0;
         /// Peak bytes needed during inserts (arena growth and concurrent bucket rehashing), checked on admission only.
         size_t transient_bytes = 0;
-        /// At most the row-list nodes of the repeated keys besides their first ones: checked against the hard memory limits and
+        /// The row-list nodes that the repeated keys may take besides their first ones: checked against the hard memory limits and
         /// reserved from the workload, but not taken from the spill budget, which counts them after each insert.
         size_t overflow_node_bytes = 0;
 
