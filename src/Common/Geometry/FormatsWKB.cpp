@@ -338,14 +338,19 @@ private:
                 ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from WKB: {} points do not fit in {} bytes", count, remaining());
 
         const size_t old_size = geometry.points.size();
-        geometry.points.resize(old_size + count);
+        resizeWithInterrupt(geometry.points, old_size + count);
         Point * out = geometry.points.data() + old_size;
 
         if (Input::is_raw && size == sizeof(Point) && header.little_endian && std::endian::native == std::endian::little)
         {
-            /// The points are stored the way they are written.
-            if (count != 0)
-                input.read(out, count * sizeof(Point));
+            /// The points are stored the way they are written: they are copied in blocks, with a look at the query
+            /// between them, because a line can have tens of millions of them.
+            for (size_t begin = 0; begin < count; begin += interrupt_period)
+            {
+                const size_t block = std::min<size_t>(count - begin, interrupt_period);
+                input.read(out + begin, block * sizeof(Point));
+                checkInterruptAfterPass(block);
+            }
         }
         else
         {
@@ -388,6 +393,10 @@ public:
     void write(const GeometryView & geometry)
     {
         const auto & parts = geometry.parts;
+
+        /// The bytes of a geometry of many points are gigabytes: with the memory for all of them at once
+        /// the string does not copy itself while it grows.
+        out.reserve(out.size() + sizeLimit(geometry));
 
         /// WKB of the standard has no empty members: a geometry without points is written without them.
         const bool write_members = is_extended || !isEmpty(geometry);
@@ -473,6 +482,17 @@ public:
         }
     }
 
+    /// The bytes of the geometry are not more than this: a header and a count for the geometry and for every part,
+    /// the coordinates of every point, and a header for every point of a multi-point.
+    static size_t sizeLimit(const GeometryView & geometry)
+    {
+        size_t points = 0;
+        for (const Part & part : geometry.parts)
+            points += part.size;
+        const size_t point_size = geometry.type == GeometryType::MultiPoint ? 21 : 16;
+        return 32 + geometry.parts.size() * 13 + points * point_size;
+    }
+
 private:
     String & out;
     bool little_endian;
@@ -506,6 +526,8 @@ private:
     /// Only the geometry itself has the spatial reference identifier, not its members.
     void appendHeader(UInt32 type, Int32 header_srid)
     {
+        /// A header is a member: a point of a multi-point, a line, a polygon.
+        checkInterrupt();
         out += little_endian ? '\x01' : '\x00';
         if (header_srid > 0)
         {
@@ -529,13 +551,24 @@ private:
 
         if (little_endian && std::endian::native == std::endian::little)
         {
-            /// The points are stored the way they are written.
-            out.append(reinterpret_cast<const char *>(points.data()), points.size() * sizeof(Point));
+            /// The points are stored the way they are written. The bytes of a line of tens of millions of points
+            /// are added in blocks, with a look at the query between them.
+            const char * const bytes = reinterpret_cast<const char *>(points.data());
+            const size_t size = points.size() * sizeof(Point);
+            static constexpr size_t large_size = 1 << 16;
+            if (size < large_size) [[likely]]
+            {
+                out.append(bytes, size);
+                checkInterruptAfterPass(points.size());
+            }
+            else
+                appendWithInterrupt(out, bytes, bytes + size);
             return;
         }
 
         for (const Point & point : points)
         {
+            checkInterrupt();
             appendUInt64(std::bit_cast<UInt64>(point.x));
             appendUInt64(std::bit_cast<UInt64>(point.y));
         }
@@ -610,17 +643,33 @@ void writeGeometryEWKB(const GeometryView & geometry, String & out, bool little_
 
 void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool little_endian, Int32 srid)
 {
-    writeGeometryEWKB(geometry, out, little_endian, srid);
+    /// The digits are twice the bytes. With the memory for them from the start, the string is not copied when
+    /// the bytes become digits, and a geometry of many points is gigabytes of them.
+    out.clear();
+    out.reserve(2 * WKBWriter::sizeLimit(geometry));
+    WKBWriter(out, little_endian, true, srid).write(geometry);
 
-    /// The bytes are replaced by their digits in place, from the end, so that no byte is overwritten before it is read.
+    /// The bytes are replaced by their digits in place, from the end, so that no byte is overwritten before it is read:
+    /// block by block, with a look at the query between the blocks. The new half of the string is not filled first.
     static constexpr char digits[] = "0123456789ABCDEF";
+    static constexpr size_t block_size = 1 << 16;
     const size_t size = out.size();
-    out.resize(size * 2);
-    for (size_t i = size; i > 0; --i)
+    out.resize_and_overwrite(size * 2, [](char *, size_t new_size) { return new_size; });
+    /// Through a pointer: a character that is written by the index of the string can be a part of the string
+    /// itself for the compiler, which then reads where the characters are before every one of them.
+    char * const data = out.data();
+    size_t i = size;
+    while (i > 0)
     {
-        const UInt8 byte = static_cast<UInt8>(out[i - 1]);
-        out[2 * i - 2] = digits[byte >> 4];
-        out[2 * i - 1] = digits[byte & 15];
+        const size_t block_begin = i > block_size ? i - block_size : 0;
+        const size_t block_bytes = i - block_begin;
+        for (; i > block_begin; --i)
+        {
+            const UInt8 byte = static_cast<UInt8>(data[i - 1]);
+            data[2 * i - 2] = digits[byte >> 4];
+            data[2 * i - 1] = digits[byte & 15];
+        }
+        checkInterruptAfterPass(block_bytes);
     }
 }
 

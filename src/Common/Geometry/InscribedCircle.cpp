@@ -5,6 +5,7 @@
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -375,8 +376,7 @@ private:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many points in a geometry: {}", count);
 
         Box bounds = emptyBox();
-        for (size_t i = 0; i < count; ++i)
-            extend(bounds, box_of(i));
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { extend(bounds, box_of(i)); });
 
         /// The halves of the coordinates are used, so that nothing overflows.
         auto scale_of = [](Float64 min, Float64 max)
@@ -396,6 +396,7 @@ private:
         Vector<UInt64> keys(count);
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             const Box box = box_of(i);
             const UInt32 x = cell_of(box.min_corner.x, box.max_corner.x, bounds.min_corner.x, scale_x);
             const UInt32 y = cell_of(box.min_corner.y, box.max_corner.y, bounds.min_corner.y, scale_y);
@@ -424,12 +425,19 @@ private:
             Vector<Point> points;
             points.reserve(count);
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
                     points.push_back(part.data[i]);
+                }
+            }
 
             const Vector<UInt64> keys = sortedKeys(count, [&](size_t i) { return Box(points[i], points[i]); });
             for (size_t i = 0; i < count; ++i)
             {
+                checkInterruptAtStep(i);
                 const UInt32 id = static_cast<UInt32>(keys[i] & 0xFFFFFFFFULL);
                 own_points.push_back(points[id]);
                 own_ids.push_back(id);
@@ -439,6 +447,7 @@ private:
         leaves.reserve((count + node_size - 1) / node_size);
         for (size_t begin = 0; begin < count; begin += node_size)
         {
+            checkInterrupt();
             Leaf leaf;
             leaf.points = own_points.data() + begin;
             leaf.ids = own_ids.data() + begin;
@@ -460,12 +469,14 @@ private:
         size_t open_rings = 0;
         for (const Part & part : geometry.parts)
             open_rings += is_open_ring(part);
+        checkInterruptAfterPass(geometry.parts.size());
         own_points.reserve(2 * open_rings);
         leaves.reserve(pointCount(geometry) / node_size + geometry.parts.size() + open_rings);
 
         UInt64 id = 0;
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             addLine(part.points(), id);
             if (is_open_ring(part))
             {
@@ -497,6 +508,7 @@ private:
         const size_t segments = line.size() - 1;
         for (size_t begin = 0; begin < segments; begin += node_size)
         {
+            checkInterrupt();
             leaf.points = line.data() + begin;
             leaf.first_id = id + begin;
             leaf.count = static_cast<UInt32>(std::min(segments - begin, node_size));
@@ -512,9 +524,10 @@ private:
         if (leaf_count == 0)
             return;
 
-        nodes.reserve(leaf_count + leaf_count / (node_size - 1) + 12);
+        nodes.reserve(packedTreeNodeCount(leaf_count, node_size));
         for (const Leaf & leaf : leaves)
         {
+            checkInterrupt();
             Box box = emptyBox();
             const size_t points = leaf.count + leaf.step;
             for (size_t i = 0; i < points; ++i)
@@ -530,6 +543,7 @@ private:
             sorted_nodes.reserve(nodes.capacity());
             for (size_t i = 0; i < leaf_count; ++i)
             {
+                checkInterruptAtStep(i);
                 const size_t from = keys[i] & 0xFFFFFFFFULL;
                 sorted_leaves[i] = leaves[from];
                 sorted_nodes.push_back(nodes[from]);
@@ -547,6 +561,7 @@ private:
             const size_t next_count = (level_count + node_size - 1) / node_size;
             for (size_t i = 0; i < next_count; ++i)
             {
+                checkInterrupt();
                 Box box = emptyBox();
                 const size_t end = std::min(level_count, (i + 1) * node_size);
                 for (size_t child = i * node_size; child < end; ++child)
@@ -677,10 +692,10 @@ Box boundsOf(const GeometryView & geometry, bool only_exterior_rings)
     Box box = emptyBox();
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (only_exterior_rings && !part.starts_polygon)
             continue;
-        for (size_t i = 0; i < part.size; ++i)
-            extend(box, part.data[i]);
+        forEachWithInterrupt(part.points(), [&](const Point & point) { extend(box, point); });
     }
     return box;
 }
@@ -742,8 +757,7 @@ Float64 signedRingArea(PointsView ring)
 
     const Float64 x0 = ring[0].x;
     Float64 sum = 0.0;
-    for (size_t i = 1; i + 1 < n; ++i)
-        sum += (ring[i].x - x0) * (ring[i - 1].y - ring[i + 1].y);
+    forEachIndexWithInterrupt(1, n - 1, [&](size_t i) { sum += (ring[i].x - x0) * (ring[i - 1].y - ring[i + 1].y); });
     return sum / 2.0;
 }
 
@@ -753,6 +767,7 @@ Float64 polygonalArea(const GeometryView & geometry)
     Float64 area = 0.0;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         const Float64 ring_area = std::fabs(signedRingArea(part.points()));
         if (part.starts_polygon)
             area += ring_area;
@@ -797,6 +812,7 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
     size_t begin = 0;
     while (begin < parts.size())
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < parts.size() && !parts[end].starts_polygon)
             ++end;
@@ -805,6 +821,7 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
         bool is_empty = true;
         for (size_t i = begin; i < end; ++i)
             is_empty &= parts[i].size == 0;
+        checkInterruptAfterPass(end - begin);
 
         if (!is_empty)
         {
@@ -812,16 +829,18 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
             /// from below and from above.
             Float64 high = -infinity;
             Float64 low = infinity;
-            for (size_t i = 0; i < shell.size; ++i)
+            forEachIndexWithInterrupt(0, shell.size, [&](size_t i)
             {
                 high = std::max(high, shell.data[i].y);
                 low = std::min(low, shell.data[i].y);
-            }
+            });
             const Float64 middle = (low + high) / 2.0;
             for (size_t ring = begin; ring < end; ++ring)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < parts[ring].size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     const Float64 y = parts[ring].data[i].y;
                     if (y <= middle)
                         low = std::max(low, y);
@@ -837,22 +856,24 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
             crossings.clear();
             for (size_t ring = begin; ring < end; ++ring)
             {
+                checkInterrupt();
                 const Part & part = parts[ring];
                 if (part.size == 0)
                     continue;
 
                 Float64 ring_low = infinity;
                 Float64 ring_high = -infinity;
-                for (size_t i = 0; i < part.size; ++i)
+                forEachIndexWithInterrupt(0, part.size, [&](size_t i)
                 {
                     ring_low = std::min(ring_low, part.data[i].y);
                     ring_high = std::max(ring_high, part.data[i].y);
-                }
+                });
                 if (scan_y < ring_low || scan_y > ring_high)
                     continue;
 
                 for (size_t i = 1; i < part.size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     const Point & p0 = part.data[i - 1];
                     const Point & p1 = part.data[i];
                     if ((p0.y > scan_y && p1.y > scan_y) || (p0.y < scan_y && p1.y < scan_y))
@@ -872,9 +893,11 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
                 }
             }
 
-            std::sort(crossings.begin(), crossings.end());
+            /// A ring of millions of points can cross the line as many times.
+            interruptibleSort(crossings.begin(), crossings.end(), [](Float64 left, Float64 right) { return left < right; });
             for (size_t i = 0; i + 1 < crossings.size(); i += 2)
             {
+                checkInterruptAtStep(i / 2);
                 const Float64 section = crossings[i + 1] - crossings[i];
                 if (section > width)
                 {
@@ -922,6 +945,7 @@ Point centroidOf(const GeometryView & geometry)
         Float64 line_length = 0;
         for (size_t i = 0; i + 1 < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Float64 segment_length = pointDistance(points[i], points[i + 1]);
             if (segment_length == 0.0)
                 continue;
@@ -937,14 +961,14 @@ Point centroidOf(const GeometryView & geometry)
     Point base;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
 
         const PointsView points = part.points();
         if (geometry.dimension == Dimension::Pointlike)
         {
-            for (const Point & p : points)
-                add_point(p);
+            forEachWithInterrupt(points, [&](const Point & p) { add_point(p); });
         }
         else if (geometry.dimension == Dimension::Linear)
         {
@@ -960,6 +984,7 @@ Point centroidOf(const GeometryView & geometry)
             const Float64 sign = (is_clockwise == part.starts_polygon) ? 1.0 : -1.0;
             for (size_t i = 0; i + 1 < points.size(); ++i)
             {
+                checkInterruptAtStep(i);
                 const Point & p1 = points[i];
                 const Point & p2 = points[i + 1];
                 const Float64 doubled_area = (p1.x - base.x) * (p2.y - base.y) - (p2.x - base.x) * (p1.y - base.y);
@@ -1360,8 +1385,7 @@ bool largestEmptyCircle(
         if (hull.size() < 4 || (hull.size() == 4 && hull[2] == hull[0]))
             return degenerate();
 
-        for (const Point & point : hull)
-            extend(box, point);
+        forEachWithInterrupt(hull, [&](const Point & point) { extend(box, point); });
     }
 
     const FacetTree bounds = has_boundary ? FacetTree(*boundary) : FacetTree(PointsView(hull.data(), hull.size()));

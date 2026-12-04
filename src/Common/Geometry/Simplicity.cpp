@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/RelationExact.h>
 #include <Common/Geometry/RelationGeometry.h>
 #include <Common/Geometry/RelationIndex.h>
@@ -138,6 +139,7 @@ bool isRing(const GeometryView & geometry, RelationWorkspace & workspace)
 
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         if (!(part.data[0] == part.data[part.size - 1]))

@@ -413,7 +413,7 @@ private:
         for (const char * p = from; p < to; ++p)
             if (isForbidden(*p))
                 fail("a control character");
-        checkInterruptAfterPass(static_cast<size_t>(to - from));
+        checkInterruptAfterToken(static_cast<size_t>(to - from));
     }
 
     /// A reference at `p`: to a character, `&#49;` or `&#x31;`, or to one of the five predefined entities.
@@ -641,30 +641,41 @@ private:
 
     void readCharacterData(String * sink)
     {
-        const char * const data_begin = pos;
+        /// The text of an element can be the coordinates of tens of millions of points, a gigabyte: it is gone
+        /// through in blocks, with a look at the query between them, and the string that takes it grows
+        /// with looks as well.
+        constexpr size_t block_size = 1 << 20;
         const char * run_begin = pos;
         while (pos < end && *pos != '<')
         {
-            if (*pos == '&')
+            const char * const block_begin = pos;
+            const char * const block_end = pos + std::min<size_t>(static_cast<size_t>(end - pos), block_size);
+            while (pos < block_end && *pos != '<')
             {
-                checkInterrupt();
-                if (sink)
-                    sink->append(run_begin, pos);
-                readReference(pos, end, sink);
-                run_begin = pos;
-                continue;
+                if (*pos == '&')
+                {
+                    checkInterrupt();
+                    if (sink)
+                        sink->append(run_begin, pos);
+                    readReference(pos, end, sink);
+                    run_begin = pos;
+                    continue;
+                }
+                if (*pos == ']' && startsWith("]]>"))
+                    fail("']]>' in character data");
+                if (isForbidden(*pos))
+                    fail("a control character");
+                ++pos;
             }
-            if (*pos == ']' && startsWith("]]>"))
-                fail("']]>' in character data");
-            if (isForbidden(*pos))
-                fail("a control character");
-            ++pos;
+            if (sink)
+            {
+                reserveMoreWithInterrupt(*sink, static_cast<size_t>(pos - run_begin));
+                sink->append(run_begin, pos);
+                run_begin = pos;
+            }
+            /// The text of an element is gone through again by the one who reads it.
+            checkInterruptAfterPass(static_cast<size_t>(pos - block_begin));
         }
-        if (sink)
-            sink->append(run_begin, pos);
-
-        /// The text of an element is gone through again by the one who reads it.
-        checkInterruptAfterPass(static_cast<size_t>(pos - data_begin));
     }
 
     void readCharacterDataSection(String * sink)
@@ -735,7 +746,7 @@ private:
             }
             if (pos == end)
                 fail("the value of an attribute is not closed");
-            checkInterruptAfterPass(static_cast<size_t>(pos - value_begin));
+            checkInterruptAfterToken(static_cast<size_t>(pos - value_begin));
             ++pos;
         }
 
@@ -1074,13 +1085,21 @@ private:
                 ++exterior_count;
             }
         }
+        /// The rings were counted when they were read, and this is one more pass over them.
+        checkInterruptAfterPass(ring_count);
         if (exterior == ring_count)
             xml.fail("a polygon has no exterior ring");
         if (exterior == 0 && exterior_count == 1)
             return;
 
-        scratch_points.assign(geometry.points.begin() + static_cast<std::ptrdiff_t>(points_begin), geometry.points.end());
+        /// The points of the polygon are copied and written again in the other order: both are passes over
+        /// what can be millions of points, so the copy is made in blocks, with a look at the query between them
+        /// (`addPart` does the same).
+        scratch_points.clear();
+        scratch_points.reserve(geometry.points.size() - points_begin);
+        appendWithInterrupt(scratch_points, geometry.points.data() + points_begin, geometry.points.data() + geometry.points.size());
         scratch_ends.assign(geometry.part_ends.begin() + static_cast<std::ptrdiff_t>(parts_begin), geometry.part_ends.end());
+        checkInterruptAfterPass(scratch_ends.size());
         geometry.points.resize(points_begin);
         geometry.part_ends.resize(parts_begin);
 
@@ -1089,12 +1108,17 @@ private:
             const size_t ring_begin = ring == 0 ? 0 : scratch_ends[ring - 1] - points_begin;
             const size_t ring_end = scratch_ends[ring] - points_begin;
             geometry.addPart(PointsView(scratch_points.data() + ring_begin, ring_end - ring_begin));
+            /// The points of a ring that is shorter than the period of the looks.
+            checkInterruptAfterPass(ring_end - ring_begin);
         };
 
         add_ring(exterior);
         for (size_t i = 0; i < ring_count; ++i)
+        {
+            checkInterrupt();
             if (!rings[i].is_exterior)
                 add_ring(i);
+        }
     }
 
     /// GML.
@@ -1102,7 +1126,7 @@ private:
     Float64 readNumberOfGML(size_t from, size_t to, bool can_start_with_whitespace)
     {
         /// The number has been found, and it is gone through twice more: its step is counted where it is parsed.
-        checkInterruptAfterPass(to - from);
+        checkInterruptAfterToken(to - from);
         Float64 value = 0;
         if (!parseNumberOfGML(std::string_view(text.data() + from, to - from), can_start_with_whitespace, value))
             xml.fail("cannot parse a number");
@@ -1501,6 +1525,7 @@ private:
                 has_position_without_z_now = has_position_without_z_now || ring.has_position_without_z;
                 checkRingOfGML(ring, has_position_without_z_now);
             }
+            checkInterruptAfterPass(rings.size());
         }
         arrangeRings(points_begin, parts_begin);
     }

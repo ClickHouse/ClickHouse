@@ -1,6 +1,7 @@
 #include <Common/Geometry/MakeValid.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/MakeValidRing.h>
 #include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Polygonize.h>
@@ -33,16 +34,18 @@ bool isFinite(const Point & point)
 bool allFinite(PointsView points)
 {
     bool has_other = false;
-    for (const Point & point : points)
-        has_other |= !isFinite(point);
+    forEachWithInterrupt(points, [&](const Point & point) { has_other |= !isFinite(point); });
     return !has_other;
 }
 
 bool hasTwoDifferentPoints(PointsView points)
 {
     for (size_t i = 1; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (!(points[i] == points[0]))
             return true;
+    }
     return false;
 }
 
@@ -65,9 +68,12 @@ bool equalsIgnoreCase(std::string_view text, std::string_view lower)
 void appendWithoutRepeatedPoints(PointsView points, Vector<Point> & out)
 {
     const size_t start = out.size();
-    for (const Point & point : points)
-        if (out.size() == start || !(out.back() == point))
-            out.push_back(point);
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        if (out.size() == start || !(out.back() == points[i]))
+            out.push_back(points[i]);
+    }
 }
 
 /// The rings of the polygons of an areal geometry as the parts of a view, after the ones that are in `parts`.
@@ -79,7 +85,10 @@ void appendParts(const Geometry & geometry, Vector<Part> & parts)
         const size_t begin = geometry.polygonBegin(polygon);
         const size_t end = geometry.polygonEnd(polygon);
         for (size_t i = begin; i < end; ++i)
+        {
+            checkInterruptAtStep(i);
             parts.push_back(Part{data + geometry.partBegin(i), geometry.partEnd(i) - geometry.partBegin(i), i == begin});
+        }
     }
 }
 
@@ -220,6 +229,7 @@ GeometryView MakeValidWorkspace::Impl::normalize(const GeometryView & geometry)
     bool is_normal = true;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (!allFinite(part.points()) || (is_areal && part.size != 0 && !(part.data[0] == part.data[part.size - 1])))
         {
             is_normal = false;
@@ -233,10 +243,14 @@ GeometryView MakeValidWorkspace::Impl::normalize(const GeometryView & geometry)
     bool polygon_is_open = false;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         const size_t start = cleaned.points.size();
-        for (const Point & point : part.points())
-            if (isFinite(point))
-                cleaned.points.push_back(point);
+        for (size_t i = 0; i < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
+            if (isFinite(part.data[i]))
+                cleaned.points.push_back(part.data[i]);
+        }
         if (is_areal && cleaned.points.size() > start && !(cleaned.points[start] == cleaned.points.back()))
             cleaned.points.push_back(Point(cleaned.points[start]));
 
@@ -274,6 +288,7 @@ std::span<const GeometryView> MakeValidWorkspace::Impl::finishList()
     list_views.clear();
     for (size_t i = 0; i < list_ends.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const size_t begin = i == 0 ? 0 : list_ends[i - 1];
         list_views.push_back(
             GeometryView{Dimension::Areal, std::span<const Part>(list_parts.data() + begin, list_ends[i] - begin), list_types[i]});
@@ -293,10 +308,14 @@ void MakeValidWorkspace::Impl::writeCollapsedPointsOfLinework(bool is_multi, Geo
         collapsed_points.begin(),
         collapsed_points.end(),
         [](const Point & a, const Point & b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    checkInterruptAfterPass(collapsed_points.size());
     result.add(first);
     for (size_t i = 0; i < collapsed_points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (!(collapsed_points[i] == first) && (i == 0 || !(collapsed_points[i] == collapsed_points[i - 1])))
             result.add(collapsed_points[i]);
+    }
     if (!is_multi)
         result.unwrapSingle();
 }
@@ -311,6 +330,7 @@ void MakeValidWorkspace::Impl::lineworkLinear(const GeometryView & input, Geomet
     collapsed_points.clear();
     for (const Part & part : input.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         if (!hasTwoDifferentPoints(part.points()))
@@ -321,7 +341,10 @@ void MakeValidWorkspace::Impl::lineworkLinear(const GeometryView & input, Geomet
         const GeometryView line{Dimension::Linear, std::span<const Part>(&part, 1), GeometryType::LineString};
         engine.unaryUnion(line, 0, scratch);
         for (size_t i = 0; i < scratch.partCount(); ++i)
+        {
+            checkInterrupt();
             result.addPart(scratch.part(i));
+        }
     }
 
     if (!result.part_ends.empty())
@@ -333,8 +356,7 @@ void MakeValidWorkspace::Impl::lineworkLinear(const GeometryView & input, Geomet
 
     /// The points are listed as they are, repeated ones too: every line is repaired alone.
     result.clear(is_multi ? GeometryType::MultiPoint : GeometryType::Point);
-    for (const Point & point : collapsed_points)
-        result.add(point);
+    result.add(PointsView(collapsed_points.data(), collapsed_points.size()));
     if (!is_multi && result.points.size() > 1)
         result.type = GeometryType::MultiPoint;
 }
@@ -348,6 +370,7 @@ void MakeValidWorkspace::Impl::lineworkAreal(const GeometryView & input, Geometr
     collapsed_points.clear();
     for (const Part & part : input.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         if (!hasTwoDifferentPoints(part.points()))
@@ -380,7 +403,10 @@ void MakeValidWorkspace::Impl::lineworkAreal(const GeometryView & input, Geometr
         {
             boundary.clear(GeometryType::MultiLineString);
             for (size_t i = 0; i < area.partCount(); ++i)
+            {
+                checkInterrupt();
                 boundary.addPart(area.part(i));
+            }
             engine.overlay(lines.view(parts_a), boundary.view(parts_b), OverlayOperation::Difference, 0, scratch);
             std::swap(lines, scratch);
         }
@@ -437,6 +463,7 @@ void MakeValidWorkspace::Impl::structureLinear(const GeometryView & input, bool 
     collapsed_points.clear();
     for (const Part & part : input.parts)
     {
+        checkInterrupt();
         const size_t start = result.points.size();
         appendWithoutRepeatedPoints(part.points(), result.points);
         if (result.points.size() >= start + 2)
@@ -463,8 +490,7 @@ void MakeValidWorkspace::Impl::structureLinear(const GeometryView & input, bool 
     }
 
     result.clear(is_multi ? GeometryType::MultiPoint : GeometryType::Point);
-    for (const Point & point : collapsed_points)
-        result.add(point);
+    result.add(PointsView(collapsed_points.data(), collapsed_points.size()));
 }
 
 /// What `GeometryFixer.fixPolygonElement` of JTS does. Returns whether the polygon has an area. If it has not,
@@ -500,10 +526,14 @@ bool MakeValidWorkspace::Impl::fixPolygon(std::span<const Part> rings, bool keep
     size_t hole_count = 0;
     for (size_t i = 1; i < rings.size(); ++i)
     {
+        checkInterrupt();
         if (rings[i].size == 0)
             continue;
         if (fixed_holes.size() <= hole_count)
+        {
+            growIfFullWithInterrupt(fixed_holes);
             fixed_holes.emplace_back();
+        }
         Geometry & hole = fixed_holes[hole_count];
         ring_fixer.fix(rings[i].points(), engine, validity, hole);
         if (!hole.empty()
@@ -528,7 +558,10 @@ bool MakeValidWorkspace::Impl::fixPolygon(std::span<const Part> rings, bool keep
         {
             startList();
             for (const UInt32 hole : true_holes)
+            {
+                checkInterrupt();
                 addToList(fixed_holes[hole]);
+            }
             engine.unionAll(finishList(), 0, holes_union);
             subtracted = &holes_union;
         }
@@ -543,16 +576,24 @@ bool MakeValidWorkspace::Impl::fixPolygon(std::span<const Part> rings, bool keep
 
     startList();
     for (const UInt32 hole : outer_holes)
+    {
+        checkInterrupt();
         if (!fixed_holes[hole].empty())
             addToList(fixed_holes[hole]);
+    }
     if (has_area)
         addToList(*with_holes);
 
     if (list_ends.empty())
     {
         if (has_lines)
+        {
             for (size_t i = 0; i < with_holes->partCount(); ++i)
+            {
+                checkInterrupt();
                 collapsed_lines.addPart(with_holes->part(i));
+            }
+        }
         return false;
     }
 
@@ -579,11 +620,18 @@ void MakeValidWorkspace::Impl::structureAreal(const GeometryView & input, bool k
     size_t begin = 0;
     while (begin < input.parts.size())
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < input.parts.size() && !input.parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
         if (fixed_polygons.size() <= fixed_polygon_count)
+        {
+            /// A multipolygon can have millions of polygons: the array of them, when it is full, moves all of them
+            /// to its new memory, which is a pass over gigabytes.
+            growIfFullWithInterrupt(fixed_polygons);
             fixed_polygons.emplace_back();
+        }
         if (fixPolygon(input.parts.subspan(begin, end - begin), keep_collapsed, fixed_polygons[fixed_polygon_count]))
             ++fixed_polygon_count;
         begin = end;
@@ -617,7 +665,10 @@ void MakeValidWorkspace::Impl::structureAreal(const GeometryView & input, bool k
     {
         startList();
         for (size_t i = 0; i < fixed_polygon_count; ++i)
+        {
+            checkInterrupt();
             addToList(fixed_polygons[i]);
+        }
         engine.unionAll(finishList(), 0, result);
         result.wrapInMulti();
     }
@@ -632,10 +683,14 @@ void MakeValidWorkspace::Impl::structureAreal(const GeometryView & input, bool k
             collapsed_points.begin(),
             collapsed_points.end(),
             [](const Point & a, const Point & b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+        checkInterruptAfterPass(collapsed_points.size());
         result.clear(GeometryType::MultiPoint);
         for (size_t i = 0; i < collapsed_points.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             if (i == 0 || !(collapsed_points[i] == collapsed_points[i - 1]))
                 result.add(collapsed_points[i]);
+        }
     }
     else
         result.clear(GeometryType::MultiPolygon);

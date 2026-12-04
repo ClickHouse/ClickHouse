@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -58,8 +59,10 @@ inline Float64 shiftCoordinate(Float64 value, int shift)
 
 inline void shiftPoints(Vector<Point> & points, int shift)
 {
-    for (Point & point : points)
+    forEachWithInterrupt(points, [&](Point & point)
+    {
         point = Point(shiftCoordinate(point.x, shift), shiftCoordinate(point.y, shift));
+    });
 }
 
 /// The size of a precision grid for the coordinates multiplied by the power of two. No grid stays no grid.
@@ -80,11 +83,12 @@ inline Float64 magnitudeOf(const GeometryView & geometry)
     Float64 magnitude_y = 0;
     for (const Part & part : geometry.parts)
     {
-        for (size_t i = 0; i < part.size; ++i)
+        checkInterrupt();
+        forEachIndexWithInterrupt(0, part.size, [&](size_t i)
         {
             magnitude_x = std::max(magnitude_x, std::abs(part.data[i].x));
             magnitude_y = std::max(magnitude_y, std::abs(part.data[i].y));
-        }
+        });
     }
     return std::max(magnitude_x, magnitude_y);
 }
@@ -108,6 +112,7 @@ struct ShiftedGeometries
         views.reserve(source.size());
         for (size_t i = 0; i < source.size(); ++i)
         {
+            checkInterrupt();
             geometries[i].assign(source[i]);
             shiftPoints(geometries[i].points, shift);
             views.push_back(geometries[i].view(parts[i]));

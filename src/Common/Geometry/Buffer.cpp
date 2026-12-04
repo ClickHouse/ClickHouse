@@ -55,15 +55,16 @@ bool isCounterClockwiseByArea(PointsView ring)
 {
     if (ring.size() < 3)
         return false;
+    /// The terms are added in the order of the points.
     Float64 sum = 0.0;
     const Float64 x0 = ring[0].x;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i)
     {
         const Float64 x = ring[i].x - x0;
         const Float64 y1 = ring[i + 1].y;
         const Float64 y2 = ring[i - 1].y;
         sum += x * (y2 - y1);
-    }
+    });
     return sum / 2.0 < 0;
 }
 
@@ -73,8 +74,7 @@ Float64 ringArea(PointsView ring)
         return 0.0;
     Float64 sum = 0.0;
     const Float64 x0 = ring[0].x;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
-        sum += (ring[i].x - x0) * (ring[i - 1].y - ring[i + 1].y);
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i) { sum += (ring[i].x - x0) * (ring[i - 1].y - ring[i + 1].y); });
     return std::abs(sum / 2.0);
 }
 
@@ -120,13 +120,13 @@ bool isRingFullyEroded(PointsView ring, bool is_hole, Float64 distance)
     Float64 max_x = ring[0].x;
     Float64 min_y = ring[0].y;
     Float64 max_y = ring[0].y;
-    for (const Point & point : ring)
+    forEachWithInterrupt(ring, [&](const Point & point)
     {
         min_x = std::min(min_x, point.x);
         max_x = std::max(max_x, point.x);
         min_y = std::min(min_y, point.y);
         max_y = std::max(max_y, point.y);
-    }
+    });
     const Float64 min_dimension = std::min(max_y - min_y, max_x - min_x);
     return 2 * std::abs(distance) > min_dimension;
 }
@@ -169,6 +169,7 @@ bool isConvexClockwise(PointsView curve)
     size_t x_sign_changes = 0;
     for (size_t i = 0; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & a = curve[i];
         const Point & b = curve[i + 1];
         const Point & c = curve[i + 2 <= count ? i + 2 : 1];
@@ -206,13 +207,13 @@ bool isConvexClockwise(PointsView curve)
 Box boxOf(PointsView points)
 {
     Box box(points[0], points[0]);
-    for (const Point & point : points)
+    forEachWithInterrupt(points, [&](const Point & point)
     {
         box.min_corner.x = std::min(box.min_corner.x, point.x);
         box.min_corner.y = std::min(box.min_corner.y, point.y);
         box.max_corner.x = std::max(box.max_corner.x, point.x);
         box.max_corner.y = std::max(box.max_corner.y, point.y);
-    }
+    });
     return box;
 }
 
@@ -456,8 +457,10 @@ Float64 checkedMagnitude(const GeometryView & geometry)
     Float64 magnitude = 0;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterruptAtStep(i);
             const Float64 x = std::abs(part.data[i].x);
             const Float64 y = std::abs(part.data[i].y);
             /// Every coordinate is compared on its own, and so that a NaN fails: the larger of a number and a NaN
@@ -475,6 +478,7 @@ Float64 polygonArea(const Geometry & geometry, size_t polygon)
     Float64 area = 0;
     for (size_t ring = geometry.polygonBegin(polygon); ring < geometry.polygonEnd(polygon); ++ring)
     {
+        checkInterrupt();
         const Float64 ring_area = ringArea(geometry.part(ring));
         area += ring == geometry.polygonBegin(polygon) ? ring_area : -ring_area;
     }
@@ -490,6 +494,7 @@ void keepLargestPolygon(Geometry & result, Vector<Point> & buffer)
     Float64 largest_area = 0;
     for (size_t polygon = 0; polygon < result.polygonCount(); ++polygon)
     {
+        checkInterrupt();
         const Float64 area = polygonArea(result, polygon);
         if (polygon == 0 || area > largest_area)
         {
@@ -502,13 +507,17 @@ void keepLargestPolygon(Geometry & result, Vector<Point> & buffer)
     const size_t ring_end = result.polygonEnd(largest);
     const size_t point_begin = result.partBegin(ring_begin);
     const size_t point_end = result.partEnd(ring_end - 1);
-    buffer.assign(result.points.begin() + point_begin, result.points.begin() + point_end);
+    buffer.clear();
+    buffer.reserve(point_end - point_begin);
+    appendWithInterrupt(buffer, result.points.data() + point_begin, result.points.data() + point_end);
+    /// The query is not looked at while the geometry is changed in its place.
     for (size_t ring = ring_begin; ring < ring_end; ++ring)
         result.part_ends[ring - ring_begin] = result.part_ends[ring] - point_begin;
     result.part_ends.resize(ring_end - ring_begin);
     result.polygon_ends.clear();
     result.points.swap(buffer);
     result.type = GeometryType::Polygon;
+    checkInterruptAfterPass(ring_end - ring_begin);
 }
 
 }
@@ -527,7 +536,9 @@ PointsView BufferEngine::Impl::closeRing(PointsView ring)
 {
     if (ring.empty() || ring.front() == ring.back())
         return ring;
-    closed_ring.assign(ring.begin(), ring.end());
+    closed_ring.clear();
+    closed_ring.reserve(ring.size() + 1);
+    appendWithInterrupt(closed_ring, ring.data(), ring.data() + ring.size());
     closed_ring.push_back(ring.front());
     return PointsView(closed_ring.data(), closed_ring.size());
 }
@@ -537,6 +548,7 @@ PointsView BufferEngine::Impl::clean(PointsView points)
     bool has_repeated = false;
     for (size_t i = 1; i < points.size(); ++i)
     {
+        checkInterruptAtStep(i);
         if (isSamePoint(points[i], points[i - 1]))
         {
             has_repeated = true;
@@ -548,9 +560,13 @@ PointsView BufferEngine::Impl::clean(PointsView points)
 
     /// A point is compared with the previous point that is left, not with the previous point of the input.
     clean_points.clear();
-    for (const Point & point : points)
-        if (clean_points.empty() || !isSamePoint(clean_points.back(), point))
-            clean_points.push_back(point);
+    clean_points.reserve(points.size());
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        if (clean_points.empty() || !isSamePoint(clean_points.back(), points[i]))
+            clean_points.push_back(points[i]);
+    }
     return PointsView(clean_points.data(), clean_points.size());
 }
 
@@ -636,6 +652,7 @@ void BufferEngine::Impl::addPolygon(const Part * rings, size_t ring_count)
 
     for (size_t i = 1; i < ring_count; ++i)
     {
+        checkInterrupt();
         const PointsView raw_hole = closeRing(rings[i].points());
         if (raw_hole.empty())
             continue;
@@ -683,6 +700,7 @@ void BufferEngine::Impl::addCurves(const GeometryView & geometry)
         {
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
                     /// The curve of a point is a circle of many points.
@@ -696,7 +714,7 @@ void BufferEngine::Impl::addCurves(const GeometryView & geometry)
         {
             for (const Part & part : geometry.parts)
             {
-                checkInterrupt(part.size);
+                checkInterrupt(1 + part.size);
                 addLineString(part.points());
             }
             break;
@@ -710,7 +728,7 @@ void BufferEngine::Impl::addCurves(const GeometryView & geometry)
                 while (end < count && !geometry.parts[end].starts_polygon)
                     ++end;
                 for (size_t ring = begin; ring < end; ++ring)
-                    checkInterrupt(geometry.parts[ring].size);
+                    checkInterrupt(1 + geometry.parts[ring].size);
                 addPolygon(geometry.parts.data() + begin, end - begin);
                 begin = end;
             }
@@ -751,8 +769,7 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
     /// In the order of the general way: the curves by their first points, which are the nodes of the graph,
     /// and then sorted by their rightmost points the way the parts of the graph are.
     order.resize(count);
-    for (size_t i = 0; i < count; ++i)
-        order[i] = static_cast<UInt32>(i);
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { order[i] = static_cast<UInt32>(i); });
     /// No two elements are equivalent.
     interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
@@ -768,6 +785,7 @@ bool BufferEngine::Impl::tryConvexCurves(Geometry & result)
     {
         return boxes[a].max_corner.x > boxes[b].max_corner.x;
     });
+    checkInterruptAfterPass(count);
 
     result.clear(GeometryType::MultiPolygon);
     for (const UInt32 index : order)
@@ -823,7 +841,7 @@ bool BufferEngine::Impl::assembleWithReducedPrecision(const GeometryView & geome
                 checkInterruptAtStep(step++);
                 const Point scaled(BufferDetail::roundHalfUp(point.x * scale), BufferDetail::roundHalfUp(point.y * scale));
                 if (scaled_curves.points.size() == begin || !(scaled_curves.points.back() == scaled))
-                    scaled_curves.points.push_back(scaled);
+                    pushBackWithInterrupt(scaled_curves.points, scaled);
             }
             scaled_curves.finish(begin, curves.tags[i]);
         }
@@ -836,8 +854,7 @@ bool BufferEngine::Impl::assembleWithReducedPrecision(const GeometryView & geome
         options.method = NodingMethod::SnapRounding;
         options.scale = 1;
         noder.node(scaled_curves, options, noded);
-        for (Point & point : noded.points)
-            point = Point(point.x / scale + 0.0, point.y / scale + 0.0);
+        forEachWithInterrupt(noded.points, [&](Point & point) { point = Point(point.x / scale + 0.0, point.y / scale + 0.0); });
         if (distance == 0.0 && !noder.isNoded(noded))
             continue;
         if (assembler.build(noded, result) && selectSideFace(true, result))
@@ -856,13 +873,13 @@ void BufferEngine::Impl::buildPolygons(const GeometryView & geometry, bool keep_
     /// on its own, and so that a NaN fails: the larger of a number and a NaN can be the number.
     Float64 magnitude = 0;
     bool is_finite = true;
-    for (const Point & point : curves.points)
+    forEachWithInterrupt(curves.points, [&](const Point & point)
     {
         const Float64 x = std::abs(point.x);
         const Float64 y = std::abs(point.y);
         is_finite &= x <= std::numeric_limits<Float64>::max() && y <= std::numeric_limits<Float64>::max();
         magnitude = std::max({magnitude, x, y});
-    }
+    });
     if (!is_finite)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The buffer has coordinates that are not finite");
 

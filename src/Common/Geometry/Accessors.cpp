@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 
 #include <algorithm>
 #include <bit>
@@ -56,13 +57,30 @@ int comparePoints(const Point & a, const Point & b)
 void addPolygonRings(Geometry & result, std::span<const Part> rings)
 {
     for (const Part & ring : rings)
+    {
+        checkInterrupt();
         result.addPart(ring.points());
+    }
 }
 
 void appendPath(Vector<Int64> & paths, std::initializer_list<size_t> indexes)
 {
     for (size_t index : indexes)
         paths.push_back(static_cast<Int64>(index));
+}
+
+/// The memory of the elements of a dump at once: the arrays of a geometry of tens of millions of points are gigabytes,
+/// and an array that grows is copied to its new memory again and again.
+void reserveElements(GeometryDump & result, size_t count)
+{
+    reserveWithInterrupt(result.geometries, count);
+    result.paths.reserve(count * result.path_length);
+}
+
+void reserveElements(PointDump & result, size_t count)
+{
+    result.points.reserve(count * result.points_per_element);
+    result.paths.reserve(count * result.path_length);
 }
 
 }
@@ -148,7 +166,11 @@ size_t elementCount(const GeometryView & geometry)
         case GeometryType::MultiPolygon:
         {
             size_t count = 0;
-            forEachPolygon(geometry, [&](std::span<const Part>) { ++count; });
+            forEachPolygon(geometry, [&](std::span<const Part>)
+            {
+                checkInterrupt();
+                ++count;
+            });
             return count;
         }
         default:
@@ -176,6 +198,7 @@ bool geometryN(const GeometryView & geometry, Int64 n, Geometry & result)
             size_t skipped = 0;
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (index - skipped < part.size)
                 {
                     result.clear(GeometryType::Point);
@@ -198,6 +221,7 @@ bool geometryN(const GeometryView & geometry, Int64 n, Geometry & result)
             size_t polygon = 0;
             forEachPolygon(geometry, [&](std::span<const Part> rings)
             {
+                checkInterrupt();
                 if (polygon == index)
                 {
                     result.clear(GeometryType::Polygon);
@@ -229,7 +253,11 @@ UInt64 nRings(const GeometryView & geometry)
     if (dimensionOf(geometry.type) != Dimension::Areal)
         return 0;
     size_t count = 0;
-    forEachPolygon(geometry, [&](std::span<const Part> rings) { count += rings.size(); });
+    forEachPolygon(geometry, [&](std::span<const Part> rings)
+    {
+        checkInterrupt();
+        count += rings.size();
+    });
     return count;
 }
 
@@ -310,13 +338,20 @@ bool isClosed(const GeometryView & geometry)
         case GeometryType::LineString:
         case GeometryType::MultiLineString:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 if (part.size == 0 || !(part.data[0] == part.data[part.size - 1]))
                     return false;
+            }
             return true;
         case GeometryType::MultiPolygon:
         {
             bool closed = true;
-            forEachPolygon(geometry, [&](std::span<const Part> rings) { closed = closed && !rings.empty(); });
+            forEachPolygon(geometry, [&](std::span<const Part> rings)
+            {
+                checkInterrupt();
+                closed = closed && !rings.empty();
+            });
             return closed;
         }
         default:
@@ -367,6 +402,7 @@ bool boundingBox(const GeometryView & geometry, Box & box)
     bool initialized = false;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         const Box part_box = envelope(part.points());
@@ -455,6 +491,7 @@ bool extentAsGeometry(std::span<const GeometryView> geometries, Geometry & resul
     bool has_points = false;
     for (const GeometryView & geometry : geometries)
     {
+        checkInterrupt();
         Box box;
         if (!boundingBox(geometry, box))
             continue;
@@ -520,7 +557,10 @@ void points(const GeometryView & geometry, Geometry & result)
 {
     result.clear(GeometryType::MultiPoint);
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         result.add(part.points());
+    }
 }
 
 void boundary(const GeometryView & geometry, Geometry & result)
@@ -561,12 +601,14 @@ void boundary(const GeometryView & geometry, Geometry & result)
             ends.reserve(geometry.parts.size() * 2);
             for (const Part & line : geometry.parts)
             {
+                checkInterrupt();
                 if (line.size == 0)
                     continue;
                 ends.push_back(End{line.data[0], ends.size()});
                 ends.push_back(End{line.data[line.size - 1], ends.size()});
             }
-            std::sort(ends.begin(), ends.end(), [](const End & a, const End & b)
+            /// No two ends are equivalent, because their numbers are different: the order is the one of `std::sort`.
+            interruptibleSort(ends.begin(), ends.end(), [](const End & a, const End & b)
             {
                 const int by_point = comparePoints(a.point, b.point);
                 return by_point ? by_point < 0 : a.number < b.number;
@@ -579,17 +621,19 @@ void boundary(const GeometryView & geometry, Geometry & result)
                 size_t end = begin + 1;
                 while (end < ends.size() && comparePoints(ends[begin].point, ends[end].point) == 0)
                     ++end;
+                checkInterrupt(end - begin);
                 if ((end - begin) % 2 == 1)
                     numbers.push_back(ends[begin].number);
                 begin = end;
             }
-            std::sort(numbers.begin(), numbers.end());
+            interruptibleSort(numbers.begin(), numbers.end(), [](size_t a, size_t b) { return a < b; });
 
             result.clear(GeometryType::MultiPoint);
             size_t number = 0;
             size_t next = 0;
             for (const Part & line : geometry.parts)
             {
+                checkInterrupt();
                 if (line.size == 0)
                     continue;
                 for (const Point * point : {&line.data[0], &line.data[line.size - 1]})
@@ -615,6 +659,7 @@ void boundary(const GeometryView & geometry, Geometry & result)
             {
                 for (const Part & ring : rings)
                 {
+                    checkInterrupt();
                     addClosed(result, ring.points());
                     result.endPart();
                 }
@@ -631,16 +676,18 @@ Float64 ringSignedArea2(PointsView ring)
         return 0;
     /// The sum of the triangles of the fan from the first point: the coordinates are taken relative to it,
     /// so that the result does not lose precision far from the origin.
-    const Point & origin = ring[0];
+    const Point * const points = ring.data();
+    const Point origin = points[0];
     Float64 sum = 0;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
+    /// The additions are done in the order of the points, block by block, with a look at the query between the blocks.
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i)
     {
-        const Float64 ax = ring[i].x - origin.x;
-        const Float64 ay = ring[i].y - origin.y;
-        const Float64 bx = ring[i + 1].x - origin.x;
-        const Float64 by = ring[i + 1].y - origin.y;
+        const Float64 ax = points[i].x - origin.x;
+        const Float64 ay = points[i].y - origin.y;
+        const Float64 bx = points[i + 1].x - origin.x;
+        const Float64 by = points[i + 1].y - origin.y;
         sum += ay * bx - ax * by;
-    }
+    });
     return sum;
 }
 
@@ -652,8 +699,11 @@ bool isPolygonCW(const GeometryView & geometry)
     forEachPolygon(geometry, [&](std::span<const Part> rings)
     {
         for (size_t i = 0; i < rings.size(); ++i)
+        {
+            checkInterrupt();
             if (isRingClockwise(rings[i].points()) != (i == 0))
                 res = false;
+        }
     });
     return res;
 }
@@ -666,8 +716,11 @@ bool isPolygonCCW(const GeometryView & geometry)
     forEachPolygon(geometry, [&](std::span<const Part> rings)
     {
         for (size_t i = 0; i < rings.size(); ++i)
+        {
+            checkInterrupt();
             if (isRingClockwise(rings[i].points()) != (i != 0))
                 res = false;
+        }
     });
     return res;
 }
@@ -686,8 +739,11 @@ bool samePoints(PointsView a, PointsView b)
     if (a.size() != b.size())
         return false;
     for (size_t i = 0; i < a.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (!sameBits(a[i], b[i]))
             return false;
+    }
     return true;
 }
 
@@ -697,8 +753,11 @@ bool sameParts(std::span<const Part> a, std::span<const Part> b)
     if (a.size() != b.size())
         return false;
     for (size_t i = 0; i < a.size(); ++i)
+    {
+        checkInterrupt();
         if (!samePoints(a[i].points(), b[i].points()))
             return false;
+    }
     return true;
 }
 
@@ -710,8 +769,10 @@ bool sameSequence(std::span<const Part> a, std::span<const Part> b)
     size_t offset_a = 0;
     size_t part_b = 0;
     size_t offset_b = 0;
+    size_t step = 0;
     while (true)
     {
+        checkInterruptAtStep(step++);
         while (part_a < a.size() && offset_a == a[part_a].size)
         {
             ++part_a;
@@ -742,6 +803,8 @@ std::span<const Part> takePolygon(std::span<const Part> parts, size_t & begin)
     size_t point_count = 0;
     for (size_t i = begin; i < end; ++i)
         point_count += parts[i].size;
+    /// A polygon can have millions of holes.
+    checkInterruptAfterPass(end - begin);
 
     const std::span<const Part> rings = point_count ? parts.subspan(begin, end - begin) : std::span<const Part>();
     begin = end;
@@ -768,8 +831,11 @@ bool orderingEquals(const GeometryView & first, const GeometryView & second)
             size_t begin_first = 0;
             size_t begin_second = 0;
             while (begin_first < first.parts.size() && begin_second < second.parts.size())
+            {
+                checkInterrupt();
                 if (!sameParts(takePolygon(first.parts, begin_first), takePolygon(second.parts, begin_second)))
                     return false;
+            }
             return begin_first == first.parts.size() && begin_second == second.parts.size();
         }
         default:
@@ -785,7 +851,10 @@ void summaryOfPolygon(std::span<const Part> rings, String & result)
     const char * ending = rings.size() == 1 ? ":" : (rings.empty() ? "s" : "s:");
     fmt::format_to(std::back_inserter(result), "Polygon[] with {} ring{}", rings.size(), ending);
     for (size_t i = 0; i < rings.size(); ++i)
+    {
+        checkInterrupt();
         fmt::format_to(std::back_inserter(result), "\n   ring {} has {} points", i, rings[i].size);
+    }
 }
 
 void summaryOfElements(std::string_view name, size_t count, String & result)
@@ -808,7 +877,10 @@ void summary(const GeometryView & geometry, String & result)
             const size_t count = pointCount(geometry);
             summaryOfElements("MultiPoint", count, result);
             for (size_t i = 0; i < count; ++i)
+            {
+                checkInterruptAtStep(i);
                 result += "\n  Point[]";
+            }
             return;
         }
         case GeometryType::LineString:
@@ -817,7 +889,10 @@ void summary(const GeometryView & geometry, String & result)
         case GeometryType::MultiLineString:
             summaryOfElements("MultiLineString", geometry.parts.size(), result);
             for (const Part & line : geometry.parts)
+            {
+                checkInterrupt();
                 fmt::format_to(std::back_inserter(result), "\n  LineString[] with {} points", line.size);
+            }
             return;
         case GeometryType::Ring:
         case GeometryType::Box:
@@ -828,6 +903,7 @@ void summary(const GeometryView & geometry, String & result)
             summaryOfElements("MultiPolygon", elementCount(geometry), result);
             forEachPolygon(geometry, [&](std::span<const Part> rings)
             {
+                checkInterrupt();
                 result += "\n  ";
                 summaryOfPolygon(rings, result);
             });
@@ -849,11 +925,14 @@ void dump(const GeometryView & geometry, GeometryDump & result)
         case GeometryType::MultiPoint:
         {
             result.clear(1);
+            reserveElements(result, pointCount(geometry));
             size_t index = 0;
             for (const Part & part : geometry.parts)
             {
                 for (size_t i = 0; i < part.size; ++i)
                 {
+                    /// Every element is a geometry with its own memory.
+                    checkInterrupt();
                     Geometry & element = result.next();
                     element.clear(GeometryType::Point);
                     element.add(part.data[i]);
@@ -865,9 +944,11 @@ void dump(const GeometryView & geometry, GeometryDump & result)
         case GeometryType::MultiLineString:
         {
             result.clear(1);
+            reserveElements(result, geometry.parts.size());
             size_t index = 0;
             for (const Part & line : geometry.parts)
             {
+                checkInterrupt();
                 Geometry & element = result.next();
                 element.clear(GeometryType::LineString);
                 element.add(line.points());
@@ -878,9 +959,11 @@ void dump(const GeometryView & geometry, GeometryDump & result)
         case GeometryType::MultiPolygon:
         {
             result.clear(1);
+            reserveElements(result, elementCount(geometry));
             size_t index = 0;
             forEachPolygon(geometry, [&](std::span<const Part> rings)
             {
+                checkInterrupt();
                 Geometry & element = result.next();
                 element.clear(GeometryType::Polygon);
                 addPolygonRings(element, rings);
@@ -903,11 +986,14 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
         case GeometryType::LineString:
         {
             result.clear(1, 1);
+            reserveElements(result, pointCount(geometry));
             size_t index = 0;
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     result.points.push_back(part.data[i]);
                     appendPath(result.paths, {++index});
                 }
@@ -917,11 +1003,14 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
         case GeometryType::MultiPoint:
         {
             result.clear(1, 2);
+            reserveElements(result, pointCount(geometry));
             size_t index = 0;
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     result.points.push_back(part.data[i]);
                     appendPath(result.paths, {++index, 1});
                 }
@@ -934,11 +1023,14 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
         case GeometryType::Polygon:
         {
             result.clear(1, 2);
+            reserveElements(result, pointCount(geometry));
             const auto parts = geometry.type == GeometryType::MultiLineString ? geometry.parts : ringsOfPolygon(geometry);
             for (size_t part = 0; part < parts.size(); ++part)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < parts[part].size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     result.points.push_back(parts[part].data[i]);
                     appendPath(result.paths, {part + 1, i + 1});
                 }
@@ -948,14 +1040,17 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
         case GeometryType::MultiPolygon:
         {
             result.clear(1, 3);
+            reserveElements(result, pointCount(geometry));
             size_t polygon = 0;
             forEachPolygon(geometry, [&](std::span<const Part> rings)
             {
                 ++polygon;
                 for (size_t ring = 0; ring < rings.size(); ++ring)
                 {
+                    checkInterrupt();
                     for (size_t i = 0; i < rings[ring].size; ++i)
                     {
+                        checkInterruptAtStep(i);
                         result.points.push_back(rings[ring].data[i]);
                         appendPath(result.paths, {polygon, ring + 1, i + 1});
                     }
@@ -973,8 +1068,10 @@ void dumpRings(const GeometryView & geometry, GeometryDump & result)
 
     result.clear(1);
     const auto rings = ringsOfPolygon(geometry);
+    reserveElements(result, rings.size());
     for (size_t i = 0; i < rings.size(); ++i)
     {
+        checkInterrupt();
         Geometry & element = result.next();
         element.clear(GeometryType::Polygon);
         element.addPart(rings[i].points());
@@ -985,13 +1082,17 @@ void dumpRings(const GeometryView & geometry, GeometryDump & result)
 namespace
 {
 
-/// The segments of a line or of a ring (with the closing segment if the ring is not closed).
+/// The segments of a line or of a ring (with the closing segment if the ring is not closed):
+/// not more of them than the points.
 template <typename AddPath>
 void dumpSegmentsOfPart(const Part & part, bool is_ring, PointDump & result, AddPath && add_path)
 {
+    /// A geometry can have millions of lines or rings: one of them is a step.
+    checkInterrupt();
     size_t index = 0;
     for (size_t i = 1; i < part.size; ++i)
     {
+        checkInterruptAtStep(i);
         result.points.push_back(part.data[i - 1]);
         result.points.push_back(part.data[i]);
         add_path(++index);
@@ -1016,6 +1117,7 @@ void dumpSegments(const GeometryView & geometry, PointDump & result)
             return;
         case GeometryType::LineString:
             result.clear(2, 1);
+            reserveElements(result, pointCount(geometry));
             for (const Part & part : geometry.parts)
                 dumpSegmentsOfPart(part, false, result, [&](size_t segment) { appendPath(result.paths, {segment}); });
             return;
@@ -1025,6 +1127,7 @@ void dumpSegments(const GeometryView & geometry, PointDump & result)
         case GeometryType::Polygon:
         {
             result.clear(2, 2);
+            reserveElements(result, pointCount(geometry));
             const bool is_ring = geometry.type != GeometryType::MultiLineString;
             const auto parts = is_ring ? ringsOfPolygon(geometry) : geometry.parts;
             for (size_t part = 0; part < parts.size(); ++part)
@@ -1035,6 +1138,7 @@ void dumpSegments(const GeometryView & geometry, PointDump & result)
         case GeometryType::MultiPolygon:
         {
             result.clear(2, 3);
+            reserveElements(result, pointCount(geometry));
             size_t polygon = 0;
             forEachPolygon(geometry, [&](std::span<const Part> rings)
             {

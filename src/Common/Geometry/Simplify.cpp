@@ -37,9 +37,11 @@ void forEachPolygon(const GeometryView & geometry, F && f)
     size_t begin = 0;
     while (begin < parts.size())
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < parts.size() && !parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
         /// A polygon without rings is one empty exterior ring.
         if (end - begin == 1 && parts[begin].size == 0)
             f(parts.subspan(begin, 0));
@@ -79,6 +81,7 @@ void appendWithoutCollinearPoints(PointsView points, Vector<Point> & out)
     Point a = points[0];
     for (size_t i = 1; i + 1 < n; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & p = points[i];
         const Point & b = points[i + 1];
         bool keep = true;
@@ -111,7 +114,7 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
 {
     const size_t n = points.size();
     Vector<UInt8> & keep = memory.keep;
-    keep.assign(n, 0);
+    assignWithInterrupt(keep, n, 0);
     keep[0] = 1;
     keep[n - 1] = 1;
     size_t kept = 2;
@@ -128,6 +131,7 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
             continue;
 
         /// Every range is searched for its farthest point, and the ranges can shrink by one point at a time.
+        /// The search of a range of millions of points looks at the query in its loop as well.
         checkInterrupt(j - i);
         const Point & a = points[i];
         const Point & b = points[j];
@@ -141,7 +145,7 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
         if (squared_length < std::numeric_limits<Float64>::epsilon())
         {
             /// The ends of the range are (almost) one point: the distances to it.
-            for (size_t k = i + 1; k < j; ++k)
+            forEachIndexWithInterrupt(i + 1, j, [&](size_t k)
             {
                 const Float64 cax = points[k].x - a.x;
                 const Float64 cay = points[k].y - a.y;
@@ -151,12 +155,12 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
                     best = distance;
                     split = k;
                 }
-            }
+            });
             threshold = squared_tolerance;
         }
         else
         {
-            for (size_t k = i + 1; k < j; ++k)
+            forEachIndexWithInterrupt(i + 1, j, [&](size_t k)
             {
                 const Point & p = points[k];
                 const Float64 cax = p.x - a.x;
@@ -183,7 +187,7 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
                     best = distance;
                     split = k;
                 }
-            }
+            });
             threshold = squared_tolerance * squared_length;
         }
 
@@ -198,8 +202,11 @@ void appendDouglasPeucker(PointsView points, Float64 tolerance, size_t min_point
     }
 
     for (size_t i = 0; i < n; ++i)
+    {
+        checkInterruptAtStep(i);
         if (keep[i])
             out.push_back(points[i]);
+    }
 }
 
 void appendSimplified(PointsView points, Float64 tolerance, size_t min_points, SimplifyMemory & memory, Vector<Point> & out)
@@ -236,6 +243,7 @@ bool appendSimplifiedPolygon(
 {
     for (size_t ring = 0; ring < rings.size(); ++ring)
     {
+        checkInterrupt();
         const size_t begin = result.points.size();
         /// Only the exterior ring is protected from collapsing: the holes use the filter of collinear points
         /// with the tolerance 0 even when the exterior ring does not.
@@ -290,14 +298,16 @@ public:
         : area(memory_.area), heap(memory_.heap), position(memory_.position)
     {
         const size_t n = area.size();
-        heap.resize(n);
-        position.resize(n);
-        for (size_t i = 0; i < n; ++i)
-            heap[i] = i;
+        resizeWithInterrupt(heap, n);
+        resizeWithInterrupt(position, n);
+        forEachIndexWithInterrupt(0, n, [&](size_t i) { heap[i] = i; });
         /// The same order as of a stable sort by area. The areas are not NaN.
         interruptibleSort(heap.begin(), heap.end(), [&](size_t a, size_t b) { return area[a] < area[b] || (area[a] == area[b] && a < b); });
         for (size_t i = 0; i < n; ++i)
+        {
+            checkInterruptAtStep(i);
             position[heap[i]] = i;
+        }
         size = n;
     }
 
@@ -380,20 +390,19 @@ void calculateEffectiveAreas(PointsView points, size_t min_points, EffectiveArea
 {
     const size_t n = points.size();
     Vector<Float64> & area = memory.area;
-    area.assign(n, max_effective_area);
-    for (size_t i = 1; i + 1 < n; ++i)
-        area[i] = triangleArea(points[i - 1], points[i], points[i + 1]);
-    memory.effective.assign(n, max_effective_area);
+    assignWithInterrupt(area, n, max_effective_area);
+    forEachIndexWithInterrupt(1, n - 1, [&](size_t i) { area[i] = triangleArea(points[i - 1], points[i], points[i + 1]); });
+    assignWithInterrupt(memory.effective, n, max_effective_area);
 
     Vector<size_t> & previous = memory.previous;
     Vector<size_t> & next = memory.next;
-    previous.resize(n);
-    next.resize(n);
-    for (size_t i = 0; i < n; ++i)
+    resizeWithInterrupt(previous, n);
+    resizeWithInterrupt(next, n);
+    forEachIndexWithInterrupt(0, n, [&](size_t i)
     {
         previous[i] = i == 0 ? 0 : i - 1; /// Not used for the first point.
         next[i] = i + 1;
-    }
+    });
 
     AreaHeap heap(memory);
     size_t remaining = n;
@@ -435,8 +444,11 @@ void appendSimplifiedVW(PointsView points, Float64 tolerance, size_t min_points,
     }
     calculateEffectiveAreas(points, min_points, memory);
     for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (memory.effective[i] >= tolerance)
             out.push_back(points[i]);
+    }
 }
 
 /// Returns false, with nothing appended, if the exterior ring has less than four points after simplification.
@@ -445,6 +457,7 @@ bool appendSimplifiedPolygonVW(std::span<const Part> rings, Float64 tolerance, E
     const size_t parts_begin = result.part_ends.size();
     for (size_t ring = 0; ring < rings.size(); ++ring)
     {
+        checkInterrupt();
         const size_t begin = result.points.size();
         appendSimplifiedVW(rings[ring].points(), tolerance, ring == 0 ? 4 : 2, memory, result.points);
         if (result.points.size() - begin < 4)
@@ -474,6 +487,8 @@ void smoothLine(const Vector<Point> & in, Vector<Point> & out)
         out.insert(out.end(), in.begin(), in.end());
         return;
     }
+    /// The memory of the result at once: an array of millions of points is not copied while it grows.
+    out.reserve(2 * n);
     out.push_back(in[0]);
     /// Every iteration doubles the number of the points. A long line looks at the query in its loop;
     /// the short lines of a geometry of many lines are counted.
@@ -501,6 +516,7 @@ void smoothRing(const Vector<Point> & in, Vector<Point> & out)
         out.insert(out.end(), in.begin(), in.end());
         return;
     }
+    out.reserve(2 * n);
     checkInterrupt(n & (interrupt_period - 1));
     for (size_t i = 0; i + 1 < n; ++i)
     {
@@ -537,7 +553,8 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
     Vector<Point> other_buffer;
     auto append_smoothed = [&](PointsView points)
     {
-        buffer.assign(points.begin(), points.end());
+        buffer.clear();
+        appendWithInterrupt(buffer, points);
         for (Int64 i = 0; i < iterations; ++i)
         {
             if (is_areal && !preserve_end_points)
@@ -567,6 +584,7 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 append_smoothed(part.points());
                 result.endPart();
             }
@@ -578,6 +596,7 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
             result.clear(GeometryType::Polygon);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.size == 0)
                     continue;
                 append_smoothed(part.points());
@@ -591,6 +610,7 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
             {
                 for (const Part & part : rings)
                 {
+                    checkInterrupt();
                     if (part.size == 0)
                         continue;
                     append_smoothed(part.points());
@@ -641,6 +661,7 @@ bool simplifyPreserveCollapsed(const GeometryView & geometry, Float64 tolerance,
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.size != 0
                     && appendSimplifiedLine(part.points(), tolerance, preserve_collapsed, memory, result.points, is_modified))
                 {
@@ -711,6 +732,7 @@ bool simplifyVW(const GeometryView & geometry, Float64 area_tolerance, Geometry 
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 appendSimplifiedVW(part.points(), area_tolerance, 2, memory, result.points);
                 result.endPart();
             }

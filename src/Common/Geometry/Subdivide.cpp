@@ -42,6 +42,13 @@ class Subdivider
 public:
     Subdivider(size_t max_vertices_, Vector<Geometry> & result_) : max_vertices(max_vertices_), result(result_) {}
 
+    /// The next piece of the result. A geometry of tens of millions of points has millions of pieces.
+    Geometry & addPiece(GeometryType type)
+    {
+        growIfFullWithInterrupt(result);
+        return result.emplace_back(type);
+    }
+
     /// The first division of a polygon that has too many points: `rings` are its rings as they are given,
     /// and `polygon` has them closed and oriented. The line of the cut is found in the rings as they are given:
     /// of the vertices at the same distance from the middle PostGIS takes the first one.
@@ -54,6 +61,7 @@ public:
         ring_starts.clear();
         for (size_t i = 0; i < rings.size(); ++i)
         {
+            checkInterrupt();
             const PointsView ring = rings[i];
             if (ring.size() < 3)
                 continue;
@@ -66,6 +74,8 @@ public:
                 size_t index = from;
                 for (size_t step = 1; step < count; ++step)
                 {
+                    /// A ring can begin with millions of equal points.
+                    checkInterruptAtStep(step);
                     if (is_forward)
                         index = index + 1 == count ? 0 : index + 1;
                     else
@@ -86,7 +96,8 @@ public:
             if (previous != count && next != count && isOnSegment(ring[previous], ring[next], ring[start]))
                 ring_starts.push_back(ring[start]);
         }
-        std::sort(ring_starts.begin(), ring_starts.end(), isLess);
+        /// The points are only looked up, so the order of the equal ones does not matter.
+        interruptibleSort(ring_starts.begin(), ring_starts.end(), [](const Point & a, const Point & b) { return isLess(a, b); });
 
         /// If the rings have common points is not known yet.
         Cut cut;
@@ -112,6 +123,7 @@ public:
             Vector<PointsView> rings(polygon.ringCount());
             for (size_t i = 0; i < rings.size(); ++i)
                 rings[i] = polygon.ring(i);
+            checkInterruptAfterPass(rings.size());
             has_cut = findPolygonCut(rings, cut);
         }
 
@@ -122,6 +134,7 @@ public:
         else
         {
             Detail::ClipRings piece = polygon;
+            checkInterruptAfterPass(piece.points.size());
             removeVerticesOnSegments(piece, false);
             writePolygon(piece);
         }
@@ -162,6 +175,7 @@ public:
             const size_t polygon_count = levels[depth].polygons.polygonCount();
             for (size_t i = 0; i < polygon_count; ++i)
             {
+                checkInterrupt();
                 Detail::ClipRings child;
                 std::swap(child, levels[depth].polygon);
                 child.clear();
@@ -169,8 +183,9 @@ public:
                     const Geometry & polygons = levels[depth].polygons;
                     for (size_t part = polygons.polygonBegin(i); part < polygons.polygonEnd(i); ++part)
                     {
+                        checkInterrupt();
                         const PointsView ring = polygons.part(part);
-                        child.points.insert(child.points.end(), ring.begin(), ring.end());
+                        appendWithInterrupt(child.points, ring.data(), ring.data() + ring.size());
                         child.ring_ends.push_back(child.points.size());
                     }
                 }
@@ -199,11 +214,13 @@ public:
         size_t hole_points = 0;
         for (size_t i = 1; i < rings.size(); ++i)
             hole_points += rings[i].size();
+        checkInterruptAfterPass(rings.size());
         if (rings.size() > 1 && hole_points >= rings[0].size())
         {
             Float64 biggest_area = -1;
             for (size_t i = 1; i < rings.size(); ++i)
             {
+                checkInterrupt();
                 const Float64 area = std::abs(Detail::doubledClockwiseArea(rings[i]));
                 if (area >= biggest_area)
                 {
@@ -217,7 +234,7 @@ public:
         const Float64 middle = low / 2 + high / 2;
         cut.value = middle;
         Float64 nearest_distance = std::numeric_limits<Float64>::infinity();
-        for (const Point & point : rings[chosen])
+        forEachWithInterrupt(rings[chosen], [&](const Point & point)
         {
             const Float64 distance = std::abs(cut.across(point) - middle);
             if (distance < nearest_distance)
@@ -225,7 +242,7 @@ public:
                 nearest_distance = distance;
                 cut.value = cut.across(point);
             }
-        }
+        });
 
         /// PostGIS compares the coordinates with this tolerance here.
         constexpr Float64 tolerance = 1e-12;
@@ -244,7 +261,7 @@ public:
         Cut cut;
         if (line.size() <= max_vertices || depth >= max_depth || !findMiddleCut(line, cut))
         {
-            result.emplace_back(GeometryType::LineString).add(line);
+            addPiece(GeometryType::LineString).add(line);
             return;
         }
 
@@ -273,6 +290,8 @@ public:
             Point previous = line[0];
             for (size_t i = 1; i < line.size(); ++i)
             {
+                /// The points of the line are counted above, but a pass over millions of them is a long loop by itself.
+                checkInterruptAtStep(i);
                 const Point & current = line[i];
                 if (current == previous)
                     continue;
@@ -317,7 +336,18 @@ public:
     void dividePoints(Vector<Point> & points)
     {
         interruptibleSort(points.begin(), points.end(), [](const Point & a, const Point & b) { return isLess(a, b); });
-        points.erase(std::unique(points.begin(), points.end()), points.end());
+        /// As `std::unique` does it: the first one of the equal points stays.
+        size_t kept = 0;
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            if (kept == 0 || !(points[kept - 1] == points[i]))
+            {
+                points[kept] = points[i];
+                ++kept;
+            }
+        }
+        points.resize(kept);
 
         dividePoints(points.data(), points.size(), 0);
     }
@@ -340,6 +370,7 @@ public:
 
         /// The order of the points of a half is kept. A point on the line of the cut goes to the lower half.
         Point * middle = std::stable_partition(points, points + count, [&](const Point & point) { return cut.across(point) <= cut.value; });
+        checkInterruptAfterPass(count);
         const size_t lower_count = static_cast<size_t>(middle - points);
         if (lower_count == 0 || lower_count == count)
         {
@@ -394,6 +425,7 @@ private:
         size_t kept = 1;
         for (size_t i = 1; i + 1 < count; ++i)
         {
+            checkInterruptAtStep(i);
             if (!isOnSegment(points[kept - 1], points[i + 1], points[i]))
             {
                 points[kept] = points[i];
@@ -420,9 +452,10 @@ private:
             size_t begin = 0;
             for (const UInt64 end : polygon.ring_ends)
             {
+                checkInterrupt();
                 /// Without the last point of the ring, which is the first one.
                 if (end > begin)
-                    repeated_points.insert(repeated_points.end(), polygon.points.begin() + begin, polygon.points.begin() + end - 1);
+                    appendWithInterrupt(repeated_points, polygon.points.data() + begin, polygon.points.data() + end - 1);
                 begin = end;
             }
             interruptibleSort(repeated_points.begin(), repeated_points.end(), [](const Point & a, const Point & b) { return isLess(a, b); });
@@ -434,6 +467,7 @@ private:
                 size_t next = i + 1;
                 while (next < repeated_points.size() && repeated_points[next] == repeated_points[i])
                     ++next;
+                checkInterrupt(next - i);
                 if (next > i + 1)
                 {
                     repeated_points[count] = repeated_points[i];
@@ -465,6 +499,7 @@ private:
         size_t begin = 0;
         for (UInt64 & ring_end : polygon.ring_ends)
         {
+            checkInterrupt();
             const size_t end = ring_end;
             const PointsView ring(polygon.points.data() + begin, end - begin);
             const size_t kept_begin = kept_points.size();
@@ -474,6 +509,7 @@ private:
                 kept_points.push_back(ring[0]);
             for (size_t i = 1; i + 1 < ring.size(); ++i)
             {
+                checkInterruptAtStep(i);
                 if (!isOnSegment(kept_points.back(), ring[i + 1], ring[i]) || is_ring_start(ring[i]))
                     kept_points.push_back(ring[i]);
                 else if (is_touch_point(ring[i]))
@@ -495,6 +531,7 @@ private:
                 else
                 {
                     kept_points.erase(kept_points.begin() + kept_begin);
+                    checkInterruptAfterPass(kept_count);
                     --kept_count;
                 }
             }
@@ -509,7 +546,7 @@ private:
             {
                 /// It is not a ring without these points: it stays as it is.
                 kept_points.resize(kept_begin);
-                kept_points.insert(kept_points.end(), ring.begin(), ring.end());
+                appendWithInterrupt(kept_points, ring.data(), ring.data() + ring.size());
             }
 
             begin = end;
@@ -535,26 +572,30 @@ private:
         /// The last piece goes before the first one, and their common point is left once.
         const size_t first_size = ends[first_piece] - begin;
         const size_t last_size = points.size() - last_begin;
-        std::rotate(points.begin() + begin, points.begin() + last_begin, points.end());
+        rotateWithInterrupt(points.data() + begin, points.data() + last_begin, points.data() + points.size());
         points.erase(points.begin() + begin + last_size);
+        checkInterruptAfterPass(points.size() - begin);
 
         /// The pieces between them are after the joined piece.
         ends[first_piece] = begin + last_size + first_size - 1;
         for (size_t i = first_piece + 1; i + 1 < ends.size(); ++i)
             ends[i] += last_size - 1;
+        checkInterruptAfterPass(ends.size());
         ends.pop_back();
     }
 
     void writePoints(const Point * points, size_t count)
     {
-        result.emplace_back(count == 1 ? GeometryType::Point : GeometryType::MultiPoint).add(PointsView(points, count));
+        addPiece(count == 1 ? GeometryType::Point : GeometryType::MultiPoint).add(PointsView(points, count));
     }
 
     void writePolygon(const Detail::ClipRings & polygon)
     {
-        Geometry & piece = result.emplace_back(GeometryType::Polygon);
+        Geometry & piece = addPiece(GeometryType::Polygon);
         piece.points = polygon.points;
         piece.part_ends = polygon.ring_ends;
+        /// A polygon that cannot be divided further can still have many points.
+        checkInterruptAfterPass(polygon.points.size());
     }
 
     /// The direction of the line that divides the points: across the longer side of their bounding box,
@@ -568,13 +609,14 @@ private:
         Float64 max_y = -infinity;
         for (const PointsView ring : rings)
         {
-            for (const Point & point : ring)
+            checkInterrupt();
+            forEachWithInterrupt(ring, [&](const Point & point)
             {
                 min_x = std::min(min_x, point.x);
                 max_x = std::max(max_x, point.x);
                 min_y = std::min(min_y, point.y);
                 max_y = std::max(max_y, point.y);
-            }
+            });
         }
         if (!(min_x <= max_x))
             return false;
@@ -656,7 +698,10 @@ void subdivide(const GeometryView & geometry, Int64 max_vertices, Vector<Geometr
             Vector<Point> points;
             points.reserve(count);
             for (const Part & part : geometry.parts)
-                points.insert(points.end(), part.data, part.data + part.size);
+            {
+                checkInterrupt();
+                appendWithInterrupt(points, part.data, part.data + part.size);
+            }
             subdivider.dividePoints(points);
             break;
         }
@@ -664,6 +709,7 @@ void subdivide(const GeometryView & geometry, Int64 max_vertices, Vector<Geometr
         {
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.size > limit)
                     check_coordinates();
                 subdivider.divideLine(part.points(), 0);
@@ -692,6 +738,7 @@ void subdivide(const GeometryView & geometry, Int64 max_vertices, Vector<Geometr
                 if (count != 0 && count <= limit)
                 {
                     /// The polygon as it is.
+                    growIfFullWithInterrupt(result);
                     Geometry & piece = result.emplace_back(is_ring ? GeometryType::Ring : GeometryType::Polygon);
                     for (size_t i = begin; i < end; ++i)
                     {
@@ -712,6 +759,7 @@ void subdivide(const GeometryView & geometry, Int64 max_vertices, Vector<Geometr
                         rings.push_back(parts[begin].points());
                         for (size_t i = begin + 1; i < end; ++i)
                         {
+                            checkInterrupt();
                             Detail::appendOrientedRing(parts[i].points(), false, polygon);
                             rings.push_back(parts[i].points());
                         }

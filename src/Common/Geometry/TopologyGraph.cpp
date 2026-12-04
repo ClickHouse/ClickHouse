@@ -47,13 +47,13 @@ NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 hashCoordinate(UInt64 hash, Float64 value)
 Box boxOf(PointsView points)
 {
     Box box(points[0], points[0]);
-    for (const Point & point : points)
+    forEachWithInterrupt(points, [&](const Point & point)
     {
         box.min_corner.x = std::min(box.min_corner.x, point.x);
         box.min_corner.y = std::min(box.min_corner.y, point.y);
         box.max_corner.x = std::max(box.max_corner.x, point.x);
         box.max_corner.y = std::max(box.max_corner.y, point.y);
-    }
+    });
     return box;
 }
 
@@ -90,8 +90,7 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
 {
     const size_t count = boxes.size();
     order.resize(count);
-    for (size_t i = 0; i < count; ++i)
-        order[i] = static_cast<UInt32>(i);
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { order[i] = static_cast<UInt32>(i); });
     if (count < 2)
         return;
     checkInterrupt(count);
@@ -101,10 +100,15 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
     /// The entries of the level that is being packed (the boxes, then the nodes), and for every entry the list
     /// of the boxes under it in the order of the search: its first and last box, linked by `next`.
     Vector<Box> entry_boxes(boxes.begin(), boxes.end());
+    checkInterruptAfterPass(count);
     Vector<UInt32> entry_first(order);
+    checkInterruptAfterPass(count);
     Vector<UInt32> entry_last(order);
+    checkInterruptAfterPass(count);
     Vector<UInt32> next(count, none);
+    checkInterruptAfterPass(count);
     Vector<UInt32> entries(order);
+    checkInterruptAfterPass(count);
     Vector<Box> parent_boxes;
     Vector<UInt32> parent_first;
     Vector<UInt32> parent_last;
@@ -140,6 +144,7 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
             /// The nodes of the slice.
             for (size_t i = begin; i < end; ++i)
             {
+                checkInterruptAtStep(i);
                 const UInt32 entry = entries[i];
                 if ((i - begin) % node_capacity == 0)
                 {
@@ -168,6 +173,7 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
             for (size_t parent = 0; parent < parent_first.size(); ++parent)
                 for (UInt32 i = parent_first[parent];; i = next[i])
                 {
+                    checkInterruptAtStep(position);
                     order[position++] = i;
                     if (i == parent_last[parent])
                         break;
@@ -179,8 +185,7 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
         std::swap(entry_first, parent_first);
         std::swap(entry_last, parent_last);
         entries.resize(entry_boxes.size());
-        for (size_t i = 0; i < entries.size(); ++i)
-            entries[i] = static_cast<UInt32>(i);
+        forEachIndexWithInterrupt(0, entries.size(), [&](size_t i) { entries[i] = static_cast<UInt32>(i); });
     }
 }
 
@@ -197,6 +202,7 @@ bool isCounterClockwise(PointsView ring)
     size_t up_high_index = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = ring[i].y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -214,6 +220,7 @@ bool isCounterClockwise(PointsView ring)
     size_t down_low_index = up_high_index;
     do
     {
+        checkInterrupt();
         down_low_index = (down_low_index + 1) % count;
     } while (down_low_index != up_high_index && ring[down_low_index].y == up_high.y);
 
@@ -253,6 +260,7 @@ void SegmentLocator::add(const GeometryView & geometry)
 {
     for (const Part & part : geometry.parts)
         add(part.points());
+    checkInterruptAfterPass(geometry.parts.size());
 }
 
 bool SegmentLocator::useIndex()
@@ -269,9 +277,11 @@ bool SegmentLocator::useIndex()
     box_segment.clear();
     for (size_t line = 0; line < lines.size(); ++line)
     {
+        checkInterrupt();
         const PointsView points = lines[line];
         for (size_t i = 0; i + 1 < points.size(); i += segments_per_box)
         {
+            checkInterrupt();
             const size_t end = std::min(points.size(), i + segments_per_box + 1);
             boxes.push_back(boxOf(points.subspan(i, end - i)));
             box_line.push_back(static_cast<UInt32>(line));
@@ -306,9 +316,14 @@ void SegmentLocator::forSegmentsNear(const Box & box, OnSegment && on_segment)
 
     checkInterrupt(segment_count);
     for (const PointsView points : lines)
+    {
         for (size_t i = 0; i + 1 < points.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             if (on_segment(points[i], points[i + 1]))
                 return;
+        }
+    }
 }
 
 Int8 SegmentLocator::locateInArea(const Point & point)
@@ -349,7 +364,7 @@ bool TopologyGraph::mergeEdges(const SegmentStrings & noded, OnNew && on_new, On
     size_t table_size = 16;
     while (table_size < 2 * noded.size())
         table_size *= 2;
-    merge_table.assign(table_size, none);
+    assignWithInterrupt(merge_table, table_size, none);
     const size_t mask = table_size - 1;
 
     /// The first two points of an edge read in the direction that does not depend on how the edge is written:
@@ -404,7 +419,7 @@ bool TopologyGraph::mergeEdges(const SegmentStrings & noded, OnNew && on_new, On
         {
             const UInt32 edge = static_cast<UInt32>(edge_ends.size());
             merge_table[slot] = edge;
-            points.insert(points.end(), line.begin(), line.end());
+            appendWithInterrupt(points, line);
             edge_ends.push_back(static_cast<UInt32>(points.size()));
             on_new(edge, noded.tags[i]);
         }
@@ -537,15 +552,18 @@ bool TopologyGraph::buildWindingEdges(const SegmentStrings & noded)
         return false;
 
     /// The passages in the order of the edges.
-    passage_begin.assign(edgeCount() + 1, 0);
-    for (const Passage & passage : passages)
-        ++passage_begin[passage.edge + 1];
-    for (size_t edge = 0; edge < edgeCount(); ++edge)
-        passage_begin[edge + 1] += passage_begin[edge];
-    sorted_passages.resize(passages.size());
+    assignWithInterrupt(passage_begin, edgeCount() + 1, 0);
+    forEachWithInterrupt(passages, [&](const Passage & passage) { ++passage_begin[passage.edge + 1]; });
+    forEachIndexWithInterrupt(0, edgeCount(), [&](size_t edge) { passage_begin[edge + 1] += passage_begin[edge]; });
+    resizeWithInterrupt(sorted_passages, passages.size());
     sort_buffer.assign(passage_begin.begin(), passage_begin.end());
-    for (const Passage & passage : passages)
+    checkInterruptAfterPass(edgeCount());
+    for (size_t i = 0; i < passages.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        const Passage & passage = passages[i];
         sorted_passages[sort_buffer[passage.edge]++] = passage;
+    }
 
     buildStars();
     return true;
@@ -572,7 +590,7 @@ void TopologyGraph::buildSeparateEdges(const SegmentStrings & lines)
         checkInterrupt(line.size());
         if (line.size() < 2)
             continue;
-        points.insert(points.end(), line.begin(), line.end());
+        appendWithInterrupt(points, line);
         edge_ends.push_back(static_cast<UInt32>(points.size()));
     }
     buildStars();
@@ -595,14 +613,14 @@ bool TopologyGraph::lessAngle(UInt32 a, UInt32 b) const
 void TopologyGraph::buildStars()
 {
     const size_t count = halfEdgeCount();
-    origin_next.resize(count);
-    node_of.resize(count);
+    resizeWithInterrupt(origin_next, count);
+    resizeWithInterrupt(node_of, count);
     node_edge.clear();
     node_first.clear();
-    flags.assign(count, 0);
+    assignWithInterrupt(flags, count, 0);
 
     /// The half-edges in the order of their origins: the ones of a node are together.
-    origin_keys.resize(count);
+    resizeWithInterrupt(origin_keys, count);
     for (size_t i = 0; i < count; ++i)
     {
         checkInterrupt();
@@ -633,8 +651,22 @@ void TopologyGraph::buildStars()
         /// predicate is exact; the sorts used here stay in bounds even if it is not.
         star_buffer.clear();
         for (size_t i = begin; i < end; ++i)
+        {
+            checkInterruptAtStep(i - begin);
             star_buffer.push_back(origin_keys[i].half_edge);
-        if (star_buffer.size() > 16)
+        }
+        if (star_buffer.size() >= interrupt_period)
+        {
+            /// Millions of lines can meet in one point. The half-edges of one direction stay in the order of
+            /// a stable sort, so the range is not divided before the sort as `interruptibleSort` does it:
+            /// the comparison counts the steps, and that is nothing next to its exact predicate.
+            std::stable_sort(star_buffer.begin(), star_buffer.end(), [&](UInt32 a, UInt32 b)
+            {
+                checkInterrupt();
+                return lessAngle(a, b);
+            });
+        }
+        else if (star_buffer.size() > 16)
             std::stable_sort(star_buffer.begin(), star_buffer.end(), [&](UInt32 a, UInt32 b) { return lessAngle(a, b); });
         else
         {
@@ -651,6 +683,7 @@ void TopologyGraph::buildStars()
         node_first.push_back(star_buffer[0]);
         for (size_t i = 0; i < star_buffer.size(); ++i)
         {
+            checkInterruptAtStep(i);
             node_of[star_buffer[i]] = node;
             origin_next[star_buffer[i]] = star_buffer[i + 1 == star_buffer.size() ? 0 : i + 1];
         }
@@ -710,6 +743,7 @@ void TopologyGraph::propagateLinearLocations(int index, bool is_input_line)
     stack.clear();
     for (size_t i = halfEdgeCount(); i > 0; --i)
     {
+        checkInterruptAtStep(i);
         const EdgeLabel & edge_label = label(static_cast<UInt32>(i - 1));
         if (edge_label.isLinear(index) && !edge_label.isLineLocationUnknown(index))
             stack.push_back(static_cast<UInt32>(i - 1));
@@ -756,9 +790,12 @@ bool TopologyGraph::labelOverlay(const OverlayInput & input)
 
     /// 3. A collapsed boundary whose location is still not known is in the area if it is of a hole.
     for (EdgeLabel & edge_label : labels)
+    {
+        checkInterrupt();
         for (int index = 0; index < 2; ++index)
             if (edge_label.isLineLocationUnknown(index) && edge_label.isCollapse(index))
                 edge_label.line[index] = edge_label.is_hole[index] ? LocationInterior : LocationExterior;
+    }
 
     for (int index = 0; index < 2; ++index)
         if (index == 0 || input.hasEdges(index))
@@ -767,6 +804,7 @@ bool TopologyGraph::labelOverlay(const OverlayInput & input)
     /// 4. The edges that are not connected to the other geometry: where their ends are in it.
     for (size_t edge = 0; edge < edgeCount(); ++edge)
     {
+        checkInterruptAtStep(edge);
         EdgeLabel & edge_label = labels[edge];
         for (int index = 0; index < 2; ++index)
         {
@@ -790,6 +828,7 @@ void TopologyGraph::markResultArea(OperationCode operation)
 {
     for (size_t edge = 0; edge < edgeCount(); ++edge)
     {
+        checkInterruptAtStep(edge);
         const EdgeLabel & edge_label = labels[edge];
         if (!edge_label.isBoundaryEither())
             continue;
@@ -890,12 +929,18 @@ bool TopologyGraph::buildMinimalRing(UInt32 start)
         if (isForward(edge))
         {
             for (size_t i = is_first ? 0 : 1; i < edge_points.size(); ++i)
+            {
+                checkInterruptAtStep(i);
                 add(edge_points[i]);
+            }
         }
         else
         {
             for (size_t i = edge_points.size() - (is_first ? 0 : 1); i > 0; --i)
+            {
+                checkInterruptAtStep(i);
                 add(edge_points[i - 1]);
+            }
         }
 
         ring_of[edge] = ring;
@@ -938,9 +983,10 @@ bool TopologyGraph::placeFreeHoles()
     shell_boxes.clear();
     for (const UInt32 shell : shells)
         shell_boxes.push_back(ring_boxes[shell]);
+    checkInterruptAfterPass(shells.size());
     shell_tree.build(shell_boxes);
     shell_locators.clear();
-    shell_locator_of.assign(shells.size(), none);
+    assignWithInterrupt(shell_locator_of, shells.size(), none);
 
     for (const UInt32 hole : free_holes)
     {
@@ -948,12 +994,14 @@ bool TopologyGraph::placeFreeHoles()
         candidates.clear();
         shell_tree.query(hole_box, [&](UInt32 id) { candidates.push_back(id); });
         checkInterrupt(candidates.size() + 1);
-        std::sort(candidates.begin(), candidates.end());
+        /// The numbers are different, so the order does not depend on the algorithm.
+        interruptibleSort(candidates.begin(), candidates.end(), [](UInt32 a, UInt32 b) { return a < b; });
 
         /// The smallest of the shells that have the hole inside.
         UInt32 containing = none;
         for (const UInt32 candidate : candidates)
         {
+            checkInterrupt();
             const UInt32 shell = shells[candidate];
             const Box & shell_box = ring_boxes[shell];
             /// A free hole does not touch its shell, so it is strictly inside the box of the shell.
@@ -964,6 +1012,7 @@ bool TopologyGraph::placeFreeHoles()
             if (shell_locator_of[candidate] == none)
             {
                 shell_locator_of[candidate] = static_cast<UInt32>(shell_locators.size());
+                growIfFullWithInterrupt(shell_locators);
                 shell_locators.emplace_back();
                 shell_locators.back().add(ringPoints(shell));
             }
@@ -1001,10 +1050,10 @@ bool TopologyGraph::placeFreeHoles()
 bool TopologyGraph::buildPolygons(Geometry & result)
 {
     const size_t count = halfEdgeCount();
-    next_result_max.assign(count, none);
-    max_ring_of.assign(count, none);
-    next_result.assign(count, none);
-    ring_of.assign(count, none);
+    assignWithInterrupt(next_result_max, count, none);
+    assignWithInterrupt(max_ring_of, count, none);
+    assignWithInterrupt(next_result, count, none);
+    assignWithInterrupt(ring_of, count, none);
     ring_points.clear();
     ring_ends.clear();
     ring_is_hole.clear();
@@ -1027,6 +1076,7 @@ bool TopologyGraph::buildPolygons(Geometry & result)
     /// The maximal rings: the closed walks along the linked edges. Such a ring can touch itself.
     for (size_t i = 0; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         if (!(flags[i] & flag_result_area) || max_ring_of[i] != none)
             continue;
         if (!labels.empty() && !labels[i >> 1].isBoundaryEither())
@@ -1065,6 +1115,7 @@ bool TopologyGraph::buildPolygons(Geometry & result)
         edge = start;
         do
         {
+            checkInterrupt();
             if (ring_of[edge] == none && !buildMinimalRing(edge))
                 return false;
             edge = next_result_max[edge];
@@ -1080,6 +1131,7 @@ bool TopologyGraph::buildPolygons(Geometry & result)
                 ++shell_count;
             }
         }
+        checkInterruptAfterPass(ring_ends.size() - first_ring);
         if (shell_count > 1)
             return fail("found two shells in EdgeRing list");
 
@@ -1102,9 +1154,13 @@ bool TopologyGraph::buildPolygons(Geometry & result)
 
     for (const UInt32 shell : shells)
     {
+        checkInterrupt();
         result.addPart(ringPoints(shell));
         for (UInt32 hole = hole_first[shell]; hole != none; hole = hole_next[hole])
+        {
+            checkInterrupt();
             result.addPart(ringPoints(hole));
+        }
         result.endPolygon();
     }
     return true;
@@ -1152,12 +1208,18 @@ void TopologyGraph::addMergedLine(UInt32 start, Geometry & result)
         if (isForward(half_edge))
         {
             for (size_t i = 1; i < edge_points.size(); ++i)
+            {
+                checkInterruptAtStep(i);
                 result.points.push_back(edge_points[i]);
+            }
         }
         else
         {
             for (size_t i = edge_points.size() - 1; i > 0; --i)
+            {
+                checkInterruptAtStep(i);
                 result.points.push_back(edge_points[i - 1]);
+            }
         }
 
         /// The line goes on through a node where exactly two edges of the result meet.
@@ -1180,7 +1242,7 @@ void TopologyGraph::addMergedLine(UInt32 start, Geometry & result)
 
     /// The line has the direction of its first edge.
     if (!isForward(start))
-        std::reverse(result.points.begin() + begin, result.points.end());
+        reverseWithInterrupt(result.points.data() + begin, result.points.data() + result.points.size());
     result.endPart();
 }
 
@@ -1188,11 +1250,12 @@ void TopologyGraph::buildLines(
     const OverlayInput & input, OperationCode operation, bool has_result_area, bool allow_collapse, Geometry & result)
 {
     const int area_index = input.areaIndex();
-    line_degree.assign(node_edge.size(), 0);
+    assignWithInterrupt(line_degree, node_edge.size(), 0);
     has_dropped_collapse_lines = false;
     bool has_lines = false;
     for (size_t edge = 0; edge < edgeCount(); ++edge)
     {
+        checkInterruptAtStep(edge);
         if ((flags[2 * edge] | flags[2 * edge + 1]) & (flag_result_area | flag_result_line))
             continue;
         if (!isResultLine(labels[edge], operation, has_result_area, allow_collapse, area_index))
@@ -1214,11 +1277,17 @@ void TopologyGraph::buildLines(
     /// The lines that start in the nodes where the lines end or branch, and then the closed lines.
     const size_t count = halfEdgeCount();
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if ((flags[i] & flag_result_line) && !(flags[i] & flag_visited) && line_degree[node_of[i]] != 2)
             addMergedLine(static_cast<UInt32>(i), result);
+    }
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if ((flags[i] & flag_result_line) && !(flags[i] & flag_visited))
             addMergedLine(static_cast<UInt32>(i), result);
+    }
 }
 
 void TopologyGraph::buildIntersectionPoints(Geometry & result)
@@ -1250,19 +1319,24 @@ void TopologyGraph::buildIntersectionPoints(Geometry & result)
 
     /// The order of PostGIS: it keeps the nodes in a hash table that, as a rule, lists them from the last one
     /// to the first one in the order of the edges.
-    std::sort(candidates.begin(), candidates.end());
+    /// The half-edges are different, so the order does not depend on the algorithm.
+    interruptibleSort(candidates.begin(), candidates.end(), [](UInt32 a, UInt32 b) { return a < b; });
     for (size_t i = candidates.size(); i > 0; --i)
+    {
+        checkInterruptAtStep(i);
         result.add(origin(candidates[i - 1]));
+    }
 }
 
 
 bool TopologyGraph::computeFaces()
 {
     const size_t count = halfEdgeCount();
-    cycle_of.assign(count, none);
+    assignWithInterrupt(cycle_of, count, none);
     cycle_start.clear();
     for (size_t i = 0; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         if (cycle_of[i] != none)
             continue;
         const UInt32 cycle = static_cast<UInt32>(cycle_start.size());
@@ -1270,6 +1344,7 @@ bool TopologyGraph::computeFaces()
         UInt32 e = static_cast<UInt32>(i);
         do
         {
+            checkInterrupt();
             cycle_of[e] = cycle;
             e = cycleNext(e);
         } while (e != i);
@@ -1279,9 +1354,8 @@ bool TopologyGraph::computeFaces()
     /// The connected parts of the graph, by their nodes. A part is known by its least node,
     /// which is its leftmost node (the lowest of the leftmost ones).
     const size_t node_count = node_edge.size();
-    component_of.resize(node_count);
-    for (size_t i = 0; i < node_count; ++i)
-        component_of[i] = static_cast<UInt32>(i);
+    resizeWithInterrupt(component_of, node_count);
+    forEachIndexWithInterrupt(0, node_count, [&](size_t i) { component_of[i] = static_cast<UInt32>(i); });
     auto find = [&](UInt32 node)
     {
         while (component_of[node] != node)
@@ -1293,6 +1367,7 @@ bool TopologyGraph::computeFaces()
     };
     for (size_t edge = 0; edge < edgeCount(); ++edge)
     {
+        checkInterruptAtStep(edge);
         const UInt32 a = find(node_of[2 * edge]);
         const UInt32 b = find(node_of[2 * edge + 1]);
         /// The least node is the root.
@@ -1305,8 +1380,8 @@ bool TopologyGraph::computeFaces()
     /// The faces: the cycles, where the outer cycle of every part is joined with the cycle of the other parts
     /// that surrounds it, or with the unbounded face (the number `cycle_count`).
     cycle_parent.resize(cycle_count + 1);
-    for (size_t i = 0; i <= cycle_count; ++i)
-        cycle_parent[i] = static_cast<UInt32>(i);
+    checkInterruptAfterPass(cycle_count);
+    forEachIndexWithInterrupt(0, cycle_count + 1, [&](size_t i) { cycle_parent[i] = static_cast<UInt32>(i); });
     auto find_face = [&](UInt32 cycle)
     {
         while (cycle_parent[cycle] != cycle)
@@ -1319,13 +1394,16 @@ bool TopologyGraph::computeFaces()
 
     size_t component_count = 0;
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterruptAtStep(node);
         component_count += find(static_cast<UInt32>(node)) == node;
+    }
 
     /// The leftmost point of every part (the lowest of the leftmost ones): to the left of it there is nothing of
     /// the part. It is the least node, or a vertex inside an edge that is to the left of all nodes: a ring that
     /// meets nothing is one edge with one node, its first point.
-    extreme_edge.assign(node_count, none);
-    extreme_position.assign(node_count, none);
+    assignWithInterrupt(extreme_edge, node_count, none);
+    assignWithInterrupt(extreme_position, node_count, none);
     for (size_t edge = 0; edge < edgeCount(); ++edge)
     {
         const UInt32 root = find(node_of[2 * edge]);
@@ -1333,6 +1411,7 @@ bool TopologyGraph::computeFaces()
         checkInterrupt(end - edgeBegin(edge));
         for (size_t i = edgeBegin(edge) + 1; i + 1 < end; ++i)
         {
+            checkInterruptAtStep(i);
             const Point & best = extreme_position[root] == none ? origin(node_edge[root]) : points[extreme_position[root]];
             if (points[i].x < best.x || (points[i].x == best.x && points[i].y < best.y))
             {
@@ -1351,9 +1430,11 @@ bool TopologyGraph::computeFaces()
         ray_box_segment.clear();
         for (size_t edge = 0; edge < edgeCount(); ++edge)
         {
+            checkInterrupt();
             const PointsView edge_points = edgePoints(edge);
             for (size_t i = 0; i + 1 < edge_points.size(); i += segments_per_box)
             {
+                checkInterrupt();
                 const size_t end = std::min(edge_points.size(), i + segments_per_box + 1);
                 ray_boxes.push_back(boxOf(edge_points.subspan(i, end - i)));
                 ray_box_edge.push_back(static_cast<UInt32>(edge));
@@ -1365,6 +1446,7 @@ bool TopologyGraph::computeFaces()
 
     for (size_t node = 0; node < node_count; ++node)
     {
+        checkInterruptAtStep(node);
         if (find(static_cast<UInt32>(node)) != node)
             continue;
         checkInterrupt();
@@ -1471,29 +1553,35 @@ bool TopologyGraph::computeFaces()
     }
 
     /// The numbers of the faces; the unbounded one is 0.
-    face_number.assign(cycle_count + 1, none);
+    assignWithInterrupt(face_number, cycle_count + 1, none);
     face_number[find_face(static_cast<UInt32>(cycle_count))] = 0;
     face_count = 1;
     for (size_t cycle = 0; cycle < cycle_count; ++cycle)
     {
+        checkInterruptAtStep(cycle);
         const UInt32 root = find_face(static_cast<UInt32>(cycle));
         if (face_number[root] == none)
             face_number[root] = static_cast<UInt32>(face_count++);
     }
-    face_of_cycle.resize(cycle_count);
+    resizeWithInterrupt(face_of_cycle, cycle_count);
     for (size_t cycle = 0; cycle < cycle_count; ++cycle)
+    {
+        checkInterruptAtStep(cycle);
         face_of_cycle[cycle] = face_number[find_face(static_cast<UInt32>(cycle))];
+    }
 
     /// The cycles of every face.
-    face_cycles_begin.assign(face_count + 1, 0);
-    for (size_t cycle = 0; cycle < cycle_count; ++cycle)
-        ++face_cycles_begin[face_of_cycle[cycle] + 1];
-    for (size_t face = 0; face < face_count; ++face)
-        face_cycles_begin[face + 1] += face_cycles_begin[face];
-    face_cycles.resize(cycle_count);
+    assignWithInterrupt(face_cycles_begin, face_count + 1, 0);
+    forEachIndexWithInterrupt(0, cycle_count, [&](size_t cycle) { ++face_cycles_begin[face_of_cycle[cycle] + 1]; });
+    forEachIndexWithInterrupt(0, face_count, [&](size_t face) { face_cycles_begin[face + 1] += face_cycles_begin[face]; });
+    resizeWithInterrupt(face_cycles, cycle_count);
     sort_buffer.assign(face_cycles_begin.begin(), face_cycles_begin.end());
+    checkInterruptAfterPass(face_count);
     for (size_t cycle = 0; cycle < cycle_count; ++cycle)
+    {
+        checkInterruptAtStep(cycle);
         face_cycles[sort_buffer[face_of_cycle[cycle]]++] = static_cast<UInt32>(cycle);
+    }
 
     return true;
 }
@@ -1516,7 +1604,7 @@ bool TopologyGraph::markResultAreaByWinding(WindingRuleCode rule)
     };
 
     /// The winding numbers of the current face for every group, and the number of groups whose rule holds.
-    winding.assign(group_count, 0);
+    assignWithInterrupt(winding, group_count, 0);
     size_t satisfied = 0;
     auto cross = [&](UInt32 edge, Int32 sign)
     {
@@ -1534,8 +1622,8 @@ bool TopologyGraph::markResultAreaByWinding(WindingRuleCode rule)
     /// A walk over the faces through the edges, depth first, from the unbounded face where all numbers are zero.
     /// A curve that goes counterclockwise around a face adds one to its number: the face on the left of a half-edge
     /// has the number of the face on the right plus the passages of the curves along the half-edge.
-    face_selected.assign(face_count, 0);
-    face_visited.assign(face_count, 0);
+    assignWithInterrupt(face_selected, face_count, 0);
+    assignWithInterrupt(face_visited, face_count, 0);
     walk.clear();
     walk.push_back(WalkFrame{0, face_cycles_begin[0], none, none});
     face_visited[0] = 1;
@@ -1582,6 +1670,7 @@ bool TopologyGraph::markResultAreaByWinding(WindingRuleCode rule)
 
     for (size_t i = 0; i < halfEdgeCount(); ++i)
     {
+        checkInterruptAtStep(i);
         const bool right = face_selected[face_of_cycle[cycle_of[i]]];
         const bool left = face_selected[face_of_cycle[cycle_of[i ^ 1]]];
         if (right && !left)

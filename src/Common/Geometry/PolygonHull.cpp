@@ -59,6 +59,7 @@ bool isCounterclockwise(const Point * v, size_t count)
     size_t up_high_index = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = at(i).y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -75,6 +76,8 @@ bool isCounterclockwise(const Point * v, size_t count)
     size_t down_low_index = up_high_index;
     do
     {
+        /// A flat top can be of millions of points.
+        checkInterrupt();
         down_low_index = (down_low_index + 1) % count;
     } while (down_low_index != up_high_index && v[down_low_index].y == up_high.y);
 
@@ -138,10 +141,14 @@ public:
     void clear() { heap.clear(); }
     [[nodiscard]] bool empty() const { return heap.empty(); }
 
+    /// The memory for the corners of a ring before they are added: the heap of a ring of tens of millions
+    /// of points is more than a gigabyte, and an array that is full copies itself in one pass.
+    void reserve(size_t count) { reserveWithInterrupt(heap, count); }
+
     void push(const Corner & corner)
     {
         size_t hole = heap.size();
-        heap.push_back(corner);
+        pushBackWithInterrupt(heap, corner);
         while (hole > 0)
         {
             const size_t parent = (hole - 1) / 2;
@@ -192,17 +199,19 @@ public:
         size_t total = 0;
         for (const Part & part : geometry.parts)
             total += part.size;
+        checkInterruptAfterPass(geometry.parts.size());
         if (total >= removed)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points to simplify: {}", total);
 
         const auto & parts = geometry.parts;
         points.reserve(total);
-        part_rings.assign(parts.size(), removed);
+        assignWithInterrupt(part_rings, parts.size(), removed);
 
         UInt32 polygon = 0;
         size_t polygon_begin = 0;
         for (size_t i = 0; i < parts.size(); ++i)
         {
+            checkInterrupt();
             if (i != 0 && parts[i].starts_polygon)
             {
                 ++polygon;
@@ -235,9 +244,9 @@ public:
             boxes.reserve(rings.size());
             for (const Ring & ring : rings)
             {
+                checkInterrupt();
                 Box box(points[ring.begin], points[ring.begin]);
-                for (UInt32 i = ring.begin + 1; i < ring.end; ++i)
-                    expand(box, points[i]);
+                forEachIndexWithInterrupt(ring.begin + 1, ring.end, [&](size_t i) { expand(box, points[i]); });
                 boxes.push_back(box);
             }
             ring_index.build(boxes);
@@ -245,6 +254,7 @@ public:
 
         for (size_t i = 0; i < rings.size(); ++i)
         {
+            checkInterrupt();
             bool has_other_rings = all_rings;
             if (!is_outer)
             {
@@ -263,9 +273,23 @@ public:
     {
         const Ring & ring = rings[part_rings[part]];
         const size_t start = result.points.size();
-        for (UInt32 i = ring.begin; i < ring.end; ++i)
-            if (prev[i] != removed && (result.points.size() == start || !(result.points.back() == points[i])))
-                result.add(points[i]);
+        /// In blocks, with a look at the query between them, and with the point that was added last in a variable:
+        /// the loop does not read the end of the result again for every vertex.
+        const UInt32 * const prev_data = prev.data();
+        const Point * const point_data = points.data();
+        bool has_last = false;
+        Point last;
+        forEachIndexWithInterrupt(ring.begin, ring.end, [&](size_t i)
+        {
+            if (prev_data[i] == removed)
+                return;
+            const Point point = point_data[i];
+            if (has_last && last == point)
+                return;
+            result.add(point);
+            last = point;
+            has_last = true;
+        });
         if (!(result.points.back() == result.points[start]))
             result.add(Point(result.points[start]));
         if (result.points.size() - start < 2)
@@ -325,14 +349,18 @@ private:
             /// The closed ring is reversed, so the first point stays the first one.
             points.push_back(ring[0]);
             for (size_t i = count - 1; i > 0; --i)
+            {
+                checkInterruptAtStep(i);
                 points.push_back(ring[i]);
+            }
         }
         else
-            points.insert(points.end(), ring.begin(), ring.begin() + count);
+            appendWithInterrupt(points, ring.data(), ring.data() + count);
 
         res.end = static_cast<UInt32>(points.size());
         for (UInt32 i = res.begin; i < res.end; ++i)
         {
+            checkInterruptAtStep(i);
             next.push_back(i + 1 == res.end ? res.begin : i + 1);
             prev.push_back(i == res.begin ? res.end - 1 : i - 1);
         }
@@ -353,6 +381,7 @@ private:
             const size_t node_count = (count + node_size - 1) / node_size;
             for (size_t node = 0; node < node_count; ++node)
             {
+                checkInterruptAtStep(node);
                 const size_t child_begin = node * node_size;
                 const size_t child_end = std::min(count, child_begin + node_size);
                 Box box = nothing;
@@ -459,8 +488,12 @@ private:
         const UInt32 target = static_cast<UInt32>(std::ceil(vertex_fraction * static_cast<Float64>(ring.size)));
 
         queue.clear();
+        queue.reserve(ring.end - ring.begin);
         for (UInt32 i = ring.begin; i < ring.end; ++i)
+        {
+            checkInterruptAtStep(i);
             addCorner(i);
+        }
 
         while (!queue.empty() && ring.size > 3)
         {
@@ -535,6 +568,7 @@ void simplifyPolygonHull(const GeometryView & geometry, Float64 vertex_fraction,
     result.clear(is_multi ? GeometryType::MultiPolygon : GeometryType::Polygon);
     for (size_t i = 0; i < parts.size(); ++i)
     {
+        checkInterrupt();
         if (is_multi && i != 0 && parts[i].starts_polygon)
             result.endPolygon();
         if (builder.hasRing(i))

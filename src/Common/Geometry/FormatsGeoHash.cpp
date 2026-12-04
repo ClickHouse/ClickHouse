@@ -152,8 +152,11 @@ bool geoHash(const GeometryView & geometry, Int64 max_chars, String & out)
     bool has_points = false;
     for (const Part & part : geometry.parts)
     {
+        /// A geometry can have millions of parts and a part can have millions of points.
+        checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterruptAtStep(i);
             const Point & point = part.data[i];
 
             /// Every point is checked, and not the bounding box, so that a NaN does not pass wherever it is:
@@ -176,6 +179,8 @@ bool geoHash(const GeometryView & geometry, Int64 max_chars, String & out)
             box.max_corner.x = std::max(box.max_corner.x, point.x);
             box.max_corner.y = std::max(box.max_corner.y, point.y);
         }
+        /// The points of a part that is shorter than the period of the looks.
+        checkInterruptAfterPass(part.size);
     }
 
     if (!has_points)

@@ -1,5 +1,7 @@
 #include <Common/Geometry/MakeValidRing.h>
 
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 #include <base/defines.h>
 
@@ -50,10 +52,13 @@ Float64 signedAreaOfRing(PointsView ring)
 {
     if (ring.size() < 3)
         return 0;
+    /// The products are added in the order of the points.
     Float64 sum = 0;
     const Float64 x0 = ring[0].x;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i)
+    {
         sum += (ring[i].x - x0) * (ring[i - 1].y - ring[i + 1].y);
+    });
     return -sum / 2;
 }
 
@@ -64,8 +69,11 @@ bool isCounterClockwise(PointsView ring)
     const size_t count = ring.size() - 1;
     size_t lowest = 0;
     for (size_t i = 1; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if (ring[i].y < ring[lowest].y || (ring[i].y == ring[lowest].y && ring[i].x < ring[lowest].x))
             lowest = i;
+    }
     return sideExact(ring[lowest == 0 ? count - 1 : lowest - 1], ring[lowest], ring[lowest + 1]) > 0;
 }
 
@@ -77,7 +85,7 @@ void SegmentTable::reset(size_t expected_size)
     size_t size = 16;
     while (size < expected_size * 2)
         size *= 2;
-    slots.assign(size, none);
+    assignWithInterrupt(slots, size, none);
     mask = size - 1;
 }
 
@@ -125,6 +133,7 @@ bool RingFixer::buildGraph()
     first_segments.reset(piece_count * 2);
     for (size_t piece = 0; piece < piece_count; ++piece)
     {
+        checkInterrupt();
         const size_t begin = noded.begin(piece);
         const size_t end = noded.end(piece);
         if (end < begin + 2 || points[begin] == points[begin + 1])
@@ -139,8 +148,11 @@ bool RingFixer::buildGraph()
             if (edge_end[edge] - edge_begin[edge] != end - begin)
                 return false;
             for (size_t i = 0; i < end - begin; ++i)
+            {
+                checkInterruptAtStep(i);
                 if (!(points[begin + i] == points[is_reversed ? edge_end[edge] - 1 - i : edge_begin[edge] + i]))
                     return false;
+            }
             edge_net[edge] += is_reversed ? -1 : 1;
             continue;
         }
@@ -161,13 +173,14 @@ bool RingFixer::buildGraph()
     star_entries.resize(directed_count);
     for (size_t i = 0; i < directed_count; ++i)
     {
+        checkInterruptAtStep(i);
         StarEntry & entry = star_entries[i];
         entry.directed = static_cast<UInt32>(i);
         entry.origin = edgeOrigin(entry.directed);
         entry.direction = edgeDirection(entry.directed);
         entry.quadrant = quadrantOf(entry.origin, entry.direction);
     }
-    std::sort(
+    interruptibleSort(
         star_entries.begin(),
         star_entries.end(),
         [](const StarEntry & a, const StarEntry & b)
@@ -189,6 +202,7 @@ bool RingFixer::buildGraph()
     star_begin.clear();
     for (size_t i = 0; i < directed_count; ++i)
     {
+        checkInterruptAtStep(i);
         if (i == 0 || !(star_entries[i].origin == star_entries[i - 1].origin))
             star_begin.push_back(static_cast<UInt32>(i));
         origin[star_entries[i].directed] = static_cast<UInt32>(star_begin.size() - 1);
@@ -201,12 +215,13 @@ bool RingFixer::buildGraph()
 
     /// The traversal in depth from the first node. JTS takes a node from the stack as many times as it was put there
     /// and lists its edges again; a repetition changes nothing, because all neighbours of the node are visited by then.
-    node_visited.assign(node_total, 0);
+    assignWithInterrupt(node_visited, node_total, 0);
     traversal.clear();
     node_stack.clear();
     node_stack.push_back(0);
     while (!node_stack.empty())
     {
+        checkInterrupt();
         const UInt32 node = node_stack.back();
         node_stack.pop_back();
         if (node_visited[node])
@@ -229,16 +244,16 @@ bool RingFixer::buildGraph()
 bool RingFixer::markResultEdges()
 {
     const size_t directed_count = edge_begin.size() * 2;
-    side.assign(directed_count, no_side);
-    area_ring_of.assign(directed_count, none);
+    assignWithInterrupt(side, directed_count, no_side);
+    assignWithInterrupt(area_ring_of, directed_count, none);
     area_position.resize(directed_count);
 
     const size_t ring_count = area.partCount();
     const size_t polygon_count = area.polygonCount();
     area_ring_polygon.resize(ring_count);
     area_ring_is_shell.resize(ring_count);
-    area_ring_used.assign(ring_count, 0);
-    polygon_side.assign(polygon_count, no_side);
+    assignWithInterrupt(area_ring_used, ring_count, 0);
+    assignWithInterrupt(polygon_side, polygon_count, no_side);
 
     bool is_mixed = false;
     for (size_t polygon = 0; polygon < polygon_count; ++polygon)
@@ -252,6 +267,7 @@ bool RingFixer::markResultEdges()
             size_t matched = 0;
             for (size_t i = 0; i + 1 < points.size(); ++i)
             {
+                checkInterrupt();
                 const UInt32 directed = first_segments.find(points[i], points[i + 1]);
                 if (directed == none)
                     continue;
@@ -280,8 +296,10 @@ bool RingFixer::markResultEdges()
     /// to repeat, so all polygons are ordered as if they were of one side.
     side_edges[counterclockwise_side] = 0;
     side_edges[clockwise_side] = 0;
-    for (UInt8 & the_side : side)
+    for (size_t i = 0; i < side.size(); ++i)
     {
+        checkInterruptAtStep(i);
+        UInt8 & the_side = side[i];
         if (the_side == no_side)
             continue;
         if (is_mixed)
@@ -358,16 +376,17 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
 
     const size_t directed_count = side.size();
     const size_t node_total = star_begin.size() - 1;
-    next.assign(directed_count, none);
+    assignWithInterrupt(next, directed_count, none);
     next_minimal.resize(directed_count);
-    maximal_ring.assign(directed_count, none);
-    is_in_minimal_ring.assign(directed_count, 0);
-    node_count.assign(node_total, 0);
+    assignWithInterrupt(maximal_ring, directed_count, none);
+    assignWithInterrupt(is_in_minimal_ring, directed_count, 0);
+    assignWithInterrupt(node_count, node_total, 0);
 
     /// `DirectedEdgeStar.linkResultDirectedEdges`: every edge of the result that enters a node is continued by
     /// the next edge of the result that leaves it counterclockwise.
     for (size_t node = 0; node < node_total; ++node)
     {
+        checkInterrupt();
         UInt32 first_out = none;
         UInt32 incoming = none;
         bool is_linking = false;
@@ -406,12 +425,14 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
     maximal_ends.clear();
     for (const UInt32 start : traversal)
     {
+        checkInterrupt();
         if (side[start] != the_side || maximal_ring[start] != none)
             continue;
         const UInt32 ring = static_cast<UInt32>(maximal_ends.size());
         UInt32 directed = start;
         do
         {
+            checkInterrupt();
             if (directed == none || maximal_ring[directed] != none)
                 return false;
             maximal_ring[directed] = ring;
@@ -435,13 +456,17 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
 
         bool passes_node_twice = false;
         for (size_t i = begin; i < end; ++i)
+        {
+            checkInterruptAtStep(i);
             passes_node_twice |= ++node_count[origin[maximal_edges[i]]] > 1;
+        }
 
         if (!passes_node_twice)
         {
             size_t segments = 0;
             for (size_t i = begin; i < end; ++i)
             {
+                checkInterruptAtStep(i);
                 const UInt32 directed = maximal_edges[i];
                 node_count[origin[directed]] = 0;
                 if (area_ring_of[directed] != area_ring_of[first_edge])
@@ -458,9 +483,13 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
         /// The ring is cut at the nodes that it passes through more than once (`linkDirectedEdgesForMinimalEdgeRings`),
         /// and the rings it is cut into start with their first edges along it (`buildMinimalRings`).
         for (size_t i = begin; i < end; ++i)
+        {
+            checkInterruptAtStep(i);
             next_minimal[maximal_edges[i]] = next[maximal_edges[i]];
+        }
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i);
             const UInt32 node = origin[maximal_edges[i]];
             if (node_count[node] > 1 && !linkMinimalEdges(node, static_cast<UInt32>(maximal)))
                 return false;
@@ -477,6 +506,7 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
             UInt32 directed = start;
             do
             {
+                checkInterrupt();
                 if (directed == none || is_in_minimal_ring[directed] || maximal_ring[directed] != maximal
                     || area_ring_of[directed] != area_ring_of[start])
                     return false;
@@ -530,7 +560,7 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
 
     /// The holes by their polygons, in the order they were added.
     const size_t polygon_count = polygon_side.size();
-    hole_begin.assign(polygon_count + 1, 0);
+    assignWithInterrupt(hole_begin, polygon_count + 1, 0);
     for (const HoleRecord & record : hole_records)
         ++hole_begin[record.polygon + 1];
     for (size_t polygon = 0; polygon < polygon_count; ++polygon)
@@ -542,10 +572,14 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
 
     for (const UInt32 shell : shells)
     {
+        checkInterrupt();
         const UInt32 polygon = area_ring_polygon[rings[shell].area_ring];
         writeRing(rings[shell], fixed);
         for (size_t i = hole_begin[polygon]; i < hole_begin[polygon + 1]; ++i)
+        {
+            checkInterrupt();
             writeRing(rings[holes_sorted[i]], fixed);
+        }
         fixed.endPolygon();
     }
     return true;
@@ -575,9 +609,12 @@ void RingFixer::fix(PointsView ring, OverlayEngine & engine, ValidityWorkspace &
     fixed.clear(GeometryType::Polygon);
     is_arranged = true;
     coordinates.clear();
-    for (const Point & point : ring)
-        if (coordinates.empty() || !(coordinates.back() == point))
-            coordinates.push_back(point);
+    for (size_t i = 0; i < ring.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        if (coordinates.empty() || !(coordinates.back() == ring[i]))
+            coordinates.push_back(ring[i]);
+    }
     /// `LinearRing.MINIMUM_VALID_SIZE` of JTS without the closing point: such a ring has no area.
     if (coordinates.size() < 3)
         return;
@@ -588,10 +625,10 @@ void RingFixer::fix(PointsView ring, OverlayEngine & engine, ValidityWorkspace &
     const GeometryView as_polygon{Dimension::Areal, std::span<const Part>(&part, 1), GeometryType::Polygon};
     if (checkValidity(as_polygon, false, validity).valid)
     {
+        const size_t start = fixed.points.size();
+        fixed.add(points);
         if (isCounterClockwise(points))
-            fixed.points.insert(fixed.points.end(), coordinates.rbegin(), coordinates.rend());
-        else
-            fixed.add(points);
+            reverseWithInterrupt(fixed.points.data() + start, fixed.points.data() + fixed.points.size());
         fixed.endPart();
         return;
     }

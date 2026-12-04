@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/NodingIndex.h>
 #include <Common/Geometry/Types.h>
 
@@ -46,9 +47,14 @@ struct SegmentStrings
     bool add(PointsView line, UInt32 tag)
     {
         const size_t start = points.size();
-        for (const Point & point : line)
+        for (size_t i = 0; i < line.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            const Point & point = line[i];
+            /// The lines of an overlay are in one array: gigabytes for geometries of tens of millions of points.
             if (points.size() == start || !(points.back() == point))
-                points.emplace_back(point.x + 0.0, point.y + 0.0);
+                pushBackWithInterrupt(points, Point(point.x + 0.0, point.y + 0.0));
+        }
         return finish(start, tag);
     }
 
@@ -60,8 +66,8 @@ struct SegmentStrings
             points.resize(start);
             return false;
         }
-        ends.push_back(points.size());
-        tags.push_back(tag);
+        pushBackWithInterrupt(ends, points.size());
+        pushBackWithInterrupt(tags, tag);
         return true;
     }
 };

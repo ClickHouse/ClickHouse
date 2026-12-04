@@ -3,6 +3,7 @@
 #include <Functions/geometry.h>
 
 #include <Common/Geometry/GeographyGeodesic.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
 
 #include <cmath>
@@ -21,8 +22,15 @@ Float64 geodesicLengthOf(std::span<const Geo::Part> lines)
 {
     Float64 length = 0;
     for (const Geo::Part & line : lines)
+    {
+        Geo::checkInterrupt();
         for (size_t i = 1; i < line.size; ++i)
+        {
+            /// A segment is a geodesic problem: hundreds of nanoseconds.
+            Geo::checkInterrupt();
             length += Geo::geodesicInverseDistance(line.data[i - 1].x, line.data[i - 1].y, line.data[i].x, line.data[i].y);
+        }
+    }
     return length;
 }
 
@@ -38,11 +46,12 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
     size_t point_count = 0;
     for (const Geo::Part & line : lines)
     {
-        for (const Geo::Point & point : line.points())
+        Geo::checkInterrupt();
+        Geo::forEachWithInterrupt(line.points(), [&](const Geo::Point & point)
         {
             all_valid = all_valid && std::isfinite(point.x) && std::abs(point.y) <= 90;
             needs_wrap = needs_wrap || std::abs(point.x) > 180;
-        }
+        });
         point_count += line.size;
     }
     if (!all_valid)
@@ -59,9 +68,12 @@ Float64 lengthOnSpheroid(std::span<const Geo::Part> lines)
     wrapped_lines.reserve(lines.size());
     for (const Geo::Part & line : lines)
     {
+        Geo::checkInterrupt();
         wrapped_lines.push_back(Geo::Part{wrapped_points.data() + wrapped_points.size(), line.size, false});
-        for (const Geo::Point & point : line.points())
+        Geo::forEachWithInterrupt(line.points(), [&](const Geo::Point & point)
+        {
             wrapped_points.emplace_back(std::remainder(point.x, 360.0), point.y);
+        });
     }
     return geodesicLengthOf(std::span<const Geo::Part>(wrapped_lines.data(), wrapped_lines.size()));
 }

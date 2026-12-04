@@ -72,10 +72,16 @@ bool hasArea(PointsView ring)
 {
     size_t second = 1;
     while (second < ring.size() && ring[second] == ring[0])
+    {
+        checkInterruptAtStep(second);
         ++second;
+    }
     for (size_t i = second + 1; i < ring.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (sideExact(ring[0], ring[second], ring[i]) != 0)
             return true;
+    }
     return false;
 }
 
@@ -100,8 +106,8 @@ struct AliasTable
     void build(const Vector<Float64> & weights, Float64 total)
     {
         const size_t size = weights.size();
-        own_share.resize(size);
-        alias.resize(size);
+        resizeWithInterrupt(own_share, size);
+        resizeWithInterrupt(alias, size);
 
         /// The shares of the columns, with the average 1. The triangles with less than that are filled up
         /// from the triangles with more, one at a time.
@@ -110,12 +116,14 @@ struct AliasTable
         const Float64 scale = static_cast<Float64>(size) / total;
         for (size_t i = 0; i < size; ++i)
         {
+            checkInterruptAtStep(i);
             own_share[i] = weights[i] * scale;
             alias[i] = static_cast<UInt32>(i);
             (own_share[i] < 1 ? small : large).push_back(static_cast<UInt32>(i));
         }
         while (!small.empty() && !large.empty())
         {
+            checkInterrupt();
             const UInt32 less = small.back();
             const UInt32 more = large.back();
             small.pop_back();
@@ -127,8 +135,10 @@ struct AliasTable
         /// What is left differs from 1 only by the rounding errors.
         for (const UInt32 i : small)
             own_share[i] = 1;
+        checkInterruptAfterPass(small.size());
         for (const UInt32 i : large)
             own_share[i] = 1;
+        checkInterruptAfterPass(large.size());
     }
 
     size_t choose(RandomGenerator & generator) const
@@ -196,6 +206,7 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
     bool is_polygon_taken = false;
     for (const Part & part : polygon.parts)
     {
+        checkInterrupt();
         if (part.starts_polygon)
             is_polygon_taken = hasArea(part.points());
         if (is_polygon_taken && part.size != 0)
@@ -221,8 +232,10 @@ bool generatePoints(const GeometryView & polygon, Int64 point_count, UInt64 seed
     /// The coordinates are divided by a power of two for the areas, so that the products do not overflow
     /// (the areas are only compared with one another).
     Float64 max_coordinate = 0;
-    for (const Point & vertex : vertices)
+    forEachWithInterrupt(vertices, [&](const Point & vertex)
+    {
         max_coordinate = std::max({max_coordinate, std::abs(vertex.x), std::abs(vertex.y)});
+    });
     int exponent = 0;
     std::frexp(max_coordinate, &exponent);
     const Float64 scale = std::ldexp(1.0, -exponent);

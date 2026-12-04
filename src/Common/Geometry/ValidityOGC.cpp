@@ -54,6 +54,21 @@ bool isFinite(const Point & point)
     return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
+/// The arrays of the check have an element for every point, segment or chain of a geometry, and there can be
+/// tens of millions of them: a pass over such an array is tenths of a second, so it looks at the query.
+
+/// `std::copy` of a long range in blocks, with a look at the query between them.
+template <typename T>
+void copyInBlocks(const T * from, size_t count, T * to)
+{
+    for (size_t begin = 0; begin < count; begin += interrupt_period)
+    {
+        const size_t size = std::min<size_t>(count - begin, interrupt_period);
+        std::copy(from + begin, from + begin + size, to + begin);
+        checkInterruptAfterPass(size);
+    }
+}
+
 bool boxesIntersect(const Box & a, const Box & b)
 {
     return !(a.min_corner.x > b.max_corner.x || a.max_corner.x < b.min_corner.x
@@ -433,6 +448,7 @@ bool isCounterclockwise(PointsView ring)
     size_t up_high_index = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = ring[i].y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -447,10 +463,12 @@ bool isCounterclockwise(PointsView ring)
     if (up_high_index == 0)
         return false;
 
-    /// The next point that is lower: it exists, because the ring is not flat.
+    /// The next point that is lower: it exists, because the ring is not flat. The top can be millions of points long.
     size_t down_low_index = up_high_index;
+    size_t step = 0;
     do
     {
+        checkInterruptAtStep(step++);
         down_low_index = (down_low_index + 1) % count;
     } while (down_low_index != up_high_index && ring[down_low_index].y == up_high.y);
 
@@ -548,15 +566,25 @@ public:
         last_leaf.clear();
         leaf_count = static_cast<Index>(count);
 
-        boxes.reserve(count + count / (node_capacity - 1) + 4);
-        first_child.reserve(boxes.capacity());
-        end_child.reserve(boxes.capacity());
-        for (size_t i = 0; i < count; ++i)
+        /// The memory for the nodes of all levels is taken before they are added: the arrays of a tree of tens
+        /// of millions of boxes are gigabytes, and an array that is full copies itself in one pass.
+        size_t node_count = count;
+        for (size_t level_count = count; level_count > 1;)
+        {
+            level_count = parentCount(level_count);
+            node_count += level_count;
+        }
+        boxes.reserve(node_count);
+        first_child.reserve(node_count);
+        end_child.reserve(node_count);
+        last_leaf.reserve(node_count - count);
+
+        forEachIndexWithInterrupt(0, count, [&](size_t i)
         {
             boxes.push_back(box_of(i));
             first_child.push_back(static_cast<Index>(i));
             end_child.push_back(none);
-        }
+        });
 
         size_t level_begin = 0;
         size_t level_end = count;
@@ -566,6 +594,7 @@ public:
             level_begin = level_end;
             level_end = boxes.size();
         }
+        chassert(boxes.size() == node_count);
     }
 
     /// The item of a leaf: the leaves are the first nodes, in the order of the tree.
@@ -663,19 +692,43 @@ private:
         return false;
     }
 
+    /// The slices of a level: as many as the square root of the number of its parents, if they all were full.
+    struct Slices
+    {
+        size_t slice_count;
+        size_t slice_capacity;
+    };
+
+    static Slices slicesOf(size_t count)
+    {
+        const size_t min_leaf_count = (count + node_capacity - 1) / node_capacity;
+        const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(min_leaf_count))));
+        return Slices{slice_count, (count + slice_count - 1) / slice_count};
+    }
+
+    /// The number of the parents that `createParents` makes for a level of `count` nodes, which is more than one:
+    /// a parent for every `node_capacity` nodes of a slice and one for the rest of them.
+    static size_t parentCount(size_t count)
+    {
+        const size_t slice_capacity = slicesOf(count).slice_capacity;
+        const size_t rest = count % slice_capacity;
+        return (count / slice_capacity) * ((slice_capacity + node_capacity - 1) / node_capacity)
+            + (rest + node_capacity - 1) / node_capacity;
+    }
+
     /// Sorts the nodes `[begin, end)` by `key`, keeping the order of the nodes with equal keys.
+    /// The passes go in blocks, with a look at the query between them, and through pointers: nothing moves in them.
     template <typename Key>
     void sortNodes(size_t begin, size_t end, Key && key)
     {
         const size_t count = end - begin;
-        keys.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            keys[i] = SortKey{key(boxes[begin + i]), static_cast<Index>(i)};
+        resizeWithInterrupt(keys, count);
+        SortKey * const key_data = keys.data();
+        Box * const box_data = boxes.data() + begin;
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { key_data[i] = SortKey{key(box_data[i]), static_cast<Index>(i)}; });
 
-        bool is_sorted = true;
-        for (size_t i = 1; i < count && is_sorted; ++i)
-            is_sorted = !(keys[i].key < keys[i - 1].key);
-        if (is_sorted)
+        const size_t out_of_order = findIndexWithInterrupt(1, count, [&](size_t i) { return key_data[i].key < key_data[i - 1].key; });
+        if (out_of_order >= count)
             return;
 
         interruptibleSort(keys.begin(), keys.end(), [](const SortKey & a, const SortKey & b)
@@ -683,38 +736,45 @@ private:
             return a.key < b.key || (a.key == b.key && a.position < b.position);
         });
 
-        sorted_boxes.resize(count);
-        sorted_first.resize(count);
-        sorted_end.resize(count);
-        for (size_t i = 0; i < count; ++i)
+        /// If a look at the query throws while the nodes are moved, the tree is left with a part of its nodes
+        /// in the new order: it is not used then, and `build` starts from nothing.
+        resizeWithInterrupt(sorted_boxes, count);
+        resizeWithInterrupt(sorted_first, count);
+        resizeWithInterrupt(sorted_end, count);
+        Box * const to_boxes = sorted_boxes.data();
+        Index * const to_first = sorted_first.data();
+        Index * const to_end = sorted_end.data();
+        Index * const first_data = first_child.data() + begin;
+        Index * const end_data = end_child.data() + begin;
+        forEachIndexWithInterrupt(0, count, [&](size_t i)
         {
-            const size_t from = begin + keys[i].position;
-            sorted_boxes[i] = boxes[from];
-            sorted_first[i] = first_child[from];
-            sorted_end[i] = end_child[from];
-        }
-        std::copy(sorted_boxes.begin(), sorted_boxes.end(), boxes.begin() + begin);
-        std::copy(sorted_first.begin(), sorted_first.end(), first_child.begin() + begin);
-        std::copy(sorted_end.begin(), sorted_end.end(), end_child.begin() + begin);
+            const size_t from = key_data[i].position;
+            to_boxes[i] = box_data[from];
+            to_first[i] = first_data[from];
+            to_end[i] = end_data[from];
+        });
+        copyInBlocks(to_boxes, count, box_data);
+        copyInBlocks(to_first, count, first_data);
+        copyInBlocks(to_end, count, end_data);
 
         if (begin >= leaf_count)
         {
-            sorted_last.resize(count);
-            for (size_t i = 0; i < count; ++i)
-                sorted_last[i] = last_leaf[begin - leaf_count + keys[i].position];
-            std::copy(sorted_last.begin(), sorted_last.end(), last_leaf.begin() + (begin - leaf_count));
+            resizeWithInterrupt(sorted_last, count);
+            Index * const to_last = sorted_last.data();
+            Index * const last_data = last_leaf.data() + (begin - leaf_count);
+            forEachIndexWithInterrupt(0, count, [&](size_t i) { to_last[i] = last_data[key_data[i].position]; });
+            copyInBlocks(to_last, count, last_data);
         }
     }
 
     void createParents(size_t begin, size_t end)
     {
-        const size_t count = end - begin;
-        const size_t min_leaf_count = (count + node_capacity - 1) / node_capacity;
-        const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(min_leaf_count))));
-        const size_t slice_capacity = (count + slice_count - 1) / slice_count;
+        const size_t slice_capacity = slicesOf(end - begin).slice_capacity;
 
         sortNodes(begin, end, [](const Box & box) { return box.min_corner.x + box.max_corner.x; });
 
+        /// The parents of all slices are the steps of one count.
+        size_t parent = 0;
         for (size_t slice_begin = begin; slice_begin < end; slice_begin += slice_capacity)
         {
             const size_t slice_end = std::min(end, slice_begin + slice_capacity);
@@ -722,6 +782,7 @@ private:
 
             for (size_t node_begin = slice_begin; node_begin < slice_end; node_begin += node_capacity)
             {
+                checkInterruptAtStep(parent++);
                 const size_t node_end = std::min(slice_end, node_begin + node_capacity);
                 Box bound = boxes[node_begin];
                 for (size_t child = node_begin + 1; child < node_end; ++child)
@@ -731,6 +792,7 @@ private:
                     bound.max_corner.x = std::max(bound.max_corner.x, boxes[child].max_corner.x);
                     bound.max_corner.y = std::max(bound.max_corner.y, boxes[child].max_corner.y);
                 }
+                /// The memory for the parents is taken in `build`: the arrays do not move here.
                 boxes.push_back(bound);
                 first_child.push_back(static_cast<Index>(node_begin));
                 end_child.push_back(static_cast<Index>(node_end));
@@ -893,12 +955,21 @@ private:
         for (const PolygonInfo & polygon : polygons)
         {
             for (Index part = polygon.first_part; part < polygon.end_part; ++part)
-                for (const Point & point : geometry.parts[part].points())
-                    if (!isFinite(point))
-                        return error(ValidityError::InvalidCoordinate, point);
+            {
+                /// A geometry can have millions of rings: a ring is a step. A ring of millions of points looks
+                /// at the query by the numbers of its points, and the points of a shorter ring are counted after it:
+                /// there can be thousands of rings of thousands of points.
+                checkInterrupt();
+                const PointsView ring = geometry.parts[part].points();
+                const size_t not_finite = findIndexWithInterrupt(0, ring.size(), [&](size_t i) { return !isFinite(ring[i]); });
+                if (not_finite != ring.size())
+                    return error(ValidityError::InvalidCoordinate, ring[not_finite]);
+            }
 
             for (Index part = polygon.first_part; part < polygon.end_part; ++part)
             {
+                /// The rings are counted above; the numbers of the parts go through the whole geometry.
+                checkInterruptAtStep(part);
                 const PointsView ring = geometry.parts[part].points();
                 if (!ring.empty() && !hasEnoughPoints(ring))
                     return error(ValidityError::TooFewPoints, ring[0]);
@@ -913,17 +984,19 @@ private:
         if (invalid_code != ValidityError::None)
             return error(invalid_code, invalid_location);
 
-        for (const PolygonInfo & polygon : polygons)
+        for (size_t i = 0; i < polygons.size(); ++i)
         {
+            checkInterruptAtStep(i);
             ValidityResult res;
-            if (!checkHolesInShell(polygon, res))
+            if (!checkHolesInShell(polygons[i], res))
                 return res;
         }
 
-        for (const PolygonInfo & polygon : polygons)
+        for (size_t i = 0; i < polygons.size(); ++i)
         {
+            checkInterruptAtStep(i);
             ValidityResult res;
-            if (!checkHolesNotNested(polygon, res))
+            if (!checkHolesNotNested(polygons[i], res))
                 return res;
         }
 
@@ -946,6 +1019,7 @@ private:
         const size_t part_count = geometry.parts.size();
         for (size_t i = 0; i < part_count; ++i)
         {
+            checkInterruptAtStep(i);
             if (i == 0 || geometry.parts[i].starts_polygon)
             {
                 PolygonInfo polygon;
@@ -963,7 +1037,11 @@ private:
     {
         size_t count = 1;
         for (size_t i = 1; i < ring.size() && count < 4; ++i)
+        {
+            /// A ring can be millions of equal points.
+            checkInterruptAtStep(i);
             count += !(ring[i] == ring[i - 1]);
+        }
         if (count < 4 && !(ring.back() == ring.front()))
             ++count;
         return count >= 4;
@@ -972,10 +1050,17 @@ private:
     [[nodiscard]] bool hasHolesWithoutShell() const
     {
         for (const PolygonInfo & polygon : polygons)
-            if (geometry.parts[polygon.first_part].size == 0)
-                for (Index part = polygon.first_part + 1; part < polygon.end_part; ++part)
-                    if (geometry.parts[part].size != 0)
-                        return true;
+        {
+            checkInterrupt();
+            if (geometry.parts[polygon.first_part].size != 0)
+                continue;
+            for (Index part = polygon.first_part + 1; part < polygon.end_part; ++part)
+            {
+                checkInterruptAtStep(part);
+                if (geometry.parts[part].size != 0)
+                    return true;
+            }
+        }
         return false;
     }
 
@@ -985,12 +1070,15 @@ private:
         size_t total = 0;
         for (const Part & part : geometry.parts)
             total += part.size + 1;
+        checkInterruptAfterPass(geometry.parts.size());
         if (total > max_points)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points in a geometry for the validity check: {}", total);
         points.reserve(total);
 
         for (size_t polygon_index = 0; polygon_index < polygons.size(); ++polygon_index)
         {
+            /// A polygon without rings that are copied is a step by its number; a ring is a step below.
+            checkInterruptAtStep(polygon_index);
             PolygonInfo & polygon = polygons[polygon_index];
             polygon.first_ring = static_cast<Index>(rings.size());
             polygon.end_ring = polygon.first_ring;
@@ -1003,6 +1091,7 @@ private:
 
             for (Index part = polygon.first_part; part < polygon.end_part; ++part)
             {
+                checkInterrupt();
                 const PointsView source = geometry.parts[part].points();
                 if (source.empty())
                     continue;
@@ -1018,6 +1107,7 @@ private:
                 Box box(source[0], source[0]);
                 for (size_t i = 1; i < source.size(); ++i)
                 {
+                    checkInterruptAtStep(i);
                     const Point & point = source[i];
                     if (point == points.back())
                         continue;
@@ -1029,6 +1119,8 @@ private:
                 }
                 if (!(points.back() == source[0]))
                     points.push_back(source[0]);
+                /// The points of a ring that is shorter than the period of the looks.
+                checkInterruptAfterPass(source.size());
 
                 ring.end = static_cast<Index>(points.size());
                 ring.box = box;
@@ -1057,17 +1149,26 @@ private:
     {
         for (size_t ring_index = 0; ring_index < rings.size(); ++ring_index)
         {
+            /// A ring is a step: there can be millions of rings. A ring of millions of points looks at the query
+            /// by the numbers of its points, both where a chain starts and where it goes on (it can be one long
+            /// chain or millions of short ones), and the points of a shorter ring are counted after it.
+            checkInterrupt();
             const RingInfo & ring = rings[ring_index];
             Index start = ring.begin;
             while (start + 1 < ring.end)
             {
+                checkInterruptAtStep(start);
                 const int chain_quadrant = quadrant(points[start], points[start + 1]);
                 Index last = start + 1;
                 while (last + 1 < ring.end && quadrant(points[last], points[last + 1]) == chain_quadrant)
+                {
+                    checkInterruptAtStep(last);
                     ++last;
+                }
                 chains.push_back(Chain{start, last, static_cast<Index>(ring_index)});
                 start = last;
             }
+            checkInterruptAfterPass(ring.end - ring.begin);
         }
     }
 
@@ -1324,9 +1425,12 @@ private:
             touch_table.resize(16, 0);
         else if ((touches.size() + 1) * 2 > touch_table.size())
         {
-            touch_table.assign(touch_table.size() * 2, 0);
+            assignWithInterrupt(touch_table, touch_table.size() * 2, 0);
             for (size_t i = 0; i < touches.size(); ++i)
+            {
+                checkInterruptAtStep(i);
                 touch_table[touchCell(touches[i].ring, touches[i].other)] = static_cast<Index>(i + 1);
+            }
         }
 
         const size_t cell = touchCell(ring, other);
@@ -1363,6 +1467,8 @@ private:
         if (begin >= end)
             return -std::numeric_limits<Float64>::infinity();
         const size_t mid = begin + (end - begin) / 2;
+        /// Every element is the middle of one call.
+        checkInterruptAtStep(mid);
         const Float64 res = std::max({highY(stab_segments[mid]), fillStabMax(begin, mid), fillStabMax(mid + 1, end)});
         stab_max[mid] = res;
         return res;
@@ -1373,8 +1479,16 @@ private:
         StabIndex index;
         index.begin = static_cast<Index>(stab_segments.size());
         for (Index ring = first_ring; ring < end_ring; ++ring)
+        {
+            checkInterrupt();
             for (Index segment = rings[ring].begin; segment + 1 < rings[ring].end; ++segment)
+            {
+                checkInterruptAtStep(segment);
                 stab_segments.push_back(segment);
+            }
+            /// The points of a ring that is shorter than the period of the looks.
+            checkInterruptAfterPass(rings[ring].end - rings[ring].begin);
+        }
         index.end = static_cast<Index>(stab_segments.size());
 
         interruptibleSort(stab_segments.begin() + index.begin, stab_segments.end(), [&](Index a, Index b)
@@ -1384,7 +1498,7 @@ private:
             return low_a < low_b || (low_a == low_b && a < b);
         });
 
-        stab_max.resize(stab_segments.size());
+        resizeWithInterrupt(stab_max, stab_segments.size());
         fillStabMax(index.begin, index.end);
         return index;
     }
@@ -1429,6 +1543,8 @@ private:
         size_t segment_count = 0;
         for (Index ring = first_ring; ring < end_ring; ++ring)
             segment_count += rings[ring].end - rings[ring].begin - 1;
+        /// It is done for every point that is located, and a polygon can have millions of holes.
+        checkInterruptAfterPass(end_ring - first_ring);
         return StabIndex{owner.stab_begin, static_cast<Index>(owner.stab_begin + segment_count)};
     }
 
@@ -1444,11 +1560,14 @@ private:
 
         for (Index ring = first_ring; ring < end_ring; ++ring)
         {
+            checkInterruptAtStep(ring);
             if (!coveredBy(point, rings[ring].box))
                 continue;
             checkInterrupt(rings[ring].end - rings[ring].begin);
             for (Index segment = rings[ring].begin; segment + 1 < rings[ring].end; ++segment)
             {
+                /// The segments are counted above, but a ring of millions of points is a long loop by itself.
+                checkInterruptAtStep(segment);
                 counter.countSegment(points[segment + 1], points[segment]);
                 if (counter.is_on_segment)
                     return 0;
@@ -1494,8 +1613,11 @@ private:
 
         checkInterrupt(ring.end - ring.begin);
         for (Index segment = ring.begin; segment + 1 < ring.end; ++segment)
+        {
+            checkInterruptAtStep(segment);
             if (isOnSegment(point, points[segment], points[segment + 1]))
                 return segment;
+        }
         return none;
     }
 
@@ -1543,6 +1665,7 @@ private:
             /// There is no exterior ring: every hole is outside of it.
             for (Index part = polygon.first_part + 1; part < polygon.end_part; ++part)
             {
+                checkInterruptAtStep(part);
                 if (geometry.parts[part].size != 0)
                 {
                     res = error(ValidityError::HoleOutsideShell, geometry.parts[part].data[0]);
@@ -1555,6 +1678,7 @@ private:
         const Index shell = polygon.first_ring;
         for (Index hole = shell + 1; hole < polygon.end_ring; ++hole)
         {
+            checkInterrupt();
             /// The rings do not cross, so the hole is inside or outside as a whole.
             if (!boxCovers(rings[shell].box, rings[hole].box) || !isRingNested(hole, shell))
             {
@@ -1599,8 +1723,11 @@ private:
         /// The polygons that have points.
         candidates.clear();
         for (size_t i = 0; i < polygons.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             if (polygons[i].end_ring != polygons[i].first_ring)
                 candidates.push_back(static_cast<Index>(i));
+        }
         if (candidates.size() <= 1)
             return true;
 
@@ -1663,8 +1790,12 @@ private:
             return false;
 
         for (Index hole = outer.first_ring + 1; hole < outer.end_ring; ++hole)
+        {
+            /// A hole is a step: it is done for every polygon inside the box of this one.
+            checkInterrupt();
             if (boxCovers(rings[hole].box, rings[shell].box) && isRingNested(shell, hole))
                 return false;
+        }
 
         nested_point = point0;
         return true;
@@ -1680,9 +1811,8 @@ private:
         {
             /// A ring that touches itself must have the cut-off part outside of the polygon.
             /// The rings are examined in their order, and the nodes of a ring in the order they were found.
-            node_order.resize(self_nodes.size());
-            for (size_t i = 0; i < node_order.size(); ++i)
-                node_order[i] = static_cast<Index>(i);
+            resizeWithInterrupt(node_order, self_nodes.size());
+            forEachIndexWithInterrupt(0, node_order.size(), [&](size_t i) { node_order[i] = static_cast<Index>(i); });
             interruptibleSort(node_order.begin(), node_order.end(), [&](Index a, Index b)
             {
                 return self_nodes[a].ring < self_nodes[b].ring || (self_nodes[a].ring == self_nodes[b].ring && a < b);
@@ -1690,6 +1820,7 @@ private:
 
             for (const Index i : node_order)
             {
+                checkInterrupt();
                 const SelfNode & node = self_nodes[i];
                 RingInfo & ring = rings[node.ring];
                 const bool is_interior_on_right = (ring.id < 0) != isRingCounterclockwise(ring);
@@ -1715,36 +1846,48 @@ private:
 
         /// The touches of every ring, `links[first_link[ring]] ... links[first_link[ring + 1] - 1]`,
         /// in the order of the other ring (as the map of the touches of a ring is in JTS).
-        first_link.assign(rings.size() + 1, 0);
-        for (const Touch & touch : touches)
+        assignWithInterrupt(first_link, rings.size() + 1, 0);
+        for (size_t i = 0; i < touches.size(); ++i)
         {
+            checkInterruptAtStep(i);
+            const Touch & touch = touches[i];
             ++first_link[touch.ring + 1];
             if (touch.ring != touch.other)
                 ++first_link[touch.other + 1];
         }
         for (size_t i = 1; i < first_link.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             first_link[i] += first_link[i - 1];
+        }
 
-        links.resize(first_link.back());
+        resizeWithInterrupt(links, first_link.back());
         next_link.assign(first_link.begin(), first_link.end() - 1);
+        checkInterruptAfterPass(next_link.size());
         for (size_t i = 0; i < touches.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Touch & touch = touches[i];
             links[next_link[touch.ring]++] = Link{touch.other, static_cast<Index>(i)};
             if (touch.ring != touch.other)
                 links[next_link[touch.other]++] = Link{touch.ring, static_cast<Index>(i)};
         }
-        /// A ring has one touch with another ring, so the order is total.
+        /// A ring has one touch with another ring, so the order is total: no two links of a ring are equivalent,
+        /// and the order does not depend on how the sort is done. One ring can touch millions of other rings.
         for (size_t ring = 0; ring < rings.size(); ++ring)
-            std::sort(links.begin() + first_link[ring], links.begin() + first_link[ring + 1],
+        {
+            checkInterruptAtStep(ring);
+            interruptibleSort(links.begin() + first_link[ring], links.begin() + first_link[ring + 1],
                 [](const Link & a, const Link & b) { return a.other < b.other; });
+        }
 
         auto point_of = [&](Index link) -> const Point & { return points[touches[links[link].touch].point]; };
 
-        root.assign(rings.size(), none);
+        assignWithInterrupt(root, rings.size(), none);
 
         for (size_t ring = 0; ring < rings.size(); ++ring)
         {
+            checkInterruptAtStep(ring);
             if (rings[ring].shell == none || root[ring] != none)
                 continue;
             root[ring] = static_cast<Index>(ring);
@@ -1762,6 +1905,8 @@ private:
                 stack.pop_back();
                 const Index current = links[entry].other;
                 const Point & entry_point = point_of(entry);
+                /// The links of the ring are the steps.
+                checkInterrupt(1 + first_link[current + 1] - first_link[current]);
 
                 for (Index link = first_link[current]; link < first_link[current + 1]; ++link)
                 {
@@ -1787,9 +1932,12 @@ private:
 
 ValidityResult checkPoints(PointsView points)
 {
-    for (const Point & point : points)
-        if (!isFinite(point))
-            return ValidityResult{false, ValidityError::InvalidCoordinate, point};
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        if (!isFinite(points[i]))
+            return ValidityResult{false, ValidityError::InvalidCoordinate, points[i]};
+    }
     return {};
 }
 
@@ -1804,8 +1952,12 @@ ValidityResult checkLine(PointsView line)
 
     /// At least two different points.
     for (size_t i = 1; i < line.size(); ++i)
+    {
+        /// A line can be millions of equal points.
+        checkInterruptAtStep(i);
         if (!(line[i] == line[i - 1]))
             return {};
+    }
     return ValidityResult{false, ValidityError::TooFewPoints, line[0]};
 }
 
@@ -1823,9 +1975,13 @@ ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geomet
         {
             for (const Part & part : geometry.parts)
             {
+                /// A part is a step, and the points of a part that is shorter than the period of the looks
+                /// are counted after it: there can be thousands of parts of thousands of points.
+                checkInterrupt();
                 ValidityResult res = checkPoints(part.points());
                 if (!res.valid)
                     return res;
+                checkInterruptAfterPass(part.size);
             }
             return {};
         }
@@ -1833,9 +1989,11 @@ ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geomet
         {
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 ValidityResult res = checkLine(part.points());
                 if (!res.valid)
                     return res;
+                checkInterruptAfterPass(part.size);
             }
             return {};
         }

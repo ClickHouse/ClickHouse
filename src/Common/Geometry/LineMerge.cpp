@@ -70,14 +70,17 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
             continue;
         const Point & first = part.data[0];
         const Point & last = part.data[part.size - 1];
+        /// A line can begin and end with millions of equal points.
         size_t after_first = 1;
         while (after_first < part.size && part.data[after_first] == first)
             ++after_first;
+        checkInterruptAfterPass(after_first);
         if (after_first == part.size)
             continue;
         size_t before_last = part.size - 1;
         while (part.data[before_last] == last)
             --before_last;
+        checkInterruptAfterPass(part.size - before_last);
 
         DirectedEdge forward;
         forward.from = first;
@@ -102,6 +105,7 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
     Vector<size_t> out_edges(edge_count);
     for (size_t i = 0; i < edge_count; ++i)
         out_edges[i] = i;
+    checkInterruptAfterPass(edge_count);
     /// There can be millions of lines.
     interruptibleSort(out_edges.begin(), out_edges.end(), [&](size_t a, size_t b)
     {
@@ -116,6 +120,7 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
     Vector<size_t> node_begin;
     for (size_t i = 0; i < edge_count; ++i)
     {
+        checkInterruptAtStep(i);
         if (i == 0 || !(edges[out_edges[i]].from == edges[out_edges[i - 1]].from))
             node_begin.push_back(i);
         edges[out_edges[i]].from_node = node_begin.size() - 1;
@@ -123,12 +128,21 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
     const size_t node_count = node_begin.size();
     node_begin.push_back(edge_count);
 
-    /// Counterclockwise around every node. The sort is stable: edges of the same direction stay in the order of the lines.
+    /// Counterclockwise around every node. Edges of the same direction stay in the order of the lines, which is
+    /// the order of their numbers: the edges of a node are in this order now. With the numbers in the comparison
+    /// no two edges are equivalent, so the sort does not have to be a stable one, and it can look at the query:
+    /// millions of lines can start in one node.
     for (size_t node = 0; node < node_count; ++node)
     {
-        checkInterrupt(node_begin[node + 1] - node_begin[node]);
-        std::stable_sort(out_edges.begin() + node_begin[node], out_edges.begin() + node_begin[node + 1],
-            [&](size_t a, size_t b) { return isBeforeAroundNode(edges[a], edges[b]); });
+        interruptibleSort(out_edges.begin() + node_begin[node], out_edges.begin() + node_begin[node + 1],
+            [&](size_t a, size_t b)
+            {
+                if (isBeforeAroundNode(edges[a], edges[b]))
+                    return true;
+                if (isBeforeAroundNode(edges[b], edges[a]))
+                    return false;
+                return a < b;
+            });
     }
 
     auto is_forward = [](size_t edge) { return (edge & 1) == 0; };
@@ -170,15 +184,22 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
             {
                 ++forward_count;
                 for (size_t i = 0; i < part.size; ++i)
+                {
+                    /// The points are counted above, but a line of millions of points is a long loop by itself.
+                    checkInterruptAtStep(i);
                     if (result.points.size() == begin || !(result.points.back() == part.data[i]))
                         result.add(part.data[i]);
+                }
             }
             else
             {
                 ++reverse_count;
                 for (size_t i = part.size; i > 0; --i)
+                {
+                    checkInterruptAtStep(i);
                     if (result.points.size() == begin || !(result.points.back() == part.data[i - 1]))
                         result.add(part.data[i - 1]);
+                }
             }
 
             edge = next_edge(edge);
@@ -187,7 +208,7 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
         }
         /// The direction of the majority of the lines.
         if (reverse_count > forward_count)
-            std::reverse(result.points.begin() + begin, result.points.end());
+            reverseWithInterrupt(result.points.data() + begin, result.points.data() + result.points.size());
         result.endPart();
     };
 
@@ -204,11 +225,17 @@ void lineMergeImpl(const GeometryView & geometry, bool directed, Geometry & resu
 
     /// First the chains between the nodes where chains end, then what is left: the closed chains.
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterrupt();
         if (!can_pass_through(node))
             append_chains_from(node);
+    }
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterrupt();
         if (can_pass_through(node))
             append_chains_from(node);
+    }
 
     result.unwrapSingle();
 }

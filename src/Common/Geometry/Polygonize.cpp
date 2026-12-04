@@ -42,6 +42,17 @@ bool intersects(const Box & a, const Box & b)
         && a.min_corner.y <= b.max_corner.y && a.max_corner.y >= b.min_corner.y;
 }
 
+/// Replaces the points of an array: a ring of millions of points is copied in blocks, with a look at the query
+/// between them. The memory is taken for `more` points after them as well.
+void assignPoints(Vector<Point> & to, PointsView points, size_t more = 0)
+{
+    to.clear();
+    /// It grows geometrically, as it does in `assign`.
+    if (to.capacity() < points.size() + more)
+        to.reserve(std::max(points.size() + more, 2 * to.capacity()));
+    appendWithInterrupt(to, points.data(), points.data() + points.size());
+}
+
 /** `Polygonizer`, `PolygonizeGraph`, `EdgeRing` and `HoleAssigner` of JTS in flat arrays.
   *
   * The graph is `TopologyGraph` with every line as an edge: the half-edges `2 * i` and `2 * i + 1` are the line `i`
@@ -175,17 +186,20 @@ void Polygonizer::add(const GeometryView & geometry)
     const bool is_areal = geometry.dimension == Dimension::Areal;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         checkInterrupt(part.size);
         const PointsView points = part.points();
-        for (const Point & point : points)
+        forEachWithInterrupt(points, [](const Point & point)
+        {
             if (!std::isfinite(point.x) || !std::isfinite(point.y))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
+        });
 
         if (is_areal && !(points.front() == points.back()))
         {
-            closed_ring.assign(points.begin(), points.end());
+            assignPoints(closed_ring, points, 1);
             closed_ring.push_back(points.front());
             lines.add(PointsView(closed_ring.data(), closed_ring.size()), 0);
         }
@@ -200,8 +214,8 @@ void Polygonizer::run()
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points in the lines to polygonize: {}", lines.points.size());
 
     graph.buildSeparateEdges(lines);
-    is_marked.assign(graph.edgeCount(), 0);
-    next.assign(graph.halfEdgeCount(), none);
+    assignWithInterrupt(is_marked, graph.edgeCount(), 0);
+    assignWithInterrupt(next, graph.halfEdgeCount(), none);
 
     deleteDangles();
 
@@ -209,8 +223,11 @@ void Polygonizer::run()
     computeNext();
     labelRings();
     for (size_t edge = 0; edge < graph.edgeCount(); ++edge)
+    {
+        checkInterruptAtStep(edge);
         if (!is_marked[edge] && label[2 * edge] == label[2 * edge + 1])
             is_marked[edge] = 1;
+    }
 
     computeNext();
     labelRings();
@@ -223,14 +240,16 @@ void Polygonizer::deleteDangles()
 {
     /// The edges that have an end where no other edge is left are deleted, one after another.
     const size_t node_count = graph.node_first.size();
-    node_degree.assign(node_count, 0);
-    for (size_t i = 0; i < graph.halfEdgeCount(); ++i)
-        ++node_degree[graph.node_of[i]];
+    assignWithInterrupt(node_degree, node_count, 0);
+    forEachIndexWithInterrupt(0, graph.halfEdgeCount(), [&](size_t i) { ++node_degree[graph.node_of[i]]; });
 
     stack.clear();
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterruptAtStep(node);
         if (node_degree[node] == 1)
             stack.push_back(static_cast<UInt32>(node));
+    }
 
     while (!stack.empty())
     {
@@ -244,6 +263,7 @@ void Polygonizer::deleteDangles()
         UInt32 half_edge = first;
         while (is_marked[half_edge >> 1])
         {
+            checkInterrupt();
             half_edge = graph.origin_next[half_edge];
             if (half_edge == first)
                 break;
@@ -272,6 +292,7 @@ void Polygonizer::computeNext()
         UInt32 half_edge = first;
         do
         {
+            checkInterrupt();
             if (!is_marked[half_edge >> 1])
             {
                 if (start == none)
@@ -289,10 +310,11 @@ void Polygonizer::computeNext()
 
 void Polygonizer::labelRings()
 {
-    label.assign(graph.halfEdgeCount(), none);
+    assignWithInterrupt(label, graph.halfEdgeCount(), none);
     ring_starts.clear();
     for (size_t i = 0; i < graph.halfEdgeCount(); ++i)
     {
+        checkInterruptAtStep(i);
         if (is_marked[i >> 1] || label[i] != none)
             continue;
         const UInt32 start = static_cast<UInt32>(i);
@@ -315,20 +337,21 @@ void Polygonizer::convertMaximalToMinimalRings()
     /// (`computeNextCCWEdges` of JTS, which looks at all half-edges of the node; here only the ones of the ring
     /// are looked at, so a node of many edges costs nothing to the rings that pass through it once).
     const size_t node_count = graph.node_first.size();
-    star_position.resize(graph.halfEdgeCount());
+    resizeWithInterrupt(star_position, graph.halfEdgeCount());
     for (const UInt32 first : graph.node_first)
     {
         UInt32 position = 0;
         UInt32 half_edge = first;
         do
         {
+            checkInterrupt();
             star_position[half_edge] = position++;
             half_edge = graph.origin_next[half_edge];
         } while (half_edge != first);
     }
 
-    visit_label.assign(node_count, none);
-    visit_count.assign(node_count, 0);
+    assignWithInterrupt(visit_label, node_count, none);
+    assignWithInterrupt(visit_count, node_count, 0);
     for (size_t ring_label = 0; ring_label < ring_starts.size(); ++ring_label)
     {
         const UInt32 start = ring_starts[ring_label];
@@ -357,6 +380,7 @@ void Polygonizer::convertMaximalToMinimalRings()
         half_edge = start;
         do
         {
+            checkInterrupt();
             const UInt32 reverse = TopologyGraph::sym(half_edge);
             const UInt32 from = graph.node_of[half_edge];
             const UInt32 to = graph.node_of[reverse];
@@ -368,7 +392,8 @@ void Polygonizer::convertMaximalToMinimalRings()
         } while (half_edge != start);
 
         /// Around a node clockwise; at the same place the half-edge that comes in is before the one that leaves.
-        std::sort(links.begin(), links.end(), [](const Link & a, const Link & b)
+        /// A ring of millions of edges can pass through its nodes as many times. No two links are equivalent.
+        interruptibleSort(links.begin(), links.end(), [](const Link & a, const Link & b)
         {
             if (a.node != b.node)
                 return a.node < b.node;
@@ -381,14 +406,17 @@ void Polygonizer::convertMaximalToMinimalRings()
 
         for (size_t begin = 0; begin < links.size();)
         {
+            checkInterrupt();
             size_t end = begin + 1;
             while (end < links.size() && links[end].node == links[begin].node)
                 ++end;
+            checkInterruptAfterPass(end - begin);
 
             UInt32 previous_in = none;
             UInt32 first_out = none;
             for (size_t i = begin; i < end; ++i)
             {
+                checkInterruptAtStep(i);
                 if (links[i].is_in)
                 {
                     previous_in = links[i].half_edge;
@@ -411,7 +439,7 @@ void Polygonizer::convertMaximalToMinimalRings()
 
 void Polygonizer::buildRings()
 {
-    ring_of.assign(graph.halfEdgeCount(), none);
+    assignWithInterrupt(ring_of, graph.halfEdgeCount(), none);
     ring_points.clear();
     ring_ends.clear();
     ring_first.clear();
@@ -421,6 +449,7 @@ void Polygonizer::buildRings()
 
     for (size_t i = 0; i < graph.halfEdgeCount(); ++i)
     {
+        checkInterruptAtStep(i);
         if (is_marked[i >> 1] || ring_of[i] != none)
             continue;
 
@@ -437,12 +466,16 @@ void Polygonizer::buildRings()
             ring_of[half_edge] = ring;
             const PointsView edge_points = graph.edgePoints(half_edge >> 1);
             const bool is_forward = TopologyGraph::isForward(half_edge);
-            for (size_t j = 0; j < edge_points.size(); ++j)
+            /// The points of all rings are gigabytes for a linework of tens of millions of points: the array
+            /// grows here, with looks at the query, and not inside the loop over the points.
+            reserveMoreWithInterrupt(ring_points, edge_points.size());
+            /// An edge of millions of points is gone through in blocks, with a look at the query between them.
+            forEachIndexWithInterrupt(0, edge_points.size(), [&](size_t j)
             {
                 const Point & point = edge_points[is_forward ? j : edge_points.size() - 1 - j];
                 if (ring_points.size() == begin || !(ring_points.back() == point))
                     ring_points.push_back(point);
-            }
+            });
             half_edge = next[half_edge];
             if (half_edge != start && ring_of[half_edge] != none)
             {
@@ -451,8 +484,8 @@ void Polygonizer::buildRings()
             }
         } while (half_edge != start);
 
-        /// The steps of the walk are counted after it and not in its loop: with a call in the loop, the size
-        /// of `ring_points` is read from the memory for every point instead of being kept in a register.
+        /// The steps of the walk are counted after it and not in its loop: with a call in the loop over the points,
+        /// the size of `ring_points` is read from the memory for every point instead of being kept in a register.
         checkInterrupt(ring_points.size() - begin + 1);
 
         ring_ends.push_back(static_cast<UInt32>(ring_points.size()));
@@ -464,7 +497,7 @@ void Polygonizer::buildRings()
         if (is_valid)
         {
             ring_string.clear();
-            ring_string.points.assign(points.begin(), points.end());
+            assignPoints(ring_string.points, points);
             ring_string.finish(0, 0);
             is_valid = noder.isNoded(ring_string);
         }
@@ -472,13 +505,13 @@ void Polygonizer::buildRings()
         ring_is_hole.push_back(is_valid && isCounterClockwise(points));
 
         Box box(points[0], points[0]);
-        for (const Point & point : points)
+        forEachWithInterrupt(points, [&](const Point & point)
         {
             box.min_corner.x = std::min(box.min_corner.x, point.x);
             box.min_corner.y = std::min(box.min_corner.y, point.y);
             box.max_corner.x = std::max(box.max_corner.x, point.x);
             box.max_corner.y = std::max(box.max_corner.y, point.y);
-        }
+        });
         ring_boxes.push_back(box);
     }
 
@@ -486,6 +519,7 @@ void Polygonizer::buildRings()
     holes.clear();
     for (size_t ring = 0; ring < ring_ends.size(); ++ring)
     {
+        checkInterruptAtStep(ring);
         if (!ring_is_valid[ring])
             continue;
         if (ring_is_hole[ring])
@@ -507,7 +541,10 @@ bool Polygonizer::isInside(size_t shell_position, UInt32 hole)
     if (locator_of_shell[shell_position] == none)
     {
         if (locator_count == locators.size())
+        {
+            growIfFullWithInterrupt(locators);
             locators.emplace_back();
+        }
         locators[locator_count].clear();
         locators[locator_count].add(ringPoints(shell));
         locator_of_shell[shell_position] = static_cast<UInt32>(locator_count);
@@ -516,6 +553,7 @@ bool Polygonizer::isInside(size_t shell_position, UInt32 hole)
     SegmentLocator & locator = locators[locator_of_shell[shell_position]];
     for (const Point & point : ringPoints(hole))
     {
+        checkInterrupt();
         const Int8 location = locator.locateInArea(point);
         if (location == LocationInterior)
             return true;
@@ -528,18 +566,19 @@ bool Polygonizer::isInside(size_t shell_position, UInt32 hole)
 void Polygonizer::assignHoles()
 {
     const size_t ring_count = ring_ends.size();
-    ring_shell.assign(ring_count, none);
-    hole_first.assign(ring_count, none);
-    hole_last.assign(ring_count, none);
-    hole_next.assign(ring_count, none);
+    assignWithInterrupt(ring_shell, ring_count, none);
+    assignWithInterrupt(hole_first, ring_count, none);
+    assignWithInterrupt(hole_last, ring_count, none);
+    assignWithInterrupt(hole_next, ring_count, none);
     locator_count = 0;
-    locator_of_shell.assign(shells.size(), none);
+    assignWithInterrupt(locator_of_shell, shells.size(), none);
     if (holes.empty() || shells.empty())
         return;
 
     shell_boxes.clear();
     for (const UInt32 shell : shells)
         shell_boxes.push_back(ring_boxes[shell]);
+    checkInterruptAfterPass(shells.size());
     constexpr size_t min_shells_for_tree = 16;
     const bool use_tree = shells.size() >= min_shells_for_tree;
     if (use_tree)
@@ -549,9 +588,8 @@ void Polygonizer::assignHoles()
     /// that the search of its tree of the shells finds (unless a later one has its envelope inside the envelope
     /// of that one), so the shells are tried in the order of that search.
     sortTileRecursiveOrder(shell_boxes, shell_order, true);
-    shell_rank.resize(shells.size());
-    for (size_t i = 0; i < shell_order.size(); ++i)
-        shell_rank[shell_order[i]] = static_cast<UInt32>(i);
+    resizeWithInterrupt(shell_rank, shells.size());
+    forEachIndexWithInterrupt(0, shell_order.size(), [&](size_t i) { shell_rank[shell_order[i]] = static_cast<UInt32>(i); });
 
     for (const UInt32 hole : holes)
     {
@@ -566,13 +604,17 @@ void Polygonizer::assignHoles()
                     candidates.push_back(static_cast<UInt32>(position));
         }
         checkInterrupt(candidates.size() + 1);
-        std::sort(candidates.begin(), candidates.end(), [&](UInt32 a, UInt32 b) { return shell_rank[a] < shell_rank[b]; });
+        /// The ranks are different, so the order does not depend on the algorithm.
+        interruptibleSort(candidates.begin(), candidates.end(), [&](UInt32 a, UInt32 b) { return shell_rank[a] < shell_rank[b]; });
 
         /// The shell with the smallest envelope of the ones the hole is inside of (`findEdgeRingContaining` of JTS).
         UInt32 best = none;
         for (const UInt32 position : candidates)
+        {
+            checkInterrupt();
             if (isInside(position, hole) && (best == none || covers(shell_boxes[best], shell_boxes[position])))
                 best = position;
+        }
         if (best == none)
             continue;
 
@@ -592,7 +634,10 @@ void Polygonizer::writePolygon(size_t position, Geometry & polygon) const
     polygon.clear(GeometryType::Polygon);
     polygon.addPart(ringPoints(shell));
     for (UInt32 hole = hole_first[shell]; hole != none; hole = hole_next[hole])
+    {
+        checkInterrupt();
         polygon.addPart(ringPoints(hole));
+    }
 }
 
 void Polygonizer::addPolygonParts(size_t position, Vector<Part> & parts) const
@@ -602,6 +647,7 @@ void Polygonizer::addPolygonParts(size_t position, Vector<Part> & parts) const
     parts.push_back(Part{shell_points.data(), shell_points.size(), true});
     for (UInt32 hole = hole_first[shell]; hole != none; hole = hole_next[hole])
     {
+        checkInterrupt();
         const PointsView hole_points = ringPoints(hole);
         parts.push_back(Part{hole_points.data(), hole_points.size(), false});
     }
@@ -620,8 +666,11 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
     {
         size_t lowest = 0;
         for (size_t i = 1; i + 1 < ring.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             if (ring[i].y < ring[lowest].y || (ring[i].y == ring[lowest].y && ring[i].x < ring[lowest].x))
                 lowest = i;
+        }
         return lowest;
     };
     auto less_segment = [](const ShellKey & a, const ShellKey & b)
@@ -637,7 +686,7 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
 
     /// A shell is found by its segment that leaves its lowest point, and a hole by the segment that comes into its
     /// lowest point, taken backwards: the directions of the two rings are opposite.
-    position_of_ring.assign(ring_ends.size(), none);
+    assignWithInterrupt(position_of_ring, ring_ends.size(), none);
     shell_keys.clear();
     for (size_t position = 0; position < shell_count; ++position)
     {
@@ -647,7 +696,8 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
         position_of_ring[shells[position]] = static_cast<UInt32>(position);
         shell_keys.push_back(ShellKey{shell[lowest], shell[lowest + 1], static_cast<UInt32>(position), static_cast<UInt32>(lowest)});
     }
-    std::sort(shell_keys.begin(), shell_keys.end(), [&](const ShellKey & a, const ShellKey & b)
+    /// The positions are different, so the order does not depend on the algorithm.
+    interruptibleSort(shell_keys.begin(), shell_keys.end(), [&](const ShellKey & a, const ShellKey & b)
     {
         if (less_segment(a, b))
             return true;
@@ -656,9 +706,10 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
         return a.position < b.position;
     });
 
-    shell_parent.assign(shell_count, none);
+    assignWithInterrupt(shell_parent, shell_count, none);
     for (const UInt32 hole : holes)
     {
+        checkInterrupt();
         if (ring_shell[hole] == none)
             continue;
         const UInt32 outer = position_of_ring[ring_shell[hole]];
@@ -671,13 +722,17 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
         for (auto it = std::lower_bound(shell_keys.begin(), shell_keys.end(), key, less_segment);
              it != shell_keys.end() && !less_segment(key, *it); ++it)
         {
+            checkInterrupt();
             /// If the lines have a ring twice, several faces have this exterior ring: all of them are inside.
             if (it->position == outer || shell_parent[it->position] != none)
                 continue;
             const PointsView shell = ringPoints(shells[it->position]);
             bool is_same = shell.size() == hole_points.size();
             for (size_t k = 0; is_same && k < count; ++k)
+            {
+                checkInterruptAtStep(k);
                 is_same = shell[(it->lowest + k) % count] == hole_points[(lowest + count - k) % count];
+            }
             if (is_same)
                 shell_parent[it->position] = outer;
         }
@@ -687,13 +742,15 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
     /// walked up to a face whose number is known, and `stack` is the part of the chain below it. A face cannot be
     /// around itself, however the lines are, but a chain that came back to itself would end at the mark.
     constexpr UInt32 in_progress = none - 1;
-    ancestors.assign(shell_count, none);
+    assignWithInterrupt(ancestors, shell_count, none);
     for (size_t position = 0; position < shell_count; ++position)
     {
+        checkInterruptAtStep(position);
         stack.clear();
         UInt32 current = static_cast<UInt32>(position);
         while (current != none && ancestors[current] == none)
         {
+            checkInterrupt();
             ancestors[current] = in_progress;
             stack.push_back(current);
             current = shell_parent[current];
@@ -701,15 +758,15 @@ void Polygonizer::selectByAncestors(Vector<UInt8> & is_selected)
         UInt32 count = current == none || ancestors[current] == in_progress ? 0 : ancestors[current] + 1;
         while (!stack.empty())
         {
+            checkInterrupt();
             ancestors[stack.back()] = count;
             ++count;
             stack.pop_back();
         }
     }
 
-    is_selected.resize(shell_count);
-    for (size_t position = 0; position < shell_count; ++position)
-        is_selected[position] = ancestors[position] % 2 == 0;
+    resizeWithInterrupt(is_selected, shell_count);
+    forEachIndexWithInterrupt(0, shell_count, [&](size_t position) { is_selected[position] = ancestors[position] % 2 == 0; });
 }
 
 }
@@ -738,25 +795,34 @@ void PolygonizeWorkspace::polygonize(std::span<const GeometryView> geometries, V
     /// Points are not a part of the linework.
     Float64 magnitude = 0;
     for (const GeometryView & geometry : geometries)
+    {
+        checkInterrupt();
         if (geometry.dimension != Dimension::Pointlike)
             magnitude = std::max(magnitude, magnitudeOf(geometry));
+    }
     if (const int shift = extremeShift(magnitude); shift != 0)
     {
         /// The coordinates of extreme magnitudes are moved to the usual ones and back (`TopologyScaling.h`).
         impl->shifted.assign(geometries, shift);
         polygonize(impl->shifted.all(), result);
         for (Geometry & polygon : result)
+        {
+            checkInterrupt();
             shiftPoints(polygon.points, -shift);
+        }
         return;
     }
 
     Polygonizer & polygonizer = impl->polygonizer;
     polygonizer.clear();
     for (const GeometryView & geometry : geometries)
+    {
+        checkInterrupt();
         polygonizer.add(geometry);
+    }
     polygonizer.run();
 
-    result.resize(polygonizer.shellCount());
+    resizeWithInterrupt(result, polygonizer.shellCount());
     for (size_t i = 0; i < result.size(); ++i)
     {
         polygonizer.writePolygon(i, result[i]);
@@ -789,8 +855,11 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     selected.clear();
     checkInterrupt(polygonizer.shellCount());
     for (size_t i = 0; i < polygonizer.shellCount(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (impl->is_selected[i])
             selected.push_back(static_cast<UInt32>(i));
+    }
     /// Linework that crosses itself has millions of faces.
     interruptibleSort(selected.begin(), selected.end(), [&](UInt32 a, UInt32 b)
     {
@@ -823,6 +892,7 @@ void PolygonizeWorkspace::buildArea(OverlayEngine & engine, const GeometryView &
     checkInterrupt(part_ends.size());
     for (size_t i = 0; i < part_ends.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const size_t begin = i == 0 ? 0 : part_ends[i - 1];
         faces.push_back(
             GeometryView{Dimension::Areal, std::span<const Part>(parts.data() + begin, part_ends[i] - begin), GeometryType::Polygon});

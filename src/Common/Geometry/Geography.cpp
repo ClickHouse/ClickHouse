@@ -68,12 +68,15 @@ Float64 lengthOfParts(Surface surface, const GeometryView & geometry)
     Float64 length = 0;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size < 2)
             continue;
         const Point first = coercePoint(part.data[0]);
         Point previous = first;
         for (size_t i = 1; i < part.size; ++i)
         {
+            /// The distance on the sphere or on the spheroid: from tens to hundreds of nanoseconds.
+            checkInterrupt();
             const Point current = coercePoint(part.data[i]);
             length += distanceBetweenPoints(surface, previous, current);
             previous = current;
@@ -97,6 +100,8 @@ Float64 ringArea(const Part & part)
     GeodesicPolygonArea polygon;
     for (size_t i = 0; i < count; ++i)
     {
+        /// An edge is a geodesic problem.
+        checkInterrupt();
         const Point point = coercePoint(part.data[i]);
         polygon.add(point.x, point.y);
     }
@@ -149,6 +154,7 @@ void rebuildParts(const GeometryView & geometry, Geometry & result, F && add_par
     bool is_first = true;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (is_multi_polygon && part.starts_polygon && !is_first)
             result.endPolygon();
         add_part(part);
@@ -186,8 +192,14 @@ public:
 
         points.reserve(pointCount(line));
         for (const Part & part : line.parts)
+        {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
                 points.push_back(coercePoint(part.data[i]));
+            }
+        }
 
         if (points.size() > 1)
         {
@@ -233,6 +245,7 @@ public:
         /// where the point is the vertex exactly.
         while (segment + 1 < line.segmentCount() && distance >= passed + line.segmentLength(segment))
         {
+            checkInterruptAtStep(segment);
             passed += line.segmentLength(segment);
             ++segment;
             is_prepared = false;
@@ -389,8 +402,7 @@ std::optional<Float64> lineLocatePointOn(Surface surface, const GeometryView & g
     }
 
     Float64 length = 0;
-    for (size_t i = 0; i < best_segment; ++i)
-        length += line.segmentLength(i);
+    forEachIndexWithInterrupt(0, best_segment, [&](size_t i) { length += line.segmentLength(i); });
     if (best_vertex == best_segment + 1)
         length += line.segmentLength(best_segment);
     else if (best_vertex == npos)
@@ -410,6 +422,7 @@ Float64 areaSpheroid(const GeometryView & geometry)
     bool is_first = true;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         const Float64 ring_area = ringArea(part);
         if (is_first || part.starts_polygon)
             area += ring_area;
@@ -639,6 +652,7 @@ bool lineSubstringSpheroid(const GeometryView & geometry, Float64 from, Float64 
     Float64 passed = 0;
     for (size_t i = 0; i < line.segmentCount(); ++i)
     {
+        checkInterruptAtStep(i);
         passed += line.segmentLength(i);
         if (passed >= to_distance)
             break;

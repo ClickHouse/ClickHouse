@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Types.h>
 
 /** A geometry of any type that owns its points.
@@ -54,9 +55,23 @@ struct Geometry
     /// Building. A line or a ring of a `MultiLineString`, a `Polygon` or a `MultiPolygon` is finished by `endPart`,
     /// and a polygon of a `MultiPolygon` by `endPolygon`, after its last ring.
 
-    void add(const Point & point) { points.push_back(point); }
-    void add(Float64 x, Float64 y) { points.emplace_back(x, y); }
-    void add(PointsView sequence) { points.insert(points.end(), sequence.begin(), sequence.end()); }
+    void add(const Point & point)
+    {
+        if (points.size() == points.capacity()) [[unlikely]]
+            addToFull(point);
+        else
+            points.push_back(point);
+    }
+
+    void add(Float64 x, Float64 y) { add(Point(x, y)); }
+
+    void add(PointsView sequence)
+    {
+        if (sequence.size() < long_sequence && points.capacity() - points.size() >= sequence.size()) [[likely]]
+            points.insert(points.end(), sequence.begin(), sequence.end());
+        else
+            addLong(sequence);
+    }
 
     void endPart() { part_ends.push_back(points.size()); }
     void endPolygon() { polygon_ends.push_back(part_ends.size()); }
@@ -122,6 +137,16 @@ struct Geometry
     /// Copies a geometry.
     void assign(const GeometryView & view);
 
+    /// A sequence of that many points and more is counted in the steps of the call, and it is added in blocks,
+    /// with a look at the query between them. A geometry can be built from thousands of sequences of thousands of points.
+    /// A sequence that the memory of the points has no place for is added the same way: the points of a result
+    /// can be gigabytes, and they are copied to their new memory in blocks.
+    static constexpr size_t long_sequence = 64;
+    void addLong(PointsView sequence);
+
+    /// Adds a point when the memory of the points is full. The point can be one of the geometry itself.
+    void addToFull(Point point);
+
     /// Takes the content of the polygons or of the lines; `flat` is left empty.
     void assign(FlatMultiPolygon && flat);
     void assign(FlatMultiLineString && flat);
@@ -175,8 +200,10 @@ template <typename F>
 void forEachPoint(const GeometryView & geometry, F && f)
 {
     for (const Part & part : geometry.parts)
-        for (size_t i = 0; i < part.size; ++i)
-            f(part.data[i]);
+    {
+        checkInterrupt();
+        forEachIndexWithInterrupt(0, part.size, [&](size_t i) { f(part.data[i]); });
+    }
 }
 
 /// Calls `f(const Point & a, const Point & b)` for every segment of the lines and of the rings of a geometry.
@@ -189,8 +216,8 @@ void forEachSegment(const GeometryView & geometry, F && f)
     const bool is_areal = geometry.dimension == Dimension::Areal;
     for (const Part & part : geometry.parts)
     {
-        for (size_t i = 1; i < part.size; ++i)
-            f(part.data[i - 1], part.data[i]);
+        checkInterrupt();
+        forEachIndexWithInterrupt(1, part.size, [&](size_t i) { f(part.data[i - 1], part.data[i]); });
         if (is_areal && part.size > 1 && !(part.data[0] == part.data[part.size - 1]))
             f(part.data[part.size - 1], part.data[0]);
     }

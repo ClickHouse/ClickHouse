@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -57,10 +58,14 @@ public:
         if (count == 0)
             return;
 
-        boxes.reserve(count + count / (fanout - 1) + 16);
+        boxes.reserve(packedTreeNodeCount(count, fanout));
         level_begin.push_back(0);
-        for (UInt32 segment : segments)
+        for (size_t i = 0; i < count; ++i)
+        {
+            checkInterruptAtStep(i);
+            const UInt32 segment = segments[i];
             boxes.push_back(segmentBox(points[segment], points[segment + 1]));
+        }
 
         size_t begin = 0;
         size_t level_count = count;
@@ -70,6 +75,7 @@ public:
             const size_t next_count = (level_count + fanout - 1) / fanout;
             for (size_t i = 0; i < next_count; ++i)
             {
+                checkInterruptAtStep(i);
                 const size_t child_begin = begin + i * fanout;
                 const size_t child_end = std::min(begin + level_count, child_begin + fanout);
                 Box bound = boxes[child_begin];

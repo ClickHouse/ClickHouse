@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/BufferSort.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <base/defines.h>
@@ -38,8 +39,7 @@ void extend(Box & box, const Point & point)
 Box boxOf(PointsView points)
 {
     Box box(points[0], points[0]);
-    for (const Point & point : points)
-        extend(box, point);
+    forEachWithInterrupt(points, [&](const Point & point) { extend(box, point); });
     return box;
 }
 
@@ -66,6 +66,7 @@ bool isReadForward(PointsView line)
     const size_t size = line.size();
     for (size_t i = 0; i < size / 2; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & front = line[i];
         const Point & back = line[size - 1 - i];
         if (!(front == back))
@@ -80,6 +81,7 @@ bool equalAsRead(PointsView a, bool a_forward, PointsView b, bool b_forward)
     const size_t size = a.size();
     for (size_t i = 0; i < size; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & point_a = a_forward ? a[i] : a[size - 1 - i];
         const Point & point_b = b_forward ? b[i] : b[size - 1 - i];
         if (!(point_a == point_b))
@@ -148,7 +150,7 @@ void PolygonAssembler::mergeEdges(const SegmentStrings & noded)
     size_t table_size = 16;
     while (table_size < 2 * noded.size())
         table_size *= 2;
-    merge_table.assign(table_size, none);
+    assignWithInterrupt(merge_table, table_size, none);
     const size_t mask = table_size - 1;
 
     for (size_t i = 0; i < noded.size(); ++i)
@@ -177,6 +179,7 @@ void PolygonAssembler::mergeEdges(const SegmentStrings & noded)
         bool found_forward = true;
         for (; merge_table[slot] != none; slot = (slot + 1) & mask)
         {
+            checkInterrupt();
             const PointsView other = edges.string(merge_table[slot]);
             if (other.size() != line.size())
                 continue;
@@ -192,7 +195,7 @@ void PolygonAssembler::mergeEdges(const SegmentStrings & noded)
         if (found == none)
         {
             merge_table[slot] = static_cast<UInt32>(edges.size());
-            edges.points.insert(edges.points.end(), line.begin(), line.end());
+            appendWithInterrupt(edges.points, line.data(), line.data() + line.size());
             edges.ends.push_back(edges.points.size());
             edges.tags.push_back(0);
             depth_delta.push_back(delta);
@@ -207,12 +210,14 @@ void PolygonAssembler::findSubgraphs()
     /// The walk of `BufferSubgraph` of JTS: a stack of nodes; a node is visited when it is taken from the stack,
     /// its edges are listed counterclockwise and the nodes at their other ends are put on the stack.
     const size_t node_count = graph.node_first.size();
-    visited.assign(node_count, 0);
+    assignWithInterrupt(visited, node_count, 0);
     walk_edges.clear();
     subgraphs.clear();
     edge_walk_position.resize(graph.edgeCount());
+    checkInterruptAfterPass(node_count + graph.edgeCount());
     for (size_t start = 0; start < node_count; ++start)
     {
+        checkInterruptAtStep(start);
         if (visited[start])
             continue;
 
@@ -237,6 +242,7 @@ void PolygonAssembler::findSubgraphs()
             UInt32 half_edge = first;
             do
             {
+                checkInterrupt();
                 if (TopologyGraph::isForward(half_edge))
                 {
                     edge_walk_position[half_edge >> 1] = static_cast<UInt32>(walk_edges.size());
@@ -247,6 +253,7 @@ void PolygonAssembler::findSubgraphs()
                     /// as in JTS (`RightmostEdgeFinder`), and is the first of them in this order.
                     for (size_t i = 0; i + 1 < points.size(); ++i)
                     {
+                        checkInterruptAtStep(i);
                         if (!has_point || points[i].x > subgraph.rightmost)
                         {
                             has_point = true;
@@ -255,8 +262,7 @@ void PolygonAssembler::findSubgraphs()
                             subgraph.rightmost_index = static_cast<UInt32>(i);
                         }
                     }
-                    for (const Point & point : points)
-                        extend(subgraph.box, point);
+                    forEachWithInterrupt(points, [&](const Point & point) { extend(subgraph.box, point); });
                 }
                 walk_edges.push_back(half_edge);
                 const UInt32 neighbour = graph.node_of[TopologyGraph::sym(half_edge)];
@@ -284,6 +290,7 @@ void PolygonAssembler::buildChunkTree()
         checkInterrupt(points.size());
         for (size_t begin = 0; begin + 1 < points.size(); begin += segments_per_chunk)
         {
+            checkInterruptAtStep(begin / segments_per_chunk);
             const size_t end = std::min(points.size(), begin + segments_per_chunk + 1);
             const Box box = boxOf(points.subspan(begin, end - begin));
             max_x = std::max(max_x, box.max_corner.x);
@@ -357,7 +364,8 @@ Int32 PolygonAssembler::outsideDepth(UInt32 rank, const Point & point)
         return 0;
 
     /// In the order in which JTS lists them: of two segments that the comparison does not tell apart the first is taken.
-    std::sort(stabbed.begin(), stabbed.end(), [](const DepthSegment & a, const DepthSegment & b)
+    /// No two elements are equivalent for the sort: a segment of an edge is listed once.
+    interruptibleSort(stabbed.begin(), stabbed.end(), [](const DepthSegment & a, const DepthSegment & b)
     {
         if (a.rank != b.rank)
             return a.rank < b.rank;
@@ -367,8 +375,11 @@ Int32 PolygonAssembler::outsideDepth(UInt32 rank, const Point & point)
     });
     size_t leftmost = 0;
     for (size_t i = 1; i < stabbed.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (compareDepthSegments(stabbed[i], stabbed[leftmost]) < 0)
             leftmost = i;
+    }
     return stabbed[leftmost].left_depth;
 }
 
@@ -428,6 +439,7 @@ bool PolygonAssembler::computeDepths(const Subgraph & subgraph, Int32 outside_de
         UInt32 half_edge = first;
         do
         {
+            checkInterrupt();
             if (depth_right[half_edge] != depth_unset)
             {
                 known = half_edge;
@@ -441,6 +453,7 @@ bool PolygonAssembler::computeDepths(const Subgraph & subgraph, Int32 outside_de
         Int32 depth = depth_right[TopologyGraph::sym(known)];
         for (half_edge = graph.origin_next[known]; half_edge != known; half_edge = graph.origin_next[half_edge])
         {
+            checkInterrupt();
             if (!setDepths(half_edge, depth))
                 return false;
             depth = depth_right[TopologyGraph::sym(half_edge)];
@@ -451,6 +464,7 @@ bool PolygonAssembler::computeDepths(const Subgraph & subgraph, Int32 outside_de
         half_edge = first;
         do
         {
+            checkInterrupt();
             const UInt32 neighbour = graph.node_of[TopologyGraph::sym(half_edge)];
             if (!depth_visited[neighbour])
             {
@@ -478,6 +492,7 @@ void PolygonAssembler::linkResultEdges()
         UInt32 out = first;
         do
         {
+            checkInterrupt();
             const UInt32 in = TopologyGraph::sym(out);
             const bool is_out_result = is_result[out];
             const bool is_in_result = is_result[in];
@@ -524,12 +539,18 @@ bool PolygonAssembler::addRing(UInt32 start, Next && next, UInt32 & ring)
         if (TopologyGraph::isForward(half_edge))
         {
             for (size_t i = is_first ? 0 : 1; i < points.size(); ++i)
+            {
+                checkInterruptAtStep(i);
                 ring_points.push_back(points[i]);
+            }
         }
         else
         {
             for (size_t i = points.size() - (is_first ? 0 : 1); i > 0; --i)
+            {
+                checkInterruptAtStep(i);
                 ring_points.push_back(points[i - 1]);
+            }
         }
         is_first = false;
         if (!next(half_edge))
@@ -569,6 +590,7 @@ bool PolygonAssembler::linkMinimalEdges(UInt32 node, UInt32 ring)
     UInt32 half_edge = first;
     do
     {
+        checkInterrupt();
         if (is_result[half_edge] || is_result[TopologyGraph::sym(half_edge)])
             star.push_back(half_edge);
         half_edge = graph.origin_next[half_edge];
@@ -579,6 +601,7 @@ bool PolygonAssembler::linkMinimalEdges(UInt32 node, UInt32 ring)
     bool is_linking = false;
     for (size_t i = star.size(); i > 0; --i)
     {
+        checkInterruptAtStep(i);
         const UInt32 out = star[i - 1];
         const UInt32 in = TopologyGraph::sym(out);
         if (first_out == none && max_ring_of[out] == ring)
@@ -615,6 +638,7 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
 
     for (size_t position = subgraph.begin; position < subgraph.end; ++position)
     {
+        checkInterruptAtStep(position - subgraph.begin);
         const UInt32 start = walk_edges[position];
         if (!is_result[start] || max_ring_of[start] != none)
             continue;
@@ -668,6 +692,7 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
         /// is an exterior ring, and the other ones are its holes.
         for (size_t i = 0; i < max_ring_edges.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const UInt32 current = max_ring_edges[i];
             const UInt32 previous = max_ring_edges[i == 0 ? max_ring_edges.size() - 1 : i - 1];
             const UInt32 node = graph.node_of[current];
@@ -684,6 +709,7 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
         min_rings.clear();
         for (const UInt32 first : max_ring_edges)
         {
+            checkInterrupt();
             if (min_ring_of[first] != none)
                 continue;
             const UInt32 min_ring = min_ring_count++;
@@ -708,6 +734,7 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
         size_t shell_count = 0;
         for (const UInt32 ring : min_rings)
         {
+            checkInterrupt();
             if (!ring_is_hole[ring])
             {
                 shell = ring;
@@ -720,19 +747,26 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
         if (shell != none)
         {
             for (const UInt32 ring : min_rings)
+            {
+                checkInterrupt();
                 if (ring_is_hole[ring])
                     addHole(shell, ring);
+            }
             shells.push_back(shell);
         }
         else
         {
             for (const UInt32 ring : min_rings)
+            {
+                checkInterrupt();
                 free_holes.push_back(ring);
+            }
         }
     }
 
     for (const UInt32 ring : simple_rings)
     {
+        checkInterrupt();
         if (ring_is_hole[ring])
             free_holes.push_back(ring);
         else
@@ -741,7 +775,10 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
 
     /// The holes of this part can be in the polygons of this part and of the parts before it.
     for (size_t i = free_holes_before; i < free_holes.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         free_hole_shell_limits.push_back(static_cast<UInt32>(shells.size()));
+    }
     return true;
 }
 
@@ -751,10 +788,9 @@ bool PolygonAssembler::placeFreeHoles()
         return true;
 
     shell_boxes.clear();
-    for (const UInt32 shell : shells)
-        shell_boxes.push_back(ring_boxes[shell]);
+    forEachWithInterrupt(shells, [&](UInt32 shell) { shell_boxes.push_back(ring_boxes[shell]); });
     shell_tree.build(shell_boxes);
-    locator_of_shell.assign(shells.size(), none);
+    assignWithInterrupt(locator_of_shell, shells.size(), none);
     locators_used = 0;
 
     for (size_t i = 0; i < free_holes.size(); ++i)
@@ -772,12 +808,14 @@ bool PolygonAssembler::placeFreeHoles()
                 candidates.push_back(id);
         });
         checkInterrupt(candidates.size() + 1);
-        std::sort(candidates.begin(), candidates.end());
+        /// Equal numbers are one shell.
+        interruptibleSort(candidates.begin(), candidates.end(), [](UInt32 a, UInt32 b) { return a < b; });
 
         /// The smallest shell that contains the hole (`PolygonBuilder.findEdgeRingContaining` of JTS).
         UInt32 min_shell = none;
         for (const UInt32 candidate : candidates)
         {
+            checkInterrupt();
             const Box & shell_box = shell_boxes[candidate];
             if (boxEquals(shell_box, hole_box) || !boxContains(shell_box, hole_box))
                 continue;
@@ -785,7 +823,10 @@ bool PolygonAssembler::placeFreeHoles()
             if (locator_of_shell[candidate] == none)
             {
                 if (locators_used == locators.size())
+                {
+                    growIfFullWithInterrupt(locators);
                     locators.emplace_back();
+                }
                 locators[locators_used].clear();
                 locators[locators_used].add(ringPoints(shells[candidate]));
                 locator_of_shell[candidate] = static_cast<UInt32>(locators_used++);
@@ -800,9 +841,13 @@ bool PolygonAssembler::placeFreeHoles()
             for (size_t k = 0; k < hole_points.size() && k < max_common_vertices_to_skip; ++k)
             {
                 const Int8 location = locator.locateInArea(hole_points[k]);
-                if (location == TopologyDetail::LocationBoundary
-                    && std::find(shell_points.begin(), shell_points.end(), hole_points[k]) != shell_points.end())
-                    continue;
+                if (location == TopologyDetail::LocationBoundary)
+                {
+                    const bool is_vertex = std::find(shell_points.begin(), shell_points.end(), hole_points[k]) != shell_points.end();
+                    checkInterruptAfterPass(shell_points.size());
+                    if (is_vertex)
+                        continue;
+                }
                 is_decided = true;
                 is_contained = location != TopologyDetail::LocationExterior;
                 break;
@@ -830,16 +875,16 @@ bool PolygonAssembler::build(const SegmentStrings & noded, Geometry & result)
     const size_t half_edge_count = graph.halfEdgeCount();
     const size_t node_count = graph.node_first.size();
 
-    next_max.assign(half_edge_count, none);
-    next_min.assign(half_edge_count, none);
-    max_ring_of.assign(half_edge_count, none);
-    min_ring_of.assign(half_edge_count, none);
-    depth_right.assign(half_edge_count, depth_unset);
-    is_result.assign(half_edge_count, 0);
-    node_ring.assign(node_count, none);
-    node_out_count.assign(node_count, 0);
-    node_linked_ring.assign(node_count, none);
-    depth_visited.assign(node_count, 0);
+    assignWithInterrupt(next_max, half_edge_count, none);
+    assignWithInterrupt(next_min, half_edge_count, none);
+    assignWithInterrupt(max_ring_of, half_edge_count, none);
+    assignWithInterrupt(min_ring_of, half_edge_count, none);
+    assignWithInterrupt(depth_right, half_edge_count, depth_unset);
+    assignWithInterrupt(is_result, half_edge_count, 0);
+    assignWithInterrupt(node_ring, node_count, none);
+    assignWithInterrupt(node_out_count, node_count, 0);
+    assignWithInterrupt(node_linked_ring, node_count, none);
+    assignWithInterrupt(depth_visited, node_count, 0);
     max_ring_count = 0;
     min_ring_count = 0;
 
@@ -861,29 +906,31 @@ bool PolygonAssembler::build(const SegmentStrings & noded, Geometry & result)
     /// the sort of PostGIS otherwise.
     const size_t subgraph_count = subgraphs.size();
     subgraph_order.resize(subgraph_count);
-    for (size_t i = 0; i < subgraph_count; ++i)
-        subgraph_order[i] = static_cast<UInt32>(i);
+    forEachIndexWithInterrupt(0, subgraph_count, [&](size_t i) { subgraph_order[i] = static_cast<UInt32>(i); });
     sortLikeLibstdcxx(subgraph_order.data(), subgraph_order.data() + subgraph_count, [&](UInt32 a, UInt32 b)
     {
         return subgraphs[a].rightmost > subgraphs[b].rightmost;
     });
+    checkInterruptAfterPass(subgraph_count);
 
     subgraph_rank.resize(subgraph_count);
-    edge_rank.resize(graph.edgeCount());
+    resizeWithInterrupt(edge_rank, graph.edgeCount());
     for (size_t rank = 0; rank < subgraph_count; ++rank)
     {
+        checkInterrupt();
         const UInt32 index = subgraph_order[rank];
         subgraph_rank[index] = static_cast<UInt32>(rank);
-        for (size_t position = subgraphs[index].begin; position < subgraphs[index].end; ++position)
+        forEachIndexWithInterrupt(subgraphs[index].begin, subgraphs[index].end, [&](size_t position)
+        {
             edge_rank[walk_edges[position] >> 1] = static_cast<UInt32>(rank);
+        });
     }
 
     has_chunk_tree = false;
     if (subgraph_count > 1)
     {
         subgraph_boxes.resize(subgraph_count);
-        for (size_t i = 0; i < subgraph_count; ++i)
-            subgraph_boxes[i] = subgraphs[i].box;
+        forEachIndexWithInterrupt(0, subgraph_count, [&](size_t i) { subgraph_boxes[i] = subgraphs[i].box; });
         subgraph_tree.build(subgraph_boxes);
     }
 
@@ -896,11 +943,11 @@ bool PolygonAssembler::build(const SegmentStrings & noded, Geometry & result)
         const Int32 outside_depth = rank == 0 ? 0 : outsideDepth(static_cast<UInt32>(rank), rightmost);
         if (!computeDepths(subgraph, outside_depth))
             return false;
-        for (size_t position = subgraph.begin; position < subgraph.end; ++position)
+        forEachIndexWithInterrupt(subgraph.begin, subgraph.end, [&](size_t position)
         {
             const UInt32 half_edge = walk_edges[position];
             is_result[half_edge] = depth_right[half_edge] >= 1 && depth_right[TopologyGraph::sym(half_edge)] <= 0;
-        }
+        });
     }
 
     linkResultEdges();
@@ -913,9 +960,13 @@ bool PolygonAssembler::build(const SegmentStrings & noded, Geometry & result)
 
     for (const UInt32 shell : shells)
     {
+        checkInterrupt();
         result.addPart(ringPoints(shell));
         for (UInt32 hole = hole_first[shell]; hole != none; hole = hole_next[hole])
+        {
+            checkInterrupt();
             result.addPart(ringPoints(hole));
+        }
         result.endPolygon();
     }
     return true;

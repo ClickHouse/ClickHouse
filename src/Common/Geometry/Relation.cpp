@@ -28,8 +28,11 @@ using Partner = RelationWorkspace::Impl::Partner;
 bool isZeroLengthPart(const Part & part)
 {
     for (size_t i = 1; i < part.size; ++i)
+    {
+        checkInterruptAtStep(i);
         if (!(part.data[i] == part.data[0]))
             return false;
+    }
     return true;
 }
 
@@ -468,12 +471,12 @@ private:
                 predicate.update(location_interior, location_interior, 2);
             predicate.update(a.locateCrossing(a0, a1, b0, b1), b.locateCrossing(b0, b1, a0, a1), 0);
             if (!predicate.isKnown())
-                workspace.proper_records.push_back(PairRecord{segment_a, segment_b});
+                pushBackWithInterrupt(workspace.proper_records, PairRecord{segment_a, segment_b});
             return;
         }
 
         if (cross.kind == SegmentCrossKind::Overlap && !predicate.isBasic())
-            workspace.overlap_records.push_back(PairRecord{segment_a, segment_b});
+            pushBackWithInterrupt(workspace.overlap_records, PairRecord{segment_a, segment_b});
 
         for (size_t i = 0; i < cross.count; ++i)
         {
@@ -489,16 +492,16 @@ private:
             predicate.update(a.locateNode(node), b.locateNode(node), 0);
             if (predicate.isKnown())
                 return;
-            workspace.vertex_records.push_back(VertexRecord{node, segment_a, segment_b});
+            pushBackWithInterrupt(workspace.vertex_records, VertexRecord{node, segment_a, segment_b});
         }
     }
 
     void addIncidences(const VertexRecord & record)
     {
         if (!(record.node == points_a[record.segment_a]) && !(record.node == points_a[record.segment_a + 1]))
-            workspace.through_a.push_back(Incidence{record.segment_a, record.node});
+            pushBackWithInterrupt(workspace.through_a, Incidence{record.segment_a, record.node});
         if (!(record.node == points_b[record.segment_b]) && !(record.node == points_b[record.segment_b + 1]))
-            workspace.through_b.push_back(Incidence{record.segment_b, record.node});
+            pushBackWithInterrupt(workspace.through_b, Incidence{record.segment_b, record.node});
     }
 
     /// By the segment, then along the segment.
@@ -575,6 +578,7 @@ private:
 
         for (size_t i = 0; i < partners.size(); ++i)
         {
+            checkInterruptAtStep(i);
             Partner & partner = partners[i];
             partner.prefix_high = partner.high;
             if (i > 0 && partners[i - 1].segment == partner.segment && lessXY(partner.high, partners[i - 1].prefix_high))
@@ -588,14 +592,19 @@ private:
         workspace.partners_b.clear();
         for (const PairRecord & pair : workspace.overlap_records)
         {
+            checkInterrupt();
             const Point & a0 = points_a[pair.segment_a];
             const Point & a1 = points_a[pair.segment_a + 1];
             const Point & b0 = points_b[pair.segment_b];
             const Point & b1 = points_b[pair.segment_b + 1];
             const bool a_ascends = lessXY(a0, a1);
             const bool b_ascends = lessXY(b0, b1);
-            workspace.partners_a.push_back(Partner{pair.segment_a, pair.segment_b, b_ascends ? b0 : b1, b_ascends ? b1 : b0, Point()});
-            workspace.partners_b.push_back(Partner{pair.segment_b, pair.segment_a, a_ascends ? a0 : a1, a_ascends ? a1 : a0, Point()});
+            pushBackWithInterrupt(
+                workspace.partners_a,
+                Partner{pair.segment_a, pair.segment_b, b_ascends ? b0 : b1, b_ascends ? b1 : b0, Point()});
+            pushBackWithInterrupt(
+                workspace.partners_b,
+                Partner{pair.segment_b, pair.segment_a, a_ascends ? a0 : a1, a_ascends ? a1 : a0, Point()});
         }
         sortPartners(workspace.partners_a);
         sortPartners(workspace.partners_b);
@@ -608,6 +617,7 @@ private:
     {
         for (size_t i = 0; i < incidences.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Incidence & incidence = incidences[i];
             if (i > 0 && incidences[i - 1].segment == incidence.segment && incidences[i - 1].node == incidence.node)
                 continue;
@@ -619,9 +629,9 @@ private:
                 [&](UInt32 other)
                 {
                     if (segments_of_a)
-                        workspace.vertex_records.push_back(VertexRecord{node, segment, other});
+                        pushBackWithInterrupt(workspace.vertex_records, VertexRecord{node, segment, other});
                     else
-                        workspace.vertex_records.push_back(VertexRecord{node, other, segment});
+                        pushBackWithInterrupt(workspace.vertex_records, VertexRecord{node, other, segment});
                 });
         }
     }
@@ -652,7 +662,10 @@ private:
         through_a.clear();
         through_b.clear();
         for (const VertexRecord & record : records)
+        {
+            checkInterrupt();
             addIncidences(record);
+        }
         sortIncidences(through_a);
         sortIncidences(through_b);
 
@@ -668,9 +681,9 @@ private:
                 Point node;
                 if (findVertexOfCrossing(pair, count_a, count_b, node))
                 {
-                    records.push_back(VertexRecord{node, pair.segment_a, pair.segment_b});
-                    through_a.push_back(Incidence{pair.segment_a, node});
-                    through_b.push_back(Incidence{pair.segment_b, node});
+                    pushBackWithInterrupt(records, VertexRecord{node, pair.segment_a, pair.segment_b});
+                    pushBackWithInterrupt(through_a, Incidence{pair.segment_a, node});
+                    pushBackWithInterrupt(through_b, Incidence{pair.segment_b, node});
                 }
                 else
                     proper[remaining++] = pair;
@@ -818,6 +831,7 @@ public:
         {
             for (size_t i = 0; i < part.size; ++i)
             {
+                checkInterrupt();
                 locations |= 1u << area.locate(part.data[i]);
                 /// More points tell nothing new.
                 if (locations == 7)
@@ -1015,8 +1029,9 @@ PreparedRelation::PreparedRelation(const GeometryView & geometry, BoundaryNodeRu
     impl->parts.reserve(geometry.parts.size());
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         const Point * data = impl->points.data() + impl->points.size();
-        impl->points.insert(impl->points.end(), part.data, part.data + part.size);
+        appendWithInterrupt(impl->points, part.data, part.data + part.size);
         impl->parts.push_back(Part{data, part.size, part.starts_polygon});
     }
 
@@ -1043,6 +1058,8 @@ bool PreparedRelation::isSameGeometry(const GeometryView & geometry) const
         static_assert(sizeof(Point) == 2 * sizeof(Float64));
         if (part.size != 0 && std::memcmp(part.data, own.data, part.size * sizeof(Point)) != 0)
             return false;
+        checkInterrupt();
+        checkInterruptAfterPass(part.size);
     }
     return true;
 }

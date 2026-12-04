@@ -32,12 +32,16 @@ void appendToLine(Geometry & line, const GeometryView & geometry)
         case GeometryType::Point:
         case GeometryType::MultiPoint:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 line.add(part.points());
+            }
             break;
         case GeometryType::LineString:
         case GeometryType::MultiLineString:
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.size == 0)
                     continue;
                 /// A line that continues from the last point does not repeat it.
@@ -121,13 +125,21 @@ void collectElement(Geometry & result, const GeometryView & geometry)
             break;
         case GeometryType::MultiLineString:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 result.add(part.points());
+            }
             result.endPart();
             break;
         default:
             if (!isEmpty(geometry))
+            {
                 for (const Part & part : geometry.parts)
+                {
+                    checkInterrupt();
                     result.addPart(part.points());
+                }
+            }
             result.endPolygon();
             break;
     }
@@ -298,12 +310,17 @@ bool makeLineOfList(std::span<const GeometryView> geometries, Geometry & result)
     bool has_points_or_lines = false;
     for (const GeometryView & geometry : geometries)
         has_points_or_lines = has_points_or_lines || dimensionOf(geometry.type) != Dimension::Areal;
+    checkInterruptAfterPass(geometries.size());
     if (!has_points_or_lines)
         return false;
 
     result.clear(GeometryType::LineString);
     for (const GeometryView & geometry : geometries)
+    {
+        /// A geometry of the list is a step, also a point, which is a geometry without a loop of its own.
+        checkInterrupt();
         appendToLine(result, geometry);
+    }
     return true;
 }
 
@@ -313,7 +330,10 @@ void lineFromMultiPoint(const GeometryView & geometry, Geometry & result)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The argument must be a MultiPoint, got {}", geometryTypeName(geometry.type));
     result.clear(GeometryType::LineString);
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         result.add(part.points());
+    }
 }
 
 void makePolygon(const GeometryView & shell, Geometry & result)
@@ -326,12 +346,18 @@ void makePolygonWithHoles(const GeometryView & shell, std::span<const GeometryVi
     /// All arguments are checked before the result is written.
     const PointsView exterior = ringOfLine(shell, "shell of the polygon");
     for (const GeometryView & hole : holes)
+    {
+        checkInterrupt();
         ringOfLine(hole, "hole of the polygon");
+    }
 
     result.clear(GeometryType::Polygon);
     result.addPart(exterior);
     for (const GeometryView & hole : holes)
+    {
+        checkInterrupt();
         result.addPart(hole.parts[0].points());
+    }
 }
 
 void polygonFromLine(const GeometryView & line, Int64, Geometry & result)
@@ -375,7 +401,10 @@ bool collectList(std::span<const GeometryView> geometries, Geometry & result)
         return false;
     result.clear(collectedType(geometries[0].type));
     for (const GeometryView & geometry : geometries)
+    {
+        checkInterrupt();
         collectElement(result, geometry);
+    }
     return true;
 }
 

@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 
@@ -12,7 +13,6 @@
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 namespace DB
 {
@@ -87,9 +87,10 @@ public:
         level_offsets.push_back(0);
 
         size_t level_count = (count + node_size - 1) / node_size;
-        bounds.reserve(level_count + level_count / (node_size - 1) + 8);
+        bounds.reserve(packedTreeNodeCount(level_count, node_size));
         for (size_t node = 0; node < level_count; ++node)
         {
+            checkInterrupt();
             const size_t begin = node * node_size;
             const size_t end = std::min(count, begin + node_size);
             Box bound = emptyBox();
@@ -107,6 +108,7 @@ public:
             const size_t next_count = (level_count + node_size - 1) / node_size;
             for (size_t node = 0; node < next_count; ++node)
             {
+                checkInterrupt();
                 const size_t begin = level_begin + node * node_size;
                 const size_t end = std::min(level_begin + level_count, begin + node_size);
                 Box bound = emptyBox();
@@ -302,6 +304,7 @@ bool isCounterclockwise(PointsView ring)
     size_t up_high_index = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = ring[i].y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -318,6 +321,7 @@ bool isCounterclockwise(PointsView ring)
     size_t down_low_index = up_high_index;
     for (size_t step = 0; step <= count; ++step)
     {
+        checkInterruptAtStep(step);
         down_low_index = (down_low_index + 1) % count;
         if (down_low_index == up_high_index || ring[down_low_index].y != up_high.y)
             break;
@@ -437,12 +441,23 @@ public:
 
         const UInt32 vertex_base = static_cast<UInt32>(out_vertices.size());
         const UInt32 triangle_base = static_cast<UInt32>(out_triangles.size() / 3);
-        out_vertices.insert(out_vertices.end(), unique_points.begin(), unique_points.end());
-        for (UInt32 vertex : triangles)
-            out_triangles.push_back(vertex_base + vertex);
+        appendWithInterrupt(out_vertices, unique_points);
+        /// The triangles of millions of polygons are gigabytes: the arrays grow with looks at the query.
+        reserveMoreWithInterrupt(out_triangles, triangles.size());
+        for (size_t i = 0; i < triangles.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            out_triangles.push_back(vertex_base + triangles[i]);
+        }
         if (out_neighbors)
-            for (UInt32 neighbor : neighbors)
-                out_neighbors->push_back(neighbor == none ? none : triangle_base + neighbor);
+        {
+            reserveMoreWithInterrupt(*out_neighbors, neighbors.size());
+            for (size_t i = 0; i < neighbors.size(); ++i)
+            {
+                checkInterruptAtStep(i);
+                out_neighbors->push_back(neighbors[i] == none ? none : triangle_base + neighbors[i]);
+            }
+        }
     }
 
 private:
@@ -528,14 +543,14 @@ private:
     size_t appendRing(PointsView ring, bool clockwise)
     {
         const size_t begin = points.size();
-        points.insert(points.end(), ring.begin(), ring.end());
+        appendWithInterrupt(points, ring);
         if (!(ring.front() == ring.back()))
             points.push_back(ring.front());
 
         const PointsView closed(points.data() + begin, points.size() - begin);
         const bool is_clockwise = !isCounterclockwise(closed);
         if (is_clockwise != clockwise)
-            std::reverse(points.begin() + begin, points.end());
+            reverseWithInterrupt(points.data() + begin, points.data() + points.size());
         return closed.size();
     }
 
@@ -547,9 +562,14 @@ private:
             return false;
 
         for (const Part & ring : rings)
-            for (size_t i = 0; i < ring.size; ++i)
-                if (!(std::isfinite(ring.data[i].x) && std::isfinite(ring.data[i].y)))
+        {
+            checkInterrupt();
+            forEachWithInterrupt(ring.points(), [](const Point & point)
+            {
+                if (!(std::isfinite(point.x) && std::isfinite(point.y)))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "A polygon with a coordinate that is not finite cannot be triangulated");
+            });
+        }
 
         if (appendRing(rings[0].points(), true) < 4)
             return false;
@@ -559,16 +579,17 @@ private:
         holes.clear();
         for (size_t i = 1; i < rings.size(); ++i)
         {
+            checkInterrupt();
             const size_t closed_size = rings[i].size + (rings[i].size != 0 && !(rings[i].data[0] == rings[i].data[rings[i].size - 1]));
             if (closed_size < 4)
                 continue;
             Box box(rings[i].data[0], rings[i].data[0]);
-            for (size_t j = 1; j < rings[i].size; ++j)
-                expandBox(box, Box(rings[i].data[j], rings[i].data[j]));
+            forEachIndexWithInterrupt(1, rings[i].size, [&](size_t j) { expandBox(box, Box(rings[i].data[j], rings[i].data[j])); });
             holes.push_back(Hole{i, box});
         }
 
-        std::sort(holes.begin(), holes.end(), [](const Hole & a, const Hole & b)
+        /// The order is total (the number of the ring is the last key), so it does not depend on the algorithm.
+        interruptibleSort(holes.begin(), holes.end(), [](const Hole & a, const Hole & b)
         {
             if (a.box.min_corner.x != b.box.min_corner.x)
                 return a.box.min_corner.x < b.box.min_corner.x;
@@ -583,6 +604,7 @@ private:
 
         for (const Hole & hole : holes)
         {
+            checkInterrupt();
             appendRing(rings[hole.part].points(), false);
             ring_ends.push_back(points.size());
         }
@@ -596,10 +618,12 @@ private:
 
     void buildSegmentIndex()
     {
-        point_ring.resize(points.size());
+        resizeWithInterrupt(point_ring, points.size());
         for (size_t ring = 0; ring < ring_ends.size(); ++ring)
-            for (size_t i = ringBegin(ring); i < ring_ends[ring]; ++i)
-                point_ring[i] = static_cast<UInt32>(ring);
+        {
+            checkInterrupt();
+            forEachIndexWithInterrupt(ringBegin(ring), ring_ends[ring], [&](size_t i) { point_ring[i] = static_cast<UInt32>(ring); });
+        }
 
         segment_index.build(points.size(), false, [&](size_t i) { return hasSegment(i) ? boxOf(points[i], points[i + 1]) : emptyBox(); });
     }
@@ -609,11 +633,12 @@ private:
     void nodeRings()
     {
         buildSegmentIndex();
-        ring_touches.assign(ring_ends.size(), 0);
+        assignWithInterrupt(ring_touches, ring_ends.size(), 0);
         nodes.clear();
 
         for (size_t i = 0; i < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             if (!hasSegment(i))
                 continue;
 
@@ -684,6 +709,7 @@ private:
         size_t node = 0;
         for (size_t ring = 0; ring < ring_ends.size(); ++ring)
         {
+            checkInterrupt();
             const size_t begin = ringBegin(ring);
             const size_t end = ring_ends[ring];
             const size_t noded_begin = noded_points.size();
@@ -694,6 +720,7 @@ private:
             };
             for (size_t i = begin; i < end; ++i)
             {
+                checkInterruptAtStep(i);
                 add(points[i]);
                 for (; node < nodes.size() && nodes[node].segment == i; ++node)
                     add(nodes[node].point);
@@ -719,14 +746,16 @@ private:
     void assignIds()
     {
         const size_t count = points.size();
-        order.resize(count);
-        std::iota(order.begin(), order.end(), 0);
+        resizeWithInterrupt(order, count);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { order[i] = static_cast<UInt32>(i); });
         interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b) { return lessXY(points[a], points[b]); });
 
         unique_points.clear();
-        point_id.resize(count);
-        for (UInt32 index : order)
+        resizeWithInterrupt(point_id, count);
+        for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
+            const UInt32 index = order[i];
             if (unique_points.empty() || !(unique_points.back() == points[index]))
                 unique_points.push_back(points[index]);
             point_id[index] = static_cast<UInt32>(unique_points.size() - 1);
@@ -865,6 +894,7 @@ private:
         size_t index = hole_join;
         for (size_t i = 0; i < hole_size; ++i)
         {
+            checkInterruptAtStep(i);
             index = (index + 1) % hole_size;
             position = insertAfter(position, point_id[hole_begin + index]);
         }
@@ -879,8 +909,8 @@ private:
         link_next.clear();
         link_previous.clear();
         link_same.clear();
-        vertex_position.assign(vertex_count, none);
-        joined.assign((vertex_count + 63) / 64, 0);
+        assignWithInterrupt(vertex_position, vertex_count, none);
+        assignWithInterrupt(joined, (vertex_count + 63) / 64, 0);
 
         /// The exterior ring, without its closing point.
         const size_t shell_size = ring_ends[0] - 1;
@@ -891,10 +921,14 @@ private:
         }
         addPosition(point_id[0]);
         for (size_t i = 1; i < shell_size; ++i)
+        {
+            checkInterruptAtStep(i);
             insertAfter(static_cast<UInt32>(i - 1), point_id[i]);
+        }
 
         for (size_t ring = 1; ring < ring_ends.size(); ++ring)
         {
+            checkInterrupt();
             const size_t begin = ringBegin(ring);
             const size_t size = ring_ends[ring] - begin;
             if (size < 2)
@@ -906,6 +940,7 @@ private:
                 size_t touch = size;
                 for (size_t i = 0; i < size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     if (isJoined(point_id[begin + i]))
                     {
                         touch = i;
@@ -924,8 +959,11 @@ private:
             /// The lowest of the leftmost vertices of the hole: the first one of them in the ring.
             size_t lowest = 0;
             for (size_t i = 1; i < hole_size; ++i)
+            {
+                checkInterruptAtStep(i);
                 if (point_id[begin + i] < point_id[begin + lowest])
                     lowest = i;
+            }
 
             const UInt32 join_vertex = findJoinableVertex(point_id[begin + lowest]);
             const UInt32 position = findJoinPosition(join_vertex, points[begin + lowest]);
@@ -936,6 +974,7 @@ private:
         UInt32 position = 0;
         do
         {
+            checkInterrupt();
             ring_vertex.push_back(link_vertex[position]);
             position = link_next[position];
         } while (position != 0);
@@ -1015,9 +1054,13 @@ private:
     void removeRepeatedRingVertices()
     {
         size_t size = 0;
-        for (UInt32 vertex : ring_vertex)
+        for (size_t i = 0; i < ring_vertex.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            const UInt32 vertex = ring_vertex[i];
             if (size == 0 || ring_vertex[size - 1] != vertex)
                 ring_vertex[size++] = vertex;
+        }
         while (size > 1 && ring_vertex[size - 1] == ring_vertex[0])
             --size;
         ring_vertex.resize(size);
@@ -1027,16 +1070,17 @@ private:
     void prepareRing()
     {
         const size_t count = ring_vertex.size();
-        ring_point.resize(count);
-        next.resize(count);
-        previous.resize(count);
-        same.resize(count);
-        removed.assign(count, 0);
+        resizeWithInterrupt(ring_point, count);
+        resizeWithInterrupt(next, count);
+        resizeWithInterrupt(previous, count);
+        resizeWithInterrupt(same, count);
+        assignWithInterrupt(removed, count, UInt8(0));
 
         /// `vertex_position` is free now: the first position of every vertex, to link the positions of one vertex.
-        vertex_position.assign(unique_points.size(), none);
+        assignWithInterrupt(vertex_position, unique_points.size(), none);
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             const UInt32 vertex = ring_vertex[i];
             ring_point[i] = unique_points[vertex];
             next[i] = static_cast<UInt32>(i + 1 == count ? 0 : i + 1);
@@ -1165,10 +1209,10 @@ private:
         prepareRing();
 
         /// The apexes of the corners to test, and the place of every apex in the queue: the other places of it are obsolete.
-        ear_queue.resize(count);
-        std::iota(ear_queue.begin(), ear_queue.end(), 0);
-        queue_place.resize(count);
-        std::iota(queue_place.begin(), queue_place.end(), 0);
+        resizeWithInterrupt(ear_queue, count);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { ear_queue[i] = static_cast<UInt32>(i); });
+        resizeWithInterrupt(queue_place, count);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { queue_place[i] = static_cast<UInt32>(i); });
 
         auto enqueue = [&](UInt32 apex)
         {
@@ -1202,8 +1246,11 @@ private:
                 ear_queue.clear();
                 head = 0;
                 for (size_t i = 0; i < count; ++i)
+                {
+                    checkInterruptAtStep(i);
                     if (!removed[i])
                         enqueue(static_cast<UInt32>(i));
+                }
             }
 
             const size_t place = head++;
@@ -1260,14 +1307,15 @@ private:
     void buildNeighbors()
     {
         const size_t triangle_count = triangles.size() / 3;
-        neighbors.assign(triangles.size(), none);
+        assignWithInterrupt(neighbors, triangles.size(), none);
 
         size_t capacity = 16;
         while (capacity < triangles.size() * 2)
             capacity *= 2;
         constexpr UInt64 empty_key = std::numeric_limits<UInt64>::max();
-        edge_keys.assign(capacity, empty_key);
-        edge_triangles.resize(capacity);
+        /// The table of a polygon of millions of vertices is gigabytes.
+        assignWithInterrupt(edge_keys, capacity, empty_key);
+        resizeWithInterrupt(edge_triangles, capacity);
         const size_t mask = capacity - 1;
         const int shift = 64 - std::bit_width(mask);
 
@@ -1392,8 +1440,8 @@ private:
 
         /// The pass in which a triangle was changed, and the pass in which an edge was found good: an edge is not tested
         /// again while both its triangles are the same as they were then. The flips are the same as without that.
-        triangle_changed.assign(triangle_count, 0);
-        edge_tested.assign(triangles.size(), 0);
+        assignWithInterrupt(triangle_changed, triangle_count, UInt8(0));
+        assignWithInterrupt(edge_tested, triangles.size(), UInt8(0));
 
         for (size_t pass = 1; pass <= max_passes; ++pass)
         {
@@ -1436,9 +1484,11 @@ void forEachPolygon(const GeometryView & geometry, F && f)
     size_t begin = 0;
     while (begin < parts.size())
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < parts.size() && !parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
         f(parts.subspan(begin, end - begin));
         begin = end;
     }
@@ -1486,6 +1536,7 @@ void triangulatePolygon(const GeometryView & geometry, Geometry & result)
     result.points.reserve(indexes.size() / 3 * 4);
     for (size_t i = 0; i + 2 < indexes.size(); i += 3)
     {
+        checkInterruptAtStep(i / 3);
         result.add(vertices[indexes[i]]);
         result.add(vertices[indexes[i + 1]]);
         result.add(vertices[indexes[i + 2]]);

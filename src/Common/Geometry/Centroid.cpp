@@ -1,9 +1,12 @@
 #include <Common/Geometry/Centroid.h>
 
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace DB::Geo
@@ -36,6 +39,7 @@ bool isCounterClockwise(PointsView ring)
     size_t up_high_index = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = ring[i].y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -54,6 +58,7 @@ bool isCounterClockwise(PointsView ring)
     size_t down_low_index = up_high_index;
     for (size_t step = 0; step < count; ++step)
     {
+        checkInterruptAtStep(step);
         down_low_index = (down_low_index + 1) % count;
         if (down_low_index == up_high_index || ring[down_low_index].y != up_high.y)
             break;
@@ -90,6 +95,7 @@ public:
         Float64 line_length = 0;
         for (size_t i = 0; i + 1 < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Float64 segment_length = pointDistance(points[i], points[i + 1]);
             if (segment_length == 0)
                 continue;
@@ -116,6 +122,7 @@ public:
         const Float64 sign = is_positive ? 1.0 : -1.0;
         for (size_t i = 0; i + 1 < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Point & p2 = points[i];
             const Point & p3 = points[i + 1];
             const Float64 triple_x = base.x + p2.x + p3.x;
@@ -171,6 +178,8 @@ void forEachPolygon(const GeometryView & geometry, F && f)
     size_t begin = 0;
     while (begin < part_count)
     {
+        /// A geometry can have millions of polygons: a polygon is a step.
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < part_count && !geometry.parts[end].starts_polygon)
             ++end;
@@ -228,12 +237,16 @@ public:
 
         crossings.clear();
         for (size_t i = begin; i < end; ++i)
+        {
+            checkInterrupt();
             scanRing(geometry.parts[i].points());
+        }
 
-        /// A polygon of zero area has no crossings.
-        std::sort(crossings.begin(), crossings.end());
+        /// A polygon of zero area has no crossings. A ring of millions of points can cross the line as many times.
+        interruptibleSort(crossings.begin(), crossings.end(), std::less<>());
         for (size_t i = 0; i + 1 < crossings.size(); i += 2)
         {
+            checkInterruptAtStep(i / 2);
             const Float64 x1 = crossings[i];
             const Float64 x2 = crossings[i + 1];
             const Float64 section_width = x2 - x1;
@@ -263,22 +276,23 @@ private:
     {
         Float64 high = shell[0].y;
         Float64 low = shell[0].y;
-        for (const Point & p : shell)
+        forEachWithInterrupt(shell, [&](const Point & p)
         {
             high = std::max(high, p.y);
             low = std::min(low, p.y);
-        }
+        });
         const Float64 centre = (low + high) / 2.0;
 
         for (size_t i = begin; i < end; ++i)
         {
-            for (const Point & p : geometry.parts[i].points())
+            checkInterrupt();
+            forEachWithInterrupt(geometry.parts[i].points(), [&](const Point & p)
             {
                 if (p.y <= centre)
                     low = std::max(low, p.y);
                 else if (p.y < high)
                     high = p.y;
-            }
+            });
         }
         return (high + low) / 2.0;
     }
@@ -291,16 +305,19 @@ private:
         /// A ring that does not reach the line is skipped.
         Float64 min_y = ring[0].y;
         Float64 max_y = ring[0].y;
-        for (const Point & p : ring)
+        forEachWithInterrupt(ring, [&](const Point & p)
         {
             min_y = std::min(min_y, p.y);
             max_y = std::max(max_y, p.y);
-        }
+        });
         if (scan_y < min_y || scan_y > max_y)
             return;
 
         for (size_t i = 1; i < ring.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             addCrossing(ring[i - 1], ring[i]);
+        }
     }
 
     void addCrossing(const Point & p0, const Point & p1)
@@ -333,18 +350,31 @@ bool centroidOf(const GeometryView & geometry, Point & result)
     switch (geometry.dimension)
     {
         case Dimension::Pointlike:
-            forEachPoint(geometry, [&](const Point & point) { sums.addPoint(point); });
+        {
+            size_t step = 0;
+            forEachPoint(geometry, [&](const Point & point)
+            {
+                checkInterruptAtStep(step++);
+                sums.addPoint(point);
+            });
             break;
+        }
         case Dimension::Linear:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 if (part.size != 0)
                     sums.addLine(part.points());
+            }
             break;
         case Dimension::Areal:
             forEachPolygon(geometry, [&](size_t begin, size_t end)
             {
                 for (size_t i = begin; i < end; ++i)
+                {
+                    checkInterrupt();
                     sums.addRing(geometry.parts[i].points(), i == begin);
+                }
             });
             break;
     }
@@ -382,18 +412,30 @@ bool pointOnSurfaceOf(const GeometryView & geometry, Point & result)
     NearestToCentroid nearest(centre);
     if (geometry.dimension == Dimension::Pointlike)
     {
-        forEachPoint(geometry, [&](const Point & point) { nearest.add(point); });
+        size_t step = 0;
+        forEachPoint(geometry, [&](const Point & point)
+        {
+            checkInterruptAtStep(step++);
+            nearest.add(point);
+        });
         return nearest.get(result);
     }
 
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         for (size_t i = 1; i + 1 < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
             nearest.add(part.data[i]);
+        }
+    }
     if (nearest.get(result))
         return true;
 
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size != 0)
         {
             nearest.add(part.data[0]);

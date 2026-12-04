@@ -1,11 +1,13 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 namespace DB::Geo
 {
@@ -47,8 +49,9 @@ public:
         if (count == 0)
             return;
 
-        ids.resize(count);
-        std::iota(ids.begin(), ids.end(), 0);
+        /// The index of the rings of a multi-polygon has millions of boxes: every pass over them looks at the query.
+        resizeWithInterrupt(ids, count);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { ids[i] = static_cast<UInt32>(i); });
 
         /// The coordinates are finite in every use, but the comparison must be an ordering for any values.
         auto key = [](Float64 doubled_center) { return std::isnan(doubled_center) ? 0.0 : doubled_center; };
@@ -61,8 +64,9 @@ public:
             const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(leaf_count))));
             const size_t slice_size = slice_count * node_size;
 
-            /// The identifier breaks the ties, so that the layout does not depend on the algorithm of `std::sort`.
-            std::sort(ids.begin(), ids.end(), [&](UInt32 a, UInt32 b)
+            /// The identifier breaks the ties, so that the layout does not depend on the algorithm of the sort:
+            /// no two elements are equivalent.
+            interruptibleSort(ids.begin(), ids.end(), [&](UInt32 a, UInt32 b)
             {
                 const Float64 key_a = center_x(a);
                 const Float64 key_b = center_x(b);
@@ -71,7 +75,7 @@ public:
             for (size_t begin = 0; begin < count; begin += slice_size)
             {
                 const size_t end = std::min(count, begin + slice_size);
-                std::sort(ids.begin() + begin, ids.begin() + end, [&](UInt32 a, UInt32 b)
+                interruptibleSort(ids.begin() + begin, ids.begin() + end, [&](UInt32 a, UInt32 b)
                 {
                     const Float64 key_a = center_y(a);
                     const Float64 key_b = center_y(b);
@@ -80,17 +84,22 @@ public:
             }
         }
 
-        positions.resize(count);
+        resizeWithInterrupt(positions, count);
         for (size_t position = 0; position < count; ++position)
+        {
+            checkInterruptAtStep(position);
             positions[ids[position]] = static_cast<UInt32>(position);
+        }
 
         /// Level 0 is the boxes themselves in the order of `ids`; every next level has the bounding boxes
         /// of `node_size` consecutive nodes of the previous one.
         level_offsets.push_back(0);
-        nodes.reserve(count + count / (node_size - 1) + 2);
-        alive.reserve(count + count / (node_size - 1) + 2);
-        for (UInt32 id : ids)
+        nodes.reserve(packedTreeNodeCount(count, node_size));
+        alive.reserve(packedTreeNodeCount(count, node_size));
+        for (size_t position = 0; position < count; ++position)
         {
+            checkInterruptAtStep(position);
+            const UInt32 id = ids[position];
             nodes.push_back(boxes[id]);
             alive.push_back(weights.empty() ? 1 : weights[id]);
         }
@@ -103,6 +112,8 @@ public:
             const size_t next_count = (level_count + node_size - 1) / node_size;
             for (size_t i = 0; i < next_count; ++i)
             {
+                /// The children of a node.
+                checkInterrupt(node_size);
                 const size_t child_begin = level_begin + i * node_size;
                 const size_t child_end = std::min(level_begin + level_count, child_begin + node_size);
                 constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();

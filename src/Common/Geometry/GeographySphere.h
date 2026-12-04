@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <cmath>
 #include <limits>
@@ -59,23 +60,37 @@ public:
     {
         bool in_range = true;
         for (const Part & part : geometry.parts)
+        {
+            checkInterrupt();
             for (size_t i = 0; i < part.size && in_range; ++i)
+            {
+                checkInterruptAtStep(i);
                 in_range = isInRange(part.data[i]);
+            }
+        }
         if (in_range)
             return;
 
         size_t count = 0;
         for (const Part & part : geometry.parts)
             count += part.size;
+        checkInterruptAfterPass(geometry.parts.size());
         points.reserve(count);
         for (const Part & part : geometry.parts)
+        {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
                 points.push_back(coercePoint(part.data[i]));
+            }
+        }
 
         parts.reserve(geometry.parts.size());
         size_t offset = 0;
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             parts.push_back(Part{points.data() + offset, part.size, part.starts_polygon});
             offset += part.size;
         }

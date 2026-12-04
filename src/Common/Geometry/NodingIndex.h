@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>
@@ -117,13 +118,15 @@ public:
         Float64 min_y = min_x;
         Float64 max_x = -min_x;
         Float64 max_y = -min_x;
-        for (const Box & box : boxes)
+        /// The index of the pieces of noded lines has tens of millions of boxes, and every pass over them takes
+        /// a part of a second: all of them look at the query.
+        forEachWithInterrupt(boxes, [&](const Box & box)
         {
             min_x = std::min(min_x, box.min_corner.x);
             min_y = std::min(min_y, box.min_corner.y);
             max_x = std::max(max_x, box.max_corner.x);
             max_y = std::max(max_y, box.max_corner.y);
-        }
+        });
 
         /// The centers are put on a grid of 2^16 x 2^16 cells. The halves are taken before the difference,
         /// so that nothing overflows for coordinates near the largest `Float64`.
@@ -132,21 +135,19 @@ public:
         const Float64 scale_x = width > 0 ? 65535.0 / width : 0.0;
         const Float64 scale_y = height > 0 ? 65535.0 / height : 0.0;
 
-        keys.resize(count);
+        resizeWithInterrupt(keys, count);
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             const Box & box = boxes[i];
             const Float64 cx = (box.min_corner.x * 0.25 + box.max_corner.x * 0.25 - min_x * 0.5) * scale_x;
             const Float64 cy = (box.min_corner.y * 0.25 + box.max_corner.y * 0.25 - min_y * 0.5) * scale_y;
             keys[i] = (static_cast<UInt64>(PackedBoxTreeDetail::hilbert(cell(cx), cell(cy))) << 32) | static_cast<UInt64>(i);
         }
-        /// The index of the pieces of noded lines has tens of millions of boxes, and every pass over them takes
-        /// a part of a second: the query is looked at between the passes.
-        checkInterrupt(count);
         sortKeys();
 
-        ids.resize(count);
-        nodes.reserve(count + count / (node_size - 1) + 2);
+        resizeWithInterrupt(ids, count);
+        nodes.reserve(packedTreeNodeCount(count, node_size));
         level_offsets.push_back(0);
         for (size_t i = 0; i < count; ++i)
         {
@@ -161,10 +162,11 @@ public:
         while (level_count > 1)
         {
             level_offsets.push_back(nodes.size());
-            checkInterrupt(level_count);
             const size_t next_count = (level_count + node_size - 1) / node_size;
             for (size_t i = 0; i < next_count; ++i)
             {
+                /// The children of a node.
+                checkInterrupt(node_size);
                 const size_t child_begin = level_begin + i * node_size;
                 const size_t child_end = std::min(level_begin + level_count, child_begin + node_size);
                 Box bound = nodes[child_begin];
@@ -368,14 +370,16 @@ private:
         constexpr size_t radix_bits = 11;
         constexpr size_t radix_size = size_t(1) << radix_bits;
         constexpr UInt64 radix_mask = radix_size - 1;
+        /// The keys can be tens of millions: the pass that counts them and the three passes that move them
+        /// are parts of a second each, so they go in blocks, with a look at the query between them.
         std::array<UInt32, 3 * radix_size> starts{};
-        for (const UInt64 key : keys)
+        forEachWithInterrupt(keys, [&](const UInt64 key)
         {
             const UInt64 high = key >> 32;
             ++starts[high & radix_mask];
             ++starts[radix_size + ((high >> radix_bits) & radix_mask)];
             ++starts[2 * radix_size + (high >> (2 * radix_bits))];
-        }
+        });
         for (size_t pass = 0; pass < 3; ++pass)
         {
             UInt32 sum = 0;
@@ -387,17 +391,20 @@ private:
             }
         }
 
-        keys_buffer.resize(count);
+        resizeWithInterrupt(keys_buffer, count);
         UInt64 * from = keys.data();
         UInt64 * to = keys_buffer.data();
         for (size_t pass = 0; pass < 3; ++pass)
         {
             const size_t shift = 32 + pass * radix_bits;
-            UInt32 * pass_starts = starts.data() + pass * radix_size;
-            for (size_t i = 0; i < count; ++i)
-                to[pass_starts[(from[i] >> shift) & radix_mask]++] = from[i];
+            UInt32 * const pass_starts = starts.data() + pass * radix_size;
+            const UInt64 * const source = from;
+            UInt64 * const target = to;
+            forEachIndexWithInterrupt(0, count, [&](size_t i)
+            {
+                target[pass_starts[(source[i] >> shift) & radix_mask]++] = source[i];
+            });
             std::swap(from, to);
-            checkInterrupt(count);
         }
         /// After three passes the sorted keys are in the buffer.
         keys.swap(keys_buffer);

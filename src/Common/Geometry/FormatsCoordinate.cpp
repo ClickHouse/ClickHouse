@@ -172,12 +172,30 @@ void appendExponential(Decimal & decimal, int max_decimal_digits, bool is_negati
     out.append(buf, static_cast<size_t>(res.ptr - buf));
 }
 
+/// A text of that many bytes and more gets its new memory in `growLargeText`, not in `append`.
+constexpr size_t large_text_size = 1 << 24;
+
+/// What a large text has to have place for when a number is written: the number itself, and what a format
+/// writes between two numbers (a separator, the tags of an element, the header of a member).
+constexpr size_t large_text_reserve = 1 << 12;
+
+/// Gives the text twice its memory. A string that is full copies itself to the new memory inside `append`,
+/// and for the text of a geometry of tens of millions of points that is a pass over gigabytes in one call.
+/// Here the text is copied in blocks, with looks at the query between them.
+[[gnu::noinline]] void growLargeText(String & out)
+{
+    reserveWithInterrupt(out, 2 * out.capacity());
+}
+
 }
 
 void writeCoordinate(Float64 value, int max_decimal_digits, String & out)
 {
     /// Every text format writes its numbers here: the text of a geometry of millions of points takes a second.
     checkInterrupt();
+
+    if (out.size() >= large_text_size && out.capacity() - out.size() < large_text_reserve) [[unlikely]]
+        growLargeText(out);
 
     if (std::isnan(value))
     {

@@ -114,6 +114,7 @@ void shufflePoints(Point * points, size_t count)
     UInt64 state = 0x9E3779B97F4A7C15ULL;
     for (size_t i = count; i > 1; --i)
     {
+        checkInterruptAtStep(i);
         state = nextShuffleState(state);
         const size_t other = static_cast<size_t>((state >> 33) % i);
         std::swap(points[i - 1], points[other]);
@@ -130,19 +131,26 @@ bool smallestCircle(const Point * points, size_t count, Circle & circle)
 
     for (size_t i = 1; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         if (circle.contains(points[i]))
             continue;
 
         circle.center = points[i];
         circle.radius_squared = 0;
+        /// The inner loops start again and again: a long one looks at the query in its steps,
+        /// and the steps of the short ones are counted before them.
+        checkInterrupt(i & (interrupt_period - 1));
         for (size_t j = 0; j < i; ++j)
         {
+            checkInterruptAtStep(j);
             if (circle.contains(points[j]))
                 continue;
 
             circle = circleOfTwo(points[i], points[j]);
+            checkInterrupt(j & (interrupt_period - 1));
             for (size_t k = 0; k < j; ++k)
             {
+                checkInterruptAtStep(k);
                 if (circle.contains(points[k]))
                     continue;
                 circle = circleOfThree(points[i], points[j], points[k]);
@@ -178,8 +186,7 @@ bool minimumBoundingCircleOf(const GeometryView & geometry, Point & center, Floa
         count = 2;
 
     bool is_finite = count != 0;
-    for (size_t i = 0; i < count; ++i)
-        is_finite = is_finite && std::isfinite(hull[i].x) && std::isfinite(hull[i].y);
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { is_finite = is_finite && std::isfinite(hull[i].x) && std::isfinite(hull[i].y); });
 
     Circle circle;
     if (is_finite)
@@ -196,8 +203,7 @@ bool minimumBoundingCircleOf(const GeometryView & geometry, Point & center, Floa
     }
 
     Float64 max_squared = 0;
-    for (size_t i = 0; i < count; ++i)
-        max_squared = std::max(max_squared, distanceSquared(circle.center, hull[i]));
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { max_squared = std::max(max_squared, distanceSquared(circle.center, hull[i])); });
 
     center = circle.center;
     radius = std::sqrt(max_squared);
@@ -240,6 +246,7 @@ void minimumBoundingCircle(const GeometryView & geometry, Int64 segments_per_qua
     result.points.reserve(count + 1);
     for (size_t i = 0; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 direction = static_cast<Float64>(i) * step;
         result.add(center.x + vertex_radius * std::sin(direction), center.y + vertex_radius * std::cos(direction));
     }

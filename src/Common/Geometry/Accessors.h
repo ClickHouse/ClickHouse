@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Geometry.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <optional>
 #include <span>
@@ -208,7 +209,11 @@ struct GeometryDump
     Geometry & next()
     {
         if (size == geometries.size())
+        {
+            /// The elements can be millions, and an array of them that is full moves all of them to its new memory.
+            growIfFullWithInterrupt(geometries);
             geometries.emplace_back();
+        }
         return geometries[size++];
     }
 
@@ -282,9 +287,12 @@ void forEachPolygon(const GeometryView & geometry, F && f)
     size_t begin = 0;
     while (begin < parts.size())
     {
+        /// A geometry can have millions of polygons, and a polygon millions of rings.
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < parts.size() && (single || !parts[end].starts_polygon))
             ++end;
+        checkInterruptAfterPass(end - begin);
 
         size_t point_count = 0;
         for (size_t i = begin; i < end; ++i)

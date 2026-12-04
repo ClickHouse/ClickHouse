@@ -5,9 +5,11 @@
 #include <Common/Geometry/DistanceOps.h>
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Relation.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -90,6 +92,7 @@ public:
         size_t element_count = 0;
         for (const GeometryView & geometry : geometries)
         {
+            checkInterrupt();
             if (isEmpty(geometry))
                 continue;
             ++element_count;
@@ -107,6 +110,7 @@ public:
 
         for (size_t position = 0; position < geometries.size(); ++position)
         {
+            checkInterruptAtStep(position);
             const GeometryView & geometry = geometries[position];
             if (isEmpty(geometry))
                 continue;
@@ -119,14 +123,14 @@ public:
             bool has_box = false;
             forEachRing(geometry, [&](const Part & part, bool is_exterior)
             {
-                for (const Point & point : part.points())
+                forEachWithInterrupt(part.points(), [&](const Point & point)
                 {
                     if (has_box)
                         expandBox(element.box, point);
                     else
                         element.box = Box(point, point);
                     has_box = true;
-                }
+                });
 
                 /// The rings stay in their orientation and start from their first points, as the geometry is given:
                 /// the distance of PostGIS between polygons that are not valid depends on the first points of their rings.
@@ -135,8 +139,9 @@ public:
                     prepared.starts_polygon = is_exterior;
                 if (isOpenRing(geometry, part))
                 {
+                    /// The memory is reserved: the points do not move.
                     const size_t begin = closed_points.size();
-                    closed_points.insert(closed_points.end(), part.data, part.data + part.size);
+                    appendWithInterrupt(closed_points, part.data, part.data + part.size);
                     closed_points.push_back(part.data[0]);
                     prepared.data = closed_points.data() + begin;
                     prepared.size = closed_points.size() - begin;
@@ -187,6 +192,7 @@ private:
         bool skip_holes = false;
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             const bool is_exterior = geometry.dimension != Dimension::Areal || part.starts_polygon;
             if (is_exterior)
                 skip_holes = part.size == 0;
@@ -196,6 +202,45 @@ private:
         }
     }
 };
+
+/// `std::nth_element` with looks at the query: the median of millions of geometries is found in passes over all of them,
+/// and a look in the comparison is not the way (see `interruptibleSort`). The range is divided around pivots, as
+/// `interruptibleSort` does it, until what is left is small enough for `std::nth_element` without a look.
+/// No two elements must be equivalent: then the elements before the place and after it are the same sets of elements
+/// as after `std::nth_element`, in another order.
+template <typename Iterator, typename Less>
+void selectWithInterrupt(Iterator begin, Iterator nth, Iterator end, Less less)
+{
+    constexpr std::ptrdiff_t max_part_size = 1 << 15;
+
+    /// The median of three elements divides badly again and again only for special orders of the elements.
+    /// Then the rest is left to `std::nth_element`.
+    int passes_left = 2 * std::bit_width(static_cast<size_t>(end - begin));
+
+    while (end - begin > max_part_size && passes_left > 0)
+    {
+        --passes_left;
+
+        const std::ptrdiff_t size = end - begin;
+        const auto & a = *(begin + size / 4);
+        const auto & b = *(begin + size / 2);
+        const auto & c = *(begin + size / 4 * 3);
+        /// A copy: the elements are moved.
+        const auto pivot = less(a, b) ? (less(b, c) ? b : (less(a, c) ? c : a)) : (less(a, c) ? a : (less(b, c) ? c : b));
+
+        /// One of the three elements is less than the pivot and the pivot is not, so both parts have elements.
+        const Iterator less_end = interruptiblePartition(begin, end, [&](const auto & element) { return less(element, pivot); });
+        if (less_end == begin || less_end == end)
+            break;
+        if (nth < less_end)
+            end = less_end;
+        else
+            begin = less_end;
+    }
+
+    std::nth_element(begin, nth, end, less);
+    checkInterruptAfterPass(static_cast<size_t>(end - begin));
+}
 
 /// The search of the neighbours of the geometries and the clusters of the neighbours.
 ///
@@ -213,12 +258,10 @@ public:
     {
         const size_t count = elements.size();
         order.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            order[i] = static_cast<UInt32>(i);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { order[i] = static_cast<UInt32>(i); });
 
         parent.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            parent[i] = static_cast<UInt32>(i);
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { parent[i] = static_cast<UInt32>(i); });
 
         if (count != 0)
         {
@@ -238,7 +281,7 @@ public:
         const bool has_neighbours = !std::isnan(eps);
 
         /// The core geometries.
-        is_core.assign(count, min_points <= 1);
+        assignWithInterrupt(is_core, count, min_points <= 1);
         if (min_points > 1 && has_neighbours)
         {
             for (size_t i = 0; i < count; ++i)
@@ -252,16 +295,23 @@ public:
         /// The clusters of the core geometries.
         prepareNodes();
         if (has_neighbours)
+        {
             for (size_t i = 0; i < count; ++i)
+            {
+                checkInterruptAtStep(i);
                 if (is_core[i])
                     uniteNear(0, static_cast<UInt32>(i));
+            }
+        }
 
         /// A geometry that is not a core one is in the cluster of the first core geometry near it.
         /// The clusters are numbered in the order of their first geometries.
         Vector<Int64> numbers(count, -1);
+        checkInterruptAfterPass(count);
         Int64 next_number = 0;
         for (size_t i = 0; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             UInt32 core = static_cast<UInt32>(i);
             if (!is_core[i])
             {
@@ -327,6 +377,7 @@ private:
     UInt32 build(UInt32 begin, UInt32 end)
     {
         const UInt32 id = static_cast<UInt32>(nodes.size());
+        growIfFullWithInterrupt(nodes);
         nodes.emplace_back();
         checkInterrupt(end - begin);
 
@@ -339,6 +390,7 @@ private:
         Float64 max_y = -min_x;
         for (UInt32 i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i - begin);
             const Element & element = elements[order[i]];
             box.min_corner.x = std::min(box.min_corner.x, element.box.min_corner.x);
             box.min_corner.y = std::min(box.min_corner.y, element.box.min_corner.y);
@@ -360,7 +412,7 @@ private:
         {
             const UInt32 middle = begin + (end - begin) / 2;
             const bool by_x = max_x - min_x >= max_y - min_y;
-            std::nth_element(order.begin() + begin, order.begin() + middle, order.begin() + end, [&](UInt32 a, UInt32 b)
+            selectWithInterrupt(order.begin() + begin, order.begin() + middle, order.begin() + end, [&](UInt32 a, UInt32 b)
             {
                 const Box & box_a = elements[a].box;
                 const Box & box_b = elements[b].box;
@@ -505,6 +557,7 @@ private:
         /// A node is created before its halves, so the halves have greater numbers.
         for (size_t id = nodes.size(); id > 0; --id)
         {
+            checkInterruptAtStep(id);
             Node & node = nodes[id - 1];
             if (node.left == none)
             {
@@ -670,7 +723,7 @@ void clusterNeighbours(
     std::span<const GeometryView> geometries, Float64 eps, size_t min_points, Proximity proximity, Vector<Int64> & clusters)
 {
     checkGeometryCount(geometries.size());
-    clusters.assign(geometries.size(), -1);
+    assignWithInterrupt(clusters, geometries.size(), -1);
     const Elements elements(geometries);
     NeighbourClustering(elements, eps, proximity).run(min_points, clusters);
 }
@@ -700,6 +753,7 @@ void initialCentres(const Vector<Point> & points, size_t k, Vector<Point> & cent
         Float64 farthest = -1;
         for (size_t i = 1; i < count; ++i)
         {
+            checkInterruptAtStep(i);
             const Float64 from_first = squaredDistance(points[i], points[first]);
             const Float64 from_second = squaredDistance(points[i], points[second]);
             if (from_first > farthest || from_second > farthest)
@@ -723,8 +777,10 @@ void initialCentres(const Vector<Point> & points, size_t k, Vector<Point> & cent
         {
             /// The distance from every point to the nearest centre; -1 for the points that are centres.
             distances.resize(count);
-            for (size_t i = 0; i < count; ++i)
+            forEachIndexWithInterrupt(0, count, [&](size_t i)
+            {
                 distances[i] = std::min(squaredDistance(points[i], points[first]), squaredDistance(points[i], points[second]));
+            });
             distances[first] = -1;
             distances[second] = -1;
 
@@ -733,22 +789,24 @@ void initialCentres(const Vector<Point> & points, size_t k, Vector<Point> & cent
                 checkInterrupt(count);
                 size_t candidate = count;
                 Float64 candidate_distance = -1;
-                for (size_t i = 0; i < count; ++i)
+                forEachIndexWithInterrupt(0, count, [&](size_t i)
                 {
                     if (distances[i] > candidate_distance)
                     {
                         candidate_distance = distances[i];
                         candidate = i;
                     }
-                }
+                });
                 if (candidate == count)
                     break;
 
                 centres.push_back(points[candidate]);
                 distances[candidate] = -1;
-                for (size_t i = 0; i < count; ++i)
+                forEachIndexWithInterrupt(0, count, [&](size_t i)
+                {
                     if (distances[i] >= 0)
                         distances[i] = std::min(distances[i], squaredDistance(points[i], points[candidate]));
+                });
             }
         }
     }
@@ -756,7 +814,10 @@ void initialCentres(const Vector<Point> & points, size_t k, Vector<Point> & cent
     /// Less points than centres: the rest of the centres get no points, because a point goes to the first
     /// of the centres at the same distance. The only centre of one cluster is replaced by the mean at once.
     while (centres.size() < k)
+    {
+        checkInterrupt();
         centres.push_back(points[0]);
+    }
 }
 
 /// The algorithm of Lloyd: every point goes to the nearest centre (the first of the nearest ones),
@@ -770,7 +831,7 @@ void adjustClusters(const Vector<Point> & points, Vector<Point> & centres, Vecto
 
     const size_t count = points.size();
     const size_t k = centres.size();
-    assignment.assign(count, none);
+    assignWithInterrupt(assignment, count, none);
 
     for (size_t iteration = 0; iteration < max_iterations; ++iteration)
     {
@@ -800,16 +861,19 @@ void adjustClusters(const Vector<Point> & points, Vector<Point> & centres, Vecto
             break;
 
         sums.assign(k, Point(0, 0));
-        sizes.assign(k, 0);
-        for (size_t i = 0; i < count; ++i)
+        assignWithInterrupt(sizes, k, 0);
+        /// The coordinates are added in the order of the points.
+        forEachIndexWithInterrupt(0, count, [&](size_t i)
         {
             sums[assignment[i]].x += points[i].x;
             sums[assignment[i]].y += points[i].y;
             ++sizes[assignment[i]];
-        }
-        for (size_t centre = 0; centre < k; ++centre)
+        });
+        forEachIndexWithInterrupt(0, k, [&](size_t centre)
+        {
             if (sizes[centre] != 0)
                 centres[centre] = Point(sums[centre].x / static_cast<Float64>(sizes[centre]), sums[centre].y / static_cast<Float64>(sizes[centre]));
+        });
     }
 }
 
@@ -817,7 +881,7 @@ void clusterCentroids(std::span<const GeometryView> geometries, Int64 k, Float64
 {
     const size_t geometry_count = geometries.size();
     checkGeometryCount(geometry_count);
-    clusters.assign(geometry_count, -1);
+    assignWithInterrupt(clusters, geometry_count, -1);
     if (geometry_count == 0)
         return;
 
@@ -837,6 +901,7 @@ void clusterCentroids(std::span<const GeometryView> geometries, Int64 k, Float64
     positions.reserve(geometry_count);
     for (size_t i = 0; i < geometry_count; ++i)
     {
+        checkInterrupt();
         Point centroid;
         if (centroidOf(geometries[i], centroid))
         {
@@ -872,53 +937,54 @@ void clusterCentroids(std::span<const GeometryView> geometries, Int64 k, Float64
         {
             const size_t cluster_count = centres.size();
 
-            member_ends.assign(cluster_count + 1, 0);
-            for (size_t i = 0; i < count; ++i)
-                ++member_ends[assignment[i] + 1];
-            for (size_t cluster = 0; cluster < cluster_count; ++cluster)
-                member_ends[cluster + 1] += member_ends[cluster];
-            members.resize(count);
-            sizes.assign(cluster_count, 0);
-            for (size_t i = 0; i < count; ++i)
+            assignWithInterrupt(member_ends, cluster_count + 1, 0);
+            forEachIndexWithInterrupt(0, count, [&](size_t i) { ++member_ends[assignment[i] + 1]; });
+            forEachIndexWithInterrupt(0, cluster_count, [&](size_t cluster) { member_ends[cluster + 1] += member_ends[cluster]; });
+            resizeWithInterrupt(members, count);
+            assignWithInterrupt(sizes, cluster_count, 0);
+            forEachIndexWithInterrupt(0, count, [&](size_t i)
             {
                 const UInt32 cluster = assignment[i];
                 members[member_ends[cluster] + sizes[cluster]] = static_cast<UInt32>(i);
                 ++sizes[cluster];
-            }
+            });
 
             bool divided = false;
             for (size_t cluster = 0; cluster < cluster_count; ++cluster)
             {
+                checkInterrupt();
                 const size_t begin = member_ends[cluster];
                 const size_t end = member_ends[cluster + 1];
                 if (end - begin < 2)
                     continue;
 
                 Float64 squared_radius = 0;
-                for (size_t i = begin; i < end; ++i)
+                forEachIndexWithInterrupt(begin, end, [&](size_t i)
+                {
                     squared_radius = std::max(squared_radius, squaredDistance(points[members[i]], centres[cluster]));
+                });
                 if (!(squared_radius > max_squared_radius))
                     continue;
 
                 /// The cluster is divided in two: the first half keeps the number, the second one gets a new number.
                 cluster_points.clear();
-                for (size_t i = begin; i < end; ++i)
-                    cluster_points.push_back(points[members[i]]);
+                forEachIndexWithInterrupt(begin, end, [&](size_t i) { cluster_points.push_back(points[members[i]]); });
                 initialCentres(cluster_points, 2, halves, distances);
                 adjustClusters(cluster_points, halves, half_assignment, sums, sizes);
 
                 bool has_second_half = false;
-                for (UInt32 half : half_assignment)
-                    has_second_half |= half == 1;
+                forEachWithInterrupt(half_assignment, [&](UInt32 half) { has_second_half |= half == 1; });
                 if (!has_second_half)
                     continue;
 
                 const UInt32 new_cluster = static_cast<UInt32>(centres.size());
                 centres[cluster] = halves[0];
                 centres.push_back(halves[1]);
-                for (size_t i = begin; i < end; ++i)
+                forEachIndexWithInterrupt(begin, end, [&](size_t i)
+                {
                     if (half_assignment[i - begin] == 1)
                         assignment[members[i]] = new_cluster;
+                });
                 divided = true;
             }
 
@@ -928,8 +994,7 @@ void clusterCentroids(std::span<const GeometryView> geometries, Int64 k, Float64
         }
     }
 
-    for (size_t i = 0; i < count; ++i)
-        clusters[positions[i]] = assignment[i];
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { clusters[positions[i]] = assignment[i]; });
 }
 
 }

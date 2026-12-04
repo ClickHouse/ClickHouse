@@ -105,8 +105,7 @@ public:
         /// that is not closer to it than the tolerance changes nothing, and is skipped. This is only for speed.
         min_corner = points[0];
         max_corner = points[0];
-        for (const Point & point : points)
-            extendBox(point);
+        forEachWithInterrupt(points, [&](const Point & point) { extendBox(point); });
 
         const bool is_closed = points.size() > 1 && points.front() == points.back();
         snapVertices(points, is_closed);
@@ -131,8 +130,11 @@ private:
         /// Every sequence looks at every snap point, if only to find that it is far: the points of a multi-point
         /// are sequences, and there can be a million of them.
         checkInterrupt(snap_points.size());
-        for (const Point & snap_point : snap_points)
+        for (size_t snap_index = 0; snap_index < snap_points.size(); ++snap_index)
         {
+            /// The snap points are counted above, but millions of them are a long loop by itself; so are the vertices.
+            checkInterruptAtStep(snap_index);
+            const Point & snap_point = snap_points[snap_index];
             if (isFar(snap_point))
                 continue;
 
@@ -142,6 +144,7 @@ private:
             Float64 limit = tolerance;
             for (size_t i = 0; i < count; ++i)
             {
+                checkInterruptAtStep(i);
                 const Float64 distance = pointDistance(points[i], snap_point);
                 if (distance >= limit)
                     continue;
@@ -163,8 +166,10 @@ private:
     void snapSegments(Vector<Point> & points, bool is_closed)
     {
         checkInterrupt(snap_points.size());
-        for (const Point & snap_point : snap_points)
+        for (size_t snap_index = 0; snap_index < snap_points.size(); ++snap_index)
         {
+            checkInterruptAtStep(snap_index);
+            const Point & snap_point = snap_points[snap_index];
             const size_t size = points.size();
             if (size < 2)
                 break;
@@ -178,6 +183,7 @@ private:
             bool is_vertex = false;
             for (size_t i = 0; i + 1 < size; ++i)
             {
+                checkInterruptAtStep(i);
                 const Point & a = points[i];
                 const Point & b = points[i + 1];
                 /// A snap point that is a vertex already is not added, wherever the vertex is...
@@ -203,6 +209,9 @@ private:
                 continue;
 
             extendBox(snap_point);
+            /// One point is added below. A sequence of tens of millions of points that has no memory for it
+            /// moves to a new memory as a whole: that is done with looks at the query.
+            growIfFullWithInterrupt(points);
             if (closest_fraction > 0 && closest_fraction < 1)
             {
                 points.insert(points.begin() + closest + 1, snap_point);
@@ -252,11 +261,13 @@ void collectDistinctPoints(const GeometryView & geometry, Vector<Point> & distin
     Vector<Point> points;
     points.reserve(pointCount(geometry));
     for (const Part & part : geometry.parts)
-        points.insert(points.end(), part.data, part.data + part.size);
+    {
+        checkInterrupt();
+        appendWithInterrupt(points, part.data, part.data + part.size);
+    }
 
     Vector<size_t> order(points.size());
-    for (size_t i = 0; i < order.size(); ++i)
-        order[i] = i;
+    forEachIndexWithInterrupt(0, order.size(), [&](size_t i) { order[i] = i; });
     /// No two elements are equivalent.
     interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
@@ -271,13 +282,19 @@ void collectDistinctPoints(const GeometryView & geometry, Vector<Point> & distin
 
     Vector<UInt8> is_first(points.size(), 0);
     for (size_t i = 0; i < order.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (i == 0 || !(points[order[i]] == points[order[i - 1]]))
             is_first[order[i]] = 1;
+    }
 
     distinct.clear();
     for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (is_first[i])
             distinct.push_back(points[i]);
+    }
 }
 
 }
@@ -298,7 +315,9 @@ void snap(const GeometryView & input, const GeometryView & reference, Float64 to
     Vector<Point> sequence;
     auto append_snapped = [&](PointsView points)
     {
-        sequence.assign(points.begin(), points.end());
+        sequence.clear();
+        sequence.reserve(points.size());
+        appendWithInterrupt(sequence, points.data(), points.data() + points.size());
         snapper.snap(sequence);
         result.add(PointsView(sequence.data(), sequence.size()));
     };
@@ -310,8 +329,15 @@ void snap(const GeometryView & input, const GeometryView & reference, Float64 to
             /// Every point is a sequence of its own.
             result.clear(GeometryType::MultiPoint);
             for (const Part & part : input.parts)
+            {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
+                {
+                    /// Without snap points a point is not a step of anything else.
+                    checkInterruptAtStep(i);
                     append_snapped(PointsView(part.data + i, 1));
+                }
+            }
             if (input.type == GeometryType::Point)
                 result.type = GeometryType::Point;
             break;
@@ -326,6 +352,7 @@ void snap(const GeometryView & input, const GeometryView & reference, Float64 to
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : input.parts)
             {
+                checkInterrupt();
                 if (part.size == 0)
                     continue;
                 append_snapped(part.points());
@@ -339,6 +366,7 @@ void snap(const GeometryView & input, const GeometryView & reference, Float64 to
             result.clear(GeometryType::Polygon);
             for (const Part & part : input.parts)
             {
+                checkInterrupt();
                 if (part.size == 0)
                     continue;
                 append_snapped(part.points());
@@ -352,6 +380,7 @@ void snap(const GeometryView & input, const GeometryView & reference, Float64 to
             bool is_polygon_open = false;
             for (const Part & part : input.parts)
             {
+                checkInterrupt();
                 if (part.starts_polygon && is_polygon_open)
                 {
                     result.endPolygon();

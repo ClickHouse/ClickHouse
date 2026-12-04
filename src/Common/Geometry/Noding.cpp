@@ -61,6 +61,7 @@ void Noder::buildChains(const SegmentStrings & strings, Float64 tolerance)
     const Point * points = strings.points.data();
     for (size_t string = 0; string < strings.size(); ++string)
     {
+        checkInterrupt();
         const size_t begin = strings.begin(string);
         const size_t end = strings.end(string);
         if (end - begin < 2)
@@ -73,17 +74,24 @@ void Noder::buildChains(const SegmentStrings & strings, Float64 tolerance)
         {
             const int chain_quadrant = quadrant(points[start], points[start + 1]);
             size_t last = start + 2;
+            /// A line of millions of points that goes one way is one chain.
             while (last < end && quadrant(points[last - 1], points[last]) == chain_quadrant)
+            {
+                checkInterruptAtStep(last - start);
                 ++last;
+            }
             const size_t chain_end = last - 1;
             checkInterrupt(chain_end - start);
 
-            chains.push_back(Chain{static_cast<UInt32>(start), static_cast<UInt32>(chain_end), static_cast<UInt32>(string)});
+            /// Lines of tens of millions of points have as many chains, and their arrays are gigabytes.
+            pushBackWithInterrupt(
+                chains, Chain{static_cast<UInt32>(start), static_cast<UInt32>(chain_end), static_cast<UInt32>(string)});
             const Point & a = points[start];
             const Point & b = points[chain_end];
-            chain_boxes.emplace_back(
-                Point(std::min(a.x, b.x) - tolerance, std::min(a.y, b.y) - tolerance),
-                Point(std::max(a.x, b.x) + tolerance, std::max(a.y, b.y) + tolerance));
+            pushBackWithInterrupt(
+                chain_boxes,
+                Box(Point(std::min(a.x, b.x) - tolerance, std::min(a.y, b.y) - tolerance),
+                    Point(std::max(a.x, b.x) + tolerance, std::max(a.y, b.y) + tolerance)));
             start = chain_end;
         } while (start + 1 < end);
     }
@@ -166,6 +174,7 @@ void Noder::forEachCandidatePair(const SegmentStrings & strings, Float64 toleran
 
     for (size_t i = 0; i < chains.size(); ++i)
     {
+        checkInterrupt();
         const bool stopped = chain_tree.query(chain_boxes[i], [&](UInt32 j) -> bool
         {
             return j > i && on_chains(static_cast<UInt32>(i), j);
@@ -180,7 +189,7 @@ void Noder::addNode(const SegmentStrings & strings, UInt32 segment, const Point 
     /// A node at the end of the segment is a node at the start of the next one (or at the last vertex of the line).
     if (point == strings.points[segment + 1])
         ++segment;
-    nodes.push_back(Node{segment, point});
+    pushBackWithInterrupt(nodes, Node{segment, point});
 }
 
 void Noder::addEndpointsAndCollapses(const SegmentStrings & strings)
@@ -190,17 +199,20 @@ void Noder::addEndpointsAndCollapses(const SegmentStrings & strings)
     {
         const size_t begin = strings.begin(string);
         const size_t end = strings.end(string);
-        checkInterrupt(end - begin);
+        checkInterrupt(end - begin + 1);
         if (end - begin < 2)
             continue;
-        nodes.push_back(Node{static_cast<UInt32>(begin), points[begin]});
-        nodes.push_back(Node{static_cast<UInt32>(end - 1), points[end - 1]});
+        pushBackWithInterrupt(nodes, Node{static_cast<UInt32>(begin), points[begin]});
+        pushBackWithInterrupt(nodes, Node{static_cast<UInt32>(end - 1), points[end - 1]});
 
         /// A line that goes to a vertex and straight back: the vertex is a node, or the two segments would make
         /// one piece that lies on itself.
         for (size_t i = begin; i + 2 < end; ++i)
+        {
+            checkInterruptAtStep(i - begin);
             if (points[i] == points[i + 2])
-                nodes.push_back(Node{static_cast<UInt32>(i + 1), points[i + 1]});
+                pushBackWithInterrupt(nodes, Node{static_cast<UInt32>(i + 1), points[i + 1]});
+        }
     }
 }
 
@@ -229,11 +241,13 @@ void Noder::sortNodes(const SegmentStrings & strings)
             const int segment_octant = a.segment + 1 < point_count ? octant(vertex, points[a.segment + 1]) : 0;
             return compareAlongSegment(segment_octant, a.point, b.point) < 0;
         });
+        const size_t sorted_count = nodes.size();
         nodes.erase(
             std::unique(
                 nodes.begin(), nodes.end(),
                 [](const Node & a, const Node & b) { return a.segment == b.segment && a.point == b.point; }),
             nodes.end());
+        checkInterruptAfterPass(sorted_count);
     };
 
     sort_and_unique();
@@ -248,6 +262,7 @@ void Noder::sortNodes(const SegmentStrings & strings)
         const size_t first = position;
         while (position < nodes.size() && nodes[position].segment < end)
         {
+            checkInterruptAtStep(position - first);
             if (position > first && nodes[position - 1].point == nodes[position].point)
             {
                 const Node & previous = nodes[position - 1];
@@ -257,7 +272,7 @@ void Noder::sortNodes(const SegmentStrings & strings)
                 if (!is_interior && vertices_between != 0)
                     --vertices_between;
                 if (vertices_between == 1)
-                    collapse_nodes.push_back(Node{previous.segment + 1, points[previous.segment + 1]});
+                    pushBackWithInterrupt(collapse_nodes, Node{previous.segment + 1, points[previous.segment + 1]});
             }
             ++position;
         }
@@ -266,7 +281,7 @@ void Noder::sortNodes(const SegmentStrings & strings)
 
     if (!collapse_nodes.empty())
     {
-        nodes.insert(nodes.end(), collapse_nodes.begin(), collapse_nodes.end());
+        appendWithInterrupt(nodes, collapse_nodes.data(), collapse_nodes.data() + collapse_nodes.size());
         sort_and_unique();
     }
 }
@@ -274,7 +289,9 @@ void Noder::sortNodes(const SegmentStrings & strings)
 void Noder::writeSplitStrings(const SegmentStrings & strings, SegmentStrings & output)
 {
     const Point * points = strings.points.data();
-    output.points.reserve(output.points.size() + strings.points.size() + nodes.size());
+    /// The pieces of the lines are gigabytes for lines of tens of millions of points: the memory for the points
+    /// and for the nodes is taken at once, and what is added above that grows with a look at the query.
+    reserveWithInterrupt(output.points, output.points.size() + strings.points.size() + nodes.size());
 
     size_t position = 0;
     for (size_t string = 0; string < strings.size(); ++string)
@@ -284,17 +301,19 @@ void Noder::writeSplitStrings(const SegmentStrings & strings, SegmentStrings & o
         const size_t first = position;
         while (position < nodes.size() && nodes[position].segment < end)
         {
+            checkInterruptAtStep(position - first);
             if (position > first)
             {
                 const Node & from = nodes[position - 1];
                 const Node & to = nodes[position];
-                output.points.push_back(from.point);
-                for (size_t i = from.segment + 1; i <= to.segment; ++i)
-                    output.points.push_back(points[i]);
+                pushBackWithInterrupt(output.points, from.point);
+                /// The vertices between the nodes: a line of millions of points that meets nothing is one piece.
+                if (from.segment < to.segment)
+                    appendWithInterrupt(output.points, points + from.segment + 1, points + to.segment + 1);
                 if (!(to.point == points[to.segment]))
-                    output.points.push_back(to.point);
-                output.ends.push_back(output.points.size());
-                output.tags.push_back(tag);
+                    pushBackWithInterrupt(output.points, to.point);
+                pushBackWithInterrupt(output.ends, output.points.size());
+                pushBackWithInterrupt(output.tags, tag);
             }
             ++position;
         }
@@ -443,6 +462,8 @@ Point Noder::snap(const Point & point, Float64 tolerance)
             const Int64 neighbour_y = neighbourCell(cell_y, dy);
             for (UInt32 i = snap_heads[snapHash(neighbour_x, neighbour_y) & mask]; i != none; i = snap_next[i])
             {
+                /// The cells that are too far for the grid are one cell with all their points.
+                checkInterrupt();
                 const Point & candidate = snap_points[i];
                 /// The slot of the table can hold points of other cells too.
                 if (snapCell(candidate.x, tolerance) != neighbour_x || snapCell(candidate.y, tolerance) != neighbour_y)
@@ -466,10 +487,11 @@ Point Noder::snap(const Point & point, Float64 tolerance)
 
     if (snap_points.size() >= snap_heads.size())
     {
-        snap_heads.assign(snap_heads.size() * 2, none);
+        assignWithInterrupt(snap_heads, snap_heads.size() * 2, none);
         mask = snap_heads.size() - 1;
         for (size_t i = 0; i < snap_points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const size_t slot = snapHash(snapCell(snap_points[i].x, tolerance), snapCell(snap_points[i].y, tolerance)) & mask;
             snap_next[i] = snap_heads[slot];
             snap_heads[slot] = static_cast<UInt32>(i);
@@ -478,9 +500,9 @@ Point Noder::snap(const Point & point, Float64 tolerance)
 
     checkNodedSize(snap_points.size());
     const size_t slot = snapHash(cell_x, cell_y) & mask;
-    snap_next.push_back(snap_heads[slot]);
+    pushBackWithInterrupt(snap_next, snap_heads[slot]);
     snap_heads[slot] = static_cast<UInt32>(snap_points.size());
-    snap_points.push_back(point);
+    pushBackWithInterrupt(snap_points, point);
     return point;
 }
 
@@ -495,6 +517,7 @@ void Noder::nodeSnapping(const SegmentStrings & input, Float64 tolerance, Segmen
     /// the tree of the index balanced; here it is done to choose the same representatives).
     for (size_t string = 0; string < input.size(); ++string)
     {
+        checkInterrupt();
         const PointsView line = input.string(string);
         const size_t count = line.size() / 100;
         Float64 random = 0;
@@ -509,12 +532,15 @@ void Noder::nodeSnapping(const SegmentStrings & input, Float64 tolerance, Segmen
 
     for (size_t string = 0; string < input.size(); ++string)
     {
+        checkInterrupt();
         const size_t start = snapped.points.size();
-        for (const Point & point : input.string(string))
+        const PointsView line = input.string(string);
+        for (size_t i = 0; i < line.size(); ++i)
         {
-            const Point snapped_point = snap(point, tolerance);
+            checkInterruptAtStep(i);
+            const Point snapped_point = snap(line[i], tolerance);
             if (snapped.points.size() == start || !(snapped.points.back() == snapped_point))
-                snapped.points.push_back(snapped_point);
+                pushBackWithInterrupt(snapped.points, snapped_point);
         }
         snapped.finish(start, input.tags[string]);
     }
@@ -657,7 +683,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
             return;
         if (pointToSegmentDistance(p, p0, p1) < nearness)
         {
-            pixel_points.push_back(roundToGrid(p, grid));
+            pushBackWithInterrupt(pixel_points, roundToGrid(p, grid));
             addNode(input, segment, p);
         }
     };
@@ -678,7 +704,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
         {
             for (int i = 0; i < crossing.count; ++i)
             {
-                pixel_points.push_back(roundToGrid(crossing.points[i], grid));
+                pushBackWithInterrupt(pixel_points, roundToGrid(crossing.points[i], grid));
                 addNode(input, segment0, crossing.points[i]);
                 addNode(input, segment1, crossing.points[i]);
             }
@@ -695,11 +721,13 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
     /// 2. The pixels: of the points above (twice, to mark them as nodes) and of all vertices.
     /// A pixel where two or more of them are is a node.
     const size_t intersection_count = pixel_points.size();
-    pixel_points.reserve(2 * intersection_count + input.points.size());
+    reserveWithInterrupt(pixel_points, 2 * intersection_count + input.points.size());
     for (size_t i = 0; i < intersection_count; ++i)
-        pixel_points.push_back(pixel_points[i]);
-    for (const Point & point : input.points)
-        pixel_points.push_back(roundToGrid(point, grid));
+    {
+        checkInterruptAtStep(i);
+        pushBackWithInterrupt(pixel_points, pixel_points[i]);
+    }
+    forEachWithInterrupt(input.points, [&](const Point & point) { pixel_points.push_back(roundToGrid(point, grid)); });
     /// There are as many pixels as points and crossings.
     checkInterrupt(pixel_points.size());
     interruptibleSort(pixel_points.begin(), pixel_points.end(), [](const Point & a, const Point & b) { return lessPoint(a, b); });
@@ -707,11 +735,15 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
     size_t pixel_count = 0;
     for (size_t i = 0; i < pixel_points.size();)
     {
+        checkInterrupt();
         size_t j = i + 1;
         while (j < pixel_points.size() && pixel_points[j] == pixel_points[i])
+        {
+            checkInterruptAtStep(j - i);
             ++j;
+        }
         pixel_points[pixel_count++] = pixel_points[i];
-        pixel_is_node.push_back(j - i > 1);
+        pushBackWithInterrupt(pixel_is_node, j - i > 1);
         i = j;
     }
     pixel_points.resize(pixel_count);
@@ -719,8 +751,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
 
     pixel_boxes.clear();
     pixel_boxes.reserve(pixel_count);
-    for (const Point & point : pixel_points)
-        pixel_boxes.emplace_back(point, point);
+    forEachWithInterrupt(pixel_points, [&](const Point & point) { pixel_boxes.emplace_back(point, point); });
     pixel_tree.build(pixel_boxes);
 
     /// The pixels are tested in the units of the grid, where they are squares of the size one around integer points.
@@ -752,25 +783,31 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
     size_t position = 0;
     for (size_t string = 0; string < input.size(); ++string)
     {
+        checkInterrupt();
         const size_t begin = input.begin(string);
         const size_t end = input.end(string);
 
         noded_line.clear();
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i - begin);
             if (noded_line.empty() || !(noded_line.back() == points[i]))
-                noded_line.push_back(points[i]);
+                pushBackWithInterrupt(noded_line, points[i]);
             for (; position < nodes.size() && nodes[position].segment == i; ++position)
+            {
+                checkInterrupt();
                 if (!(noded_line.back() == nodes[position].point))
-                    noded_line.push_back(nodes[position].point);
+                    pushBackWithInterrupt(noded_line, nodes[position].point);
+            }
         }
 
         const size_t start = rounded.points.size();
-        for (const Point & point : noded_line)
+        for (size_t i = 0; i < noded_line.size(); ++i)
         {
-            const Point rounded_point = roundToGrid(point, grid);
+            checkInterruptAtStep(i);
+            const Point rounded_point = roundToGrid(noded_line[i], grid);
             if (rounded.points.size() == start || !(rounded.points.back() == rounded_point))
-                rounded.points.push_back(rounded_point);
+                pushBackWithInterrupt(rounded.points, rounded_point);
         }
         if (!rounded.finish(start, input.tags[string]))
             continue;
@@ -793,6 +830,8 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
                 Point(std::max(p0.x, p1.x) + grid_size, std::max(p0.y, p1.y) + grid_size));
             pixel_tree.query(query, [&](UInt32 pixel)
             {
+                /// A long segment has many pixels in its box.
+                checkInterrupt();
                 const Point center = pixel_center(pixel_points[pixel]);
                 /// The pixel of an end of the segment that is not a node: the end is there already.
                 if (!pixel_is_node[pixel]
@@ -804,7 +843,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
                     UInt32 segment = static_cast<UInt32>(rounded_index);
                     if (pixel_points[pixel] == rounded.points[segment + 1])
                         ++segment;
-                    snap_nodes.push_back(Node{segment, pixel_points[pixel]});
+                    pushBackWithInterrupt(snap_nodes, Node{segment, pixel_points[pixel]});
                     pixel_is_node[pixel] = 1;
                 }
             });
@@ -822,6 +861,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
     nodes.swap(snap_nodes);
     for (size_t string = 0; string < rounded.size(); ++string)
     {
+        checkInterrupt();
         const size_t begin = rounded.begin(string);
         const size_t end = rounded.end(string);
         for (size_t i = begin + 1; i + 1 < end; ++i)
@@ -830,7 +870,7 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
             const Point & point = rounded.points[i];
             auto it = std::lower_bound(pixel_points.begin(), pixel_points.end(), point, lessPoint);
             if (it != pixel_points.end() && *it == point && pixel_is_node[it - pixel_points.begin()])
-                nodes.push_back(Node{static_cast<UInt32>(i), point});
+                pushBackWithInterrupt(nodes, Node{static_cast<UInt32>(i), point});
         }
     }
 

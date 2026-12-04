@@ -4,6 +4,7 @@
 #include <Common/Geometry/GeographyGeodesic.h>
 #include <Common/Geometry/GeographySphere.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/PackedTreeSize.h>
 
 #include <algorithm>
 #include <bit>
@@ -220,21 +221,27 @@ public:
         const bool is_areal = dimension == Dimension::Areal;
         for (const Part & part : geometry.parts)
         {
+            /// A part of a few points is a step: a geometry can have millions of them, and the vector of a point
+            /// is a sine and a cosine of each of its coordinates.
+            checkInterrupt();
             Ring ring;
             ring.begin = vertices.size();
             ring.starts_polygon = part.starts_polygon;
-            for (size_t i = 0; i < part.size; ++i)
+            /// The steps are counted above, but a line of millions of points is seconds of work: it is gone through
+            /// in blocks, with a look at the query between them.
+            const Point * const part_points = part.data;
+            const size_t part_size = part.size;
+            forEachIndexWithInterrupt(0, part_size, [&](size_t i)
             {
-                const Point & point = part.data[i];
+                const Point & point = part_points[i];
                 /// The last point of a ring repeats the first one.
-                if (i != 0 && i + 1 == part.size && point == part.data[0])
-                    vertices.push_back(vertices[ring.begin]);
-                else
-                    vertices.push_back(toVector(point));
-                is_finite = is_finite && std::isfinite(vertices.back().x + vertices.back().y + vertices.back().z);
+                const bool is_closing = i != 0 && i + 1 == part_size && point == part_points[0];
+                const Vec3 vertex = is_closing ? vertices[ring.begin] : toVector(point);
+                vertices.push_back(vertex);
+                is_finite = is_finite && std::isfinite(vertex.x + vertex.y + vertex.z);
                 coordinates.push_back(point);
                 ends_edge_run.push_back(is_pointlike);
-            }
+            });
             /// A ring that is not closed gets its closing edge.
             if (is_areal && part.size > 1 && !(part.data[0] == part.data[part.size - 1]))
             {
@@ -325,10 +332,9 @@ public:
 
         const size_t count = vertices.size();
         checkInterrupt(count);
-        nodes.reserve(count + count / (fanout - 1) + 2);
+        nodes.reserve(packedTreeNodeCount(count, fanout));
         level_offsets.push_back(0);
-        for (size_t i = 0; i < count; ++i)
-            nodes.push_back(capOfEdge(i));
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { nodes.push_back(capOfEdge(i)); });
 
         size_t level_begin = 0;
         size_t level_count = count;
@@ -336,7 +342,7 @@ public:
         {
             level_offsets.push_back(nodes.size());
             const size_t next_count = (level_count + fanout - 1) / fanout;
-            for (size_t i = 0; i < next_count; ++i)
+            forEachIndexWithInterrupt(0, next_count, [&](size_t i)
             {
                 const size_t child_begin = level_begin + i * fanout;
                 const size_t child_end = std::min(level_begin + level_count, child_begin + fanout);
@@ -351,7 +357,7 @@ public:
                         cap.radius, angleBoundOfChord(std::sqrt(squaredChord(cap.center, nodes[child].center))) + nodes[child].radius);
                 cap.radius = std::min(pi, cap.radius * (1 + 1e-14) + 1e-15);
                 nodes.push_back(cap);
-            }
+            });
             level_begin = level_offsets.back();
             level_count = next_count;
         }
@@ -378,6 +384,9 @@ private:
         size_t begin = 0;
         size_t end = 0;
         bool starts_polygon = false;
+
+        /// The end of the vertices where the edges of the ring start: every vertex but the last one.
+        [[nodiscard]] size_t edgeEnd() const { return end > begin ? end - 1 : begin; }
 
         /// What `ringContains` needs is calculated when it is called for the first time.
         bool is_prepared = false;
@@ -428,11 +437,11 @@ private:
         Float64 res = infinity;
         Vec3 point;
         size_t vertex = npos;
-        for (size_t i = ring.begin; i + 1 < ring.end; ++i)
+        forEachIndexWithInterrupt(ring.begin, ring.edgeEnd(), [&](size_t i)
         {
             nearestOnEdge(p, edge(i), point, vertex);
             res = std::min(res, squaredChord(p, point));
-        }
+        });
         return res;
     }
 
@@ -444,15 +453,17 @@ private:
         checkInterrupt(ring.end - ring.begin);
 
         /// The middle of the ring: the direction of the sum of its points.
+        const Vec3 * const vertex_data = vertices.data();
         Vec3 sum;
-        for (size_t i = ring.begin; i + 1 < ring.end; ++i)
-            sum = sum + vertices[i];
+        forEachIndexWithInterrupt(ring.begin, ring.edgeEnd(), [&](size_t i) { sum = sum + vertex_data[i]; });
         const Float64 length = norm(sum);
         const Vec3 center = length > 1e-6 * static_cast<Float64>(ring.end - ring.begin) ? sum * (1 / length) : Vec3{0, 0, 1};
 
         Float64 max_squared_chord = 0;
-        for (size_t i = ring.begin; i + 1 < ring.end; ++i)
-            max_squared_chord = std::max(max_squared_chord, squaredChord(center, vertices[i]));
+        forEachIndexWithInterrupt(ring.begin, ring.edgeEnd(), [&](size_t i)
+        {
+            max_squared_chord = std::max(max_squared_chord, squaredChord(center, vertex_data[i]));
+        });
         ring.cap.center = center;
         ring.cap.radius = std::min(pi, angleBoundOfChord(std::sqrt(max_squared_chord)) * (1 + 1e-14) + 1e-15);
 
@@ -485,8 +496,10 @@ private:
         /// of the ring this part is). The interior is the smaller part.
         const Vec3 apex = -reference;
         Float64 area = 0;
-        for (size_t i = ring.begin; i + 1 < ring.end; ++i)
-            area += triangleArea(apex, vertices[i], vertices[i + 1]);
+        forEachIndexWithInterrupt(ring.begin, ring.edgeEnd(), [&](size_t i)
+        {
+            area += triangleArea(apex, vertex_data[i], vertex_data[i + 1]);
+        });
         ring.reference = reference;
         ring.reference_is_inside = std::fabs(area) > 2 * pi;
     }
@@ -545,8 +558,7 @@ private:
 
         checkInterrupt(ring.end - ring.begin);
         size_t count = 0;
-        for (size_t i = ring.begin; i + 1 < ring.end; ++i)
-            count += edgeCrossesArc(i, p, q, normal);
+        forEachIndexWithInterrupt(ring.begin, ring.edgeEnd(), [&](size_t i) { count += edgeCrossesArc(i, p, q, normal); });
         return count;
     }
 
@@ -1036,11 +1048,13 @@ struct PreparedGeographyDistance::Impl
         size_t offset = 0;
         for (size_t i = 0; i < sizes.size(); ++i)
         {
+            checkInterrupt();
             const Part & part = geometry.parts[i];
             if (part.size != sizes[i] || part.starts_polygon != (starts[i] != 0))
                 return false;
             for (size_t j = 0; j < part.size; ++j)
             {
+                checkInterruptAtStep(j);
                 const Point & p = part.data[j];
                 const Point & q = points[offset + j];
                 if (std::bit_cast<UInt64>(p.x) != std::bit_cast<UInt64>(q.x) || std::bit_cast<UInt64>(p.y) != std::bit_cast<UInt64>(q.y))
@@ -1060,7 +1074,8 @@ struct PreparedGeographyDistance::Impl
         starts.clear();
         for (const Part & part : geometry.parts)
         {
-            points.insert(points.end(), part.data, part.data + part.size);
+            checkInterrupt();
+            appendWithInterrupt(points, part.data, part.data + part.size);
             sizes.push_back(part.size);
             starts.push_back(part.starts_polygon);
         }

@@ -113,8 +113,10 @@ void prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, Rin
     if (check_finite)
     {
         bool all_finite = true;
-        for (const Geo::Point & point : geometry.points)
+        Geo::forEachWithInterrupt(geometry.points, [&](const Geo::Point & point)
+        {
             all_finite &= std::isfinite(point.x) && std::isfinite(point.y);
+        });
         if (!all_finite)
             throwNotFinite();
     }
@@ -142,7 +144,7 @@ void prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, Rin
         if (decision.append_first)
             buffer.add(ring.front());
         if (decision.reverse)
-            std::reverse(buffer.points.begin() + start, buffer.points.end());
+            Geo::reverseWithInterrupt(buffer.points.data() + start, buffer.points.data() + buffer.points.size());
     };
 
     if (geometry.type == GeometryKind::Ring)
@@ -158,6 +160,7 @@ void prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, Rin
             const size_t ring_end = geometry.polygonEnd(polygon);
             for (size_t ring = ring_begin; ring < ring_end; ++ring)
             {
+                Geo::checkInterrupt();
                 copy_ring(geometry.partBegin(ring), geometry.partEnd(ring), ring == ring_begin);
                 buffer.endPart();
             }
@@ -478,13 +481,23 @@ public:
         const size_t point_base = x->size();
         auto & x_data = x->getData();
         auto & y_data = y->getData();
+        /// An array of tens of millions of small geometries makes columns of gigabytes one geometry after another.
+        /// A column that is full moves to a new memory as a whole, so it takes the memory here, twice what it has,
+        /// with looks at the query, and not inside `resize` or `push_back`.
+        Geo::reserveMoreWithInterrupt(x_data, point_count);
+        Geo::reserveMoreWithInterrupt(y_data, point_count);
         x_data.resize(point_base + point_count);
         y_data.resize(point_base + point_count);
-        for (size_t i = 0; i < point_count; ++i)
+        /// A geometry of millions of points is copied in blocks, with a look at the query between them.
+        /// The arrays do not move in the loop, so their memory is taken once: the loop is a load and two stores.
+        const Geo::Point * const source = geometry.points.data();
+        Float64 * const x_out = x_data.data() + point_base;
+        Float64 * const y_out = y_data.data() + point_base;
+        Geo::forEachIndexWithInterrupt(0, point_count, [&](size_t i)
         {
-            x_data[point_base + i] = geometry.points[i].x;
-            y_data[point_base + i] = geometry.points[i].y;
-        }
+            x_out[i] = source[i].x;
+            y_out[i] = source[i].y;
+        });
 
         if (depth == 0)
             return;
@@ -496,11 +509,14 @@ public:
             const size_t ring_base = point_offsets.size();
             if (has_parts)
             {
+                Geo::reserveMoreWithInterrupt(point_offsets, geometry.part_ends.size());
                 for (const UInt64 end : geometry.part_ends)
                     point_offsets.push_back(point_base + end);
+                Geo::checkInterruptAfterPass(geometry.part_ends.size());
             }
             else
             {
+                Geo::reserveMoreWithInterrupt(point_offsets, 1);
                 point_offsets.push_back(point_base + point_count);
             }
 
@@ -510,11 +526,14 @@ public:
                 auto & ring_offsets = offsets[1]->getData();
                 if (type == GeometryKind::MultiPolygon)
                 {
+                    Geo::reserveMoreWithInterrupt(ring_offsets, geometry.polygon_ends.size());
                     for (const UInt64 end : geometry.polygon_ends)
                         ring_offsets.push_back(ring_base + end);
+                    Geo::checkInterruptAfterPass(geometry.polygon_ends.size());
                 }
                 else
                 {
+                    Geo::reserveMoreWithInterrupt(ring_offsets, 1);
                     ring_offsets.push_back(point_offsets.size());
                 }
             }
@@ -546,6 +565,7 @@ private:
     void endElement(size_t level)
     {
         const size_t size_below = level == 0 ? x->size() : offsets[level - 1]->size();
+        Geo::reserveMoreWithInterrupt(offsets[level]->getData(), 1);
         offsets[level]->insertValue(size_below);
     }
 
@@ -673,6 +693,30 @@ ColumnPtr GeometryResultColumn::finalize()
 namespace
 {
 
+/// Adds the string of a result to its column. The text of a geometry of tens of millions of points is gigabytes,
+/// and its copy is a pass over them: a large string is copied in blocks, with a look at the query between them.
+/// If the look throws, the column has bytes without a string of them: it is the column of a result that is not returned.
+void insertStringWithInterrupt(ColumnString & column, const String & value)
+{
+    static constexpr size_t block_size = 1 << 20;
+    if (value.size() <= block_size) [[likely]]
+    {
+        column.insertData(value.data(), value.size());
+        Geo::checkInterruptAfterPass(value.size());
+        return;
+    }
+
+    auto & chars = column.getChars();
+    chars.reserve(chars.size() + value.size());
+    for (size_t position = 0; position < value.size(); position += block_size)
+    {
+        const size_t size = std::min(block_size, value.size() - position);
+        chars.insert(value.data() + position, value.data() + position + size);
+        Geo::checkInterruptAfterPass(size);
+    }
+    column.getOffsets().push_back(chars.size());
+}
+
 /// The geometries of the arrays of the rows of an argument that is an array of geometries.
 class GeometryArrayArgument
 {
@@ -737,14 +781,19 @@ private:
         if (copies.size() < end - begin)
         {
             copies.resize(end - begin);
+            Geo::checkInterruptAfterPass(end - begin);
             parts.resize(end - begin);
+            Geo::checkInterruptAfterPass(end - begin);
             views.resize(end - begin);
+            Geo::checkInterruptAfterPass(end - begin);
         }
 
         size = 0;
         Geo::GeometryView view;
         for (size_t i = begin; i < end; ++i)
         {
+            /// An array can have millions of geometries: an element is a step.
+            Geo::checkInterrupt();
             if (elements->get(i, view))
                 copies[size].assign(view);
             else if (null_elements_as_empty)
@@ -1093,7 +1142,7 @@ public:
                         for (const Geo::Geometry & geometry : result_geometries)
                         {
                             geometry_column->add(geometry);
-                            Geo::checkInterrupt(geometry.part_ends.size() + 1);
+                            Geo::checkInterrupt();
                         }
                     }
                     array_offsets->insertValue((i == 0 ? 0 : array_offsets->getData().back()) + (has_result ? result_geometries.size() : 0));
@@ -1112,7 +1161,7 @@ public:
                     break;
                 case GeometryFunctionResult::String:
                     if (has_result)
-                        string_column->insertData(result_string.data(), result_string.size());
+                        insertStringWithInterrupt(*string_column, result_string);
                     else
                         string_column->insertDefault();
                     break;

@@ -1,6 +1,7 @@
 #include <Common/Geometry/LinearReferencing.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <cmath>
@@ -39,8 +40,8 @@ inline Float64 pointDistanceSquared(const Point & a, const Point & b)
 Float64 lineLength(PointsView points)
 {
     Float64 sum = 0;
-    for (size_t i = 1; i < points.size(); ++i)
-        sum += pointDistance(points[i - 1], points[i]);
+    /// The additions are done in the order of the segments, block by block, with a look at the query between the blocks.
+    forEachIndexWithInterrupt(1, points.size(), [&](size_t i) { sum += pointDistance(points[i - 1], points[i]); });
     return sum;
 }
 
@@ -90,6 +91,7 @@ public:
 
         while (segment + 1 < points.size())
         {
+            checkInterruptAtStep(segment);
             const Float64 segment_fraction = pointDistance(points[segment], points[segment + 1]) / total;
             if (fraction < passed + segment_fraction)
                 return pointOfSegment(points[segment], points[segment + 1], (fraction - passed) / segment_fraction);
@@ -130,6 +132,7 @@ size_t appendSubstring(PointsView points, Float64 from, Float64 to, Geometry & r
     bool finished = false;
     for (size_t i = 0; i + 1 < points.size() && !finished; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 segment_fraction = pointDistance(points[i], points[i + 1]) / total;
         const Float64 segment_end = passed + segment_fraction;
 
@@ -205,6 +208,7 @@ void lineInterpolatePoints(const GeometryView & line, Float64 fraction, bool rep
     Float64 position = fraction;
     for (size_t i = 0; i < point_count; ++i)
     {
+        checkInterrupt();
         result.add(walker.at(position));
         position += fraction;
     }
@@ -243,6 +247,7 @@ std::optional<Float64> lineLocatePoint(const GeometryView & line, const Geometry
     Point nearest = points[0];
     for (size_t i = 0; i + 1 < points.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const Point & a = points[i];
         const Point & b = points[i + 1];
         const Float64 dx = b.x - a.x;
@@ -285,8 +290,7 @@ std::optional<Float64> lineLocatePoint(const GeometryView & line, const Geometry
         return 0.0;
 
     Float64 before = 0;
-    for (size_t i = 0; i < nearest_segment; ++i)
-        before += pointDistance(points[i], points[i + 1]);
+    forEachIndexWithInterrupt(0, nearest_segment, [&](size_t i) { before += pointDistance(points[i], points[i + 1]); });
     before += pointDistance(points[nearest_segment], nearest);
     return before / total;
 }
@@ -321,7 +325,10 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
     /// The fractions are of the total length of the lines; every line takes its share of them.
     Float64 total = 0;
     for (const Part & part : line.parts)
+    {
+        checkInterrupt();
         total += lineLength(part.points());
+    }
 
     result.type = GeometryType::MultiLineString;
     bool has_point = false;
@@ -329,6 +336,7 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
     Float64 passed = 0;
     for (const Part & part : line.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
 

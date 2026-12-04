@@ -7,6 +7,7 @@
 #include <Common/Geometry/InscribedCircle.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyOverlay.h>
 
@@ -53,13 +54,13 @@ inline Box segmentBox(const Point & a, const Point & b)
 inline Box boxOfPoints(const Point * data, size_t size)
 {
     Box box(data[0], data[0]);
-    for (size_t i = 1; i < size; ++i)
+    forEachIndexWithInterrupt(1, size, [&](size_t i)
     {
         box.min_corner.x = std::min(box.min_corner.x, data[i].x);
         box.min_corner.y = std::min(box.min_corner.y, data[i].y);
         box.max_corner.x = std::max(box.max_corner.x, data[i].x);
         box.max_corner.y = std::max(box.max_corner.y, data[i].y);
-    }
+    });
     return box;
 }
 
@@ -106,14 +107,17 @@ public:
         if (count == 0)
             return;
 
-        Vector<Box> boxes(count);
-        for (size_t i = 0; i < count; ++i)
-            boxes[i] = box_of(i);
+        /// The tree of a line of millions of points: every pass over its items goes in blocks, with a look
+        /// at the query between them. The arrays are filled through pointers: they do not move in the passes.
+        Vector<Box> boxes;
+        resizeWithInterrupt(boxes, count);
+        Box * const box_data = boxes.data();
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { box_data[i] = box_of(i); });
 
         /// A NaN (of a coordinate that is NaN, or of infinities of both signs) must not get into the comparisons of the sort.
         auto key = [](Float64 value) { return std::isnan(value) ? 0.0 : value; };
-        auto center_x = [&](UInt32 id) { return key(boxes[id].min_corner.x + boxes[id].max_corner.x); };
-        auto center_y = [&](UInt32 id) { return key(boxes[id].min_corner.y + boxes[id].max_corner.y); };
+        auto center_x = [&](UInt32 id) { return key(box_data[id].min_corner.x + box_data[id].max_corner.x); };
+        auto center_y = [&](UInt32 id) { return key(box_data[id].min_corner.y + box_data[id].max_corner.y); };
 
         const size_t leaf_count = (count + node_size - 1) / node_size;
         const size_t slice_count = static_cast<size_t>(std::ceil(std::sqrt(static_cast<Float64>(leaf_count))));
@@ -133,9 +137,13 @@ public:
             return left.key < right.key || (left.key == right.key && left.id < right.id);
         };
 
-        Vector<Keyed> keyed(count);
-        for (size_t i = 0; i < count; ++i)
-            keyed[i] = Keyed{center_x(static_cast<UInt32>(i)), static_cast<UInt32>(i)};
+        Vector<Keyed> keyed;
+        resizeWithInterrupt(keyed, count);
+        Keyed * const keyed_data = keyed.data();
+        forEachIndexWithInterrupt(0, count, [&](size_t i)
+        {
+            keyed_data[i] = Keyed{center_x(static_cast<UInt32>(i)), static_cast<UInt32>(i)};
+        });
 
         /// No two items are equivalent, so the order does not depend on how the sort is done.
         interruptibleSort(keyed.begin(), keyed.end(), less);
@@ -143,38 +151,43 @@ public:
         {
             const size_t end = std::min(count, begin + slice_size);
             for (size_t i = begin; i < end; ++i)
-                keyed[i].key = center_y(keyed[i].id);
+                keyed_data[i].key = center_y(keyed_data[i].id);
             interruptibleSort(keyed.begin() + begin, keyed.begin() + end, less);
         }
 
-        ids.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            ids[i] = keyed[i].id;
+        resizeWithInterrupt(ids, count);
+        UInt32 * const id_data = ids.data();
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { id_data[i] = keyed_data[i].id; });
 
+        /// The nodes of all levels: the memory is taken for exactly as many, and they are written through a pointer.
         level_offsets.push_back(0);
-        nodes.reserve(count + count / (node_size - 1) + 2);
-        for (UInt32 id : ids)
-            nodes.push_back(boxes[id]);
+        resizeWithInterrupt(nodes, packedTreeNodeCount(count, node_size));
+        Box * const node_data = nodes.data();
+        forEachIndexWithInterrupt(0, count, [&](size_t i) { node_data[i] = box_data[id_data[i]]; });
+        size_t node_count = count;
 
         size_t level_begin = 0;
         size_t level_count = count;
         while (level_count > 1)
         {
-            level_offsets.push_back(nodes.size());
+            level_offsets.push_back(node_count);
             const size_t next_count = (level_count + node_size - 1) / node_size;
-            for (size_t i = 0; i < next_count; ++i)
+            forEachIndexWithInterrupt(0, next_count, [&](size_t i)
             {
                 const size_t child_begin = level_begin + i * node_size;
                 const size_t child_end = std::min(level_begin + level_count, child_begin + node_size);
-                Box bound = nodes[child_begin];
+                Box bound = node_data[child_begin];
                 for (size_t child = child_begin + 1; child < child_end; ++child)
-                    expandBox(bound, nodes[child]);
-                nodes.push_back(bound);
-            }
+                    expandBox(bound, node_data[child]);
+                node_data[node_count + i] = bound;
+            });
+            node_count += next_count;
             level_begin = level_offsets.back();
             level_count = next_count;
         }
-        level_offsets.push_back(nodes.size());
+        level_offsets.push_back(node_count);
+        if (node_count != nodes.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A tree of {} items has {} nodes instead of {}", count, node_count, nodes.size());
     }
 
     /// Calls `visit(i)` for the items whose boxes are not farther from `query` than the limit (given squared),
@@ -445,8 +458,13 @@ struct Prepared
 
         auto add_chain = [&](const Part & part, bool is_points)
         {
+            /// A geometry can have millions of lines or rings.
+            checkInterrupt();
             if (chain_count == chains.size())
+            {
+                growIfFullWithInterrupt(chains);
                 chains.emplace_back();
+            }
             Chain & chain = chains[chain_count];
             ++chain_count;
             chain.data = part.data;
@@ -759,13 +777,30 @@ void scanChain(const Box & query_box, Chain & chain, bool query_is_first, Search
     }
     else
     {
+        /// The steps are counted here, but a chain of millions of elements is a long loop by itself.
         checkInterrupt(count);
+        size_t considered = 0;
         for (size_t index = 0; index < count; ++index)
         {
-            /// An element whose box is farther than what has been found is not nearer: that is known without
-            /// the divisions and the square root that its distance takes.
-            if (best != infinity && !(boxDistanceSquared(query_box, chain.elementBox(index)) <= search.limitSquared(best)))
-                continue;
+            if (best != infinity)
+            {
+                /// An element whose box is farther than what has been found is not nearer: that is known without
+                /// the divisions and the square root that its distance takes. The run of such elements is a loop
+                /// of its own, with nothing called in it: what it compares with stays in the registers.
+                /// A run of millions of them is gone through in blocks, with a look at the query between them.
+                const Float64 limit_squared = search.limitSquared(best);
+                const bool is_points = chain.is_points;
+                const Point * const data = chain.data;
+                index = findIndexInCountedLoop(index, count, [&](size_t i)
+                {
+                    const Box box = is_points ? Box(data[i], data[i]) : segmentBox(data[i], data[i + 1]);
+                    return boxDistanceSquared(query_box, box) <= limit_squared;
+                });
+                if (index == count)
+                    break;
+            }
+            /// The elements that are compared can be millions too: all the segments of a circle around a point.
+            checkInterruptAtStep(considered++);
             consider(index);
             if (best <= search.threshold)
                 break;
@@ -841,8 +876,11 @@ int pointInRing(const Point & point, Chain & ring)
     {
         const size_t count = ring.elementCount();
         checkInterrupt(count);
-        for (size_t index = 0; index < count && !on_boundary; ++index)
+        findIndexInCountedLoop(0, count, [&](size_t index)
+        {
             pass(index);
+            return on_boundary;
+        });
     }
 
     if (on_boundary)
@@ -1062,9 +1100,17 @@ void forEachFarVertex(const GeometryView & geometry, F && f)
 {
     const bool is_areal = geometry.dimension == Dimension::Areal;
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         if (!is_areal || part.starts_polygon)
+        {
             for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
                 f(part.data[i]);
+            }
+        }
+    }
 }
 
 /** `ST_MaxDistance` and `ST_LongestLine` of PostGIS work on the convex hulls of the geometries as GEOS returns them:
@@ -1118,13 +1164,19 @@ void makeHull(const GeometryView & geometry, Ring & ring, Hull & hull)
         const size_t count = ring.size() - 1;
         size_t first = 0;
         for (size_t i = 1; i < count; ++i)
+        {
+            checkInterruptAtStep(i);
             if (isLower(ring[i], ring[first]))
                 first = i;
+        }
 
         hull.kind = HullKind::Polygon;
         hull.vertices.reserve(count);
         for (size_t i = 0; i < count; ++i)
+        {
+            checkInterruptAtStep(i);
             hull.vertices.push_back(ring[(first + i) % count]);
+        }
         return;
     }
 
@@ -1214,8 +1266,12 @@ bool findFarthest(HullSide & side_a, HullSide & side_b, FarthestPair & res)
 
     Float64 max_abs = 0;
     for (const Vector<Point> * vertices : {&outer, &inner})
-        for (const Point & point : *vertices)
+    {
+        forEachWithInterrupt(*vertices, [&](const Point & point)
+        {
             max_abs = std::max({max_abs, std::fabs(point.x), std::fabs(point.y)});
+        });
+    }
     /// A calculated distance can be greater than the distance to the farthest corner of a box by the rounding errors.
     const Float64 slack = 32 * std::numeric_limits<Float64>::epsilon() * max_abs;
     auto limit_squared = [&](Float64 distance)
@@ -1329,6 +1385,7 @@ public:
     {
         for (const Unit & unit : geometry.units)
             has_polygons |= unit.kind == UnitKind::Polygon;
+        checkInterruptAfterPass(geometry.units.size());
     }
 
     /// The point is not farther than `distance` from the geometry.
@@ -1395,7 +1452,10 @@ public:
             {
                 const size_t count = chain.elementCount();
                 for (size_t index = 0; index < count; ++index)
+                {
+                    checkInterruptAtStep(index);
                     add(index);
+                }
             }
         }
 
@@ -1411,10 +1471,12 @@ public:
         cuts.push_back(1);
         for (const Unit & unit : geometry.units)
         {
+            checkInterrupt();
             if (unit.kind != UnitKind::Polygon)
                 continue;
             for (size_t i = unit.chain_begin; i < unit.chain_end; ++i)
             {
+                checkInterrupt();
                 Chain & ring = geometry.chains[i];
                 if (ring.is_points || boxDistanceSquared(box, ring.box) > 0)
                     continue;
@@ -1432,12 +1494,16 @@ public:
                 {
                     const size_t count = ring.elementCount();
                     for (size_t index = 0; index < count; ++index)
+                    {
+                        checkInterruptAtStep(index);
                         add(index);
+                    }
                 }
             }
         }
 
-        std::sort(cuts.begin(), cuts.end());
+        /// Equal cuts are the same number, so the result does not depend on how the sort is done.
+        interruptibleSort(cuts.begin(), cuts.end(), [](Float64 left, Float64 right) { return left < right; });
         for (size_t i = 1; i < cuts.size(); ++i)
         {
             if (cuts[i] == cuts[i - 1])
@@ -1474,9 +1540,15 @@ public:
 
         const Point center = search.second;
         for (const Part & part : other.parts)
+        {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
                 if (!(pointDistance(part.data[i], center) <= distance))
                     return false;
+            }
+        }
         return true;
     }
 
@@ -1597,9 +1669,10 @@ private:
     /// Otherwise a gap is a gap.
     bool isCovered(const Point & p, Float64 wx, Float64 wy, bool is_complete)
     {
-        /// By the end too: the order of the intervals with the same beginning is not left to `std::sort`
+        /// By the end too: the order of the intervals with the same beginning is not left to the sort
         /// (the answer does not depend on it, the order in which they are looked at does).
-        std::sort(intervals.begin(), intervals.end(), [](const Interval & left, const Interval & right)
+        /// One segment can have an interval for every element of a geometry of millions of points.
+        interruptibleSort(intervals.begin(), intervals.end(), [](const Interval & left, const Interval & right)
         {
             return left.begin < right.begin || (left.begin == right.begin && left.end < right.end);
         });
@@ -1630,6 +1703,7 @@ bool coversLines(SegmentCoverage & coverage, std::span<const Part> parts)
 {
     for (const Part & part : parts)
     {
+        checkInterrupt();
         if (part.size == 1 && !coverage.coversPoint(part.data[0]))
             return false;
         for (size_t i = 1; i < part.size; ++i)
@@ -1648,9 +1722,11 @@ bool forEachPolygon(const GeometryView & geometry, F && f)
     size_t begin = 0;
     while (begin < part_count)
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < part_count && !geometry.parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
         if (geometry.parts[begin].size != 0 && !f(geometry.parts.subspan(begin, end - begin)))
             return false;
         begin = end;
@@ -1831,6 +1907,7 @@ private:
             /// The places of one polygon are its holes.
             for (const Part & part : buffer_view.parts)
             {
+                checkInterrupt();
                 if (part.starts_polygon || part.size == 0 || &part == buffer_view.parts.data())
                     continue;
 
@@ -1971,6 +2048,7 @@ public:
         for (const Part & part : geometry.parts)
             if (part.size != 0)
                 res += (part.size - 1) * sub_segments + 1;
+        checkInterruptAfterPass(geometry.parts.size());
         return res;
     }
 
@@ -2080,6 +2158,7 @@ private:
             Int64 error = 2 * delta_b - delta_a;
             for (size_t index_a = 0; index_a < size_a; ++index_a)
             {
+                checkInterruptAtStep(index_a);
                 diagonal_a[index_a] = static_cast<UInt32>(index_a);
                 diagonal_b[index_a] = index_b;
                 if (error > 0)
@@ -2096,6 +2175,7 @@ private:
             Int64 error = 2 * delta_a - delta_b;
             for (size_t index_b = 0; index_b < size_b; ++index_b)
             {
+                checkInterruptAtStep(index_b);
                 diagonal_a[index_b] = index_a;
                 diagonal_b[index_b] = static_cast<UInt32>(index_b);
                 if (error > 0)
@@ -2113,10 +2193,11 @@ private:
         const size_t count = diagonal_a.size();
 
         Float64 max_on_diagonal = 0;
-        row_end.assign(size_a, 0);
-        column_end.assign(size_b, 0);
+        assignWithInterrupt(row_end, size_a, 0);
+        assignWithInterrupt(column_end, size_b, 0);
         for (size_t k = 0; k < count; ++k)
         {
+            checkInterruptAtStep(k);
             const Float64 distance = distanceOf(diagonal_a[k], diagonal_b[k]);
             max_on_diagonal = std::max(max_on_diagonal, distance);
             row_end[diagonal_a[k]] = diagonal_b[k] + 1;
@@ -2252,10 +2333,16 @@ std::optional<Float64> frechetDistanceImpl(const GeometryView & a, const Geometr
     Vector<Point> points_b(size_b);
     sequence_a.rewind();
     for (size_t i = 0; i < size_a; ++i)
+    {
+        checkInterruptAtStep(i);
         sequence_a.next(points_a[i]);
+    }
     sequence_b.rewind();
     for (size_t i = 0; i < size_b; ++i)
+    {
+        checkInterruptAtStep(i);
         sequence_b.next(points_b[i]);
+    }
 
     return FrechetSearch(points_a, points_b).run();
 }
@@ -2564,21 +2651,28 @@ struct PreparedDistance::Impl
 
         for (size_t i = 0; i < kept_parts.size(); ++i)
         {
+            checkInterrupt();
             const Part & part = geometry.parts[i];
             const Part & kept_part = kept_parts[i];
             if (part.size != kept_part.size || part.starts_polygon != kept_part.starts_polygon
                 || (part.size != 0 && std::memcmp(part.data, kept_part.data, part.size * sizeof(Point)) != 0))
                 return false;
+            checkInterruptAfterPass(part.size);
         }
         return true;
     }
 
     void copy(const GeometryView & geometry)
     {
+        /// There is no copy until all of it is made: the copying looks at the query, and that can throw.
+        has_copy = false;
         kept_points.clear();
         kept_points.reserve(pointCount(geometry));
         for (const Part & part : geometry.parts)
-            kept_points.insert(kept_points.end(), part.data, part.data + part.size);
+        {
+            checkInterrupt();
+            appendWithInterrupt(kept_points, part.data, part.data + part.size);
+        }
 
         kept_parts.clear();
         kept_parts.reserve(geometry.parts.size());
@@ -2589,6 +2683,7 @@ struct PreparedDistance::Impl
             kept_part.data = kept_points.data() + offset;
             offset += part.size;
         }
+        checkInterruptAfterPass(geometry.parts.size());
 
         kept_view = GeometryView{geometry.dimension, std::span<const Part>(kept_parts.data(), kept_parts.size()), geometry.type};
         kept.assign(kept_view);

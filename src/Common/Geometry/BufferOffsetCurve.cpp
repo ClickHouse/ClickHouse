@@ -1,6 +1,8 @@
 #include <Common/Geometry/BufferImpl.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
 
 #include <algorithm>
@@ -104,6 +106,7 @@ size_t findSectionEnd(const Vector<Float64> & positions, size_t start, size_t fi
     size_t end = start;
     do
     {
+        checkInterrupt();
         const size_t next = nextIndex(end, positions.size());
         if (positions[next] == not_in_curve)
             return next;
@@ -118,6 +121,7 @@ size_t findSectionStart(const Vector<Float64> & positions, size_t end)
     size_t start = end;
     do
     {
+        checkInterrupt();
         const size_t next = nextIndex(start, positions.size());
         if (positions[start] != not_in_curve && positions[previousIndex(start, positions.size())] == not_in_curve)
             return start;
@@ -136,6 +140,7 @@ void BufferEngine::Impl::extractSections(PointsView ring, size_t start_index)
     size_t section_count = 0;
     do
     {
+        checkInterrupt();
         section_end = findSectionEnd(raw_positions, section_start, start_index);
 
         /// The points of the ring from the start of the first segment to the start of the segment after the last one;
@@ -147,7 +152,10 @@ void BufferEngine::Impl::extractSections(PointsView ring, size_t start_index)
         section.location = raw_positions[section_start];
         section.begin = section_points.size();
         for (size_t i = 0; i < length; ++i)
+        {
+            checkInterruptAtStep(i);
             section_points.push_back(ring[(section_start + i) % segment_count]);
+        }
         section.end = section_points.size();
         sections.push_back(section);
 
@@ -162,14 +170,14 @@ void BufferEngine::Impl::addCurveSections(PointsView ring)
     if (ring.size() < 2)
         return;
     const size_t segment_count = ring.size() - 1;
-    raw_positions.assign(segment_count, not_in_curve);
-    segment_boxes.resize(segment_count);
-    for (size_t i = 0; i < segment_count; ++i)
+    assignWithInterrupt(raw_positions, segment_count, not_in_curve);
+    resizeWithInterrupt(segment_boxes, segment_count);
+    forEachIndexWithInterrupt(0, segment_count, [&](size_t i)
     {
         Box & box = segment_boxes[i];
         box.min_corner = Point(std::min(ring[i].x, ring[i + 1].x), std::min(ring[i].y, ring[i + 1].y));
         box.max_corner = Point(std::max(ring[i].x, ring[i + 1].x), std::max(ring[i].y, ring[i + 1].y));
-    }
+    });
     segment_tree.build(segment_boxes);
 
     bool has_first = false;
@@ -177,6 +185,7 @@ void BufferEngine::Impl::addCurveSections(PointsView ring)
     Float64 min_position = 0;
     for (size_t i = 0; i + 1 < raw_curve.size(); ++i)
     {
+        checkInterrupt();
         const Point & raw0 = raw_curve[i];
         const Point & raw1 = raw_curve[i + 1];
 
@@ -185,7 +194,8 @@ void BufferEngine::Impl::addCurveSections(PointsView ring)
         query.max_corner = Point(std::max(raw0.x, raw1.x) + match_distance, std::max(raw0.y, raw1.y) + match_distance);
         matched_segments.clear();
         segment_tree.query(query, [&](UInt32 id) { matched_segments.push_back(id); });
-        std::sort(matched_segments.begin(), matched_segments.end());
+        /// The numbers of the segments are different.
+        interruptibleSort(matched_segments.begin(), matched_segments.end(), [](UInt32 a, UInt32 b) { return a < b; });
 
         /// The segment of the ring that is the first one along this segment of the raw curve.
         bool has_min = false;
@@ -193,6 +203,7 @@ void BufferEngine::Impl::addCurveSections(PointsView ring)
         Float64 min_location = 0;
         for (const UInt32 id : matched_segments)
         {
+            checkInterrupt();
             if (!isMatch(ring[id], ring[id + 1], raw0, raw1, match_distance))
                 continue;
             const Float64 location = static_cast<Float64>(i) + segmentFraction(raw0, raw1, ring[id]);
@@ -220,9 +231,9 @@ void BufferEngine::Impl::offsetCurveOfLine(const Part & line, Float64 offset_dis
     const PointsView points = line.points();
     if (points.size() < 2)
         return;
+    /// The lengths of the segments are added in the order of the points.
     Float64 length = 0;
-    for (size_t i = 0; i + 1 < points.size(); ++i)
-        length += NodingDetail::pointDistance(points[i], points[i + 1]);
+    forEachIndexWithInterrupt(0, points.size() - 1, [&](size_t i) { length += NodingDetail::pointDistance(points[i], points[i + 1]); });
     if (length == 0.0)
         return;
 
@@ -238,7 +249,7 @@ void BufferEngine::Impl::offsetCurveOfLine(const Part & line, Float64 offset_dis
     if (raw_curve.empty())
         return;
     if (offset_distance < 0)
-        std::reverse(raw_curve.begin(), raw_curve.end());
+        reverseWithInterrupt(raw_curve.data(), raw_curve.data() + raw_curve.size());
 
     /// The buffer of the line: its largest polygon, with the rings in the direction of the curve.
     const GeometryView view{Dimension::Linear, std::span<const Part>(&line, 1), GeometryType::LineString};
@@ -254,15 +265,20 @@ void BufferEngine::Impl::offsetCurveOfLine(const Part & line, Float64 offset_dis
     section_points.clear();
     for (size_t ring = 0; ring < buffer_area.partCount(); ++ring)
     {
+        checkInterrupt();
         if (offset_distance < 0)
-            std::reverse(buffer_area.points.begin() + buffer_area.partBegin(ring), buffer_area.points.begin() + buffer_area.partEnd(ring));
+        {
+            Point * const area_points = buffer_area.points.data();
+            reverseWithInterrupt(area_points + buffer_area.partBegin(ring), area_points + buffer_area.partEnd(ring));
+        }
         addCurveSections(buffer_area.part(ring));
     }
 
     /// In the order along the raw curve; sections of equal positions in the order they were found in.
+    /// No two elements are equivalent: every section has points, so it begins where no other one does.
     if (sections.size() > 1)
     {
-        std::sort(sections.begin(), sections.end(), [](const Section & a, const Section & b)
+        interruptibleSort(sections.begin(), sections.end(), [](const Section & a, const Section & b)
         {
             if (a.location != b.location)
                 return a.location < b.location;
@@ -270,7 +286,10 @@ void BufferEngine::Impl::offsetCurveOfLine(const Part & line, Float64 offset_dis
         });
     }
     for (const Section & section : sections)
+    {
+        checkInterrupt();
         result.addPart(PointsView(section_points.data() + section.begin, section.end - section.begin));
+    }
 }
 
 void BufferEngine::Impl::offsetCurve(
@@ -308,7 +327,10 @@ void BufferEngine::Impl::offsetCurve(
 
     result.clear(GeometryType::MultiLineString);
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         offsetCurveOfLine(part, offset_distance, result);
+    }
 
     /// The lines of all lines together; a single line is a `LineString`. No lines: an empty geometry of the type
     /// of the argument.

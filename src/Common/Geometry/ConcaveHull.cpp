@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/ConcaveHullOfPolygons.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/Triangulation.h>
 
@@ -56,9 +57,10 @@ struct HullTriangles
         vertices.resize(3 * count);
         adjacent.resize(3 * count);
         sizes.resize(count);
-        is_removed.assign(count, 0);
+        assignWithInterrupt(is_removed, count, 0);
         for (size_t triangle = 0; triangle < count; ++triangle)
         {
+            checkInterruptAtStep(triangle);
             /// The triangles of the triangulation are counterclockwise: the last two vertices change places,
             /// and so do the edges 0 and 2.
             const UInt32 * source = &triangulation.triangles[3 * triangle];
@@ -257,6 +259,7 @@ Float64 targetEdgeLength(const HullTriangles & triangles, Float64 ratio)
     Float64 shortest = -1;
     for (size_t triangle = 0; triangle < triangles.count(); ++triangle)
     {
+        checkInterruptAtStep(triangle);
         for (size_t index = 0; index < 3; ++index)
         {
             const Float64 length = triangles.edgeLength(triangle, index);
@@ -293,7 +296,10 @@ void erodeBorder(HullTriangles & triangles, Float64 target_length)
 {
     TriangleQueue queue(triangles);
     for (size_t triangle = 0; triangle < triangles.count(); ++triangle)
+    {
+        checkInterruptAtStep(triangle);
         addBorderTriangle(triangles, static_cast<UInt32>(triangle), queue);
+    }
 
     while (!queue.empty())
     {
@@ -315,16 +321,27 @@ void erodeHoles(HullTriangles & triangles, Float64 target_length)
     Vector<UInt32> candidates;
     for (size_t triangle = 0; triangle < triangles.count(); ++triangle)
     {
+        checkInterruptAtStep(triangle);
         if (triangles.is_removed[triangle] || triangles.sizes[triangle] < target_length)
             continue;
         if (!triangles.isBorder(triangle) && !triangles.hasBoundaryTouch(triangle))
             candidates.push_back(static_cast<UInt32>(triangle));
     }
     /// The smallest ones first: JTS starts the holes from the largest triangles, but PostGIS (GEOS) from the smallest.
-    std::stable_sort(candidates.begin(), candidates.end(), [&](UInt32 a, UInt32 b) { return triangles.isBefore(b, a); });
+    /// The triangles that are equal stay in the order of their numbers, which is the order they are in now:
+    /// it is what a stable sort does, and the sort can look at the query.
+    interruptibleSort(candidates.begin(), candidates.end(), [&](UInt32 a, UInt32 b)
+    {
+        if (triangles.isBefore(b, a))
+            return true;
+        if (triangles.isBefore(a, b))
+            return false;
+        return a < b;
+    });
 
     for (const UInt32 start : candidates)
     {
+        checkInterrupt();
         if (triangles.is_removed[start] || triangles.isBorder(start) || triangles.hasBoundaryTouch(start))
             continue;
 
@@ -355,6 +372,7 @@ void traceBoundary(const HullTriangles & triangles, Geometry & result)
     size_t start = triangles.count();
     for (size_t triangle = 0; triangle < triangles.count(); ++triangle)
     {
+        checkInterruptAtStep(triangle);
         if (!triangles.is_removed[triangle] && triangles.isBorder(triangle))
         {
             start = triangle;
@@ -371,6 +389,7 @@ void traceBoundary(const HullTriangles & triangles, Geometry & result)
     size_t steps = 0;
     auto check_steps = [&]
     {
+        checkInterrupt();
         if (++steps > max_steps)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot build the concave hull: the triangulation is not consistent");
     };
@@ -457,6 +476,7 @@ void writeBoundaryRings(const HullTriangles & triangles, Geometry & result)
     Vector<Point> points;
     for (size_t first = 0; first < count; ++first)
     {
+        checkInterruptAtStep(first);
         if (triangles.is_removed[first])
             continue;
         for (size_t first_index = 0; first_index < 3; ++first_index)
@@ -469,6 +489,7 @@ void writeBoundaryRings(const HullTriangles & triangles, Geometry & result)
             size_t index = first_index;
             do
             {
+                checkInterrupt();
                 is_visited[3 * triangle + index] = 1;
                 points.push_back(triangles.point(triangle, index));
                 next_boundary_edge(triangle, index);
@@ -486,6 +507,7 @@ void writeBoundaryRings(const HullTriangles & triangles, Geometry & result)
         size_t lowest = 0;
         for (size_t i = 1; i < size; ++i)
         {
+            checkInterruptAtStep(i);
             const Point & candidate = points[ring.begin + i];
             const Point & current = points[ring.begin + lowest];
             if (candidate.y < current.y || (candidate.y == current.y && candidate.x < current.x))
@@ -499,6 +521,7 @@ void writeBoundaryRings(const HullTriangles & triangles, Geometry & result)
     size_t exterior = rings.size();
     for (size_t i = 0; i < rings.size(); ++i)
     {
+        checkInterrupt();
         if (is_clockwise(rings[i]))
         {
             if (exterior != rings.size())
@@ -511,9 +534,8 @@ void writeBoundaryRings(const HullTriangles & triangles, Geometry & result)
 
     auto write_ring = [&](const RingRange & ring)
     {
-        for (size_t i = ring.begin; i < ring.end; ++i)
-            result.add(points[i]);
-        result.endPart();
+        checkInterrupt();
+        result.addPart(PointsView(points.data() + ring.begin, ring.end - ring.begin));
     };
     write_ring(rings[exterior]);
     for (size_t i = 0; i < rings.size(); ++i)
@@ -581,6 +603,7 @@ void concaveHullOfPoints(const GeometryView & geometry, Float64 ratio, bool allo
     size_t last = 0;
     for (size_t triangle = 0; triangle < triangles.count(); ++triangle)
     {
+        checkInterruptAtStep(triangle);
         if (!triangles.is_removed[triangle])
         {
             ++left;

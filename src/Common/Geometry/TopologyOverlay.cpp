@@ -50,8 +50,7 @@ struct Extent
 
     void add(PointsView points)
     {
-        for (const Point & point : points)
-            add(point);
+        forEachWithInterrupt(points, [&](const Point & point) { add(point); });
     }
 
     [[nodiscard]] bool disjoint(const Extent & other) const
@@ -130,7 +129,10 @@ Extent extentOf(const GeometryView & geometry)
 {
     Extent extent;
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         extent.add(part.points());
+    }
     return extent;
 }
 
@@ -138,9 +140,18 @@ Extent extentOf(const GeometryView & geometry)
 Float64 checkCoordinates(const GeometryView & geometry)
 {
     for (const Part & part : geometry.parts)
-        for (size_t i = 0; i < part.size; ++i)
-            if (!std::isfinite(part.data[i].x) || !std::isfinite(part.data[i].y))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
+    {
+        checkInterrupt();
+        /// Without a branch at a point and with the bits of the two answers combined, not their truth:
+        /// the pass is compiled with vector instructions then, and it is done for both arguments of every operation.
+        UInt8 is_finite = 1;
+        forEachWithInterrupt(part.points(), [&](const Point & point)
+        {
+            is_finite &= static_cast<UInt8>(std::isfinite(point.x)) & static_cast<UInt8>(std::isfinite(point.y));
+        });
+        if (!is_finite)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
+    }
     return magnitudeOf(geometry);
 }
 
@@ -171,6 +182,7 @@ void sortAndDeduplicate(Vector<Point> & points)
     /// Equivalent points are equal.
     interruptibleSort(points.begin(), points.end(), lessPoint);
     points.erase(std::unique(points.begin(), points.end()), points.end());
+    checkInterruptAfterPass(points.size());
 }
 
 void setEmpty(Geometry & result, int dimension)
@@ -199,18 +211,25 @@ void appendElements(const GeometryView & geometry, Geometry & result)
     {
         case Dimension::Pointlike:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 result.add(part.points());
+            }
             break;
         case Dimension::Linear:
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 if (part.size != 0)
                     result.addPart(part.points());
+            }
             break;
         case Dimension::Areal:
         {
             bool polygon_is_open = false;
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.starts_polygon && polygon_is_open)
                 {
                     result.endPolygon();
@@ -278,9 +297,12 @@ Float64 ringArea(PointsView ring)
         return 0;
     auto point = [&](size_t i) -> const Point & { return ring[i == size ? 0 : i]; };
     const Float64 x0 = ring[0].x;
+    /// The products are added in the order of the points.
     Float64 sum = 0;
-    for (size_t i = 1; i + 1 < count; ++i)
+    forEachIndexWithInterrupt(1, count - 1, [&](size_t i)
+    {
         sum += (point(i).x - x0) * (point(i - 1).y - point(i + 1).y);
+    });
     return std::abs(sum / 2);
 }
 
@@ -293,6 +315,7 @@ Float64 areaOf(const GeometryView & geometry)
     Float64 polygon_area = 0;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         const Float64 ring_area = ringArea(part.points());
         if (part.starts_polygon)
         {
@@ -317,6 +340,7 @@ Float64 areaOf(const Geometry & geometry)
         Float64 polygon_area = 0;
         for (size_t ring = begin; ring < end; ++ring)
         {
+            checkInterrupt();
             const Float64 ring_area = ringArea(geometry.part(ring));
             polygon_area += ring == begin ? ring_area : -ring_area;
         }
@@ -472,7 +496,9 @@ void OverlayEngine::Impl::clipRing(PointsView ring, const Extent & box)
 {
     /// The ring is cut by the four sides of the box in turn (the algorithm of Sutherland and Hodgman).
     /// The result is in `clip_buffer`; the parts of the ring outside of the box become pieces of the border of the box.
-    clip_buffer.assign(ring.begin(), ring.end());
+    clip_buffer.clear();
+    clip_buffer.reserve(ring.size());
+    appendWithInterrupt(clip_buffer, ring.data(), ring.data() + ring.size());
     for (int side = 0; side < 4; ++side)
     {
         auto is_inside = [&](const Point & point)
@@ -513,8 +539,10 @@ void OverlayEngine::Impl::clipRing(PointsView ring, const Extent & box)
 
         clip_buffer_next.clear();
         Point previous = clip_buffer.back();
-        for (const Point & point : clip_buffer)
+        for (size_t i = 0; i < clip_buffer.size(); ++i)
         {
+            checkInterruptAtStep(i);
+            const Point & point = clip_buffer[i];
             if (is_inside(point))
             {
                 if (!is_inside(previous))
@@ -571,8 +599,10 @@ void OverlayEngine::Impl::limitLine(PointsView line, const Extent & box, UInt32 
         is_section_open = false;
     };
 
-    for (const Point & point : line)
+    for (size_t i = 0; i < line.size(); ++i)
     {
+        checkInterruptAtStep(i);
+        const Point & point = line[i];
         if (box.contains(point))
         {
             start_section();
@@ -607,7 +637,9 @@ void OverlayEngine::Impl::addRing(PointsView ring, bool is_hole, int index, cons
     /// A ring that is not closed gets its closing point.
     if (!(ring.front() == ring.back()))
     {
-        ring_buffer.assign(ring.begin(), ring.end());
+        ring_buffer.clear();
+        ring_buffer.reserve(ring.size() + 1);
+        appendWithInterrupt(ring_buffer, ring.data(), ring.data() + ring.size());
         ring_buffer.push_back(ring.front());
         ring = PointsView(ring_buffer.data(), ring_buffer.size());
     }
@@ -690,10 +722,12 @@ void OverlayEngine::Impl::setLocator(int index, const GeometryView & geometry)
     size_t open_rings = 0;
     for (const Part & part : geometry.parts)
         open_rings += is_open_ring(part);
+    checkInterruptAfterPass(geometry.parts.size());
     closing.reserve(2 * open_rings);
 
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         locator.add(part.points());
         if (is_open_ring(part))
         {
@@ -829,8 +863,10 @@ bool OverlayEngine::Impl::edgeOverlay(
                 continue;
             for (const Part & part : geometry->parts)
             {
+                checkInterrupt();
                 for (size_t i = 1; i < part.size; ++i)
                 {
+                    checkInterruptAtStep(i);
                     if (target.intersectsSegment(part.data[i - 1], part.data[i]))
                     {
                         clip.add(part.data[i - 1]);
@@ -909,8 +945,13 @@ void OverlayEngine::Impl::edgeOverlayRobust(const GeometryView & a, const Geomet
     /// The snapping noder, with a tolerance that starts far below the precision of the coordinates.
     Extent extent = extentOf(a);
     if (b)
+    {
         for (const Part & part : b->parts)
+        {
+            checkInterrupt();
             extent.add(part.points());
+        }
+    }
     const Float64 magnitude = extent.magnitude();
 
     constexpr int snap_tries = 5;
@@ -974,13 +1015,21 @@ void OverlayEngine::Impl::overlayPoints(
         Vector<Point> & set = point_set[index];
         set.clear();
         for (const Part & part : geometries[index]->parts)
-            for (const Point & point : part.points())
-                set.push_back(scale == 0 ? point : NodingDetail::roundToGrid(point, scale));
+        {
+            checkInterrupt();
+            for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
+                set.push_back(scale == 0 ? part.data[i] : NodingDetail::roundToGrid(part.data[i], scale));
+            }
+        }
         sortAndDeduplicate(set);
     }
 
+    /// A point is a step: the sets can be of millions of points.
     auto contains = [](const Vector<Point> & set, const Point & point)
     {
+        checkInterrupt();
         return std::binary_search(set.begin(), set.end(), point, lessPoint);
     };
 
@@ -993,8 +1042,7 @@ void OverlayEngine::Impl::overlayPoints(
                     result.add(point);
             break;
         case OperationUnion:
-            for (const Point & point : point_set[0])
-                result.add(point);
+            result.add(PointsView(point_set[0].data(), point_set[0].size()));
             for (const Point & point : point_set[1])
                 if (!contains(point_set[0], point))
                     result.add(point);
@@ -1046,6 +1094,7 @@ void OverlayEngine::Impl::overlayMixedPoints(
         {
             for (const Point & input_point : part.points())
             {
+                checkInterrupt();
                 const Point point = scale == 0 ? input_point : NodingDetail::roundToGrid(input_point, scale);
                 if (is_exterior(point) != covered)
                     points.push_back(point);
@@ -1183,8 +1232,12 @@ void OverlayEngine::Impl::cascadedUnion(Float64 scale, Geometry & result)
     const size_t count = polygon_items.size();
     checkInterrupt(count);
     tree_boxes.clear();
+    reserveWithInterrupt(tree_boxes, count);
     for (const PolygonItem & item : polygon_items)
+    {
+        checkInterrupt();
         tree_boxes.emplace_back(Point(item.extent.min_x, item.extent.min_y), Point(item.extent.max_x, item.extent.max_y));
+    }
     sortTileRecursiveOrder(tree_boxes, tree_order);
 
     unionRange(0, count, scale, result);
@@ -1208,31 +1261,41 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
         {
             case Dimension::Pointlike:
                 for (const Part & part : geometry.parts)
-                    for (const Point & point : part.points())
-                        points.push_back(scale == 0 ? point : NodingDetail::roundToGrid(point, scale));
+                {
+                    for (size_t i = 0; i < part.size; ++i)
+                    {
+                        checkInterruptAtStep(i);
+                        points.push_back(scale == 0 ? part.data[i] : NodingDetail::roundToGrid(part.data[i], scale));
+                    }
+                }
                 break;
             case Dimension::Linear:
                 for (const Part & part : geometry.parts)
+                {
+                    checkInterrupt();
                     if (part.size != 0)
-                        line_parts.push_back(part);
+                        pushBackWithInterrupt(line_parts, part);
+                }
                 break;
             case Dimension::Areal:
             {
                 bool polygon_is_open = false;
                 for (const Part & part : geometry.parts)
                 {
+                    /// A ring of a few points is a step: a geometry can have millions of them.
+                    checkInterrupt();
                     if (part.starts_polygon)
                         polygon_is_open = false;
                     if (part.size == 0)
                         continue;
                     if (!polygon_is_open)
                     {
-                        polygon_items.push_back(PolygonItem{polygon_parts.size(), polygon_parts.size(), Extent()});
+                        pushBackWithInterrupt(polygon_items, PolygonItem{polygon_parts.size(), polygon_parts.size(), Extent()});
                         polygon_is_open = true;
                     }
                     Part ring = part;
                     ring.starts_polygon = polygon_items.back().parts_begin == polygon_parts.size();
-                    polygon_parts.push_back(ring);
+                    pushBackWithInterrupt(polygon_parts, ring);
                     polygon_items.back().parts_end = polygon_parts.size();
                     polygon_items.back().extent.add(part.points());
                 }
@@ -1300,6 +1363,7 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
         setLocator(0, view);
         for (const Point & point : points)
         {
+            checkInterrupt();
             const bool is_exterior = view.dimension == Dimension::Areal
                 ? locators[0].locateInArea(point) == LocationExterior
                 : !locators[0].isOnLine(point);
@@ -1353,12 +1417,17 @@ void OverlayEngine::Impl::polygonsByWinding(const SegmentStrings & input, Windin
     Extent extent;
     for (size_t i = 0; i < input.size(); ++i)
     {
+        /// There can be millions of curves, and a curve can have millions of points.
+        checkInterrupt();
         const PointsView curve = input.string(i);
         if (!(curve.front() == curve.back()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A curve given to build polygons by the winding numbers is not closed");
-        for (const Point & point : curve)
-            if (!std::isfinite(point.x) || !std::isfinite(point.y))
+        for (size_t j = 0; j < curve.size(); ++j)
+        {
+            checkInterruptAtStep(j);
+            if (!std::isfinite(curve[j].x) || !std::isfinite(curve[j].y))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
+        }
         extent.add(curve);
     }
     const Float64 magnitude = extent.magnitude();
@@ -1370,12 +1439,15 @@ void OverlayEngine::Impl::polygonsByWinding(const SegmentStrings & input, Windin
         shifted_curves.clear();
         for (size_t i = 0; i < input.size(); ++i)
         {
+            checkInterrupt();
             const size_t start = shifted_curves.points.size();
-            for (const Point & point : input.string(i))
+            const PointsView curve = input.string(i);
+            for (size_t j = 0; j < curve.size(); ++j)
             {
-                const Point moved(shiftCoordinate(point.x, shift) + 0.0, shiftCoordinate(point.y, shift) + 0.0);
+                checkInterruptAtStep(j);
+                const Point moved(shiftCoordinate(curve[j].x, shift) + 0.0, shiftCoordinate(curve[j].y, shift) + 0.0);
                 if (shifted_curves.points.size() == start || !(shifted_curves.points.back() == moved))
-                    shifted_curves.points.push_back(moved);
+                    pushBackWithInterrupt(shifted_curves.points, moved);
             }
             shifted_curves.finish(start, input.tags[i]);
         }
@@ -1461,17 +1533,22 @@ void OverlayEngine::polygonsByWinding(const GeometryView & geometry, WindingRule
     {
         for (const Part & part : geometry.parts)
         {
+            /// There can be millions of rings, and a ring can have millions of points.
+            checkInterrupt();
             if (part.size == 0)
                 continue;
             const size_t start = curves.points.size();
-            for (const Point & point : part.points())
-                if (curves.points.size() == start || !(curves.points.back() == point))
-                    curves.points.push_back(point);
+            for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
+                if (curves.points.size() == start || !(curves.points.back() == part.data[i]))
+                    pushBackWithInterrupt(curves.points, part.data[i]);
+            }
             if (!(curves.points.back() == curves.points[start]))
             {
                 if (geometry.dimension == Dimension::Linear)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "A line given to build polygons by the winding numbers is not closed");
-                curves.points.push_back(curves.points[start]);
+                pushBackWithInterrupt(curves.points, curves.points[start]);
             }
             curves.finish(start, 0);
         }
@@ -1505,8 +1582,15 @@ void OverlayEngine::reducePrecision(const GeometryView & geometry, Float64 grid_
         case Dimension::Pointlike:
             result.clear(geometry.type);
             for (const Part & part : geometry.parts)
-                for (const Point & point : part.points())
-                    result.add(NodingDetail::roundToGrid(point, scale));
+            {
+                /// A geometry can have millions of points, in one part or in as many of them.
+                checkInterrupt();
+                for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
+                    result.add(NodingDetail::roundToGrid(part.data[i], scale));
+                }
+            }
             break;
 
         case Dimension::Linear:
@@ -1516,12 +1600,14 @@ void OverlayEngine::reducePrecision(const GeometryView & geometry, Float64 grid_
             result.clear(geometry.type);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 const size_t start = result.points.size();
-                for (const Point & input_point : part.points())
+                for (size_t i = 0; i < part.size; ++i)
                 {
-                    const Point point = NodingDetail::roundToGrid(input_point, scale);
+                    checkInterruptAtStep(i);
+                    const Point point = NodingDetail::roundToGrid(part.data[i], scale);
                     if (result.points.size() == start || !(result.points.back() == point))
-                        result.points.push_back(point);
+                        result.add(point);
                 }
                 if (result.points.size() < start + 2)
                     result.points.resize(start);

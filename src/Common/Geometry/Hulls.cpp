@@ -1,6 +1,7 @@
 #include <Common/Geometry/Hulls.h>
 
 #include <Common/Geometry/ConvexHull.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <array>
@@ -24,12 +25,13 @@ void scaleByPowersOfTwo(std::span<Point> points, int x_exponent, int y_exponent)
     {
         const Float64 x_factor = std::ldexp(1.0, x_exponent);
         const Float64 y_factor = std::ldexp(1.0, y_exponent);
-        for (Point & point : points)
-            point = Point(point.x * x_factor, point.y * y_factor);
+        forEachWithInterrupt(points, [&](Point & point) { point = Point(point.x * x_factor, point.y * y_factor); });
         return;
     }
-    for (Point & point : points)
+    forEachWithInterrupt(points, [&](Point & point)
+    {
         point = Point(std::ldexp(point.x, x_exponent), std::ldexp(point.y, y_exponent));
+    });
 }
 
 int exponentOf(Float64 value)
@@ -95,7 +97,9 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
     auto equals = [](const Point & a, const Point & b) { return a.x == b.x && a.y == b.y; };
 
     /// The vertices without repetitions and without the closing point.
+    const size_t size_with_repetitions = points.size();
     points.erase(std::unique(points.begin(), points.end(), equals), points.end());
+    checkInterruptAfterPass(size_with_repetitions);
     if (points.size() > 1 && equals(points.front(), points.back()))
         points.pop_back();
 
@@ -110,21 +114,26 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
     }
 
     /// The calipers go counterclockwise, so that the inside of the polygon is to the left of every edge.
-    std::reverse(points.begin(), points.end());
+    reverseWithInterrupt(points.data(), points.data() + points.size());
 
     const size_t n = points.size();
+    /// The loops of the calipers have a call in their rare branch, so they read the vertices by a pointer that is
+    /// a local variable: the pointer inside the ring would be loaded again on every step.
+    const Point * const vertices = points.data();
     auto next = [n](size_t i) { return i + 1 == n ? 0 : i + 1; };
-    auto x = [&](size_t i) { return Number(points[i].x); };
-    auto y = [&](size_t i) { return Number(points[i].y); };
+    auto x = [vertices](size_t i) { return Number(vertices[i].x); };
+    auto y = [vertices](size_t i) { return Number(vertices[i].y); };
 
     /// The clockwise hull of PostGIS starts from its lowest vertex, and its edge number `k` is the edge of
     /// the calipers number `start - 1 - k` (modulo `n`).
     size_t start = 0;
     if (order == RectangleOrder::FromHullEdge)
     {
-        for (size_t i = 1; i < n; ++i)
-            if (points[i].y < points[start].y || (points[i].y == points[start].y && points[i].x < points[start].x))
+        forEachIndexWithInterrupt(1, n, [&](size_t i)
+        {
+            if (vertices[i].y < vertices[start].y || (vertices[i].y == vertices[start].y && vertices[i].x < vertices[start].x))
                 start = i;
+        });
     }
     auto hull_edge_number = [&](size_t i) { return (start + 2 * n - 1 - i) % n; };
 
@@ -142,8 +151,20 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
     size_t right = 0; /// The farthest vertex along the edge.
     size_t top = 0; /// The farthest vertex across the edge.
     size_t left = 0; /// The farthest vertex back along the edge.
+    /// An edge is a step, and so is every move of the three vertices: at the first edge they go around
+    /// most of the polygon, and in total every one of them goes around it once. The loops of the moves are
+    /// a few instructions, so a ring that is shorter than what is between two looks at the query is counted
+    /// at once, and only a longer one counts its steps on the way (in a local variable: a load and a store
+    /// of the thread-local count on every step would be the slowest of these instructions).
+    const bool is_long = n >= interrupt_period;
+    if (!is_long)
+        checkInterrupt(4 * n);
+    size_t steps = 0;
     for (size_t i = 0; i < n; ++i)
     {
+        if (is_long)
+            checkInterruptAtStep(steps++);
+
         /// Only the direction of the edge matters, so it is multiplied by a power of two that brings its larger coordinate
         /// to 2^600. Then its products with the differences of coordinates neither overflow nor underflow,
         /// even for a short edge, or for a long edge with a tiny difference in the other coordinate.
@@ -172,18 +193,30 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
         if (right == i)
             right = next(i);
         while (right != i && along_step(right) > zero)
+        {
+            if (is_long)
+                checkInterruptAtStep(steps++);
             right = next(right);
+        }
         /// `top` and `left` continue from `right` if they are behind it, as at the start, or at the start of the edge.
         /// `left` does not continue from `top`: on a nearly flat polygon rounding can carry `top` around to the start of the edge.
         if (steps_from_edge(top) < steps_from_edge(right))
             top = right;
         while (top != i && across_step(top) > zero)
+        {
+            if (is_long)
+                checkInterruptAtStep(steps++);
             top = next(top);
+        }
         if (steps_from_edge(left) < steps_from_edge(right))
             left = right;
         /// An edge turned by exactly 90 degrees goes neither along nor back, and `left` passes it.
         while (left != i && (along_step(left) < zero || (along_step(left) == zero && across_step(left) > zero)))
+        {
+            if (is_long)
+                checkInterruptAtStep(steps++);
             left = next(left);
+        }
 
         const Number area = (along_from_edge(right) - along_from_edge(left)) / squared_length * across_from_edge(top);
         bool is_better = i == 0 || area < min_area || (!corners_are_finite && !(min_area * almost_one < area));
@@ -201,9 +234,9 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
             auto corner = [&](size_t along_vertex, Number a, size_t across_vertex, Number c)
             {
                 if (ey == zero)
-                    return Point(points[along_vertex].x, points[across_vertex].y);
+                    return Point(vertices[along_vertex].x, vertices[across_vertex].y);
                 if (ex == zero)
-                    return Point(points[across_vertex].x, points[along_vertex].y);
+                    return Point(vertices[across_vertex].x, vertices[along_vertex].y);
                 return Point(Float64(x(i) + (a * ex - c * ey) * down), Float64(y(i) + (a * ey + c * ex) * down));
             };
             /// Clockwise, as the rings of convex hulls.
@@ -243,7 +276,7 @@ void minimumRotatedRectangleImpl(Ring & ring, RectangleOrder order)
     /// and the area of a rectangle that is not flat does not underflow, even if one axis is much smaller than the other.
     Float64 max_abs = 0;
     Float64 min_abs = std::numeric_limits<Float64>::infinity(); /// The smallest nonzero absolute value.
-    for (const Point & point : ring)
+    forEachWithInterrupt(ring, [&](const Point & point)
     {
         for (const Float64 value : {std::abs(point.x), std::abs(point.y)})
         {
@@ -251,7 +284,7 @@ void minimumRotatedRectangleImpl(Ring & ring, RectangleOrder order)
             if (value != 0)
                 min_abs = std::min(min_abs, value);
         }
-    }
+    });
     const int scale = max_abs == 0 ? 0 : exponentOf(max_abs) - 400;
 
     /// Scaling down would round the coordinates that become subnormal, so then it computes with separate exponents.
@@ -287,9 +320,17 @@ void forEachHullPoint(const GeometryView & geometry, F && f)
 {
     const bool is_areal = geometry.dimension == Dimension::Areal;
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         if (!is_areal || part.starts_polygon)
+        {
             for (size_t i = 0; i < part.size; ++i)
+            {
+                checkInterruptAtStep(i);
                 f(part.data[i]);
+            }
+        }
+    }
 }
 
 }
@@ -348,14 +389,15 @@ void convexHullGeometry(const GeometryView & geometry, Geometry & result)
     /// The same clockwise ring from the lowest vertex.
     const size_t n = hull.size() - 1;
     size_t start = 0;
-    for (size_t i = 1; i < n; ++i)
+    forEachIndexWithInterrupt(1, n, [&](size_t i)
+    {
         if (isLower(hull[i], hull[start]))
             start = i;
+    });
 
     result.clear(GeometryType::Polygon);
     result.points.reserve(n + 1);
-    for (size_t i = 0; i < n; ++i)
-        result.add(hull[(start + i) % n]);
+    forEachIndexWithInterrupt(0, n, [&](size_t i) { result.add(hull[(start + i) % n]); });
     result.add(hull[start]);
     result.endPart();
 }

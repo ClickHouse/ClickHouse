@@ -268,6 +268,9 @@ inline void crossSegments(const Point & p1, const Point & p2, const Point & q1, 
 /// Sorts `[first, last)` by merging. Unlike `std::sort`, it stays inside the range whatever the comparison returns:
 /// the comparisons of directions are orderings only while the orientation is exact, which is not so for coordinates
 /// whose differences overflow. The sort is stable. `buffer` is the working memory.
+/// The elements can be tens of millions, and a pass over them is tenths of a second, so the query is looked at
+/// inside a pass: after a run of the first pass and after a pair of runs is merged. If the look throws,
+/// the range can have some of its elements twice and some not at all: it is not used then.
 template <typename T, typename Less>
 void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
 {
@@ -276,6 +279,7 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
 
     for (size_t begin = 0; begin < size; begin += run)
     {
+        checkInterrupt(run);
         const size_t end = std::min(size, begin + run);
         for (size_t i = begin + 1; i < end; ++i)
         {
@@ -293,7 +297,7 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
     if (size <= run)
         return;
 
-    buffer.resize(size);
+    resizeWithInterrupt(buffer, size);
     T * from = first;
     T * to = buffer.data();
     for (size_t width = run; width < size; width *= 2)
@@ -305,25 +309,47 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
             size_t left = begin;
             size_t right = middle;
             size_t out = begin;
-            while (left < middle && right < end)
+            if (end - begin < 2 * interrupt_period)
             {
-                if (less(from[right], from[left]))
-                    to[out++] = from[right++];
-                else
+                while (left < middle && right < end)
+                {
+                    if (less(from[right], from[left]))
+                        to[out++] = from[right++];
+                    else
+                        to[out++] = from[left++];
+                }
+                while (left < middle)
                     to[out++] = from[left++];
+                while (right < end)
+                    to[out++] = from[right++];
             }
-            while (left < middle)
-                to[out++] = from[left++];
-            while (right < end)
-                to[out++] = from[right++];
+            else
+            {
+                /// The last pairs of runs of tens of millions of elements are tenths of a second each: they are merged
+                /// in blocks, with a look at the query between them. A block is not longer than what the shorter
+                /// of the two runs has left: every step takes one element of one of them.
+                while (left < middle && right < end)
+                {
+                    const size_t steps = std::min<size_t>({interrupt_period, middle - left, end - right});
+                    for (size_t step = 0; step < steps; ++step)
+                    {
+                        if (less(from[right], from[left]))
+                            to[out++] = from[right++];
+                        else
+                            to[out++] = from[left++];
+                    }
+                    checkInterruptAfterPass(steps);
+                }
+                forEachIndexWithInterrupt(left, middle, [&](size_t i) { to[out++] = from[i]; });
+                forEachIndexWithInterrupt(right, end, [&](size_t i) { to[out++] = from[i]; });
+            }
+            checkInterrupt(end - begin);
         }
         std::swap(from, to);
-        /// Between two passes the range has all its elements, in the order of an earlier pass.
-        checkInterrupt(size);
     }
 
     if (from != first)
-        std::copy(from, from + size, first);
+        forEachIndexWithInterrupt(0, size, [&](size_t i) { first[i] = from[i]; });
 }
 
 }

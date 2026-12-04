@@ -1,6 +1,7 @@
 #include <Common/Geometry/RelationGeometry.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <cmath>
@@ -99,6 +100,7 @@ int locateInRing(const Point & point, const Part & ring)
     RayCrossing crossing(point);
     for (size_t i = 1; i < size; ++i)
     {
+        checkInterruptAtStep(i);
         crossing.add(data[i - 1], data[i]);
         if (crossing.on_segment)
             return location_boundary;
@@ -127,6 +129,7 @@ bool isCounterclockwise(size_t size, At && at)
     size_t i_up_high = 0;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Float64 y = at(i).y;
         if (y > previous_y && y >= up_high.y)
         {
@@ -144,6 +147,7 @@ bool isCounterclockwise(size_t size, At && at)
     size_t i_down_low = i_up_high;
     for (size_t step = 0; step <= count; ++step)
     {
+        checkInterruptAtStep(step);
         i_down_low = (i_down_low + 1) % count;
         if (i_down_low == i_up_high || at(i_down_low).y != up_high.y)
             break;
@@ -182,11 +186,11 @@ void RelationGeometry::init(const GeometryView & view, BoundaryNodeRule rule_, b
     point_count = 0;
     for (size_t part_index = 0; part_index < parts.size(); ++part_index)
     {
+        checkInterrupt();
         const Part & part = parts[part_index];
         point_count += part.size;
         if (dim != 2 || part.starts_polygon || part_index == 0)
-            for (size_t i = 0; i < part.size; ++i)
-                extent.add(part.data[i]);
+            forEachWithInterrupt(part.points(), [&](const Point & point) { extent.add(point); });
     }
     is_empty = point_count == 0;
 
@@ -219,8 +223,12 @@ void RelationGeometry::init(const GeometryView & view, BoundaryNodeRule rule_, b
         bool zero_length = true;
         for (const Part & part : parts)
         {
+            checkInterrupt();
             for (size_t i = 1; i < part.size && zero_length; ++i)
+            {
+                checkInterruptAtStep(i);
                 zero_length = part.data[i] == part.data[0];
+            }
             if (!zero_length)
                 break;
         }
@@ -268,6 +276,7 @@ void RelationGeometry::buildEndpoints()
 {
     for (const Part & part : parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         endpoints.push_back(part.data[0]);
@@ -278,9 +287,11 @@ void RelationGeometry::buildEndpoints()
     size_t count = 0;
     for (size_t i = 0; i < endpoints.size();)
     {
+        checkInterrupt();
         size_t j = i + 1;
         while (j < endpoints.size() && endpoints[j] == endpoints[i])
             ++j;
+        checkInterruptAfterPass(j - i);
         const UInt32 degree = static_cast<UInt32>(j - i);
         endpoints[count] = endpoints[i];
         endpoint_degrees.push_back(degree);
@@ -314,6 +325,7 @@ int RelationGeometry::locateCrossing(const Point & s0, const Point & s1, const P
     auto it = std::lower_bound(endpoints.begin(), endpoints.end(), low, [](const Point & endpoint, Float64 x) { return endpoint.x < x; });
     for (; it != endpoints.end() && it->x <= high; ++it)
     {
+        checkInterrupt();
         if (!inBoundary(endpoint_degrees[static_cast<size_t>(it - endpoints.begin())]))
             continue;
         if (inSegmentBox(*it, s0, s1) && inSegmentBox(*it, t0, t1) && sideExact(s0, s1, *it) == 0 && sideExact(t0, t1, *it) == 0)
@@ -329,17 +341,31 @@ void RelationGeometry::buildUniquePoints() const
     {
         unique_points.reserve(point_count);
         for (const Part & part : parts)
-            unique_points.insert(unique_points.end(), part.data, part.data + part.size);
+        {
+            checkInterrupt();
+            appendWithInterrupt(unique_points, part.data, part.data + part.size);
+        }
     }
     else
     {
         /// Lines of zero length: each is one point.
         for (const Part & part : parts)
+        {
+            checkInterrupt();
             if (part.size != 0)
                 unique_points.push_back(part.data[0]);
+        }
     }
     mergeSort(unique_points.data(), unique_points.data() + unique_points.size(), sort_buffer, lessXY);
-    unique_points.erase(std::unique(unique_points.begin(), unique_points.end()), unique_points.end());
+    /// `std::unique` in blocks: tens of millions of points are a pass of tenths of a second.
+    Point * const sorted = unique_points.data();
+    size_t kept = 0;
+    forEachIndexWithInterrupt(0, unique_points.size(), [&](size_t i)
+    {
+        if (kept == 0 || !(sorted[kept - 1] == sorted[i]))
+            sorted[kept++] = sorted[i];
+    });
+    unique_points.resize(kept);
 }
 
 const Vector<Point> & RelationGeometry::uniquePoints() const
@@ -370,6 +396,7 @@ void RelationGeometry::buildStrings() const
     Int32 ring = 0;
     for (size_t part_index = 0; part_index < parts.size(); ++part_index)
     {
+        checkInterrupt();
         const Part & part = parts[part_index];
         if (!is_areal || part.starts_polygon || part_index == 0)
         {
@@ -397,13 +424,11 @@ void RelationGeometry::buildStrings() const
 
             /// Exterior rings are made clockwise, holes counterclockwise.
             const bool flip = (ring == 0) == isCounterclockwise(size, at);
-            for (size_t i = 0; i < size; ++i)
-                add(at(flip ? size - 1 - i : i));
+            forEachIndexWithInterrupt(0, size, [&](size_t i) { add(at(flip ? size - 1 - i : i)); });
         }
         else
         {
-            for (size_t i = 0; i < part.size; ++i)
-                add(part.data[i]);
+            forEachWithInterrupt(part.points(), [&](const Point & point) { add(point); });
         }
 
         /// All points coincide: it is kept as a segment of zero length, which a point can be located on.
@@ -428,8 +453,14 @@ const SegmentTree & RelationGeometry::fullTree() const
         tree.clear();
         tree.segments.reserve(normalized_points.size());
         for (const SegmentString & string : strings)
+        {
+            checkInterrupt();
             for (UInt32 i = string.begin; i + 1 < string.end; ++i)
+            {
+                checkInterruptAtStep(i);
                 tree.segments.push_back(i);
+            }
+        }
         tree.build(normalized_points.data());
     });
     return tree;
@@ -459,9 +490,15 @@ const SegmentTree & RelationGeometry::edgeTree(const Box & interaction, SegmentT
     storage.clear();
     const Point * data = normalized_points.data();
     for (const SegmentString & string : strings)
+    {
+        checkInterrupt();
         for (UInt32 i = string.begin; i + 1 < string.end; ++i)
+        {
+            checkInterruptAtStep(i);
             if (boxesIntersect(segmentBox(data[i], data[i + 1]), interaction))
                 storage.segments.push_back(i);
+        }
+    }
     storage.build(data);
     return storage;
 }
@@ -511,9 +548,11 @@ int RelationGeometry::locateInAreaByScan(const Point & point) const
     size_t begin = 0;
     while (begin < count)
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < count && !parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
 
         const int location = locateInPolygonByScan(begin, end, point);
         if (location != location_exterior)
@@ -535,6 +574,7 @@ int RelationGeometry::locateInPolygonByScan(size_t begin, size_t end, const Poin
 
     for (size_t i = begin + 1; i < end; ++i)
     {
+        checkInterrupt();
         if (parts[i].size == 0)
             continue;
         const int hole_location = locateInRing(point, parts[i]);
@@ -598,8 +638,10 @@ void RelationGeometry::buildGrid() const
     bool all_finite = true;
     for (const SegmentString & string : strings)
     {
+        checkInterrupt();
         for (UInt32 i = string.begin; i < string.end; ++i)
         {
+            checkInterruptAtStep(i);
             all_finite = all_finite && std::isfinite(data[i].x) && std::isfinite(data[i].y);
             magnitude = std::max({magnitude, std::abs(data[i].x), std::abs(data[i].y)});
             if (i + 1 < string.end)
@@ -645,6 +687,7 @@ void RelationGeometry::buildGrid() const
 
     for (size_t row = 0; row < size; ++row)
     {
+        checkInterrupt();
         UInt8 * row_cells = cells.data() + row * size;
         for (size_t column = 0; column < size;)
         {
@@ -696,9 +739,11 @@ void RelationGeometry::buildGrid() const
     grid_polygon_tree.clear();
     for (size_t begin = 0; begin < parts.size();)
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < parts.size() && !parts[end].starts_polygon)
             ++end;
+        checkInterruptAfterPass(end - begin);
 
         if (parts[begin].size != 0)
         {
@@ -709,8 +754,7 @@ void RelationGeometry::buildGrid() const
                 polygon.point_count += parts[i].size;
 
             Extent ring_extent;
-            for (size_t i = 0; i < parts[begin].size; ++i)
-                ring_extent.add(parts[begin].data[i]);
+            forEachWithInterrupt(parts[begin].points(), [&](const Point & point) { ring_extent.add(point); });
 
             grid_polygon_tree.segments.push_back(static_cast<UInt32>(grid_polygon_corners.size()));
             grid_polygon_corners.push_back(ring_extent.box.min_corner);
@@ -732,6 +776,7 @@ void RelationGeometry::buildGrid() const
 void RelationGeometry::markSegment(
     Vector<UInt8> & cells, const Point & from, const Point & to, Float64 margin, Float64 margin_of_halves, size_t depth) const
 {
+    checkInterrupt();
     const Point & low = extent.box.min_corner;
     const Point & high = extent.box.max_corner;
     const Float64 min_x = std::min(from.x, to.x) - margin;
@@ -886,11 +931,15 @@ bool RelationGeometry::isOnLinesByScan(const Point & point) const
 {
     for (const Part & part : parts)
     {
+        checkInterrupt();
         if (part.size == 1 && part.data[0] == point)
             return true;
         for (size_t i = 1; i < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
             if (isOnSegment(point, part.data[i - 1], part.data[i]))
                 return true;
+        }
     }
     return false;
 }
@@ -907,9 +956,12 @@ bool RelationGeometry::isOneOfPoints(const Point & point) const
     if (point_count <= 16)
     {
         for (const Part & part : parts)
+        {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
                 if (part.data[i] == point)
                     return true;
+        }
         return false;
     }
     const Vector<Point> & sorted = uniquePoints();

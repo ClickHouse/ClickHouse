@@ -633,6 +633,7 @@ void writeEncodedPolyline(const GeometryView & geometry, Int64 precision, String
     {
         for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterrupt();
             const Int64 latitude = scalePolylineCoordinate(part.data[i].y, scale, precision);
             const Int64 longitude = scalePolylineCoordinate(part.data[i].x, scale, precision);
             appendPolylineValue(latitude, previous_latitude, precision, out);

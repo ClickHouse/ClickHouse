@@ -218,7 +218,7 @@ private:
                 }
             }
 
-            checkInterruptAfterPass(static_cast<size_t>(p - number_begin));
+            checkInterruptAfterToken(static_cast<size_t>(p - number_begin));
 
             /// The syntax is checked above, so only the range can be wrong: a number that is too large is
             /// the infinity and a number that is too small is zero, as `strtod` gives them.
@@ -477,10 +477,14 @@ size_t appendPolygonMember(const GeometryView & geometry, size_t begin, int max_
     size_t polygon_end = begin + 1;
     while (polygon_end < geometry.parts.size() && !geometry.parts[polygon_end].starts_polygon)
         ++polygon_end;
+    checkInterruptAfterPass(polygon_end - begin);
 
     bool has_rings = false;
     for (size_t i = begin; i < polygon_end; ++i)
     {
+        /// The coordinates are counted where they are written (`writeCoordinate`), and a ring without points
+        /// writes nothing: a part is a step of the loops over the parts here and below.
+        checkInterrupt();
         if (geometry.parts[i].size == 0)
             continue;
         out += has_rings ? ',' : '(';
@@ -526,6 +530,7 @@ void appendWKT(const GeometryView & geometry, int max_decimal_digits, bool is_ex
             bool has_points = false;
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
                     out += has_points ? ',' : '(';
@@ -551,6 +556,7 @@ void appendWKT(const GeometryView & geometry, int max_decimal_digits, bool is_ex
             }
             for (size_t i = 0; i < parts.size(); ++i)
             {
+                checkInterrupt();
                 out += i == 0 ? '(' : ',';
                 if (parts[i].size == 0)
                     out += "EMPTY";
@@ -574,6 +580,7 @@ void appendWKT(const GeometryView & geometry, int max_decimal_digits, bool is_ex
                 bool has_rings = false;
                 for (const Part & part : parts)
                 {
+                    checkInterrupt();
                     if (part.size == 0)
                         continue;
                     out += has_rings ? ',' : '(';
@@ -593,6 +600,7 @@ void appendWKT(const GeometryView & geometry, int max_decimal_digits, bool is_ex
             }
             for (size_t i = 0; i < parts.size();)
             {
+                checkInterrupt();
                 out += i == 0 ? '(' : ',';
                 i = appendPolygonMember(geometry, i, max_decimal_digits, out);
             }

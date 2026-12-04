@@ -56,13 +56,13 @@ BoundingBox boxOfPoints(const Point * data, size_t size)
     box.is_empty = false;
     box.min_x = box.max_x = data[0].x;
     box.min_y = box.max_y = data[0].y;
-    for (size_t i = 1; i < size; ++i)
+    forEachIndexWithInterrupt(1, size, [&](size_t i)
     {
         box.min_x = box.min_x < data[i].x ? box.min_x : data[i].x;
         box.max_x = box.max_x > data[i].x ? box.max_x : data[i].x;
         box.min_y = box.min_y < data[i].y ? box.min_y : data[i].y;
         box.max_y = box.max_y > data[i].y ? box.max_y : data[i].y;
-    }
+    });
     return box;
 }
 
@@ -88,17 +88,29 @@ BoundingBox boundingBox(const GeometryView & geometry)
     {
         case GeometryType::Point:
         case GeometryType::MultiPoint:
-            /// Every point is a member.
+            /// Every point is a member. A part is a step of the loops over the parts here and below:
+            /// a geometry can have millions of them.
             for (const Part & part : parts)
+            {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
                     extendBox(box, boxOfPoints(part.data + i, 1));
+                }
+                /// The points of a part that is shorter than the period of the looks.
+                checkInterruptAfterPass(part.size);
+            }
             break;
 
         case GeometryType::LineString:
         case GeometryType::MultiLineString:
             for (const Part & part : parts)
+            {
+                checkInterrupt();
                 if (part.size != 0)
                     extendBox(box, boxOfPoints(part.data, part.size));
+            }
             break;
 
         case GeometryType::Ring:
@@ -107,6 +119,7 @@ BoundingBox boundingBox(const GeometryView & geometry)
             /// The box of a polygon is the box of its exterior ring: the first ring that is written.
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 if (part.size != 0)
                 {
                     box = boxOfPoints(part.data, part.size);
@@ -120,6 +133,7 @@ BoundingBox boundingBox(const GeometryView & geometry)
             bool polygon_has_ring = false;
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 if (part.starts_polygon)
                     polygon_has_ring = false;
                 if (part.size != 0 && !polygon_has_ring)
@@ -163,6 +177,8 @@ void appendRings(std::span<const Part> rings, int max_decimal_digits, String & o
     bool has_rings = false;
     for (const Part & ring : rings)
     {
+        /// The coordinates are counted where they are written, and a ring without points writes nothing.
+        checkInterrupt();
         if (ring.size == 0)
             continue;
         if (has_rings)
@@ -188,6 +204,7 @@ void appendCoordinates(const GeometryView & geometry, int max_decimal_digits, St
         case GeometryType::Point:
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 if (part.size != 0)
                 {
                     appendPosition(part.data[0], max_decimal_digits, out);
@@ -202,6 +219,7 @@ void appendCoordinates(const GeometryView & geometry, int max_decimal_digits, St
             bool has_points = false;
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
                     if (has_points)
@@ -217,6 +235,7 @@ void appendCoordinates(const GeometryView & geometry, int max_decimal_digits, St
         case GeometryType::LineString:
             for (const Part & part : parts)
             {
+                checkInterrupt();
                 if (part.size != 0)
                 {
                     appendPositions(part.points(), max_decimal_digits, out);
@@ -229,6 +248,7 @@ void appendCoordinates(const GeometryView & geometry, int max_decimal_digits, St
             out += '[';
             for (size_t i = 0; i < parts.size(); ++i)
             {
+                checkInterrupt();
                 if (i != 0)
                     out += ',';
                 appendPositions(parts[i].points(), max_decimal_digits, out);
@@ -247,9 +267,11 @@ void appendCoordinates(const GeometryView & geometry, int max_decimal_digits, St
             out += '[';
             for (size_t begin = 0; begin < parts.size();)
             {
+                checkInterrupt();
                 size_t polygon_end = begin + 1;
                 while (polygon_end < parts.size() && !parts[polygon_end].starts_polygon)
                     ++polygon_end;
+                checkInterruptAfterPass(polygon_end - begin);
                 if (begin != 0)
                     out += ',';
                 appendRings(parts.subspan(begin, polygon_end - begin), max_decimal_digits, out);
@@ -535,7 +557,7 @@ private:
         {
             ++pos;
         } while (pos != end && isWhitespace(*pos));
-        checkInterruptAfterPass(static_cast<size_t>(pos - whitespace_begin));
+        checkInterruptAfterToken(static_cast<size_t>(pos - whitespace_begin));
     }
 
     bool tryChar(char c)
@@ -643,7 +665,7 @@ private:
             if (c == '"')
             {
                 ++pos;
-                checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
+                checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
                 return;
             }
             if (static_cast<unsigned char>(c) < 0x20)
@@ -739,7 +761,7 @@ private:
         }
         if (pos != end)
             ++pos;
-        checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
+        checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
     }
 
     /// A number, `true`, `false` or `null`.
@@ -748,7 +770,7 @@ private:
         const char * const scalar_begin = pos;
         while (pos != end && !isWhitespace(*pos) && *pos != ',' && *pos != ']' && *pos != '}')
             ++pos;
-        checkInterruptAfterPass(static_cast<size_t>(pos - scalar_begin));
+        checkInterruptAfterToken(static_cast<size_t>(pos - scalar_begin));
     }
 
     /// A value of any kind. Only the strings and the brackets are looked at: no function is called for a nested value.
@@ -853,7 +875,7 @@ private:
         }
         if (pos != end)
             ++pos;
-        checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
+        checkInterruptAfterToken(static_cast<size_t>(pos - string_begin));
     }
 
     /// The four hexadecimal digits after `\u`.
@@ -970,8 +992,9 @@ private:
     }
 
     /// Moves from the end of an element of an array to the next one. Returns false if it was the last one;
-    /// then `pos` is after the array.
-    bool nextElement()
+    /// then `pos` is after the array. It is called for every coordinate, so it is always inlined into the loops
+    /// over the elements: as a function that is called it costs these loops a twentieth of their time.
+    ALWAYS_INLINE bool nextElement()
     {
         /// Every element of every array is a step: a coordinate, an empty array, a value that is skipped.
         checkInterrupt();

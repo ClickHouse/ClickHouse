@@ -1,5 +1,7 @@
 #include <Common/Geometry/BufferImpl.h>
 
+#include <Common/Geometry/Interrupt.h>
+
 #include <span>
 
 /** The buffer on a single side (`side=left`, `side=right`), as PostGIS computes it. Found by experiments with it:
@@ -28,21 +30,31 @@ bool BufferEngine::Impl::selectSideFace(bool check_noding, Geometry & result)
     side_lines.clear(GeometryType::MultiLineString);
     for (const Part & part : side_element->parts)
     {
+        checkInterrupt();
         const PointsView line = side_element->dimension == Dimension::Areal ? closeRing(part.points()) : part.points();
         if (!line.empty())
             side_lines.addPart(line);
     }
     side_boundary.clear(GeometryType::MultiLineString);
     for (size_t i = 0; i < result.partCount(); ++i)
+    {
+        checkInterrupt();
         side_boundary.addPart(result.part(i));
+    }
 
     if (check_noding)
     {
         side_strings.clear();
         for (size_t i = 0; i < side_lines.partCount(); ++i)
+        {
+            checkInterrupt();
             side_strings.add(side_lines.part(i), 0);
+        }
         for (size_t i = 0; i < side_boundary.partCount(); ++i)
+        {
+            checkInterrupt();
             side_strings.add(side_boundary.part(i), 1);
+        }
         noder.node(side_strings, NodingOptions{}, side_noded);
         if (!noder.isNoded(side_noded))
             return false;
@@ -58,6 +70,7 @@ bool BufferEngine::Impl::selectSideFace(bool check_noding, Geometry & result)
     Float64 largest_area = 0;
     for (size_t i = 0; i < side_faces.size(); ++i)
     {
+        checkInterrupt();
         const Float64 area = BufferDetail::polygonArea(side_faces[i], 0);
         if (i == 0 || area > largest_area)
         {
@@ -66,6 +79,7 @@ bool BufferEngine::Impl::selectSideFace(bool check_noding, Geometry & result)
         }
     }
     result = side_faces[largest];
+    checkInterruptAfterPass(result.points.size());
     return true;
 }
 
@@ -86,9 +100,12 @@ void BufferEngine::Impl::bufferSingleSided(const GeometryView & geometry, Geomet
     size_t count = 0;
     auto add_element = [&](const GeometryView & element)
     {
+        checkInterrupt();
         if (element_results.size() <= count)
         {
+            growIfFullWithInterrupt(element_results);
             element_results.emplace_back();
+            growIfFullWithInterrupt(element_parts);
             element_parts.emplace_back();
         }
         bufferSideElement(element, element_results[count]);
@@ -102,6 +119,7 @@ void BufferEngine::Impl::bufferSingleSided(const GeometryView & geometry, Geomet
         {
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 for (size_t i = 0; i < part.size; ++i)
                 {
                     Part point = part;
@@ -125,6 +143,7 @@ void BufferEngine::Impl::bufferSingleSided(const GeometryView & geometry, Geomet
                 size_t end = begin + 1;
                 while (end < part_count && !geometry.parts[end].starts_polygon)
                     ++end;
+                checkInterruptAfterPass(end - begin);
                 add_element(GeometryView{Dimension::Areal, geometry.parts.subspan(begin, end - begin), GeometryType::Polygon});
                 begin = end;
             }
@@ -138,11 +157,15 @@ void BufferEngine::Impl::bufferSingleSided(const GeometryView & geometry, Geomet
     if (count == 1)
     {
         result = element_results[0];
+        checkInterruptAfterPass(result.points.size());
         return;
     }
     element_views.clear();
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterrupt();
         element_views.push_back(element_results[i].view(element_parts[i]));
+    }
     overlay.unionAll(std::span<const GeometryView>(element_views.data(), count), 0, result);
 }
 

@@ -50,8 +50,11 @@ Envelope envelopeOf(const GeometryView & geometry)
     bool all_finite = true;
     for (const Geo::Part & part : geometry.parts)
     {
+        /// A geometry can have millions of parts, and a part millions of points.
+        Geo::checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
         {
+            Geo::checkInterruptAtStep(i);
             const Geo::Point & point = part.data[i];
             all_finite &= std::isfinite(point.x) && std::isfinite(point.y);
             if (!has_points)

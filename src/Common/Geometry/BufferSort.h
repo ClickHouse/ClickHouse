@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Interrupt.h>
 #include <base/types.h>
 
 #include <bit>
@@ -16,6 +17,9 @@
   * insertion sort, and more of them come out in the order of PostGIS.
   *
   * `less` must be a strict weak ordering. The elements are small and cheap to copy.
+  *
+  * The parts of the graph of a buffer can be millions, so the sort looks at the query: after a pass over a range
+  * and between two insertions, where the range is its elements in some order. The order of the result is not changed.
   */
 
 namespace DB::Geo::BufferDetail
@@ -51,6 +55,7 @@ private:
             }
             --depth_limit;
             T * cut = partitionAroundPivot(first, last);
+            checkInterrupt(static_cast<size_t>(last - first));
             introsortLoop(cut, last, depth_limit);
             last = cut;
         }
@@ -135,7 +140,10 @@ private:
         {
             insertionSort(first, first + threshold);
             for (T * i = first + threshold; i != last; ++i)
+            {
+                checkInterruptAtStep(static_cast<size_t>(i - first));
                 unguardedInsert(i);
+            }
         }
         else
             insertionSort(first, last);
@@ -183,6 +191,7 @@ private:
             {
                 const T value = first[parent];
                 adjustHeap(first, parent, length, value);
+                checkInterrupt();
                 if (parent == 0)
                     break;
             }
@@ -193,6 +202,7 @@ private:
             const T value = *last;
             *last = *first;
             adjustHeap(first, 0, last - first, value);
+            checkInterrupt();
         }
     }
 };

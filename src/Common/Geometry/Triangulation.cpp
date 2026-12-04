@@ -42,13 +42,20 @@ void collectSites(const GeometryView & geometry, Vector<Point> & sites)
     sites.clear();
     sites.reserve(pointCount(geometry));
     for (const Part & part : geometry.parts)
-        sites.insert(sites.end(), part.data, part.data + part.size);
+    {
+        checkInterrupt();
+        /// A part of millions of points is copied in blocks, with a look at the query between them.
+        appendWithInterrupt(sites, part.data, part.data + part.size);
+    }
     /// PostGIS fails on such points too; and they cannot be sorted.
-    for (const Point & point : sites)
+    forEachWithInterrupt(sites, [](const Point & point)
+    {
         if (!std::isfinite(point.x) || !std::isfinite(point.y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate points with coordinates that are not finite");
+    });
     interruptibleSort(sites.begin(), sites.end(), [](const Point & a, const Point & b) { return lessByCoordinates(a, b); });
     sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    checkInterruptAfterPass(sites.size());
 }
 
 /// The bounding box of the sites (they are sorted by x).
@@ -56,11 +63,11 @@ Box envelopeOfSites(const Vector<Point> & sites)
 {
     Box box(sites.front(), sites.front());
     box.max_corner.x = sites.back().x;
-    for (const Point & point : sites)
+    forEachWithInterrupt(sites, [&](const Point & point)
     {
         box.min_corner.y = std::min(box.min_corner.y, point.y);
         box.max_corner.y = std::max(box.max_corner.y, point.y);
-    }
+    });
     return box;
 }
 
@@ -76,7 +83,7 @@ struct Traversal
 
     void start(const QuadEdgeSubdivision & subdivision)
     {
-        visited.assign(subdivision.quartetCount() * 2, 0);
+        assignWithInterrupt(visited, subdivision.quartetCount() * 2, 0);
         stack.clear();
         stack.push_back(subdivision.startingEdge());
     }
@@ -525,11 +532,12 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
     Vector<BorderEnd> border_ends;
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const Point & p = segments[i];
         if (p.x == box.min_corner.x || p.x == box.max_corner.x || p.y == box.min_corner.y || p.y == box.max_corner.y)
             border_ends.push_back(BorderEnd{p, static_cast<UInt32>(i)});
     }
-    std::sort(border_ends.begin(), border_ends.end(), [](const BorderEnd & lhs, const BorderEnd & rhs)
+    interruptibleSort(border_ends.begin(), border_ends.end(), [](const BorderEnd & lhs, const BorderEnd & rhs)
     {
         if (lhs.point.x != rhs.point.x)
             return lhs.point.x < rhs.point.x;
@@ -543,6 +551,7 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
     Vector<UInt32> twin;
     for (size_t i = 0; i < border_ends.size();)
     {
+        checkInterrupt();
         size_t j = i + 1;
         while (j < border_ends.size() && border_ends[j].point == border_ends[i].point)
             ++j;
@@ -550,7 +559,7 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
         if (j - i == 2)
         {
             if (twin.empty())
-                twin.assign(segments.size(), none);
+                assignWithInterrupt(twin, segments.size(), none);
             twin[border_ends[i].end] = border_ends[i + 1].end;
             twin[border_ends[i + 1].end] = border_ends[i].end;
         }
@@ -597,11 +606,17 @@ void writeMergedLines(const Vector<Point> & segments, const Box & box, Geometry 
     };
 
     for (size_t end = 0; end < segments.size(); ++end)
+    {
+        checkInterruptAtStep(end);
         if (!is_written[end / 2] && twin[end] == none)
             write_from(end);
+    }
     for (size_t end = 0; end < segments.size(); ++end)
+    {
+        checkInterruptAtStep(end);
         if (!is_written[end / 2])
             write_from(end);
+    }
 }
 
 /// The largest `Float32` that is not above the value, and the smallest one that is not below it;
@@ -657,8 +672,10 @@ void voronoiImpl(
         /// rounded outwards (and not beyond the largest `Float32`).
         for (const Part & part : extend_to->parts)
         {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
             {
+                checkInterruptAtStep(i);
                 const Point & point = part.data[i];
                 box.min_corner.x = std::min(box.min_corner.x, roundDownToFloat32(point.x));
                 box.min_corner.y = std::min(box.min_corner.y, roundDownToFloat32(point.y));
@@ -694,7 +711,7 @@ void voronoiImpl(
     Vector<UInt8> vertex_visited(subdivision.siteCount() + 3, 0);
     Vector<UInt8> quartet_emitted;
     if (lines)
-        quartet_emitted.assign(subdivision.quartetCount(), 0);
+        assignWithInterrupt(quartet_emitted, subdivision.quartetCount(), 0);
 
     Vector<Point> ring;
     RingClipper clipper;

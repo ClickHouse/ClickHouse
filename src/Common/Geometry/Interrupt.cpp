@@ -13,4 +13,9 @@ void checkInterruptNow()
     CurrentThread::checkIfNotCancelled();
 }
 
+void checkInterruptOutOfLine(size_t steps)
+{
+    checkInterrupt(steps);
+}
+
 }

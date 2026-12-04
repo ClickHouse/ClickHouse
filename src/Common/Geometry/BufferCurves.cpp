@@ -201,20 +201,27 @@ public:
         }
         if (out.size() > start && NodingDetail::pointDistance(point, out.back()) < min_vertex_distance)
             return;
-        out.push_back(point);
+        /// The curves of all lines of a geometry are in one array: gigabytes for a geometry of millions of points.
+        pushBackWithInterrupt(out, point);
     }
 
     void addSegments(PointsView points, bool is_forward)
     {
         if (is_forward)
         {
-            for (const Point & point : points)
-                addPoint(point);
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                checkInterruptAtStep(i);
+                addPoint(points[i]);
+            }
         }
         else
         {
             for (size_t i = points.size(); i > 0; --i)
+            {
+                checkInterruptAtStep(i);
                 addPoint(points[i - 1]);
+            }
         }
     }
 
@@ -227,9 +234,7 @@ public:
             return;
         if (out[start] == out.back())
             return;
-        /// A copy: the vector can move.
-        const Point first = out[start];
-        out.push_back(first);
+        pushBackWithInterrupt(out, out[start]);
     }
 
     void addNextSegment(const Point & p, bool add_start_point)
@@ -544,6 +549,7 @@ private:
 
         for (Int64 i = 0; i < count;)
         {
+            checkInterrupt();
             const Float64 angle = start_angle + direction_factor * static_cast<Float64>(i) * angle_inc;
             const Point point(p.x + radius * cosSnap(angle), p.y + radius * sinSnap(angle));
 
@@ -593,9 +599,8 @@ void CurveBuilder::simplify(PointsView input, Float64 tolerance, Vector<Point> &
     const int angle_orientation = tolerance < 0 ? clockwise : counterclockwise;
 
     /// The next vertex that is not deleted.
-    next_alive.resize(size);
-    for (size_t i = 0; i < size; ++i)
-        next_alive[i] = static_cast<UInt32>(i + 1);
+    resizeWithInterrupt(next_alive, size);
+    forEachIndexWithInterrupt(0, size, [&](size_t i) { next_alive[i] = static_cast<UInt32>(i + 1); });
     auto next_index = [&](size_t index) { return index < size ? static_cast<size_t>(next_alive[index]) : index + 1; };
 
     auto is_shallow = [&](const Point & p0, const Point & p1, const Point & p2)
@@ -639,6 +644,7 @@ void CurveBuilder::simplify(PointsView input, Float64 tolerance, Vector<Point> &
         size_t last = next_index(middle);
         while (last < size)
         {
+            checkInterrupt();
             if (is_deletable(index, middle, last))
             {
                 next_alive[index] = static_cast<UInt32>(last);
@@ -655,12 +661,16 @@ void CurveBuilder::simplify(PointsView input, Float64 tolerance, Vector<Point> &
 
     if (!is_any_deleted)
     {
-        simplified.assign(input.begin(), input.end());
+        appendWithInterrupt(simplified, input);
         return;
     }
     /// The first vertices of a line are never deleted: the walk over the ones that are left starts from the first one.
+    reserveWithInterrupt(simplified, size);
     for (size_t i = 0; i < size; i = next_alive[i])
+    {
+        checkInterrupt();
         simplified.push_back(input[i]);
+    }
 }
 
 void CurveBuilder::pointCurve(const Point & point, Float64 distance, Vector<Point> & out)
@@ -765,7 +775,7 @@ void CurveBuilder::ringCurve(PointsView input, int side, Float64 distance, Vecto
     }
     if (distance == 0.0)
     {
-        out.insert(out.end(), input.begin(), input.end());
+        appendWithInterrupt(out, input);
         return;
     }
 

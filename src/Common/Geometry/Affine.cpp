@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/Accessors.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <cmath>
 
@@ -32,13 +33,13 @@ bool pointArgument(const GeometryView & geometry, std::string_view what, Point &
 void affine(const GeometryView & geometry, Float64 a, Float64 b, Float64 d, Float64 e, Float64 xoff, Float64 yoff, Geometry & result)
 {
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [&](Point & point)
     {
         const Float64 x = point.x;
         const Float64 y = point.y;
         point.x = a * x + b * y + xoff;
         point.y = d * x + e * y + yoff;
-    }
+    });
 }
 
 void affine3D(
@@ -78,11 +79,11 @@ bool rotateAroundPoint(const GeometryView & geometry, Float64 radians, const Geo
 void scale(const GeometryView & geometry, Float64 xfactor, Float64 yfactor, Geometry & result)
 {
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [&](Point & point)
     {
         point.x *= xfactor;
         point.y *= yfactor;
-    }
+    });
 }
 
 void scaleByPoint(const GeometryView & geometry, const GeometryView & factor, Geometry & result)
@@ -107,21 +108,21 @@ void scaleByPointWithOrigin(const GeometryView & geometry, const GeometryView & 
     }
 
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [&](Point & point)
     {
         point.x = (point.x - center.x) * factors.x + center.x;
         point.y = (point.y - center.y) * factors.y + center.y;
-    }
+    });
 }
 
 void translate(const GeometryView & geometry, Float64 dx, Float64 dy, Geometry & result)
 {
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [&](Point & point)
     {
         point.x += dx;
         point.y += dy;
-    }
+    });
 }
 
 void transScale(const GeometryView & geometry, Float64 dx, Float64 dy, Float64 xfactor, Float64 yfactor, Geometry & result)

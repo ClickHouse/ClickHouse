@@ -38,10 +38,9 @@ bool lessPoint(const Point & a, const Point & b)
 void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UInt8> & is_marked, FlatMultiLineString & merged)
 {
     const size_t node_count = graph.node_edge.size();
-    degree.assign(node_count, 0);
-    for (size_t i = 0; i < graph.halfEdgeCount(); ++i)
-        ++degree[graph.node_of[i]];
-    is_marked.assign(graph.edgeCount(), 0);
+    assignWithInterrupt(degree, node_count, 0);
+    forEachIndexWithInterrupt(0, graph.halfEdgeCount(), [&](size_t i) { ++degree[graph.node_of[i]]; });
+    assignWithInterrupt(is_marked, graph.edgeCount(), 0);
     merged.clear();
 
     auto build_line = [&](UInt32 start)
@@ -59,13 +58,19 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
             {
                 ++forward_count;
                 for (size_t i = is_first ? 0 : 1; i < edge_points.size(); ++i)
-                    merged.points.push_back(edge_points[i]);
+                {
+                    checkInterruptAtStep(i);
+                    pushBackWithInterrupt(merged.points, edge_points[i]);
+                }
             }
             else
             {
                 ++reverse_count;
                 for (size_t i = edge_points.size() - (is_first ? 0 : 1); i > 0; --i)
-                    merged.points.push_back(edge_points[i - 1]);
+                {
+                    checkInterruptAtStep(i);
+                    pushBackWithInterrupt(merged.points, edge_points[i - 1]);
+                }
             }
             is_marked[current >> 1] = 1;
 
@@ -78,8 +83,8 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
         } while (current != start);
 
         if (reverse_count > forward_count)
-            std::reverse(merged.points.begin() + begin, merged.points.end());
-        merged.line_ends.push_back(merged.points.size());
+            reverseWithInterrupt(merged.points.data() + begin, merged.points.data() + merged.points.size());
+        pushBackWithInterrupt(merged.line_ends, merged.points.size());
     };
 
     auto build_lines_from = [&](size_t node)
@@ -89,6 +94,7 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
         UInt32 half_edge = first;
         do
         {
+            checkInterrupt();
             if (!is_marked[half_edge >> 1])
                 build_line(half_edge);
             half_edge = graph.origin_next[half_edge];
@@ -96,11 +102,17 @@ void mergeLines(const TopologyGraph & graph, Vector<UInt32> & degree, Vector<UIn
     };
 
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterruptAtStep(node);
         if (degree[node] != 2)
             build_lines_from(node);
+    }
     for (size_t node = 0; node < node_count; ++node)
+    {
+        checkInterruptAtStep(node);
         if (degree[node] == 2)
             build_lines_from(node);
+    }
 }
 
 }
@@ -156,13 +168,15 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
     Float64 magnitude = 0;
     for (const Part & part : geometry.parts)
     {
-        for (const Point & point : part.points())
+        checkInterrupt();
+        for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterruptAtStep(i);
+            const Point & point = part.data[i];
             if (!std::isfinite(point.x) || !std::isfinite(point.y))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
             magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
         }
-        checkInterrupt(part.size);
         input.add(part.points(), 0);
     }
 
@@ -224,12 +238,14 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
         checkInterrupt();
         if (part.size == 0)
             continue;
-        ends.emplace_back(part.data[0].x + 0.0, part.data[0].y + 0.0);
-        ends.emplace_back(part.data[part.size - 1].x + 0.0, part.data[part.size - 1].y + 0.0);
+        pushBackWithInterrupt(ends, Point(part.data[0].x + 0.0, part.data[0].y + 0.0));
+        pushBackWithInterrupt(ends, Point(part.data[part.size - 1].x + 0.0, part.data[part.size - 1].y + 0.0));
     }
     /// The argument can have millions of lines.
     interruptibleSort(ends.begin(), ends.end(), [](const Point & a, const Point & b) { return lessPoint(a, b); });
+    const size_t end_count = ends.size();
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    checkInterruptAfterPass(end_count);
 
     result.clear(GeometryType::MultiLineString);
     for (size_t i = 0; i < merged.lineCount(); ++i)
@@ -239,6 +255,7 @@ void LineNodingWorkspace::node(const GeometryView & geometry, Geometry & result)
         result.add(line[0]);
         for (size_t j = 1; j < line.size(); ++j)
         {
+            checkInterruptAtStep(j);
             result.add(line[j]);
             if (j + 1 < line.size() && std::binary_search(ends.begin(), ends.end(), line[j], lessPoint))
             {

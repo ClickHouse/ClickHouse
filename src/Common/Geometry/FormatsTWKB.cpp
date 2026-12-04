@@ -170,8 +170,10 @@ private:
         Int64 max_y = std::numeric_limits<Int64>::min();
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             for (size_t i = 0; i < part.size; ++i)
             {
+                checkInterruptAtStep(i);
                 const Int64 x = scaled(part.data[i].x);
                 const Int64 y = scaled(part.data[i].y);
                 min_x = std::min(min_x, x);
@@ -195,8 +197,11 @@ private:
         size_t written = 0;
         Int64 previous_x = 0;
         Int64 previous_y = 0;
+        /// A part is a step, and so are the points of a long part: the points are gone through to count them and to write them.
+        checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
         {
+            checkInterruptAtStep(i);
             const Int64 x = scaled(part.data[i].x);
             const Int64 y = scaled(part.data[i].y);
             const size_t rest = part.size - i - 1;

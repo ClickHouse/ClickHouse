@@ -20,6 +20,36 @@ namespace DB::Geo
   * The comparison must be a strict weak ordering. Elements that are equivalent can come out in another order
   * than from `std::sort`, as they can from another implementation of `std::sort`.
   */
+
+/// `std::partition` with a look at the query: one pass over tens of millions of elements is tenths of a second.
+/// The elements are swapped as `std::partition` swaps them, and a swap is done when the query is looked at,
+/// so the range is the same elements in another order if the look throws.
+template <typename Iterator, typename Predicate>
+Iterator interruptiblePartition(Iterator first, Iterator last, Predicate predicate)
+{
+    size_t step = 0;
+    while (true)
+    {
+        while (true)
+        {
+            if (first == last)
+                return first;
+            if (!predicate(*first))
+                break;
+            ++first;
+            checkInterruptAtStep(step++);
+        }
+        do
+        {
+            checkInterruptAtStep(step++);
+            if (first == --last)
+                return first;
+        } while (!predicate(*last));
+        std::iter_swap(first, last);
+        ++first;
+    }
+}
+
 template <typename Iterator, typename Less>
 void interruptibleSort(Iterator begin, Iterator end, Less less)
 {
@@ -41,12 +71,12 @@ void interruptibleSort(Iterator begin, Iterator end, Less less)
         /// A copy: the elements are moved.
         const auto pivot = less(a, b) ? (less(b, c) ? b : (less(a, c) ? c : a)) : (less(a, c) ? a : (less(b, c) ? c : b));
 
-        const Iterator less_end = std::partition(begin, end, [&](const auto & element) { return less(element, pivot); });
+        const Iterator less_end = interruptiblePartition(begin, end, [&](const auto & element) { return less(element, pivot); });
         Iterator equal_end = less_end;
         /// If nothing is less than the pivot, the elements that are equivalent to it go first, and they are in their
         /// places: the pivot is one of them, so the range gets smaller in any case.
         if (less_end == begin)
-            equal_end = std::partition(begin, end, [&](const auto & element) { return !less(pivot, element); });
+            equal_end = interruptiblePartition(begin, end, [&](const auto & element) { return !less(pivot, element); });
         checkInterrupt(static_cast<size_t>(size));
 
         /// The smaller part by recursion, so that its depth is at most the logarithm of the size.

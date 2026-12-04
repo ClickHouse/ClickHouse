@@ -63,10 +63,20 @@ What is different from the first part:
 - an operation that is repeated for many rows keeps its memory in an object that the caller reuses, and has a prepared
   form for an argument that is constant;
 - a call that can run for a long time stops when the query is cancelled or its time limit is exceeded: the loops
-  whose length is not linear in the size of the input and the passes over all elements of the working data of
-  an operation call `checkInterrupt` (`Interrupt.h`) with the amount of the work as the number of steps; once in
-  many steps it looks at the query and throws the exception of the cancellation. A loop over a large array whose
-  step is a few instructions calls `checkInterruptAtStep`, which counts nothing. A search in a tree of boxes
+  of an operation call `checkInterrupt` (`Interrupt.h`) with the amount of the work as the number of steps; once in
+  many steps it looks at the query and throws the exception of the cancellation. That is so for the linear loops
+  as well as for the ones whose length is not linear in the size of the input: one geometry can have tens of
+  millions of points, a pass over them is tenths of a second, and a call makes a few passes (the argument is
+  converted, the result is calculated, the result is written to its column), so a call that looks at the query
+  only between its passes notices a time limit seconds late. A loop over the parts of a geometry counts a part
+  as a step. A loop over the points, whose step is a few instructions, calls `checkInterruptAtStep`, which counts
+  the steps once in 64 of them, or goes through the points in blocks with a call between the blocks
+  (`forEachWithInterrupt`, `forEachIndexWithInterrupt`, `appendWithInterrupt`, `reverseWithInterrupt`,
+  `rotateWithInterrupt`), so that the loop over a block is compiled as the plain loop is; a library call over
+  a block of memory is followed by `checkInterruptAfterPass`. The steps of all loops of a call add up in one
+  count: a geometry of thousands of parts of thousands of points each has no long loop over a part, and its
+  parts are too few to be the steps between two looks, but all of them together are tens of millions of points.
+  A search in a tree of boxes
   counts the nodes that it opens: a search that cannot leave anything out goes through the whole tree (all elements
   are as near as the nearest one; the ray of a point crosses the boxes of all the teeth of a star; the box of
   a long thin triangle has most of the vertices inside), and a loop of such searches is quadratic. A test of
@@ -74,15 +84,48 @@ What is different from the first part:
   a geometry can have a hundred thousand parts, and every point of the other geometry goes through them.
   The working data of millions of elements is sorted by `interruptibleSort` (`InterruptibleSort.h`), not by `std::sort` with a call in the comparison, which
   costs a noticeable part of the sort (only the stable sorts of the boxes in `sortTileRecursiveOrder`, a small part
-  of the operations that use them, have the call in the comparison). A geometry of millions of points is where
-  it matters: no stretch of an operation longer than a part of a second should be left without a call.
+  of the operations that use them, have the call in the comparison). `interruptibleSort` can leave equivalent
+  elements in another order than `std::sort`, so it is used where no two elements are equivalent or where their
+  order does not get into the result. A geometry of tens of millions of points is where it matters: no stretch
+  of an operation longer than a part of a second should be left without a call.
+  Three kinds of stretches are easy to leave out. A geometry of millions of parts of a few points each: the count
+  of `checkInterruptAtStep` never gets to 64 inside a part, so the loop over the parts calls `checkInterrupt`
+  for every part. An array that grows by `push_back` to gigabytes: when it is full, it moves to a new memory
+  as a whole, inside the `push_back`, which is a pass over all of it. Such arrays (the points of a result, the curves
+  of a buffer, the chains and the records of a noding or of a relation, the texts of the writers) take their memory
+  by `reserveWithInterrupt`, which moves the elements in blocks: before the loop if the number of the elements is
+  known (`reserveMoreWithInterrupt`), otherwise by `pushBackWithInterrupt` or `growIfFullWithInterrupt`;
+  `Geometry::add` does that for the points of a geometry. An array of geometries (the polygons that `makeValid`
+  has fixed, the elements of a dump) grows by `growIfFullWithInterrupt` before its `emplace_back`: when it is
+  full, it moves millions of objects. A fill is a pass too: `resizeWithInterrupt` and `assignWithInterrupt` fill
+  a new array in steps (the tables and the labels of a graph of tens of millions of edges are gigabytes).
+  A tree that is packed bottom-up reserves exactly `packedTreeNodeCount` nodes (`PackedTreeSize.h`): a reserve
+  that is a few nodes short moves the whole array when the last levels are added.
+  The calls must not cost the operations on small geometries, which are most of the calls. The helpers that
+  take a lambda for a block are always inlined (a lambda that is called by a pointer keeps what it accumulates
+  in the memory); there are the ones for a loop that can stop (`findIndexWithInterrupt`) and for a loop whose
+  steps are counted before it (`findIndexInCountedLoop`). A tight loop counts its steps in a local variable and
+  gives it to `checkInterruptAtStep` (`checkInterrupt` itself reads and writes a thread-local variable, which
+  becomes the critical path of such a loop); its path that is taken once in 64 steps is one call of a function
+  that is not inlined. The count after a block (`checkInterruptAfterPass`) is inlined: a pass over a ring of
+  a hundred points would make a call for one subtraction. A hot loop over a block reads and writes through
+  pointers and keeps its state in local variables: an element that is written by the index of a vector or
+  of a string can be the size of that vector for the compiler, which then reads the size again on every step.
+  The same for a loop with a call in its rare branch: after the call the pointer inside a vector is read again,
+  so the loop takes the pointer into a local variable before it (the calipers of `orientedEnvelope`).
+  What is left without a call is the release of the memory at the end of a call (gigabytes of arrays, or
+  millions of small objects, as the chains of a prepared geometry of ten million parts: a part of a second)
+  and the move of the tail of an array by one `insert` into its middle.
   The readers of the formats count their steps as well: an argument can be a string of hundreds of megabytes, and
   a few bytes of it can be an element without points (an empty member, a comma, a character of a GeoHash).
   A step of a reader is an element of what it reads: a point, a member, a number, a tag, an array of JSON.
   A call at every character would cost the readers of the texts a tenth of their instructions and more, so
   one token (the digits of a number, a string, the text of an element of XML, the digits of hexadecimal WKB),
-  which can be megabytes too, is gone through in passes without a call, and `checkInterruptAfterPass` looks at
-  the query between the passes. Only a character of a GeoHash is a step: it halves the box five times.
+  which can be megabytes too, is gone through in passes without a call, and `checkInterruptAfterToken` looks at
+  the query between the passes: it is a call in a branch that is out of the way, because a token is a few
+  characters as a rule and the functions of a reader have to stay small to be inlined into each other (the one
+  that moves to the next element of an array of JSON is always inlined: it is called for every coordinate).
+  Only a character of a GeoHash is a step: it halves the box five times.
   What is left without a call is one linear pass over one token, a part of a second for hundreds of megabytes,
   and the allocation of a result of the same size. A message of an error
   quotes at most the beginning of an argument (`excerptForMessage` in `MessageExcerpt.h`): a message of

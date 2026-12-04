@@ -73,6 +73,7 @@ void rebuildParts(const GeometryView & geometry, EmptyElements empty_elements, G
         const size_t parts_begin = result.part_ends.size();
         for (size_t i = 0; i < rings.size(); ++i)
         {
+            checkInterrupt();
             const size_t begin = result.points.size();
             if (transform(rings[i].points(), true))
             {
@@ -112,6 +113,7 @@ void rebuildParts(const GeometryView & geometry, EmptyElements empty_elements, G
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : geometry.parts)
             {
+                checkInterrupt();
                 if (part.size == 0)
                 {
                     if (empty_elements == EmptyElements::Keep)
@@ -213,6 +215,7 @@ bool isRingCounterclockwise(const Point * ring, size_t count)
     Float64 previous_y = up_high.y;
     for (size_t i = 1; i <= count; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & point = ring[i == count ? 0 : i];
         if (point.y > previous_y && point.y >= up_high.y)
         {
@@ -230,6 +233,8 @@ bool isRingCounterclockwise(const Point * ring, size_t count)
     size_t down_low_index = up_high_index;
     do
     {
+        /// A flat top can be of millions of points.
+        checkInterrupt();
         down_low_index = (down_low_index + 1) % count;
     } while (down_low_index != up_high_index && ring[down_low_index].y == up_high.y);
 
@@ -266,9 +271,12 @@ size_t normalizeRing(Point * data, size_t size, bool clockwise, bool is_line)
 
     size_t min_index = 0;
     for (size_t i = 1; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if (comparePoints(data[min_index], data[i]) > 0)
             min_index = i;
-    std::rotate(data, data + min_index, data + count);
+    }
+    rotateWithInterrupt(data, data + min_index, data + count);
     if (is_closed)
         data[size - 1] = data[0];
 
@@ -280,12 +288,12 @@ size_t normalizeRing(Point * data, size_t size, bool clockwise, bool is_line)
     /// which is so lost. A closed line is reversed as it is.
     if (!is_line && is_closed && count > 1 && data[0] == data[count - 1])
     {
-        std::reverse(data, data + count);
+        reverseWithInterrupt(data, data + count);
         return count;
     }
 
     /// The first point stays the first.
-    std::reverse(data + 1, data + count);
+    reverseWithInterrupt(data + 1, data + count);
     return size;
 }
 
@@ -301,11 +309,12 @@ void normalizeLine(Point * data, size_t size)
 
     for (size_t i = 0; i < size / 2; ++i)
     {
+        checkInterruptAtStep(i);
         const size_t j = size - 1 - i;
         if (!(data[i] == data[j]))
         {
             if (comparePoints(data[i], data[j]) > 0)
-                std::reverse(data, data + size);
+                reverseWithInterrupt(data, data + size);
             return;
         }
     }
@@ -329,6 +338,7 @@ void addNormalizedPolygon(std::span<const Part> rings, NormalizeScratch & scratc
     normalized.clear(GeometryType::Polygon);
     for (size_t i = 0; i < rings.size(); ++i)
     {
+        checkInterrupt();
         const size_t begin = normalized.points.size();
         normalized.add(rings[i].points());
         const size_t size = normalizeRing(normalized.points.data() + begin, rings[i].size, i == 0, false);
@@ -341,7 +351,8 @@ void addNormalizedPolygon(std::span<const Part> rings, NormalizeScratch & scratc
     Vector<size_t> & order = scratch.order;
     order.resize(rings.size() - 1);
     std::iota(order.begin(), order.end(), size_t(1));
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+    /// No two holes are equivalent here, so the result does not depend on how the sort is done.
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         const int by_points = compareSequences(normalized.part(a), normalized.part(b));
         return by_points != 0 ? by_points > 0 : a < b;
@@ -349,7 +360,10 @@ void addNormalizedPolygon(std::span<const Part> rings, NormalizeScratch & scratc
 
     out.addPart(normalized.part(0));
     for (size_t hole : order)
+    {
+        checkInterrupt();
         out.addPart(normalized.part(hole));
+    }
 }
 
 /// `ST_RemoveRepeatedPoints` for a line or a ring: adds its points to `result`.
@@ -373,27 +387,36 @@ void addWithoutRepeatedPoints(PointsView points, size_t min_points, Float64 tole
         return dx * dx + dy * dy <= tolerance_squared;
     };
 
-    const size_t begin = result.points.size();
     result.add(points[0]);
-    for (size_t i = 1; i < size; ++i)
+    /// The number of the points that are kept and the last of them are in local variables: read from the result,
+    /// they are loaded from the memory on every step, right after they are stored there.
+    size_t kept = 1;
+    Point last = points[0];
+    /// Tens of millions of points are gone through in blocks, with a look at the query between them.
+    findIndexWithInterrupt(1, size, [&](size_t i)
     {
-        const size_t kept = result.points.size() - begin;
         /// All the rest is needed to have the least number of points.
         if (kept + (size - i) <= min_points)
         {
             result.add(points.subspan(i));
-            break;
+            return true;
         }
+        const Point point = points[i];
         if (i + 1 == size)
         {
             /// The last point is always kept: the point before it is removed instead.
-            if (kept > 1 && is_repeated(result.points.back(), points[i]))
+            if (kept > 1 && is_repeated(last, point))
                 result.points.pop_back();
-            result.add(points[i]);
+            result.add(point);
         }
-        else if (!is_repeated(result.points.back(), points[i]))
-            result.add(points[i]);
-    }
+        else if (!is_repeated(last, point))
+        {
+            result.add(point);
+            last = point;
+            ++kept;
+        }
+        return false;
+    });
 }
 
 /// The memory of the sweeps of `removeRepeatedPointsOfMultiPoint`.
@@ -436,19 +459,22 @@ void markNearPoints(
         width = std::numeric_limits<Float64>::infinity();
 
     Vector<size_t> & by_across = scratch.by_across;
-    by_across.assign(order.begin(), order.end());
+    by_across.clear();
+    by_across.reserve(order.size());
+    appendWithInterrupt(by_across, order.data(), order.data() + order.size());
     interruptibleSort(by_across.begin(), by_across.end(), [&](size_t a, size_t b)
     {
         return across(a) != across(b) ? across(a) < across(b) : a < b;
     });
 
-    scratch.strip_of.assign(points.size(), none);
-    scratch.previous.assign(points.size(), none);
+    assignWithInterrupt(scratch.strip_of, points.size(), none);
+    assignWithInterrupt(scratch.previous, points.size(), none);
     scratch.strip_min.clear();
     scratch.strip_max.clear();
     scratch.strip_last.clear();
     for (size_t index : by_across)
     {
+        checkInterrupt();
         const Float64 coordinate = across(index);
         if (scratch.strip_min.empty() || coordinate - scratch.strip_min.back() > width)
         {
@@ -526,7 +552,9 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     if (count < 2 || !(tolerance >= 0))
         return;
 
-    Vector<Point> points(result.points.begin(), result.points.end());
+    Vector<Point> points;
+    points.reserve(count);
+    appendWithInterrupt(points, result.points.data(), result.points.data() + count);
     Vector<UInt8> removed(count, 0);
     size_t removed_count = 0;
     NearPointsScratch scratch;
@@ -534,8 +562,11 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     Vector<size_t> order;
     order.reserve(count);
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if (std::isfinite(points[i].x) && std::isfinite(points[i].y))
             order.push_back(i);
+    }
 
     /// No two elements are equivalent in the sorts here, so their results do not depend on how the sort is done.
     interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
@@ -544,7 +575,14 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     });
     markNearPoints(points, order, true, tolerance, scratch, removed, removed_count);
 
-    std::erase_if(order, [&](size_t index) { return removed[index] != 0; });
+    size_t kept_count = 0;
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        if (!removed[order[i]])
+            order[kept_count++] = order[i];
+    }
+    order.resize(kept_count);
     interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         if (points[a].x != points[b].x)
@@ -559,8 +597,11 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     /// By `x`, then by `y`, as the second sweep goes; the points that are not finite are put by the same order.
     order.clear();
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         if (!removed[i])
             order.push_back(i);
+    }
     interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
         const int by_point = comparePoints(points[a], points[b]);
@@ -568,8 +609,11 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     });
 
     result.points.clear();
-    for (size_t index : order)
-        result.add(points[index]);
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        result.add(points[order[i]]);
+    }
 }
 
 /// One axis of the grid of `ST_SnapToGrid`.
@@ -659,9 +703,10 @@ void forceOrientation(const GeometryView & geometry, bool exterior_clockwise, Ge
         const size_t end = result.polygonEnd(polygon);
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterrupt();
             const bool must_be_clockwise = (i == begin) == exterior_clockwise;
             if (isRingClockwise(result.part(i)) != must_be_clockwise)
-                std::reverse(data + result.partBegin(i), data + result.partEnd(i));
+                reverseWithInterrupt(data + result.partBegin(i), data + result.partEnd(i));
         }
     }
 }
@@ -748,7 +793,10 @@ void reverse(const GeometryView & geometry, Geometry & result)
 
     Point * data = result.points.data();
     for (size_t i = 0; i < result.partCount(); ++i)
-        std::reverse(data + result.partBegin(i), data + result.partEnd(i));
+    {
+        checkInterrupt();
+        reverseWithInterrupt(data + result.partBegin(i), data + result.partEnd(i));
+    }
 }
 
 void forcePolygonCW(const GeometryView & geometry, Geometry & result)
@@ -779,8 +827,11 @@ void collectionExtract(const GeometryView & geometry, Geometry & result)
         case GeometryType::MultiLineString:
             result.clear(GeometryType::MultiLineString);
             for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
                 if (part.size != 0)
                     result.addPart(part.points());
+            }
             break;
 
         case GeometryType::MultiPolygon:
@@ -790,7 +841,10 @@ void collectionExtract(const GeometryView & geometry, Geometry & result)
                 if (rings.empty())
                     return;
                 for (const Part & ring : rings)
+                {
+                    checkInterrupt();
                     result.addPart(ring.points());
+                }
                 result.endPolygon();
             });
             break;
@@ -881,7 +935,10 @@ void normalize(const GeometryView & geometry, Geometry & result)
             Geometry & lines = scratch.elements;
             lines.assign(geometry);
             for (size_t i = 0; i < lines.partCount(); ++i)
+            {
+                checkInterrupt();
                 normalizeLine(lines.points.data() + lines.partBegin(i), lines.partEnd(i) - lines.partBegin(i));
+            }
 
             /// Descending; the empty lines are the last, as they have the least number of points.
             Vector<size_t> & order = scratch.order;
@@ -896,7 +953,10 @@ void normalize(const GeometryView & geometry, Geometry & result)
             result.clear(GeometryType::MultiLineString);
             result.points.reserve(lines.points.size());
             for (size_t line : order)
+            {
+                checkInterrupt();
                 result.addPart(lines.part(line));
+            }
             break;
         }
 
@@ -934,7 +994,10 @@ void normalize(const GeometryView & geometry, Geometry & result)
             for (size_t polygon : order)
             {
                 for (size_t i = polygons.polygonBegin(polygon); i < polygons.polygonEnd(polygon); ++i)
+                {
+                    checkInterrupt();
                     result.addPart(polygons.part(i));
+                }
                 result.endPolygon();
             }
             break;
@@ -980,6 +1043,7 @@ void removeRepeatedPointsWithTolerance(const GeometryView & geometry, Float64 to
                         result.polygon_ends[kept++] = end;
                     previous_end = end;
                 }
+                checkInterruptAfterPass(result.polygon_ends.size());
                 result.polygon_ends.resize(kept);
             }
             break;
@@ -1017,6 +1081,7 @@ bool segmentize(const GeometryView & geometry, Float64 max_segment_length, Geome
         result.add(points[0]);
         for (size_t i = 1; i < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const Point & from = points[i - 1];
             const Point & to = points[i];
             const Float64 dx = to.x - from.x;
@@ -1041,6 +1106,8 @@ bool segmentize(const GeometryView & geometry, Float64 max_segment_length, Geome
                 const Float64 divisor = static_cast<Float64>(count);
                 for (UInt64 j = 1; j < count; ++j)
                 {
+                    /// One segment can be split into millions of them.
+                    checkInterruptAtStep(j);
                     const Float64 step = static_cast<Float64>(j);
                     const Point point(from.x + dx * step / divisor, from.y + dy * step / divisor);
                     if (!(point == result.points.back()))
@@ -1101,17 +1168,20 @@ void snapToGridWithOrigin(
     if (dimensionOf(geometry.type) == Dimension::Pointlike)
     {
         result.assign(geometry);
-        for (Point & point : result.points)
+        forEachWithInterrupt(result.points, [&](Point & point)
+        {
             point = Point(axis_x.snap(point.x), axis_y.snap(point.y));
+        });
         return;
     }
 
     rebuildParts(geometry, EmptyElements::Drop, result, [&](PointsView points, bool is_ring)
     {
         const size_t begin = result.points.size();
-        for (const Point & point : points)
+        for (size_t i = 0; i < points.size(); ++i)
         {
-            const Point snapped(axis_x.snap(point.x), axis_y.snap(point.y));
+            checkInterruptAtStep(i);
+            const Point snapped(axis_x.snap(points[i].x), axis_y.snap(points[i].y));
             if (result.points.size() == begin || !(snapped == result.points.back()))
                 result.add(snapped);
         }
@@ -1124,8 +1194,7 @@ void snapToGridWithOrigin(
 void flipCoordinates(const GeometryView & geometry, Geometry & result)
 {
     result.assign(geometry);
-    for (Point & point : result.points)
-        std::swap(point.x, point.y);
+    forEachWithInterrupt(result.points, [](Point & point) { std::swap(point.x, point.y); });
 }
 
 void swapOrdinates(const GeometryView & geometry, std::string_view ordinates, Geometry & result)
@@ -1149,8 +1218,7 @@ void swapOrdinates(const GeometryView & geometry, std::string_view ordinates, Ge
     const int second = index_of(ordinates[1]);
     result.assign(geometry);
     if (first != second)
-        for (Point & point : result.points)
-            std::swap(point.x, point.y);
+        forEachWithInterrupt(result.points, [](Point & point) { std::swap(point.x, point.y); });
 }
 
 void scroll(const GeometryView & line, const GeometryView & point, Geometry & result)
@@ -1163,6 +1231,7 @@ void scroll(const GeometryView & line, const GeometryView & point, Geometry & re
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The line to scroll must be closed: its last point must be equal to the first one");
 
     const auto found = std::find(points.begin(), points.end(), start);
+    checkInterruptAfterPass(points.size());
     if (found == points.end())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The point to start the line from is not a point of the line");
     const size_t index = static_cast<size_t>(found - points.begin());
@@ -1184,23 +1253,23 @@ void quantizeCoordinatesXY(const GeometryView & geometry, Int64 precision_x, Int
     const Int64 digit_bits_x = digitBits(precision_x);
     const Int64 digit_bits_y = digitBits(precision_y);
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [&](Point & point)
     {
         point.x = quantizeCoordinate(point.x, digit_bits_x);
         point.y = quantizeCoordinate(point.y, digit_bits_y);
-    }
+    });
 }
 
 void shiftLongitude(const GeometryView & geometry, Geometry & result)
 {
     result.assign(geometry);
-    for (Point & point : result.points)
+    forEachWithInterrupt(result.points, [](Point & point)
     {
         if (point.x < 0)
             point.x += 360;
         else if (point.x > 180)
             point.x -= 360;
-    }
+    });
 }
 
 bool lineExtend(const GeometryView & line, Float64 distance_forward, Geometry & result)
@@ -1216,13 +1285,14 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
 
     result.clear(GeometryType::LineString);
 
+    /// The lengths are added in the order of the segments.
     Float64 length = 0;
-    for (size_t i = 1; i < points.size(); ++i)
+    forEachIndexWithInterrupt(1, points.size(), [&](size_t i)
     {
         const Float64 dx = points[i].x - points[i - 1].x;
         const Float64 dy = points[i].y - points[i - 1].y;
         length += std::sqrt(dx * dx + dy * dy);
-    }
+    });
     /// A line without length has no direction, and it is returned whatever the distances are, as PostGIS does.
     /// (Not for NaN: PostGIS extends such a line, to a point with NaN.)
     if (length <= 0)
@@ -1241,6 +1311,7 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
         /// The first point that is not the start gives the direction.
         for (size_t i = 1; i < points.size(); ++i)
         {
+            checkInterruptAtStep(i);
             if (!(points[i] == points.front()))
             {
                 result.add(extendSegment(points[i], points.front(), distance_backward));
@@ -1253,6 +1324,7 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
     {
         for (size_t i = points.size() - 1; i > 0; --i)
         {
+            checkInterruptAtStep(i);
             if (!(points[i - 1] == points.back()))
             {
                 result.add(extendSegment(points[i - 1], points.back(), distance_forward));
@@ -1280,13 +1352,13 @@ void removeSmallParts(const GeometryView & geometry, Float64 min_size_x, Float64
         Float64 x_max = points[0].x;
         Float64 y_min = points[0].y;
         Float64 y_max = points[0].y;
-        for (const Point & point : points)
+        forEachWithInterrupt(points, [&](const Point & point)
         {
             x_min = std::min(x_min, point.x);
             x_max = std::max(x_max, point.x);
             y_min = std::min(y_min, point.y);
             y_max = std::max(y_max, point.y);
-        }
+        });
         if ((min_size_x > 0 && x_max - x_min < min_size_x) || (min_size_y > 0 && y_max - y_min < min_size_y))
             return false;
 

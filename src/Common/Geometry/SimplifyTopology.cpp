@@ -262,6 +262,7 @@ public:
         size_t total = 0;
         for (const Part & part : geometry.parts)
             total += part.size;
+        checkInterruptAfterPass(geometry.parts.size());
         /// The indexes of the points and of the slots after them are 32-bit.
         if (total >= dead_slot - 2 * run_size)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points to simplify: {}", total);
@@ -271,6 +272,7 @@ public:
         part_lines.reserve(geometry.parts.size());
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             /// A line of one point has no segments: it is copied to the result as it is.
             if (part.size < 2)
             {
@@ -280,7 +282,7 @@ public:
 
             Line line;
             line.begin = static_cast<UInt32>(points.size());
-            points.insert(points.end(), part.data, part.data + part.size);
+            appendWithInterrupt(points, part.data, part.data + part.size);
             line.end = static_cast<UInt32>(points.size());
             line.min_size = part.data[0] == part.data[part.size - 1] ? 4 : 2;
             line.is_ring = is_areal;
@@ -289,19 +291,21 @@ public:
             lines.push_back(line);
         }
 
-        slot_end.resize(points.size());
+        resizeWithInterrupt(slot_end, points.size());
         Vector<Box> boxes;
         Vector<UInt32> weights;
         for (Line & line : lines)
         {
+            checkInterrupt();
             line.first_run = static_cast<UInt32>(run_first.size());
             const UInt32 last = line.end - 1;
-            for (UInt32 slot = line.begin; slot < last; ++slot)
-                slot_end[slot] = slot + 1;
+            forEachIndexWithInterrupt(line.begin, last, [&](size_t slot) { slot_end[slot] = static_cast<UInt32>(slot + 1); });
             slot_end[last] = dead_slot;
 
             for (UInt32 first = line.begin; first < last; first += run_size)
             {
+                /// A run is a step: a line of millions of points has hundreds of thousands of them.
+                checkInterrupt();
                 const UInt32 count = std::min(run_size, last - first);
                 Box box(points[first], points[first]);
                 for (UInt32 i = first + 1; i <= first + count; ++i)
@@ -321,9 +325,9 @@ public:
             boxes.clear();
             for (const Line & line : lines)
             {
+                checkInterrupt();
                 Box box(points[line.begin], points[line.begin]);
-                for (UInt32 i = line.begin + 1; i < line.end; ++i)
-                    expandBox(box, points[i]);
+                forEachIndexWithInterrupt(line.begin + 1, line.end, [&](size_t i) { expandBox(box, points[i]); });
                 boxes.push_back(box);
             }
             line_index.build(boxes);
@@ -348,7 +352,10 @@ public:
         }
         const Line & line = lines[part_lines[part_number]];
         for (size_t i = line.result_begin; i < line.result_end; ++i)
+        {
+            checkInterruptAtStep(i);
             result.add(points[result_points[i]]);
+        }
     }
 
 private:
@@ -427,13 +434,15 @@ private:
             return true;
 
         Box section_box(a, a);
-        for (UInt32 i = from + 1; i <= to; ++i)
-            expandBox(section_box, points[i]);
+        forEachIndexWithInterrupt(from + 1, static_cast<size_t>(to) + 1, [&](size_t i) { expandBox(section_box, points[i]); });
         return !hasJump(line_number, section_box, a, b, [&](const Point & point)
         {
             bool is_odd = false;
             for (UInt32 i = from; i < to; ++i)
+            {
+                checkInterruptAtStep(i);
                 is_odd ^= crossesRay(point, points[i], points[i + 1]);
+            }
             return is_odd;
         });
     }
@@ -442,12 +451,12 @@ private:
     void flatten(const Line & line, UInt32 from, UInt32 to)
     {
         slot_end[from] = to;
-        for (UInt32 slot = from + 1; slot < to; ++slot)
-            slot_end[slot] = dead_slot;
+        forEachIndexWithInterrupt(from + 1, to, [&](size_t slot) { slot_end[slot] = dead_slot; });
 
         const size_t last_run = runOf(line, to - 1);
         for (size_t run = runOf(line, from + 1); run <= last_run; ++run)
         {
+            checkInterruptAtStep(run);
             const UInt32 dead_begin = std::max(run_first[run], from + 1);
             const UInt32 dead_end = std::min({run_first[run] + run_size, run_first[run + 1], to});
             segment_index.decrease(run, dead_end - dead_begin);
@@ -497,16 +506,18 @@ private:
             Float64 max_distance = -1.0;
             UInt32 farthest = from;
             {
+                /// The points of the section are counted above, but a section of millions of points
+                /// is a long loop by itself.
                 const SegmentDistance segment(points[from], points[to]);
-                for (UInt32 i = from + 1; i < to; ++i)
+                forEachIndexWithInterrupt(from + 1, to, [&](size_t i)
                 {
                     const Float64 point_distance = segment.to(points[i]);
                     if (point_distance > max_distance)
                     {
                         max_distance = point_distance;
-                        farthest = i;
+                        farthest = static_cast<UInt32>(i);
                     }
-                }
+                });
             }
 
             /// No distance is a number: the coordinates are so large that the calculation overflows.
@@ -514,7 +525,10 @@ private:
             if (farthest == from)
             {
                 for (UInt32 i = from + 1; i <= to; ++i)
+                {
+                    checkInterruptAtStep(i);
                     result_points.push_back(i);
+                }
                 segment_count += to - from;
                 continue;
             }
@@ -610,7 +624,10 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
     {
         result.clear(point_count == 1 ? GeometryType::Point : GeometryType::MultiPoint);
         for (const Part & part : geometry.parts)
+        {
+            checkInterrupt();
             result.add(part.points());
+        }
         return;
     }
 
@@ -623,6 +640,7 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
     bool is_in_empty_polygon = false;
     for (size_t i = 0; i < geometry.parts.size(); ++i)
     {
+        checkInterrupt();
         const Part & part = geometry.parts[i];
         const bool starts_polygon = is_areal && (i == 0 || part.starts_polygon);
         if (starts_polygon)
@@ -651,6 +669,7 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
         result.clear(is_single ? GeometryType::LineString : GeometryType::MultiLineString);
         for (size_t i = 0; i < parts.size(); ++i)
         {
+            checkInterrupt();
             simplifier.appendResult(i, parts[i], result);
             if (!is_single)
                 result.endPart();
@@ -669,6 +688,7 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
     result.clear(is_single ? GeometryType::Polygon : GeometryType::MultiPolygon);
     for (size_t i = 0; i < parts.size(); ++i)
     {
+        checkInterrupt();
         if (!is_single && i != 0 && parts[i].starts_polygon)
             result.endPolygon();
         simplifier.appendResult(i, parts[i], result);

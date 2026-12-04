@@ -84,8 +84,9 @@ public:
         if (site_count > max_sites)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points for a triangulation: {}", site_count);
 
+        /// Tens of millions of sites are copied in blocks, with a look at the query between them.
         vertices.reserve(site_count + 3);
-        vertices.assign(sites_.begin(), sites_.end());
+        appendWithInterrupt(vertices, sites_);
 
         const Float64 delta_x = envelope.max_corner.x - envelope.min_corner.x;
         const Float64 delta_y = envelope.max_corner.y - envelope.min_corner.y;
@@ -293,7 +294,7 @@ private:
         group_bounds.reserve(group_count - 1);
         for (size_t group = 1; group < group_count; ++group)
             group_bounds.push_back(sample[group * sample_size / group_count]);
-        group_edges.assign(group_count, no_edge);
+        assignWithInterrupt(group_edges, group_count, no_edge);
     }
 
     [[nodiscard]] size_t groupOf(const Point & p) const

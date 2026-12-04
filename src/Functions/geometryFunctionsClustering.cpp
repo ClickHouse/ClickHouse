@@ -5,6 +5,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/Geometry/ClipByBox.h>
 #include <Common/Geometry/Clustering.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Subdivide.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -50,18 +51,22 @@ void insertClusterNumbers(const Geo::Vector<Int64> & clusters, IColumn & result)
 
     /// The kernel does not take so many geometries that their clusters cannot be numbered, but the division of clusters
     /// by a radius adds numbers. Checked before the column is touched.
-    for (const Int64 cluster : clusters)
-        if (cluster > std::numeric_limits<Int32>::max())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many clusters: the number of a cluster is {}", cluster);
+    for (size_t i = 0; i < clusters.size(); ++i)
+    {
+        Geo::checkInterruptAtStep(i);
+        if (clusters[i] > std::numeric_limits<Int32>::max())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many clusters: the number of a cluster is {}", clusters[i]);
+    }
 
+    /// The query is looked at between the numbers: the column is not used after an exception.
     numbers.reserve(numbers.size() + clusters.size());
     null_map.reserve(null_map.size() + clusters.size());
-    for (const Int64 cluster : clusters)
+    Geo::forEachWithInterrupt(clusters, [&](Int64 cluster)
     {
         const bool is_null = cluster < 0;
         numbers.push_back(is_null ? 0 : static_cast<Int32>(cluster));
         null_map.push_back(is_null);
-    }
+    });
     array.getOffsets().push_back(numbers.size());
 }
 

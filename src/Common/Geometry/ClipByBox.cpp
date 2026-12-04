@@ -95,6 +95,7 @@ int locateInRing(const Point & point, PointsView ring)
     bool inside = false;
     for (size_t i = 1; i < ring.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const Point & a = ring[i - 1];
         const Point & b = ring[i];
         if (a == point || b == point)
@@ -126,6 +127,7 @@ bool isHoleInRing(PointsView hole, PointsView ring)
 {
     for (const Point & point : hole)
     {
+        checkInterrupt();
         const int location = locateInRing(point, ring);
         if (location != 0)
             return location > 0;
@@ -136,13 +138,13 @@ bool isHoleInRing(PointsView hole, PointsView ring)
 Box boxOf(PointsView points)
 {
     Box box(points[0], points[0]);
-    for (const Point & point : points)
+    forEachWithInterrupt(points, [&](const Point & point)
     {
         box.min_corner.x = std::min(box.min_corner.x, point.x);
         box.min_corner.y = std::min(box.min_corner.y, point.y);
         box.max_corner.x = std::max(box.max_corner.x, point.x);
         box.max_corner.y = std::max(box.max_corner.y, point.y);
-    }
+    });
     return box;
 }
 
@@ -153,6 +155,7 @@ Box boxOf(const GeometryView & geometry)
     Box box;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         const Box part_box = boxOf(part.points());
@@ -212,9 +215,13 @@ bool isInsideSideAlongAxis(const Point & before, const Point & point, const Poin
 /// Adds the points to the ring that starts at `begin`, without the points that repeat the previous one.
 void appendWithoutRepeats(Detail::ClipRings & rings, size_t begin, PointsView points)
 {
-    for (const Point & point : points)
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        checkInterruptAtStep(i);
+        const Point & point = points[i];
         if (rings.points.size() == begin || !(rings.points.back() == point))
             rings.points.push_back(point);
+    }
 }
 
 
@@ -223,9 +230,14 @@ void clipPoints(const GeometryView & geometry, const Box & box, Geometry & resul
 {
     result.clear(GeometryType::MultiPoint);
     for (const Part & part : geometry.parts)
-        for (const Point & point : part.points())
+    {
+        checkInterrupt();
+        forEachWithInterrupt(part.points(), [&](const Point & point)
+        {
             if (point.x > box.min_corner.x && point.x < box.max_corner.x && point.y > box.min_corner.y && point.y < box.max_corner.y)
                 result.add(point);
+        });
+    }
 }
 
 /// Cuts the segment by the box with its border. Returns false if nothing is left.
@@ -274,8 +286,10 @@ void clipLines(const GeometryView & geometry, const Box & box, Geometry & result
 
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         for (size_t i = 1; i < part.size; ++i)
         {
+            checkInterruptAtStep(i);
             Point a = part.data[i - 1];
             Point b = part.data[i];
             bool a_moved = false;
@@ -317,6 +331,7 @@ void clipPolygons(const GeometryView & geometry, const Box & geometry_box, const
     bool has_holes = false;
     for (const Part & part : geometry.parts)
     {
+        checkInterrupt();
         Detail::appendOrientedRing(part.points(), part.starts_polygon, rings);
         if (!part.starts_polygon)
             has_holes = true;
@@ -361,9 +376,15 @@ void clipPolygons(const GeometryView & geometry, const Box & geometry_box, const
 bool Detail::hasNaN(const GeometryView & geometry)
 {
     for (const Part & part : geometry.parts)
-        for (const Point & point : part.points())
-            if (std::isnan(point.x) || std::isnan(point.y))
+    {
+        checkInterrupt();
+        for (size_t i = 0; i < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
+            if (std::isnan(part.data[i].x) || std::isnan(part.data[i].y))
                 return true;
+        }
+    }
     return false;
 }
 
@@ -384,18 +405,22 @@ bool Detail::insertTouchPoints(ClipRings & rings)
     /// in the edges of the other rings whose boxes it is in. With one index of all edges a vertex of a ring with long
     /// edges would go through many edges of its own ring.
     constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
-    Vector<Box> boxes(count);
+    Vector<Box> boxes;
+    resizeWithInterrupt(boxes, count);
     Vector<Box> ring_boxes(ring_count);
+    checkInterruptAfterPass(ring_count);
     Vector<BoxIndex> edge_indexes;
     edge_indexes.reserve(ring_count);
     size_t begin = 0;
     for (size_t ring = 0; ring < ring_count; ++ring)
     {
+        checkInterrupt();
         const size_t end = rings.ring_ends[ring];
         Box & ring_box = ring_boxes[ring];
         ring_box = Box(Point(infinity, infinity), Point(-infinity, -infinity));
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i);
             if (i + 1 == end)
             {
                 /// A box that contains nothing.
@@ -428,10 +453,12 @@ bool Detail::insertTouchPoints(ClipRings & rings)
     begin = 0;
     for (size_t ring = 0; ring < ring_count; ++ring)
     {
+        checkInterrupt();
         /// The last point of a ring is its first point again.
         const size_t end = rings.ring_ends[ring];
         for (size_t i = begin; i + 1 < end; ++i)
         {
+            checkInterruptAtStep(i);
             const Point & point = points[i];
             /// The calls of the index return false: all rings and all edges are looked at.
             [[maybe_unused]] const bool is_stopped = ring_index.anyOfBoxesContaining(point.x, point.y, [&](size_t other)
@@ -482,6 +509,7 @@ bool Detail::insertTouchPoints(ClipRings & rings)
     size_t ring = 0;
     for (size_t i = 0; i < count; ++i)
     {
+        checkInterruptAtStep(i);
         new_points.push_back(points[i]);
         for (; next_touch < touches.size() && touches[next_touch].edge == i; ++next_touch)
         {
@@ -507,8 +535,10 @@ Float64 Detail::doubledClockwiseArea(PointsView ring)
     /// The coordinates are taken relative to the first point: a small ring far from the origin keeps its precision.
     const Point & origin = ring[0];
     Float64 sum = 0;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i)
+    {
         sum += (ring[i + 1].x - origin.x) * (ring[i].y - origin.y) - (ring[i].x - origin.x) * (ring[i + 1].y - origin.y);
+    });
     return sum;
 }
 
@@ -518,20 +548,19 @@ void Detail::appendOrientedRing(PointsView ring, bool is_exterior, ClipRings & r
         return;
 
     const size_t begin = rings.points.size();
-    rings.points.insert(rings.points.end(), ring.begin(), ring.end());
+    appendWithInterrupt(rings.points, ring);
     if (!(ring.front() == ring.back()))
         rings.points.push_back(ring.front());
 
     const Float64 area = doubledClockwiseArea(PointsView(rings.points.data() + begin, rings.points.size() - begin));
     if (is_exterior ? area < 0 : area > 0)
-        std::reverse(rings.points.begin() + begin, rings.points.end());
+        reverseWithInterrupt(rings.points.data() + begin, rings.points.data() + rings.points.size());
     finishRing(rings, begin);
 }
 
 Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const ClipHalfPlane & half_plane, ClipRings & output)
 {
     checkPointCount(input);
-    checkInterrupt(input.points.size());
     const LineFrame frame(half_plane);
     ClipOutcome outcome;
 
@@ -555,21 +584,26 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
     for (size_t ring_index = 0; ring_index < input.ringCount(); ++ring_index)
     {
         const PointsView ring = input.ring(ring_index);
+        /// A ring is a step, and so is every point of it: the points are counted here, for both loops over them,
+        /// so that a geometry of thousands of rings of thousands of points looks at the query between its rings.
+        checkInterrupt(1 + ring.size());
         if (ring.size() < 4)
             continue;
 
         /// The points of the ring without the last one, which repeats the first one.
         const size_t count = ring.size() - 1;
 
+        /// Only a ring that is longer than what is between two looks at the query looks at it on its way.
         bool has_inside = false;
         size_t first_not_inside = count;
-        for (size_t i = 0; i < count; ++i)
+        findIndexInCountedLoop(0, count, [&](size_t i)
         {
             if (frame.isInside(ring[i]))
                 has_inside = true;
             else if (first_not_inside == count)
                 first_not_inside = i;
-        }
+            return false;
+        });
 
         /// Only the rings that have something strictly inside the half-plane give something:
         /// a ring that touches the line from the other side does not.
@@ -590,7 +624,7 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
         /// The walk starts from a point that is not inside, so it starts between two pieces.
         Piece piece;
         piece.ring = ring_index;
-        for (size_t step = 0; step < count; ++step)
+        findIndexInCountedLoop(0, count, [&](size_t step)
         {
             const size_t index = first_not_inside + step < count ? first_not_inside + step : first_not_inside + step - count;
             const Point & a = ring[index];
@@ -617,7 +651,8 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
                 add_event(end, a, false);
                 pieces.push_back(piece);
             }
-        }
+            return false;
+        });
     }
 
     if (pieces.empty())
@@ -645,11 +680,12 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
 
     /// For a valid polygon ends and starts alternate along the line. Otherwise a start takes the last end that
     /// is still open, and what is left is joined in any order: there are as many ends as starts.
-    next_piece.assign(pieces.size(), none);
+    assignWithInterrupt(next_piece, pieces.size(), none);
     open_ends.clear();
     unmatched_starts.clear();
     for (size_t i = 0; i < events.size(); ++i)
     {
+        checkInterruptAtStep(i);
         const Event & event = events[i];
         /// Pieces meet in a point of the line. If it is only an end and the start that takes it, they are joined
         /// there and the ring goes through the point once. Otherwise a ring can go through it more than once.
@@ -674,10 +710,12 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
     }
     for (size_t i = 0; i < open_ends.size(); ++i)
         next_piece[open_ends[i]] = unmatched_starts[i];
+    checkInterruptAfterPass(open_ends.size());
 
     /// Every piece has one piece after it and one before it: the pieces make cycles, and a cycle is a ring.
     for (size_t first = 0; first < pieces.size(); ++first)
     {
+        checkInterruptAtStep(first);
         if (pieces[first].end == 0)
             continue;
 
@@ -685,6 +723,7 @@ Detail::ClipOutcome Detail::RingClipper::clip(const ClipRings & input, const Cli
         size_t current = first;
         while (pieces[current].end != 0)
         {
+            checkInterrupt();
             Piece & piece = pieces[current];
             appendWithoutRepeats(output, begin, PointsView(piece_points.data() + piece.begin, piece.end - piece.begin));
             /// Rings of the input that are joined into one can have a common point (a hole can touch another ring).
@@ -723,11 +762,15 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
     next.reserve(input.points.size());
     for (size_t ring_index = 0; ring_index < input.ringCount(); ++ring_index)
     {
+        checkInterrupt();
         const PointsView ring = input.ring(ring_index);
         const size_t begin = points.size();
         for (size_t i = 0; i + 1 < ring.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             if (points.size() == begin || !(points.back() == ring[i]))
                 points.push_back(ring[i]);
+        }
         while (points.size() > begin + 1 && points.back() == points[begin])
             points.pop_back();
 
@@ -737,7 +780,10 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
             continue;
         }
         for (size_t i = begin; i < points.size(); ++i)
+        {
+            checkInterruptAtStep(i);
             next.push_back(static_cast<UInt32>(i + 1 == points.size() ? begin : i + 1));
+        }
     }
 
     const size_t count = points.size();
@@ -746,12 +792,16 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
     output.points.reserve(count + input.ringCount());
 
     Vector<UInt32> previous(count);
+    checkInterruptAfterPass(count);
     for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
         previous[next[i]] = static_cast<UInt32>(i);
+    }
 
     Vector<UInt32> order(count);
-    for (size_t i = 0; i < count; ++i)
-        order[i] = static_cast<UInt32>(i);
+    checkInterruptAfterPass(count);
+    forEachIndexWithInterrupt(0, count, [&](size_t i) { order[i] = static_cast<UInt32>(i); });
     interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
         if (points[a].x != points[b].x)
@@ -775,10 +825,13 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
     };
     Vector<Ray> rays;
     Vector<UInt32> group(count, none);
+    checkInterruptAfterPass(count);
     Vector<UInt32> successor = next;
+    checkInterruptAfterPass(count);
     UInt32 group_count = 0;
     for (size_t begin = 0; begin < count;)
     {
+        checkInterrupt();
         size_t end = begin + 1;
         while (end < count && points[order[end]] == points[order[begin]])
             ++end;
@@ -788,6 +841,7 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
             rays.clear();
             for (size_t i = begin; i < end; ++i)
             {
+                checkInterrupt();
                 const UInt32 vertex = order[i];
                 group[vertex] = group_count;
                 rays.push_back(Ray{pseudoAngle(points[vertex], points[previous[vertex]]), vertex, false});
@@ -816,6 +870,7 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
                 for (size_t i = 0; i < rays.size(); ++i)
                     if (!rays[i].is_outgoing)
                         successor[rays[i].vertex] = next[rays[i + 1 == rays.size() ? 0 : i + 1].vertex];
+            checkInterruptAfterPass(rays.size());
         }
         begin = end;
     }
@@ -824,6 +879,7 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
     /// The ring is walked, and when it comes to a point where it has been, the part of the path from that time
     /// is a ring by itself: it is written and taken out of the path.
     Vector<UInt8> is_passed(count, 0);
+    checkInterruptAfterPass(count);
     /// For a group: the place of its point in the path, if it is there.
     Vector<UInt32> place(group_count, none);
     Vector<UInt32> path;
@@ -837,6 +893,7 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
         const size_t begin = output.points.size();
         for (size_t i = 0; i < size; ++i)
         {
+            checkInterruptAtStep(i);
             const UInt32 vertex = path[from + i];
             const Point & point = points[vertex];
             if (!keep_touch_points && group[vertex] != none && size > 3)
@@ -855,12 +912,14 @@ bool Detail::normalizeRings(const ClipRings & input, bool keep_touch_points, Cli
 
     for (size_t first = 0; first < count; ++first)
     {
+        checkInterruptAtStep(first);
         if (is_passed[first])
             continue;
 
         path.clear();
         for (UInt32 vertex = static_cast<UInt32>(first); !is_passed[vertex]; vertex = successor[vertex])
         {
+            checkInterrupt();
             is_passed[vertex] = 1;
             const UInt32 point_group = group[vertex];
             if (point_group != none && place[point_group] != none)
@@ -899,6 +958,7 @@ void Detail::assemblePolygons(const ClipRings & rings, Geometry & result)
     Vector<Float64> areas(ring_count);
     for (size_t i = 0; i < ring_count; ++i)
     {
+        checkInterrupt();
         areas[i] = doubledClockwiseArea(rings.ring(i));
         if (areas[i] > 0)
             exteriors.push_back(static_cast<UInt32>(i));
@@ -912,13 +972,16 @@ void Detail::assemblePolygons(const ClipRings & rings, Geometry & result)
     if (exteriors.size() == 1)
     {
         /// A valid polygon has its holes inside.
-        exterior_of_hole.assign(holes.size(), 0);
+        assignWithInterrupt(exterior_of_hole, holes.size(), 0);
     }
     else if (!holes.empty())
     {
         Vector<Box> boxes(exteriors.size());
         for (size_t i = 0; i < exteriors.size(); ++i)
+        {
+            checkInterrupt();
             boxes[i] = boxOf(rings.ring(exteriors[i]));
+        }
 
         for (size_t i = 0; i < holes.size(); ++i)
         {
@@ -967,13 +1030,18 @@ void Detail::assemblePolygons(const ClipRings & rings, Geometry & result)
         next_hole[i - 1] = first_hole[exterior];
         first_hole[exterior] = static_cast<UInt32>(i - 1);
     }
+    checkInterruptAfterPass(holes.size());
 
     result.points.reserve(rings.points.size());
     for (size_t i = 0; i < exteriors.size(); ++i)
     {
+        checkInterrupt();
         result.addPart(rings.ring(exteriors[i]));
         for (UInt32 hole = first_hole[i]; hole != none; hole = next_hole[hole])
+        {
+            checkInterrupt();
             result.addPart(rings.ring(holes[hole]));
+        }
         result.endPolygon();
     }
 }

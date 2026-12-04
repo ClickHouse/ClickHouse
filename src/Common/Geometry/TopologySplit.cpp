@@ -60,16 +60,25 @@ const char * nameOfType(GeometryType type)
 void checkFinite(const GeometryView & geometry)
 {
     for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
             if (!std::isfinite(part.data[i].x) || !std::isfinite(part.data[i].y))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The coordinates of a geometry must be finite numbers");
+        }
+    }
 }
 
 /// The pieces are written over the geometries that `result` already has, to keep their memory.
 Geometry & nextPiece(Vector<Geometry> & result, size_t & count, GeometryType type)
 {
     if (count == result.size())
+    {
+        growIfFullWithInterrupt(result);
         result.emplace_back();
+    }
     Geometry & piece = result[count];
     ++count;
     piece.clear(type);
@@ -79,13 +88,13 @@ Geometry & nextPiece(Vector<Geometry> & result, size_t & count, GeometryType typ
 Box boxOf(PointsView points)
 {
     Box box(points[0], points[0]);
-    for (const Point & point : points)
+    forEachWithInterrupt(points, [&](const Point & point)
     {
         box.min_corner.x = std::min(box.min_corner.x, point.x);
         box.min_corner.y = std::min(box.min_corner.y, point.y);
         box.max_corner.x = std::max(box.max_corner.x, point.x);
         box.max_corner.y = std::max(box.max_corner.y, point.y);
-    }
+    });
     return box;
 }
 
@@ -105,6 +114,7 @@ void makeBoundary(const GeometryView & areal, Geometry & lines)
     lines.clear(GeometryType::MultiLineString);
     for (const Part & part : areal.parts)
     {
+        checkInterrupt();
         if (part.size == 0)
             continue;
         lines.add(part.points());
@@ -184,9 +194,12 @@ Float64 ringArea(PointsView ring)
         return 0;
     /// The coordinates are taken relative to the first point, for a more precise sum.
     const Point & origin = ring[0];
+    /// The terms are added in the order of the points.
     Float64 sum = 0;
-    for (size_t i = 1; i + 1 < ring.size(); ++i)
+    forEachIndexWithInterrupt(1, ring.size() - 1, [&](size_t i)
+    {
         sum += (ring[i].x - origin.x) * (ring[i + 1].y - origin.y) - (ring[i + 1].x - origin.x) * (ring[i].y - origin.y);
+    });
     return std::abs(sum) / 2;
 }
 
@@ -195,7 +208,10 @@ Float64 polygonArea(const Geometry & polygon)
 {
     Float64 area = 0;
     for (size_t i = 0; i < polygon.partCount(); ++i)
+    {
+        checkInterrupt();
         area += i == 0 ? ringArea(polygon.part(i)) : -ringArea(polygon.part(i));
+    }
     return area;
 }
 
@@ -212,11 +228,13 @@ bool splitByPoint(PointsView line, const Point & point, Geometry & first, Geomet
     if (line.size() < 2)
         return false;
 
-    /// Every point of a blade of many points goes through the piece that it is in the box of.
+    /// Every point of a blade of many points goes through the piece that it is in the box of: the points of a piece
+    /// are steps. A piece of millions of points is also looked at in its loops.
     checkInterrupt(line.size());
     size_t segment = npos;
     for (size_t i = 0; i + 1 < line.size(); ++i)
     {
+        checkInterruptAtStep(i);
         if (isOnSegment(point, line[i], line[i + 1]))
         {
             segment = i;
@@ -232,20 +250,29 @@ bool splitByPoint(PointsView line, const Point & point, Geometry & first, Geomet
     {
         bool is_end = true;
         for (size_t i = next + 1; i < line.size() && is_end; ++i)
+        {
+            checkInterruptAtStep(i);
             is_end = line[i] == point;
+        }
         if (is_end)
             return false;
     }
 
     first.clear(GeometryType::LineString);
     for (size_t i = 0; i <= segment; ++i)
+    {
+        checkInterruptAtStep(i);
         appendDistinct(first, line[i]);
+    }
     appendDistinct(first, point);
 
     second.clear(GeometryType::LineString);
     second.add(point);
     for (size_t i = next; i < line.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         appendDistinct(second, line[i]);
+    }
     return true;
 }
 
@@ -286,13 +313,16 @@ struct SegmentIndex
         boxes.clear();
         for (const Part & part : geometry.parts)
         {
+            checkInterrupt();
             for (size_t i = 1; i < part.size; ++i)
             {
+                checkInterruptAtStep(i);
                 if (part.data[i - 1] == part.data[i])
                     continue;
-                ends.push_back(part.data[i - 1]);
-                ends.push_back(part.data[i]);
-                boxes.push_back(boxOf(part.data[i - 1], part.data[i]));
+                /// A line of tens of millions of segments: these arrays are gigabytes.
+                pushBackWithInterrupt(ends, part.data[i - 1]);
+                pushBackWithInterrupt(ends, part.data[i]);
+                pushBackWithInterrupt(boxes, boxOf(part.data[i - 1], part.data[i]));
             }
         }
         tree.build(boxes);
@@ -333,7 +363,10 @@ struct SegmentIndex
         {
             checkInterrupt(boxes.size());
             for (size_t id = 0; id < boxes.size(); ++id)
+            {
+                checkInterruptAtStep(id);
                 consider(static_cast<UInt32>(id));
+            }
         }
         const size_t chosen = first != npos ? first : nearest;
         if (chosen == npos)
@@ -478,7 +511,10 @@ void TopologySplitter::Impl::split(
             if (input.type == GeometryType::MultiLineString)
             {
                 for (const Part & part : input.parts)
+                {
+                    checkInterrupt();
                     splitLine(engine, part.points(), blade, result, count);
+                }
             }
             else
                 splitLine(engine, input.parts.empty() ? PointsView() : input.parts[0].points(), blade, result, count);
@@ -494,9 +530,11 @@ void TopologySplitter::Impl::split(
             size_t begin = 0;
             while (begin < input.parts.size())
             {
+                checkInterrupt();
                 size_t end = begin + 1;
                 while (end < input.parts.size() && !input.parts[end].starts_polygon)
                     ++end;
+                checkInterruptAfterPass(end - begin);
                 splitPolygon(input.parts.subspan(begin, end - begin), blade, result, count);
                 begin = end;
             }
@@ -545,6 +583,7 @@ void TopologySplitter::Impl::splitLineByPoints(PointsView line, const GeometryVi
 
     for (const Part & part : blade.parts)
     {
+        checkInterrupt();
         for (size_t i = 0; i < part.size; ++i)
         {
             const Point & point = part.data[i];
@@ -554,6 +593,7 @@ void TopologySplitter::Impl::splitLineByPoints(PointsView line, const GeometryVi
             /// the point is at the end of one of them and at the start of the other, so they are not cut again.
             for (size_t j = base; j < count; ++j)
             {
+                checkInterruptAtStep(j - base);
                 if (!contains(piece_boxes[j - base], point) || !splitByPoint(result[j].points, point, first_half, second_half))
                     continue;
                 std::swap(nextPiece(result, count, GeometryType::LineString).points, first_half.points);
@@ -577,6 +617,7 @@ void TopologySplitter::Impl::splitLineByLines(
     run_begin.clear();
     for (size_t i = 0; i < line.size(); ++i)
     {
+        checkInterruptAtStep(i);
         if (vertices.empty() || !(line[i] == vertices.back()))
         {
             vertices.push_back(line[i]);
@@ -613,6 +654,7 @@ void TopologySplitter::Impl::splitLineByLines(
             bool is_new = std::find(crossing.points.begin(), crossing.points.end(), point) == crossing.points.end();
             for (size_t i = 0; i + 1 < vertices.size() && is_new; ++i)
             {
+                checkInterruptAtStep(i);
                 if (isOnSegment(point, vertices[i], vertices[i + 1]))
                 {
                     crossing.points.push_back(point);
@@ -653,17 +695,24 @@ void TopologySplitter::Impl::splitLineByLines(
 void TopologySplitter::Impl::findOccurrences()
 {
     Float64 magnitude = 0;
-    for (const Point & point : vertices)
+    const auto add_to_magnitude = [&](const Point & point)
+    {
         magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
-    for (const Point & point : crossing.points)
-        magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
+    };
+    forEachWithInterrupt(vertices, add_to_magnitude);
+    forEachWithInterrupt(crossing.points, add_to_magnitude);
     /// An intersection point is within a unit of the last place of the magnitude from the segments it is on.
     const Float64 tolerance = magnitude * 0x1p-49;
     const Float64 tolerance2 = tolerance * tolerance;
 
+    /// The boxes of the segments of a line of tens of millions of points are gigabytes: the array is filled
+    /// in its place, in blocks.
     boxes.clear();
-    for (size_t i = 0; i + 1 < vertices.size(); ++i)
-        boxes.push_back(boxOf(vertices[i], vertices[i + 1]));
+    const size_t segment_count = vertices.empty() ? 0 : vertices.size() - 1;
+    resizeWithInterrupt(boxes, segment_count);
+    Box * const box_data = boxes.data();
+    const Point * const vertex_data = vertices.data();
+    forEachIndexWithInterrupt(0, segment_count, [&](size_t i) { box_data[i] = boxOf(vertex_data[i], vertex_data[i + 1]); });
     tree.build(boxes);
 
     occurrences.clear();
@@ -711,6 +760,7 @@ void TopologySplitter::Impl::findOccurrences()
             Projection best_projection = project(point, vertices[0], vertices[1]);
             for (size_t segment = 1; segment + 1 < vertices.size(); ++segment)
             {
+                checkInterruptAtStep(segment);
                 const Projection projection = project(point, vertices[segment], vertices[segment + 1]);
                 if (projection.distance2 < best_projection.distance2)
                 {
@@ -721,9 +771,12 @@ void TopologySplitter::Impl::findOccurrences()
             add(best, best_projection.t);
         }
 
+        /// The occurrences of a point that are equivalent are equal in every field, so any order of them will do.
         const auto group = occurrences.begin() + static_cast<std::ptrdiff_t>(begin);
-        std::sort(group, occurrences.end(), isBefore);
+        const size_t group_size = occurrences.size() - begin;
+        interruptibleSort(group, occurrences.end(), isBefore);
         occurrences.erase(std::unique(group, occurrences.end(), isSamePlace), occurrences.end());
+        checkInterruptAfterPass(group_size);
     }
     group_begin.push_back(static_cast<UInt32>(occurrences.size()));
 }
@@ -737,7 +790,10 @@ bool TopologySplitter::Impl::hasInteriorIntersection(const GeometryView & blade)
     {
         blade_vertices.clear();
         for (const Part & part : blade.parts)
-            blade_vertices.insert(blade_vertices.end(), part.data, part.data + part.size);
+        {
+            checkInterrupt();
+            appendWithInterrupt(blade_vertices, part.data, part.data + part.size);
+        }
         /// Equivalent points are equal.
         interruptibleSort(blade_vertices.begin(), blade_vertices.end(), isLess);
         for (const Point & point : crossing.points)
@@ -751,7 +807,10 @@ bool TopologySplitter::Impl::hasInteriorIntersection(const GeometryView & blade)
     /// The blade with itself: a new point inside a segment makes the count of the points grow more than the count of the lines.
     strings.clear();
     for (const Part & part : blade.parts)
+    {
+        checkInterrupt();
         strings.add(part.points(), 1);
+    }
     if (strings.empty())
         return false;
     noder.node(strings, NodingOptions{}, noded);
@@ -778,17 +837,22 @@ bool TopologySplitter::Impl::hasInteriorIntersection(const GeometryView & blade)
   */
 void TopologySplitter::Impl::markNodes(size_t point_count, const GeometryView & blade)
 {
-    is_node.assign(point_count, 0);
+    assignWithInterrupt(is_node, point_count, 0);
     const size_t last = vertices.size() - 1;
+    /// The runs are parts of the line, so the numbers of their points count the steps over all of them.
     const auto mark_run = [&](size_t vertex)
     {
         for (size_t i = run_begin[vertex]; i < run_begin[vertex + 1]; ++i)
+        {
+            checkInterruptAtStep(i);
             is_node[i] = 1;
+        }
     };
 
     bool has_crossing_inside = false;
     for (const Occurrence & occurrence : occurrences)
     {
+        checkInterrupt();
         if (occurrence.t == 0)
             mark_run(occurrence.vertex);
         else
@@ -799,6 +863,7 @@ void TopologySplitter::Impl::markNodes(size_t point_count, const GeometryView & 
     bool has_long_run = false;
     for (size_t vertex = 0; vertex <= last; ++vertex)
     {
+        checkInterruptAtStep(vertex);
         const size_t length = runLength(vertex);
         if (length < 2)
             continue;
@@ -817,13 +882,19 @@ void TopologySplitter::Impl::markNodes(size_t point_count, const GeometryView & 
     const bool is_noded_twice = has_crossing_inside || hasInteriorIntersection(blade);
     for (size_t vertex = 0; vertex <= last; ++vertex)
     {
+        checkInterruptAtStep(vertex);
         if (runLength(vertex) < 3)
             continue;
         if (is_noded_twice)
             mark_run(vertex);
         else
+        {
             for (size_t i = run_begin[vertex] + 1; i + 1 < run_begin[vertex + 1]; ++i)
+            {
+                checkInterruptAtStep(i);
                 is_node[i] = 1;
+            }
+        }
     }
 }
 
@@ -833,8 +904,11 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
 {
     order.clear();
     for (size_t i = 0; i < occurrences.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (occurrences[i].t > 0)
             order.push_back(static_cast<UInt32>(i));
+    }
     /// No two elements are equivalent.
     interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
@@ -876,6 +950,7 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
         checkInterrupt(runLength(vertex));
         for (size_t i = run_begin[vertex]; i < run_begin[vertex + 1]; ++i)
         {
+            checkInterruptAtStep(i);
             result[count - 1].add(line[i]);
             if (is_node[i] && i != 0 && i + 1 != line.size())
                 cut(vertex, line[i]);
@@ -910,8 +985,7 @@ void TopologySplitter::Impl::emitPiecesOfSimpleLine(PointsView line, Vector<Geom
 void TopologySplitter::Impl::chooseCuts()
 {
     order.resize(occurrences.size());
-    for (size_t i = 0; i < order.size(); ++i)
-        order[i] = static_cast<UInt32>(i);
+    forEachIndexWithInterrupt(0, order.size(), [&](size_t i) { order[i] = static_cast<UInt32>(i); });
     /// No two elements are equivalent.
     interruptibleSort(order.begin(), order.end(), [&](UInt32 a, UInt32 b)
     {
@@ -926,6 +1000,7 @@ void TopologySplitter::Impl::chooseCuts()
     rank_occurrence.clear();
     for (size_t i = 0; i < order.size(); ++i)
     {
+        checkInterruptAtStep(i);
         if (i != 0 && !isSamePlace(occurrences[order[i - 1]], occurrences[order[i]]))
             ++rank_count;
         occurrences[order[i]].rank = rank_count;
@@ -934,9 +1009,9 @@ void TopologySplitter::Impl::chooseCuts()
     }
     ++rank_count;
 
-    is_cut.assign(rank_count, 0);
+    assignWithInterrupt(is_cut, rank_count, 0);
     cuts_before.reset(rank_count);
-    cut_points.resize(rank_count);
+    resizeWithInterrupt(cut_points, rank_count);
     UInt32 cut_count = 0;
 
     /// The place of the last point is its first one if it is repeated: then it is not the end of the line.
@@ -950,6 +1025,7 @@ void TopologySplitter::Impl::chooseCuts()
         decisions.clear();
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i);
             const Occurrence & occurrence = occurrences[i];
             const bool is_end_of_line
                 = (occurrence.vertex == 0 && occurrence.t == 0) || (occurrence.vertex == last_vertex && is_last_vertex_end);
@@ -969,6 +1045,7 @@ void TopologySplitter::Impl::chooseCuts()
         /// The cuts of a point do not count for the point itself: it is at the start of the pieces that it makes.
         for (size_t i = begin; i < end; ++i)
         {
+            checkInterruptAtStep(i);
             const Occurrence & occurrence = occurrences[i];
             const UInt32 rank = occurrence.rank;
             if (!decisions[i - begin] || is_cut[rank])
@@ -1012,10 +1089,15 @@ void TopologySplitter::Impl::chooseCuts()
 /// the first one ends a piece and all of them start the next piece.
 void TopologySplitter::Impl::emitPiecesOfCrossingLine(Vector<Geometry> & result, size_t & count)
 {
+    /// A vertex is a step, and so is every repetition of a vertex that is repeated millions of times.
     const auto add_run = [&](Geometry & piece, size_t vertex)
     {
+        checkInterrupt();
         for (size_t i = 0; i < runLength(vertex); ++i)
+        {
+            checkInterruptAtStep(i);
             piece.add(vertices[vertex]);
+        }
     };
 
     add_run(nextPiece(result, count, GeometryType::LineString), 0);
@@ -1024,6 +1106,7 @@ void TopologySplitter::Impl::emitPiecesOfCrossingLine(Vector<Geometry> & result,
     UInt32 previous_rank = std::numeric_limits<UInt32>::max();
     for (const UInt32 index : order)
     {
+        checkInterrupt();
         const Occurrence & occurrence = occurrences[index];
         if (!is_cut[occurrence.rank] || occurrence.rank == previous_rank)
             continue;
@@ -1055,9 +1138,13 @@ void TopologySplitter::Impl::collectBladePoints(const GeometryView & blade)
     blade_points.clear();
     for (const Part & part : blade.parts)
     {
+        checkInterrupt();
         bool is_point = part.size != 0;
         for (size_t i = 1; i < part.size && is_point; ++i)
+        {
+            checkInterruptAtStep(i);
             is_point = part.data[i] == part.data[0];
+        }
         if (is_point)
             blade_points.push_back(part.data[0]);
     }
@@ -1101,16 +1188,23 @@ void TopologySplitter::Impl::addLinework(PointsView line, UInt32 tag)
         {
             /// The points of the blade inside the segment, from its start to its end.
             const size_t inside_begin = inside_points.size();
-            for (const Point & candidate : blade_points)
+            for (size_t k = 0; k < blade_points.size(); ++k)
+            {
+                checkInterruptAtStep(k);
+                const Point & candidate = blade_points[k];
                 if (!(candidate == previous) && !(candidate == point) && isOnSegment(candidate, previous, point))
                     inside_points.push_back(candidate);
+            }
+            /// Different points can be at the same place of the segment, and their order is the one of this sort.
             const auto inside = inside_points.begin() + static_cast<std::ptrdiff_t>(inside_begin);
             std::sort(inside, inside_points.end(), [&](const Point & a, const Point & b)
             {
                 return project(a, previous, point).t < project(b, previous, point).t;
             });
+            checkInterruptAfterPass(inside_points.size() - inside_begin);
             for (size_t j = inside_begin; j < inside_points.size(); ++j)
             {
+                checkInterruptAtStep(j - inside_begin);
                 if (j != inside_begin && inside_points[j] == inside_points[j - 1])
                     continue;
                 add(inside_points[j]);
@@ -1143,8 +1237,10 @@ void TopologySplitter::Impl::nodeStrings()
     if (!is_noded)
     {
         Float64 magnitude = 0;
-        for (const Point & point : strings.points)
+        forEachWithInterrupt(strings.points, [&](const Point & point)
+        {
             magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
+        });
         NodingOptions options;
         options.method = NodingMethod::SnapRounding;
         options.scale = safeGridScale(magnitude);
@@ -1192,23 +1288,28 @@ void TopologySplitter::Impl::makeLinework()
     };
 
     piece_order.resize(noded.size());
-    for (size_t i = 0; i < piece_order.size(); ++i)
-        piece_order[i] = static_cast<UInt32>(i);
+    forEachIndexWithInterrupt(0, piece_order.size(), [&](size_t i) { piece_order[i] = static_cast<UInt32>(i); });
     /// No two elements are equivalent.
     interruptibleSort(piece_order.begin(), piece_order.end(), [&](UInt32 a, UInt32 b)
     {
         const int comparison = compare(a, b);
         return comparison != 0 ? comparison < 0 : a < b;
     });
-    is_repeated.assign(noded.size(), 0);
+    assignWithInterrupt(is_repeated, noded.size(), 0);
     for (size_t i = 1; i < piece_order.size(); ++i)
+    {
+        checkInterrupt();
         if (compare(piece_order[i - 1], piece_order[i]) == 0)
             is_repeated[piece_order[i]] = 1;
+    }
 
     linework.clear(GeometryType::MultiLineString);
     for (size_t i = 0; i < noded.size(); ++i)
+    {
+        checkInterrupt();
         if (!is_repeated[i])
             linework.addPart(noded.string(i));
+    }
 }
 
 void TopologySplitter::Impl::splitPolygon(
@@ -1238,9 +1339,15 @@ void TopologySplitter::Impl::splitPolygon(
     collectBladePoints(blade);
     strings.clear();
     for (const Part & part : boundary_view.parts)
+    {
+        checkInterrupt();
         addLinework(part.points(), 0);
+    }
     for (const Part & part : blade.parts)
+    {
+        checkInterrupt();
         addLinework(part.points(), 1);
+    }
     nodeStrings();
     makeLinework();
 
@@ -1293,8 +1400,10 @@ void TopologySplitter::Impl::sharedPaths(
     index_a.build(a);
     index_b.build(b);
     Float64 magnitude = 0;
-    for (const Point & point : crossing.points)
+    forEachWithInterrupt(crossing.points, [&](const Point & point)
+    {
         magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
+    });
     const Float64 tolerance = magnitude * 0x1p-49;
 
     for (size_t number = 0; number < crossing.partCount(); ++number)
@@ -1329,7 +1438,10 @@ void TopologySplitter::split(OverlayEngine & engine, const GeometryView & input,
         impl->split(engine, impl->shifted.views[0], impl->shifted.views[1], result, count);
         result.resize(count);
         for (Geometry & piece : result)
+        {
+            checkInterrupt();
             shiftPoints(piece.points, -shift);
+        }
         return;
     }
     impl->split(engine, input, blade, result, count);
