@@ -1,5 +1,4 @@
 #include <charconv>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -8,6 +7,8 @@
 #include <unordered_set>
 
 #include <base/scope_guard.h>
+#include <Core/UUID.h>
+#include <IO/WriteHelpers.h>
 
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -3654,34 +3655,9 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 }
                 else
                 {
-                    /// General form: lambda `_a -> argument OP _a` wrapped in
-                    /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
-                    /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references (otherwise the
-                    /// lambda parameter would shadow that identifier).
-                    std::unordered_set<String> used_identifiers;
-                    std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
-                    {
-                        if (!node)
-                            return;
-                        if (const auto * ident = node->as<ASTIdentifier>())
-                        {
-                            /// Record the full name and every part. A compound identifier
-                            /// such as `_a.x` binds its first part (`_a`) during analysis,
-                            /// so the lambda variable must avoid colliding with `_a`, not
-                            /// just with the whole `_a.x`.
-                            used_identifiers.insert(ident->name());
-                            for (const auto & part : ident->name_parts)
-                                used_identifiers.insert(part);
-                        }
-                        for (const auto & child : node->children)
-                            collect_identifiers(child.get());
-                    };
-                    collect_identifiers(argument.get());
-
-                    String lambda_var = "_a";
-                    for (size_t suffix = 1; used_identifiers.contains(lambda_var); ++suffix)
-                        lambda_var = "_a" + std::to_string(suffix);
+                    /// General form: lambda wrapped in `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`).
+                    /// Use a UUID suffix to make collisions with user identifiers or aliases unlikely.
+                    const String lambda_var = "_a_" + toString(UUIDHelpers::generateV4());
 
                     auto body = makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var));
                     auto lambda = makeASTLambda({lambda_var}, std::move(body));
