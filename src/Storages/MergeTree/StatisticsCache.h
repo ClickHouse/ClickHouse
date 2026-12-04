@@ -64,22 +64,21 @@ public:
         return result;
     }
 
-    /// Like `CacheBase::getOrSet`, but the loaded value is not inserted if it is heavier than the whole cache:
-    /// such an entry would only evict all other entries (e.g. of the narrow tables) before it is evicted itself.
-    /// The weight is known only after loading, so concurrent misses of the same key may load it more than once.
+    /// Like `CacheBase::getOrSet`, but the loaded value is not inserted if the cache cannot keep it:
+    /// such an entry would only evict other entries (e.g. of the narrow tables) before it is evicted itself.
+    /// Concurrent misses of the same key still wait for one load and share its result.
     template <typename LoadFunc>
     MappedPtr getOrLoad(const Key & key, LoadFunc && load)
     {
-        if (auto result = Base::get(key))
+        bool loaded = false;
+        auto result = Base::getOrSet(key, [&]
         {
+            ProfileEvents::increment(ProfileEvents::StatisticsCacheMisses);
+            loaded = true;
+            return load();
+        }, /* skip_if_too_heavy = */ true).first;
+        if (!loaded)
             ProfileEvents::increment(ProfileEvents::StatisticsCacheHits);
-            return result;
-        }
-
-        ProfileEvents::increment(ProfileEvents::StatisticsCacheMisses);
-        MappedPtr result = load();
-        if (StatisticsCacheWeightFunction()(*result) <= maxSizeInBytes())
-            Base::set(key, result);
         return result;
     }
 };

@@ -1,3 +1,6 @@
+-- Tags: no-parallel
+-- Tag no-parallel: the test drops the server-wide statistics cache.
+
 -- The estimates of a new part carry the cardinality, so reading `estimates.cardinality`
 -- from `system.parts_columns` does not reload the statistics after they are evicted from the cache.
 
