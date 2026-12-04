@@ -11006,11 +11006,11 @@ insert are merged, and only of a single partition, so that `ALTER TABLE ... DROP
 with [iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
 )", 0, \
         {"26.12", false, true, "New setting."}) \
-    DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 100, R"(
+    DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 20, R"(
 The minimum number of manifest files of a partition, the new manifest file of an `INSERT` into an Iceberg table included,
 before they are merged, see [iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests).
 )", 0, \
-        {"26.12", 100, 100, "New setting."}) \
+        {"26.12", 20, 20, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_manifest_target_size_bytes, 8388608, R"(
 The maximum total size of the manifest files of the previous snapshot that the new manifest file of an `INSERT` into an
 Iceberg table takes over, see
