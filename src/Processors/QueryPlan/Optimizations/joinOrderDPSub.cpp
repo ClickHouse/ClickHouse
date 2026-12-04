@@ -863,8 +863,10 @@ UInt64 DPSubJoinOrderOptimizer::joinKeyClasses(
     const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask) const
 {
     UInt64 classes = spanningClasses(left_mask, right_mask);
+    /// An equality of two constants (`edge_constant_key`) has no class: it does not order either input.
     for (const auto * edge : edges)
-        classes |= static_cast<UInt64>(1) << dpsub_data.edge_class[edge - query_graph.edges.data()];
+        if (const auto edge_class = dpsub_data.edge_class[edge - query_graph.edges.data()]; edge_class >= 0)
+            classes |= static_cast<UInt64>(1) << edge_class;
     return classes;
 }
 
