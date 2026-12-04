@@ -39,6 +39,8 @@ class RuntimeFilterReadRangesRefiner;
 struct QueryIdHolder;
 struct QueryConditionCacheReadRanges;
 using QueryConditionCacheReadRangesPtr = std::shared_ptr<const QueryConditionCacheReadRanges>;
+struct TopKPartBounds;
+using TopKPartBoundsPtr = std::shared_ptr<const TopKPartBounds>;
 
 struct MergeTreeDataSelectSamplingData
 {
@@ -1083,6 +1085,9 @@ private:
 
     /// Taken from the analysis result by initializePipeline, see `AnalysisResult::query_condition_cache_read_ranges`.
     QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
+
+    /// Set by initializePipeline for a top-K read that may skip parts by their column statistics, see `TopKPartBounds`.
+    TopKPartBoundsPtr top_k_part_bounds;
 
     ProjectionIndexReadDescription projection_index_read_desc;
     /// Number of tasks when this leaf read is distributed; each worker reads the lanes described by its

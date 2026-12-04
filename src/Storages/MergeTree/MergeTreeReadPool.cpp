@@ -359,6 +359,24 @@ void MergeTreeReadPool::fillPerThreadInfo(size_t threads, size_t sum_marks)
 
     auto per_part_sum_marks = getPerPartSumMarks();
 
+    if (pool_settings.assign_parts_round_robin)
+    {
+        /// The parts are pushed from the last one, so the first part of each thread is on top of its queue.
+        for (size_t part_idx = parts_ranges.size(); part_idx-- > 0;)
+        {
+            const size_t marks_in_part = per_part_sum_marks[part_idx];
+            if (marks_in_part == 0)
+                continue;
+
+            const size_t i = part_idx % threads;
+            threads_tasks[i].parts_and_ranges.push_back({part_idx, parts_ranges[part_idx].ranges});
+            threads_tasks[i].sum_marks_in_parts.push_back(marks_in_part);
+            remaining_marks += marks_in_part;
+            remaining_thread_tasks.insert(i);
+        }
+        return;
+    }
+
     {
         /// Group parts by disk name.
         /// We try minimize the number of threads concurrently read from the same disk.
