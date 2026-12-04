@@ -54,3 +54,11 @@ parallel_hash	u32	>	ASOF	1705	1705	0
 parallel_hash	u32	>	LEFT ASOF	1777	1705	0
 parallel_hash	u32	>=	ASOF	1715	1715	0
 parallel_hash	u32	>=	LEFT ASOF	1777	1715	0
+<	ASOF	1	0
+<	LEFT ASOF	1	0
+<=	ASOF	1	0
+<=	LEFT ASOF	1	0
+>	ASOF	1	0
+>	LEFT ASOF	1	0
+>=	ASOF	1	0
+>=	LEFT ASOF	1	0

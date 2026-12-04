@@ -5,6 +5,7 @@ SET join_algorithm = 'hash', max_threads = 1, max_insert_threads = 1, query_plan
 
 DROP TABLE IF EXISTS r;
 DROP TABLE IF EXISTS walk;
+DROP TABLE IF EXISTS r_nan;
 DROP TABLE IF EXISTS res;
 {% set types = [('u32', 'UInt32'), ('i128', 'Int128'), ('d64', 'Decimal64(3)'), ('dt64', "DateTime64(3, 'UTC')"), ('f64', 'Float64')] -%}
 {% set lefts = [('l_7', 7), ('l_199', 199), ('l_65409', 65409), ('l_shuffled', 199)] -%}
@@ -63,6 +64,18 @@ FROM {{ l }} AS l {{ kind }} JOIN r ON l.k = r.k AND l.t_{{ name }} {{ op }} r.t
 {% endfor -%}
 {% endfor -%}
 {% endfor %}
+-- Float64 entries with NaN: the sort can leave the other entries out of order, and the match of a left row must still be
+-- the same in every left order.
+CREATE TABLE r_nan (k UInt32, t Float64, v UInt32) ENGINE = Memory;
+INSERT INTO r_nan SELECT 1, if(number % 50 = 7, nan, 1000 + 10 * number), number + 1 FROM numbers(2500) ORDER BY cityHash64(number);
+{% for op in ['>=', '>', '<=', '<'] -%}
+{% for kind in ['ASOF', 'LEFT ASOF'] -%}
+{% for l, _ in lefts -%}
+INSERT INTO res SELECT 'hash', 'f64_nan', '{{ op }}', '{{ kind }}', '{{ l }}', l.n, toString(r.t), r.v
+FROM {{ l }} AS l {{ kind }} JOIN r_nan AS r ON l.k = r.k AND l.t_f64 {{ op }} r.t;
+{% endfor -%}
+{% endfor -%}
+{% endfor %}
 
 -- With several threads, which of the rows with an equal value is matched can vary: compare the matched value only.
 SET join_algorithm = 'parallel_hash', max_threads = 4;
@@ -86,13 +99,30 @@ FROM
         count() = if(algorithm = 'parallel_hash', {{ lefts | length - 1 }}, {{ lefts | length }}) AND uniqExact(l) = count() AND uniqExact(rt, rv) = 1 AS same,
         any(rt) NOT IN ('0', '0.000', '1970-01-01 00:00:00.000') AS matched
     FROM res
+    WHERE t != 'f64_nan'
     GROUP BY algorithm, t, op, kind, n
 )
 GROUP BY algorithm, t, op, kind
 ORDER BY algorithm, t, op, kind;
 
+-- With NaN which rows match depends on where the sort leaves the entries, so only check that there are matches and that
+-- every left order gets the same ones.
+SELECT op, kind, countIf(matched) > 0 AS some_matched, countIf(NOT same) AS mismatches
+FROM
+(
+    SELECT op, kind, n,
+        count() = {{ lefts | length }} AND uniqExact(l) = count() AND uniqExact(rt, rv) = 1 AS same,
+        any(rt) != '0' AS matched
+    FROM res
+    WHERE t = 'f64_nan'
+    GROUP BY op, kind, n
+)
+GROUP BY op, kind
+ORDER BY op, kind;
+
 DROP TABLE r;
 DROP TABLE walk;
+DROP TABLE r_nan;
 DROP TABLE res;
 {% for l, _ in lefts -%}
 DROP TABLE {{ l }};
