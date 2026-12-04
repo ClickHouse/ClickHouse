@@ -3866,8 +3866,11 @@ def test_catalog_constants_match_postgresql(started_cluster):
     # to the objects that users create.
     built_in = "oid < 16384"
 
+    # All columns of the emulated `pg_type` except `typcategory` (see below) and
+    # `typreceive`, which is zero on purpose: the server has no binary input.
     check_rows_exist_in_postgresql(
-        f"SELECT oid, typname, typtype, typelem FROM pg_type WHERE {built_in}"
+        "SELECT oid, typnamespace, typname, typrelid, typnotnull, typtype, typelem, typbasetype "
+        f"FROM pg_type WHERE {built_in}"
     )
     # `char` (18) has the category 'S' in ClickHouse, as up to PostgreSQL 14.
     # PostgreSQL 15 moved it to the category 'Z'.
@@ -3920,7 +3923,16 @@ def test_catalog_constants_match_postgresql(started_cluster):
     # The catalog tables. The rows without a name are samples of each `relkind`,
     # which do not stand for a relation of PostgreSQL.
     check_rows_exist_in_postgresql(
-        "SELECT oid, relname, relkind FROM pg_class WHERE relnamespace = 11 AND relname != ''"
+        "SELECT oid, relname, relnamespace, relowner, relam, relkind "
+        "FROM pg_class WHERE relnamespace = 11 AND relname != ''"
+    )
+
+    # The columns of the catalog tables. The emulated tables have fewer columns than
+    # the tables of PostgreSQL and declare some of them with other types, so compare
+    # the names only. `attelemnotnull` exists only in the emulation.
+    check_rows_exist_in_postgresql(
+        "SELECT attrelid, attname FROM pg_attribute "
+        "WHERE attrelid < 16384 AND attname != 'attelemnotnull'"
     )
 
     check_rows_exist_in_postgresql("SELECT oid, amname, amtype FROM pg_am")
