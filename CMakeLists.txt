@@ -145,17 +145,6 @@ endif ()
 
 include (cmake/add_warning.cmake)
 
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-endif ()
-
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
 # compiler test through `try_compile`, and `FindCUDAToolkit` reaches `find_package(Threads)`,
 # which probes with `check_c_source_compiles`. Both are blocked below, so CUDA gets enabled
@@ -342,20 +331,6 @@ if (SPLIT_DEBUG_SYMBOLS)
 endif()
 
 option(BUILD_STRIPPED_BINARY "Build stripped binary (clickhouse-stripped)" OFF)
-
-cmake_host_system_information(RESULT AVAILABLE_PHYSICAL_MEMORY QUERY AVAILABLE_PHYSICAL_MEMORY) # Not available under freebsd
-
-
-if(NOT AVAILABLE_PHYSICAL_MEMORY OR AVAILABLE_PHYSICAL_MEMORY GREATER 8000)
-    # Less `/tmp` usage, more RAM usage.
-    option(COMPILER_PIPE "-pipe compiler option" ON)
-endif()
-
-if(COMPILER_PIPE)
-    set(COMPILER_FLAGS "${COMPILER_FLAGS} -pipe")
-else()
-    message(STATUS "Disabling compiler -pipe option (have only ${AVAILABLE_PHYSICAL_MEMORY} mb of memory)")
-endif()
 
 include(cmake/cpu_features.cmake)
 
@@ -597,12 +572,18 @@ endif ()
 
 # Compress DWARF debug sections (`.debug_*`) in object files with -gz=zlib to shrink the build dir
 # (debug info dominates it). Compile-only via add_compile_options, so binaries stay uncompressed and
-# the symbolizer is unaffected. Defaults on where the compiler supports it (probed above).
-option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
+# the symbolizer is unaffected.
+#
+# The compiler is not probed for zlib. One built with it compresses (the toolchain of CI is:
+# `LLVM_ENABLE_ZLIB=FORCE_ON` in ci/jobs/build_toolchain.py). One built without it ignores -gz and
+# only warns; that warning is turned off, so the same command line works with both and the object
+# files are just larger. The linked binary is the same either way (except for the fuzzers, which
+# are also compressed at link time, see below).
+option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz); a compiler built without zlib ignores it" ON)
 
 if (COMPRESS_DEBUG_SECTIONS)
     # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other languages.
-    add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib>)
+    add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib> $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-Wno-debug-compression-unavailable>)
 endif ()
 
 # Disable omit frame pointer compiler optimization using -fno-omit-frame-pointer
@@ -815,11 +796,7 @@ function (clickhouse_add_no_lto_sources target)
     add_dependencies (check_no_lto_sources ${check}_run)
 endfunction ()
 
-if(COMPILER_PIPE)
-    set(MAX_COMPILER_MEMORY 2500)
-else()
-    set(MAX_COMPILER_MEMORY 1500)
-endif()
+set(MAX_COMPILER_MEMORY 2500)
 set(MAX_LINKER_MEMORY 5000)
 if (ENABLE_FUZZING)
     # Fuzzer builds produce many large ASan-instrumented binaries.
@@ -1166,6 +1143,8 @@ if (FUZZER)
                 # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
+                # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
+                # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
                 if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
