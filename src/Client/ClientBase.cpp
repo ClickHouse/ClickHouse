@@ -154,6 +154,8 @@ namespace Setting
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
     extern const SettingsDialect dialect;
+    extern const SettingsSeconds receive_timeout;
+    extern const SettingsSeconds send_timeout;
     extern const SettingsString format;
     extern const SettingsString output_format;
     extern const SettingsString input_format;
@@ -2260,6 +2262,8 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
     const size_t poll_interval = has_receive_deadline
         ? std::max(min_poll_interval, std::min<size_t>(receive_timeout.totalMicroseconds(), default_poll_interval))
         : default_poll_interval;
+    /// Keep the fractional part of the timeout in the error message, e.g. `receive_timeout = 1.5`.
+    const double receive_timeout_seconds = static_cast<double>(receive_timeout.totalMicroseconds()) / 1e6;
 
     bool break_on_timeout = connection->getConnectionType() != IServerConnection::Type::LOCAL;
 
@@ -2299,7 +2303,7 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
                         (
                             "Timeout exceeded while receiving data from server. Waited for {} seconds, timeout is {} seconds.",
                             static_cast<size_t>(elapsed),
-                            receive_timeout.totalSeconds()
+                            receive_timeout_seconds
                         );
 
                         client_exception = std::make_unique<Exception>(error_message, ErrorCodes::TIMEOUT_EXCEEDED);
@@ -2333,7 +2337,18 @@ void ClientBase::receiveResult(ASTPtr parsed_query, Int32 signals_before_stop, b
             /// Poll for changes after a cancellation check, otherwise it never reached
             /// because of progress updates from server.
 
-            if (connection->poll(poll_interval))
+            /// Do not sleep past the receive deadline, otherwise the timeout is noticed only after the next poll,
+            /// up to `poll_interval` later, and a query finishing within that time is not reported as timed out.
+            size_t current_poll_interval = poll_interval;
+            if (!cancelled && break_on_timeout && has_receive_deadline)
+            {
+                const UInt64 elapsed_microseconds = receive_watch.elapsedMicroseconds();
+                const UInt64 timeout_microseconds = receive_timeout.totalMicroseconds();
+                const UInt64 remaining_microseconds = timeout_microseconds > elapsed_microseconds ? timeout_microseconds - elapsed_microseconds : 0;
+                current_poll_interval = std::max(min_poll_interval, std::min<size_t>(poll_interval, remaining_microseconds));
+            }
+
+            if (connection->poll(current_poll_interval))
                 break;
         }
 
@@ -3512,7 +3527,10 @@ void ClientBase::processParsedSingleQuery(
     {
         /// Temporarily apply query settings to context.
         Settings old_settings = client_context->getSettingsRef();
+        /// The timeouts are overridden by the query settings below, restore them together with the settings.
+        const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
         SCOPE_EXIT_SAFE({
+            connection_parameters.timeouts = old_timeouts;
             try
             {
                 /// We need to park ParallelFormating threads,
@@ -3570,6 +3588,26 @@ void ClientBase::processParsedSingleQuery(
 
         connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         applySettingsFromServerIfNeeded(); // after connect() and applySettingsFromQuery()
+
+        /// The client's own timeouts for this connection come from the configuration and the command line.
+        /// Let `SET` and the query `SETTINGS` clause extend them as well, otherwise e.g. after
+        /// `SET receive_timeout = 3600` the client still gives up on a long query after the default timeout,
+        /// while the setting shows up as changed. `Connection::sendQuery` applies them to the socket.
+        /// A smaller value is not applied to the client: it is often set to limit the connections
+        /// the server opens for the query (e.g. in `remote`), and the query itself may take longer.
+        /// Zero means no limit.
+        const auto & query_settings = client_context->getSettingsRef();
+        auto extend_timeout = [](Poco::Timespan & current, Poco::Timespan requested)
+        {
+            if (current.totalMicroseconds() == 0)
+                return;
+            if (requested.totalMicroseconds() == 0 || requested > current)
+                current = requested;
+        };
+        if (query_settings.isChanged("receive_timeout"))
+            extend_timeout(connection_parameters.timeouts.receive_timeout, query_settings[Setting::receive_timeout]);
+        if (query_settings.isChanged("send_timeout"))
+            extend_timeout(connection_parameters.timeouts.send_timeout, query_settings[Setting::send_timeout]);
 
         /// With `use_client_time_zone`, DateTime string literals must be interpreted in the client time
         /// zone. The client parses synchronous INSERT literals itself, but literals interpreted server-side

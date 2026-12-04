@@ -76,6 +76,15 @@ if (LINKER_NAME)
     set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} --ld-path=${LLD_PATH}")
 endif ()
 
+# Ask the linker what it is: `LINKER_NAME` can be an alias such as `ld` for `lld`.
+set (LINKER_IS_LLD 0)
+if (LINKER_NAME AND NOT USING_DUMMY_LAUNCHERS)
+    execute_process (COMMAND "${LLD_PATH}" --version OUTPUT_VARIABLE LINKER_VERSION_OUTPUT ERROR_QUIET)
+    if (LINKER_VERSION_OUTPUT MATCHES "LLD [0-9]")
+        set (LINKER_IS_LLD 1)
+    endif ()
+endif ()
+
 if (LINKER_NAME)
     message(STATUS "Using linker: ${LINKER_NAME}")
 elseif (OS_WASM)
