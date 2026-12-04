@@ -415,6 +415,10 @@ if (RUST_BUILD_CACHE_DIR)
     # compiled code is the same for every build directory, and the flag is not a part of the key.
     string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cflags_for_key "${RUST_CFLAGS}")
     string(REPLACE "-ffile-prefix-map=${CMAKE_BINARY_DIR}/=" "" _rust_cxxflags_for_key "${RUST_CXXFLAGS}")
+    # The `cc` crate reruns build scripts when these flags change, and with the cache they compile outside the build
+    # directory, so they get the flags of the key.
+    set(RUST_CFLAGS "${_rust_cflags_for_key}")
+    set(RUST_CXXFLAGS "${_rust_cxxflags_for_key}")
     set(_rust_build_key "${Rust_CARGO_TARGET}|${Rust_COMPILER_CACHED}|${Rust_VERSION}|${Rust_CARGO_CACHED}|${Rust_CARGO_VERSION}|${CMAKE_C_COMPILER}|${CMAKE_C_COMPILER_VERSION}|${CMAKE_CXX_COMPILER}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_BUILD_TYPE_UC}|${ENABLE_THINLTO}|${RUSTFLAGS}|${RUST_CARGO_BUILD_STD}|${_rust_cflags_for_key}|${_rust_cxxflags_for_key}|${RUSTCWRAPPER}|${RUST_RELEASE_PROFILE_EXTRA}|${RUST_DEV_PROFILE}|${RUST_TRIM_PATHS}|${_rust_native_headers}")
     string(FIND "${_rust_build_key}" "${CMAKE_BINARY_DIR}/" _rust_build_key_has_build_dir)
     if (NOT _rust_build_key_has_build_dir EQUAL -1)
@@ -544,8 +548,16 @@ set(RUST_PRQLC_VERSION "${CMAKE_MATCH_1}" CACHE INTERNAL "Rust config")
 unset(_cargo_lock)
 
 # Not the target directory of cargo (corrosion passes `--target-dir`): only build scripts read it, the one of
-# `delta_kernel_ffi` writes its headers there.
-set(RUST_BUILD_SCRIPT_TARGET_DIR "${CMAKE_BINARY_DIR}/contrib/delta-kernel-rs/include" CACHE INTERNAL "Rust config")
+# `delta_kernel_ffi` writes its headers there. With RUST_BUILD_CACHE_DIR they are in the cache, one directory per key and
+# checkout like the Cargo build directory, which says whether they are current.
+if (RUST_BUILD_CACHE_DIR)
+    file(REAL_PATH "${RUST_CONTRIB_WORKSPACE_MANIFEST}" _rust_workspace_manifest)
+    string(SHA256 _rust_workspace_hash "${_rust_workspace_manifest}")
+    string(SUBSTRING "${_rust_workspace_hash}" 0 16 _rust_workspace_hash)
+    set(RUST_BUILD_SCRIPT_TARGET_DIR "${RUST_BUILD_CACHE_DIR}/${_rust_build_key}/build-script-target-dir/${_rust_workspace_hash}" CACHE INTERNAL "Rust config")
+else()
+    set(RUST_BUILD_SCRIPT_TARGET_DIR "${CMAKE_BINARY_DIR}/contrib/delta-kernel-rs/include" CACHE INTERNAL "Rust config")
+endif()
 
 # The environment of a cargo run in the workspace.
 function(clickhouse_config_crate_env target_name)
@@ -608,10 +620,11 @@ function(clickhouse_config_crate_env target_name)
     corrosion_set_env_vars(${target_name} "CARGO_HOME=${CMAKE_BINARY_DIR}/contrib/corrosion-cmake/")
     # Empty, so that `openssl-sys` does not bundle a copy of OpenSSL into the archive:
     # the binary links `OpenSSL::SSL` and `OpenSSL::Crypto`.
+    # So `OPENSSL_LIB_DIR` only has to exist; one in the build directory would rebuild `openssl-sys` per build directory.
     corrosion_set_env_vars(${target_name}
         "OPENSSL_LIBS="
         "OPENSSL_STATIC=1"
-        "OPENSSL_LIB_DIR=${CMAKE_BINARY_DIR}/contrib/openssl-cmake/"
+        "OPENSSL_LIB_DIR=${ClickHouse_SOURCE_DIR}/contrib/openssl-cmake/"
         "OPENSSL_INCLUDE_DIR=${ClickHouse_SOURCE_DIR}/contrib/openssl-cmake/common/include/")
     corrosion_set_env_vars(${target_name} "CARGO_TARGET_DIR=${RUST_BUILD_SCRIPT_TARGET_DIR}")
 endfunction()
