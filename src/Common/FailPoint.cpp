@@ -1,29 +1,11 @@
-#include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/FailPointList.h>
 
-#include <boost/core/noncopyable.hpp>
-#include <condition_variable>
-#include <mutex>
-
+/// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of fail points and its
+/// data; the code is in FailPointInjection.cpp.
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-extern const int BAD_ARGUMENTS;
-extern const int SUPPORT_IS_DISABLED;
-};
-
-#if USE_LIBFIU
-static struct InitFiu
-{
-    InitFiu()
-    {
-        fiu_init(0);
-    }
-} init_fiu;
-#endif
 
 /// We should define different types of failpoints here. There are four types of them:
 /// - ONCE: the failpoint will only be triggered once.
@@ -233,6 +215,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(nats_pause_before_building_insert_pipeline) \
     PAUSEABLE_ONCE(nats_pause_before_checking_direct_select_connection) \
     PAUSEABLE_ONCE(keeper_map_delete_pause_before_multi) \
+    PAUSEABLE_ONCE(auto_parallel_replicas_pause_before_building_replicas_plan) \
     PAUSEABLE_ONCE(paimon_incremental_read_pause_before_is_active_remove) \
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
     PAUSEABLE(dummy_pausable_failpoint) \
@@ -271,6 +254,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(refresh_mv_pause_after_executor_published) \
     PAUSEABLE(refresh_mv_pause_before_exchange) \
     PAUSEABLE(refresh_mv_pause_after_interrupt_check) \
+    PAUSEABLE(refresh_mv_pause_after_running_written) \
     REGULAR(refresh_mv_fail_znodes_read) \
     REGULAR(refresh_mv_skip_execution) \
     REGULAR(refresh_mv_incremental_fail_after_append) \
@@ -409,6 +393,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(merge_checkpoint_pause_before_column_commit) \
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
+    PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
     PAUSEABLE(rmt_mutate_task_pause_in_prepare) \
@@ -540,6 +525,8 @@ static struct InitFiu
     REGULAR(keeper_never_pause_appending_entries) \
     PAUSEABLE(keeper_changelog_readahead_park_armed) \
     PAUSEABLE(keeper_changelog_readahead_pre_drain) \
+    PAUSEABLE(pulsar_streaming_pause_before_insert) \
+    PAUSEABLE(pulsar_streaming_pause_after_insert_resolution) \
     PAUSEABLE(object_storage_source_pause_before_virtual_columns) \
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
@@ -558,6 +545,7 @@ static struct InitFiu
     REGULAR(replicated_database_status_finished_node_missing) \
     REGULAR(replicated_database_status_finished_node_fallback_get_fault) \
     PAUSEABLE_ONCE(rmt_cancel_removed_parts_check_pause_in_gap) \
+    PAUSEABLE_ONCE(distinct_sorted_stream_transform_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_pause) \
     PAUSEABLE_ONCE(limit_by_transform_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_after_loop_pause) \
@@ -581,6 +569,7 @@ static struct InitFiu
     ONCE(postgresql_output_format_cancel_mid_loop) \
     PAUSEABLE_ONCE(external_distinct_suppression_run_prepared_pause) \
     ONCE(hash_join_throw_after_data_release) \
+    ONCE(spilling_hash_join_halving_does_not_fit) \
     ONCE(stored_columns_index_throw_on_add) \
     ONCE(grpc_call_start_thread_fail) \
     REGULAR(smt_force_takeover_predicate_true) \
@@ -603,295 +592,29 @@ APPLY_FOR_FAILPOINTS(M, M, M, M)
 #undef M
 }
 
-#if USE_LIBFIU
-
-std::unordered_map<String, std::shared_ptr<FailPointChannel>> FailPointInjection::fail_point_wait_channels;
-std::mutex FailPointInjection::mu;
-
-struct FailPointChannel
+namespace FailPointList
 {
-    /// Condition variable for target threads to wait when paused at failpoint
-    std::condition_variable pause_cv;
 
-    /// Condition variable for target threads to wait for resume notification
-    std::condition_variable resume_cv;
-
-    /// Resume epoch: incremented on each notify or disable to wake up waiting threads.
-    /// Threads record the epoch when they start waiting, and only wake up
-    /// if the current epoch is greater than their recorded epoch.
-    size_t resume_epoch = 0;
-
-    /// Pause epoch: incremented each time a thread pauses at this failpoint.
-    /// Used by waitForPause to distinguish new pauses from stale ones:
-    /// after a notify, waitForPause waits for pause_epoch > resume_epoch,
-    /// ensuring the pause happened after the most recent resume.
-    size_t pause_epoch = 0;
-
-    /// Set to true by disableFailPoint so that waitForPause can return
-    /// even when no thread has paused (pause_epoch <= resume_epoch).
-    bool disabled = false;
-};
-
-void FailPointInjection::pauseFailPoint(const String & fail_point_name)
+namespace
 {
-    fiu_do_on(fail_point_name.c_str(), FailPointInjection::notifyPauseAndWaitForResume(fail_point_name););
-}
 
-bool FailPointInjection::hasAnyFailPointBeenRegistered()
-{
-    return atomic_load_explicit(&has_any_failpoint_been_registered, memory_order_relaxed) != 0;
-}
-
-void FailPointInjection::enableFailPoint(const String & fail_point_name)
-{
-#define SUB_M(NAME, flags, pause)                                                                               \
-    if (fail_point_name == FailPoints::NAME)                                                                    \
-    {                                                                                                           \
-        /* FIU_ONETIME -- Only fail once; the point of failure will be automatically disabled afterwards.*/     \
-        fiu_enable(FailPoints::NAME, 1, nullptr, flags);                                                        \
-        if (pause)                                                                                               \
-        {                                                                                                       \
-            std::lock_guard lock(mu);                                                                           \
-            fail_point_wait_channels.try_emplace(FailPoints::NAME, std::make_shared<FailPointChannel>());       \
-        }                                                                                                       \
-        return;                                                                                                 \
-    }
-#define ONCE(NAME) SUB_M(NAME, FIU_ONETIME, 0)
-#define REGULAR(NAME) SUB_M(NAME, 0, 0)
-#define PAUSEABLE_ONCE(NAME) SUB_M(NAME, FIU_ONETIME, 1)
-#define PAUSEABLE(NAME) SUB_M(NAME, 0, 1)
-    APPLY_FOR_FAILPOINTS(ONCE, REGULAR, PAUSEABLE_ONCE, PAUSEABLE)
-#undef SUB_M
+#define ONCE(NAME) {FailPoints::NAME, FailPointInjection::FailPointType::Once},
+#define REGULAR(NAME) {FailPoints::NAME, FailPointInjection::FailPointType::Regular},
+#define PAUSEABLE_ONCE(NAME) {FailPoints::NAME, FailPointInjection::FailPointType::PauseableOnce},
+#define PAUSEABLE(NAME) {FailPoints::NAME, FailPointInjection::FailPointType::Pauseable},
+const Entry all_entries[] = {APPLY_FOR_FAILPOINTS(ONCE, REGULAR, PAUSEABLE_ONCE, PAUSEABLE)};
 #undef ONCE
 #undef REGULAR
 #undef PAUSEABLE_ONCE
 #undef PAUSEABLE
 
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find fail point {}", fail_point_name);
 }
 
-static bool isRegisteredFailPoint(const String & fail_point_name)
+std::span<const Entry> entries()
 {
-#define M(NAME)                              \
-    if (fail_point_name == FailPoints::NAME) \
-        return true;
-    APPLY_FOR_FAILPOINTS(M, M, M, M)
-#undef M
-
-    return false;
+    return all_entries;
 }
 
-void FailPointInjection::disableFailPoint(const String & fail_point_name)
-{
-    /// Registration is deliberately the only check: disabling a registered fail point that is
-    /// not currently enabled must stay a silent no-op, because callers do idempotent cleanup.
-    if (!isRegisteredFailPoint(fail_point_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find fail point {}", fail_point_name);
-
-    std::lock_guard lock(mu);
-    if (auto iter = fail_point_wait_channels.find(fail_point_name); iter != fail_point_wait_channels.end())
-    {
-        /// Increment resume_epoch to wake up all waiting threads.
-        ++iter->second->resume_epoch;
-        iter->second->disabled = true;
-        iter->second->resume_cv.notify_all();
-        iter->second->pause_cv.notify_all();
-        fail_point_wait_channels.erase(iter);
-    }
-    fiu_disable(fail_point_name.c_str());
 }
-
-void FailPointInjection::disableAllFailPoints()
-{
-    std::lock_guard lock(mu);
-
-    /// Wake whoever is blocked on a pauseable failpoint first, the same way
-    /// `disableFailPoint` does: after this call nothing may still be parked.
-    for (auto & [_, channel] : fail_point_wait_channels)
-    {
-        ++channel->resume_epoch;
-        channel->disabled = true;
-        channel->resume_cv.notify_all();
-        channel->pause_cv.notify_all();
-    }
-    fail_point_wait_channels.clear();
-
-    /// `fiu_disable` on a failpoint that is not enabled is a no-op, so walk the whole
-    /// registry rather than asking `fiu_status` which of them to skip.
-#define M(NAME) fiu_disable(FailPoints::NAME);
-    APPLY_FOR_FAILPOINTS(M, M, M, M)
-#undef M
-}
-
-void FailPointInjection::notifyFailPoint(const String & fail_point_name)
-{
-    /// Reported separately from the missing channel below, so a typo is not described as a
-    /// registered fail point that nothing is waiting on.
-    if (!isRegisteredFailPoint(fail_point_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find fail point {}", fail_point_name);
-
-    std::lock_guard lock(mu);
-    if (auto iter = fail_point_wait_channels.find(fail_point_name); iter != fail_point_wait_channels.end())
-    {
-        /// Increment resume_epoch to mark a new notification cycle
-        ++iter->second->resume_epoch;
-        iter->second->resume_cv.notify_all();
-    }
-    else
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find channel for fail point {}", fail_point_name);
-    }
-}
-
-void FailPointInjection::notifyPauseAndWaitForResume(const String & fail_point_name)
-{
-    std::unique_lock lock(mu);
-    auto iter = fail_point_wait_channels.find(fail_point_name);
-    if (iter == fail_point_wait_channels.end())
-        return;
-
-    auto channel = iter->second;
-    size_t my_resume_epoch = channel->resume_epoch;
-
-    /// Signal that a thread has reached and paused at this failpoint
-    ++channel->pause_epoch;
-    channel->pause_cv.notify_all();
-
-    /// Wait for resume_epoch to be incremented by notify or disable
-    channel->resume_cv.wait(lock, [&] {
-        return channel->resume_epoch > my_resume_epoch;
-    });
-}
-
-void FailPointInjection::waitForPause(const String & fail_point_name)
-{
-    /// A mistyped name would otherwise return at once and silently drop the synchronisation the
-    /// caller asked for, turning a deterministic test into a race. A registered fail point with no
-    /// channel still returns, because it is simply not paused.
-    if (!isRegisteredFailPoint(fail_point_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find fail point {}", fail_point_name);
-
-    std::unique_lock lock(mu);
-    auto iter = fail_point_wait_channels.find(fail_point_name);
-    if (iter == fail_point_wait_channels.end())
-        return;
-
-    auto channel = iter->second;
-
-    /// Wait until a thread has paused at this failpoint after the most recent resume.
-    channel->pause_cv.wait(lock, [&] {
-        return channel->pause_epoch > channel->resume_epoch || channel->disabled;
-    });
-}
-
-void FailPointInjection::waitForResume(const String & fail_point_name)
-{
-    /// Same as `waitForPause`: an unknown name must not look like an already finished wait.
-    if (!isRegisteredFailPoint(fail_point_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find fail point {}", fail_point_name);
-
-    std::unique_lock lock(mu);
-    auto iter = fail_point_wait_channels.find(fail_point_name);
-    if (iter == fail_point_wait_channels.end())
-        return;
-
-    auto channel = iter->second;
-    size_t my_resume_epoch = channel->resume_epoch;
-
-    /// Wait for resume_epoch to be incremented by notify or disable
-    channel->resume_cv.wait(lock, [&] {
-        return channel->resume_epoch > my_resume_epoch;
-    });
-}
-
-std::vector<FailPointInjection::FailPointInfo> FailPointInjection::getFailPoints()
-{
-    std::vector<FailPointInfo> result;
-
-#define SUB_M(NAME, TP)                                   \
-    result.push_back(                                     \
-        FailPointInfo{                                    \
-            .name = FailPoints::NAME,                     \
-            .type = FailPointType::TP,                    \
-            .enabled = fiu_status(FailPoints::NAME) != 0, \
-        });
-#define ADD_ONCE(NAME) SUB_M(NAME, Once)
-#define ADD_REGULAR(NAME) SUB_M(NAME, Regular)
-#define ADD_PAUSEABLE_ONCE(NAME) SUB_M(NAME, PauseableOnce)
-#define ADD_PAUSEABLE(NAME) SUB_M(NAME, Pauseable)
-    APPLY_FOR_FAILPOINTS(ADD_ONCE, ADD_REGULAR, ADD_PAUSEABLE_ONCE, ADD_PAUSEABLE)
-#undef SUB_M
-#undef ADD_ONCE
-#undef ADD_REGULAR
-#undef ADD_PAUSEABLE_ONCE
-#undef ADD_PAUSEABLE
-
-    return result;
-}
-
-#else // USE_LIBFIU
-
-/// These are hooks in regular code paths, so they must be no-ops rather than throw.
-/// In particular, `disableFailPoint` is called unconditionally during quorum cleanup
-/// in `StorageReplicatedMergeTree` and `ReplicatedMergeTreeRestartingThread`.
-
-void FailPointInjection::pauseFailPoint(const String &)
-{
-}
-
-void FailPointInjection::notifyPauseAndWaitForResume(const String &)
-{
-}
-
-void FailPointInjection::disableFailPoint(const String &)
-{
-}
-
-void FailPointInjection::disableAllFailPoints()
-{
-}
-
-bool FailPointInjection::hasAnyFailPointBeenRegistered()
-{
-    return false;
-}
-
-/// The rest are only reachable through SYSTEM ... FAILPOINT queries (whose interpreter
-/// already throws in builds without libfiu), and pretending to succeed would leave the
-/// caller waiting for a fail point that can never fire.
-
-[[noreturn]] static void throwDisabled()
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Fail points are disabled because ClickHouse was built without libfiu");
-}
-
-void FailPointInjection::enableFailPoint(const String &)
-{
-    throwDisabled();
-}
-
-void FailPointInjection::notifyFailPoint(const String &)
-{
-    throwDisabled();
-}
-
-void FailPointInjection::waitForPause(const String &)
-{
-    throwDisabled();
-}
-
-void FailPointInjection::waitForResume(const String &)
-{
-    throwDisabled();
-}
-
-std::vector<FailPointInjection::FailPointInfo> FailPointInjection::getFailPoints()
-{
-    std::vector<FailPointInfo> result;
-
-    return result;
-}
-
-#endif // USE_LIBFIU
 
 }

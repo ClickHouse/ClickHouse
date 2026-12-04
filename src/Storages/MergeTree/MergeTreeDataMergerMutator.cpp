@@ -44,7 +44,7 @@ namespace ErrorCodes
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsInt64 merge_with_ttl_timeout;
-    extern const MergeTreeSettingsInt64 merge_with_recompression_ttl_timeout;
+    extern const MergeTreeSettingsBool persist_ttl_merge_times;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsBool enable_max_bytes_limit_for_min_age_to_force_merge;
@@ -147,18 +147,6 @@ std::unordered_map<String, PartsRanges> combineByPartitions(PartsRanges && range
     return ranges_by_partitions;
 }
 
-CollectedPartsRanges collectAllPossibleRanges(
-    const PartsCollectorPtr & parts_collector,
-    const StorageMetadataPtr & metadata_snapshot,
-    const StoragePolicyPtr & storage_policy,
-    const time_t & current_time,
-    const std::optional<PartitionIdsHint> & partitions_hint,
-    LogSeriesLimiter & series_log)
-{
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergerMutatorsGetPartsForMergeElapsedMicroseconds);
-    return parts_collector->grabAllPossibleRanges(metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
-}
-
 }
 
 std::string convertMergeConstraintsToString(const MergeConstraints & constraints)
@@ -213,26 +201,23 @@ void MergeTreeDataMergerMutator::updateTTLMergeTimes(const MergeSelectorChoices 
             }
             case MergeType::TTLDelete:
             {
-                const time_t next_time = current_time + (*settings)[MergeTreeSetting::merge_with_ttl_timeout];
                 last_delete_ttl_merge_time_advance[partition_id]
-                    = {.installed = next_time, .previous = getTTLMergeTime(next_delete_ttl_merge_times_by_partition, partition_id)};
-                next_delete_ttl_merge_times_by_partition[partition_id] = next_time;
+                    = {.installed = current_time, .previous = getTTLMergeTime(delete_ttl_merge_times_by_partition, partition_id)};
+                delete_ttl_merge_times_by_partition[partition_id] = current_time;
 
                 const auto & storage = data.getStorageID();
-                LOG_TRACE(log, "For table {} under database {}, the next scheduled execution time of TTLDelete task "
-                               "for partition '{}' will be: '{}'.",
+                LOG_TRACE(log, "For table {} under database {}, the next TTLDelete merge in partition '{}' is postponed for {} seconds.",
                                backQuote(storage.table_name),
                                backQuote(storage.database_name),
                                partition_id,
-                               toString(next_delete_ttl_merge_times_by_partition[partition_id]));
+                               (*settings)[MergeTreeSetting::merge_with_ttl_timeout].value);
                 break;
             }
             case MergeType::TTLRecompress:
             {
-                const time_t next_time = current_time + (*settings)[MergeTreeSetting::merge_with_recompression_ttl_timeout];
                 last_recompress_ttl_merge_time_advance[partition_id]
-                    = {.installed = next_time, .previous = getTTLMergeTime(next_recompress_ttl_merge_times_by_partition, partition_id)};
-                next_recompress_ttl_merge_times_by_partition[partition_id] = next_time;
+                    = {.installed = current_time, .previous = getTTLMergeTime(recompress_ttl_merge_times_by_partition, partition_id)};
+                recompress_ttl_merge_times_by_partition[partition_id] = current_time;
                 break;
             }
         }
@@ -265,12 +250,33 @@ void MergeTreeDataMergerMutator::rollbackTTLMergeTime(const String & partition_i
         case MergeType::TTLDrop:
             break;
         case MergeType::TTLDelete:
-            restore(next_delete_ttl_merge_times_by_partition, last_delete_ttl_merge_time_advance);
+            restore(delete_ttl_merge_times_by_partition, last_delete_ttl_merge_time_advance);
             break;
         case MergeType::TTLRecompress:
-            restore(next_recompress_ttl_merge_times_by_partition, last_recompress_ttl_merge_time_advance);
+            restore(recompress_ttl_merge_times_by_partition, last_recompress_ttl_merge_time_advance);
             break;
     }
+}
+
+CollectedPartsRanges MergeTreeDataMergerMutator::collectRangesAndStatistics(
+    const PartsCollectorPtr & parts_collector,
+    const StorageMetadataPtr & metadata_snapshot,
+    const StoragePolicyPtr & storage_policy,
+    const MergeTreeSettings & settings,
+    time_t current_time,
+    const std::optional<PartitionIdsHint> & partitions_hint,
+    LogSeriesLimiter & series_log) const
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergerMutatorsGetPartsForMergeElapsedMicroseconds);
+    auto collected = parts_collector->grabAllPossibleRanges(metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
+
+    applyInMemoryTTLMergeTimes(
+        collected.partitions_stats,
+        delete_ttl_merge_times_by_partition,
+        recompress_ttl_merge_times_by_partition,
+        /*use_stored_times=*/settings[MergeTreeSetting::persist_ttl_merge_times]);
+
+    return collected;
 }
 
 PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
@@ -286,7 +292,7 @@ PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
     const bool can_use_ttl_merges = !ttl_merges_blocker.isCancelled();
     LogSeriesLimiter series_log(log, 1, /*interval_s_=*/60 * 30);
 
-    auto collected = collectAllPossibleRanges(parts_collector, metadata_snapshot, storage_policy, current_time, std::nullopt, series_log);
+    auto collected = collectRangesAndStatistics(parts_collector, metadata_snapshot, storage_policy, *settings, current_time, std::nullopt, series_log);
     if (collected.ranges.empty())
         return {};
 
@@ -306,7 +312,6 @@ PartitionIdsHint MergeTreeDataMergerMutator::getPartitionsThatMayBeMerged(
         auto merge_choices = chooseMergesFrom(
             selector, *merge_predicate,
             ranges_in_partition, partitions_stats, metadata_snapshot, settings,
-            next_delete_ttl_merge_times_by_partition, next_recompress_ttl_merge_times_by_partition,
             can_use_ttl_merges, current_time, log);
 
         const String & partition_id = ranges_in_partition.front().front().info.getPartitionId();
@@ -344,7 +349,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     const bool can_use_ttl_merges = !ttl_merges_blocker.isCancelled();
     LogSeriesLimiter series_log(log, 1, /*interval_s_=*/60 * 30);
 
-    auto collected = collectAllPossibleRanges(parts_collector, metadata_snapshot, storage_policy, current_time, partitions_hint, series_log);
+    auto collected = collectRangesAndStatistics(parts_collector, metadata_snapshot, storage_policy, *settings, current_time, partitions_hint, series_log);
     if (collected.ranges.empty())
     {
         return std::unexpected(SelectMergeFailure{
@@ -366,7 +371,6 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     auto merge_choices = chooseMergesFrom(
         selector, *merge_predicate,
         ranges, partitions_stats, metadata_snapshot, settings,
-        next_delete_ttl_merge_times_by_partition, next_recompress_ttl_merge_times_by_partition,
         can_use_ttl_merges, current_time, log);
 
     if (!merge_choices.empty())
@@ -844,8 +848,6 @@ MergeSelectorChoices chooseMergesFrom(
     const PartitionsStatistics & partitions_stats,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettingsPtr & data_settings,
-    const PartitionIdToTTLs & next_delete_times,
-    const PartitionIdToTTLs & next_recompress_times,
     bool can_use_ttl_merges,
     time_t current_time,
     const LoggerPtr & log)
@@ -854,8 +856,7 @@ MergeSelectorChoices chooseMergesFrom(
 
     auto choices = selector.chooseMergesFrom(
         ranges, partitions_stats, predicate, metadata_snapshot,
-        data_settings, next_delete_times, next_recompress_times,
-        can_use_ttl_merges, current_time);
+        data_settings, can_use_ttl_merges, current_time);
 
     if (!choices.empty())
     {

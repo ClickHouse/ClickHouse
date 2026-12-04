@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -42,8 +43,7 @@ ColumnsDescription getResultColumns(const PrometheusQueryTree & promql_tree, con
             columns.add(
                 ColumnDescription{
                     ColumnNames::Tags,
-                    std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
-                        DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}))});
+                    std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())});
             columns.add(ColumnDescription{ColumnNames::Timestamp, timestamp_type});
             columns.add(ColumnDescription{ColumnNames::Value, value_type});
             return columns;
@@ -54,8 +54,7 @@ ColumnsDescription getResultColumns(const PrometheusQueryTree & promql_tree, con
             columns.add(
                 ColumnDescription{
                     ColumnNames::Tags,
-                    std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
-                        DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}))});
+                    std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())});
             columns.add(
                 ColumnDescription{
                     ColumnNames::getOuterSamples(settings.time_series_version),
