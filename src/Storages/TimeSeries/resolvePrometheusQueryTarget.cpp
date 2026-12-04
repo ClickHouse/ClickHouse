@@ -4,10 +4,13 @@
 #include <Access/ContextAccess.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
+#include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
@@ -18,6 +21,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesTagNames.h>
 
 
 namespace DB
@@ -42,6 +46,35 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int UNEXPECTED_TABLE_ENGINE;
+}
+
+namespace
+{
+    /// Whether the sharding key reads only the values `tags['<label>']` of the labels other than `__name__`.
+    /// The rows are routed before TimeSeriesSink normalizes their tags: it sorts them, drops the ones with empty values
+    /// and takes `__name__` from `metric_name`. That keeps the value of any other label, as `tags['<label>']` is '' for a missing one,
+    /// so such a key puts all the samples of a series on one shard, while a key of `metric_name` or of the whole `tags` may not.
+    bool isShardingKeyOfLabelValues(const ActionsDAG & sharding_key)
+    {
+        for (const auto & node : sharding_key.getNodes())
+        {
+            if (node.type == ActionsDAG::ActionType::INPUT && node.result_name != TimeSeriesColumnNames::Tags)
+                return false;
+
+            for (size_t i = 0; i < node.children.size(); ++i)
+            {
+                if (node.children[i]->type != ActionsDAG::ActionType::INPUT)
+                    continue;
+                const auto * label = node.children.size() == 2 ? node.children[1] : nullptr;
+                bool is_label_value = i == 0 && label && node.type == ActionsDAG::ActionType::FUNCTION
+                    && node.function_base->getName() == "arrayElement" && label->type == ActionsDAG::ActionType::COLUMN
+                    && isColumnConst(*label->column) && label->column->getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
+                if (!is_label_value)
+                    return false;
+            }
+        }
+        return true;
+    }
 }
 
 std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(const IStorage & storage, const ContextPtr & context)
@@ -83,12 +116,11 @@ std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(con
     target.skip_unavailable_shards = declared[DistributedSetting::skip_unavailable_shards].value;
     target.skip_unavailable_shards_mode = declared[DistributedSetting::skip_unavailable_shards_mode].toString();
 
-    /// The series columns are equal for all samples of a series. As for GROUP BY sharding_key, the data is trusted to be where its key puts it.
-    static const NameSet series_columns{
-        TimeSeriesColumnNames::ID, TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags, TimeSeriesColumnNames::AllTags};
+    /// As for GROUP BY sharding_key, the data is trusted to be where its key puts it.
     const auto cluster = distributed->tryGetCluster();
+    const auto * sharding_key = distributed->tryGetDeterministicShardingKeyActions();
     target.series_on_one_shard = context->getSettingsRef()[Setting::optimize_distributed_group_by_sharding_key]
-        && ((cluster && cluster->getShardCount() == 1) || distributed->isShardingKeyFunctionOf(series_columns));
+        && ((cluster && cluster->getShardCount() == 1) || (sharding_key && isShardingKeyOfLabelValues(*sharding_key)));
     return target;
 }
 

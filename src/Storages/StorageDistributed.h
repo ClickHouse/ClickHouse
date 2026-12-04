@@ -28,6 +28,7 @@ using VolumePtr = std::shared_ptr<IVolume>;
 class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
 
+class ActionsDAG;
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
@@ -154,8 +155,9 @@ public:
     const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
-    /// Whether rows equal in `columns` always go to one shard: the sharding key is deterministic and reads only these columns.
-    bool isShardingKeyFunctionOf(const NameSet & columns) const;
+    /// The actions of the sharding key if rows equal in the columns it reads always go to one shard: the key is deterministic
+    /// and its sets are built. Returns nullptr otherwise.
+    const ActionsDAG * tryGetDeterministicShardingKeyActions() const;
 
     /// Used by InterpreterSystemQuery
     void flushClusterNodesAllData(ContextPtr context, const SettingsChanges & settings_changes);
