@@ -5580,7 +5580,8 @@ bool MutateTask::prepare()
                 ctx->future_part->name,
                 ctx->source_part->getMetadataSnapshot(),
                 ctx->txn,
-                /*patch_part_index=*/ std::nullopt);
+                /*patch_part_index=*/ std::nullopt,
+                /*part_uuid=*/ ctx->future_part->uuid);
 
             /// Keep the temporary-directory holder alive until the part is renamed/committed, so
             /// the in-memory `temporary_parts` entry outlives the physical `tmp_empty_<part>`
