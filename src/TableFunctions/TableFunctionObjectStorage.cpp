@@ -23,7 +23,6 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
 #include <Common/FullyQualifiedObjectPath.h>
-#include <Poco/URI.h>
 
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -242,12 +241,7 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::checkP
                     uri = checked_configuration->getURIForAccessCheck(in_user_files ? path.substr(user_files_path.size()) : path);
                 }
                 else if (const auto qualified = trySplitFullyQualifiedObjectPath(path))
-                {
-                    /// The storage reads the key in another bucket as written, and the check decodes the path of the URI.
-                    String encoded_key;
-                    Poco::URI::encode(qualified->key, "", encoded_key);
-                    uri = fmt::format("{}://{}/{}", qualified->scheme, qualified->object_namespace, encoded_key);
-                }
+                    uri = getURIForAccessCheck(*qualified);
                 try
                 {
                     if (check_read)

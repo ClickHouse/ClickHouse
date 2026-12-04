@@ -100,7 +100,9 @@ TEST(StorageObjectStorageArchive, DistributedArchiveRejectsUnknownSize)
         /*max_threads_count=*/1,
         /*is_archive_=*/true,
         object_storage,
-        context);
+        context,
+        /*configuration_=*/nullptr,
+        /*access_check_=*/{});
 
     try
     {
