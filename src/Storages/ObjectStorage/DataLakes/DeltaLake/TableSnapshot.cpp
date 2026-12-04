@@ -63,6 +63,7 @@ namespace DB::Setting
     extern const SettingsBool delta_lake_throw_on_engine_predicate_error;
     extern const SettingsBool delta_lake_enable_engine_predicate;
     extern const SettingsMilliseconds delta_lake_snapshot_load_timeout_ms;
+    extern const SettingsSeconds max_execution_time;
 }
 
 namespace ProfileEvents
@@ -305,7 +306,9 @@ public:
             "scan state (refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
             refreshed_via_callback, fingerprint_drifted, msg);
 
-        /// Through the interruptible load, so the rebuild stays killable on this thread too.
+        /// Through the interruptible load, so the rebuild stays killable on this thread too. The scope of the
+        /// entrypoint lives on the thread which created the iterator; bound the rebuild by the same context.
+        SnapshotLoadContextScope snapshot_load_context_scope(getContext());
         kernel_snapshot_state = loadKernelSnapshotState(
             helper, std::optional<size_t>(kernel_snapshot_state->snapshot_version), log);
         captured_credentials_fingerprint = kernel_snapshot_state->credentials_fingerprint;
@@ -1217,15 +1220,23 @@ void TableSnapshot::waitForSnapshotLoad(InflightSnapshotLoad & load, const IKern
 {
     DB::QueryStatusPtr process_list_element;
     UInt64 timeout_ms = 0;
+    Int64 max_execution_time_us = 0;
+    /// The context of the entrypoint counts only if it belongs to a query. A storage is constructed with the global
+    /// context, which has no process list element: using it would make the waiting query unkillable.
     auto context = SnapshotLoadContextScope::current();
-    if (!context)
+    if (!context || !context->getProcessListElementSafe())
         context = DB::CurrentThread::tryGetQueryContext();
     if (!context)
         context = DB::Context::getGlobalContextInstance();
     if (context)
     {
         process_list_element = context->getProcessListElementSafe();
-        timeout_ms = context->getSettingsRef()[DB::Setting::delta_lake_snapshot_load_timeout_ms].totalMilliseconds();
+        const auto & settings = context->getSettingsRef();
+        timeout_ms = settings[DB::Setting::delta_lake_snapshot_load_timeout_ms].totalMilliseconds();
+        /// The limit of `QueryStatus` is copied from the settings of the outermost query; a subquery with its own
+        /// `max_execution_time` is bounded here, from the start of the wait.
+        if (process_list_element)
+            max_execution_time_us = settings[DB::Setting::max_execution_time].totalMicroseconds();
     }
 
     Stopwatch watch;
@@ -1234,7 +1245,8 @@ void TableSnapshot::waitForSnapshotLoad(InflightSnapshotLoad & load, const IKern
         /// Throws if the query was killed or `max_execution_time` is exceeded. Under
         /// `timeout_overflow_mode = 'break'` it returns false instead, but there is no partial
         /// snapshot to return, so throw in that case too.
-        if (process_list_element && !process_list_element->checkTimeLimit())
+        if ((process_list_element && !process_list_element->checkTimeLimit())
+            || (max_execution_time_us > 0 && watch.elapsedMicroseconds() > static_cast<UInt64>(max_execution_time_us)))
             throw DB::Exception(
                 DB::ErrorCodes::TIMEOUT_EXCEEDED,
                 "Timeout exceeded while loading the snapshot of the Delta Lake table at {}: "

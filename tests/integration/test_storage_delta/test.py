@@ -6581,22 +6581,32 @@ def test_snapshot_load_timeout(started_cluster, settings, expected_error):
     assert int(instance.query(f"SELECT count() FROM deltaLake({engine_args})")) == 10
 
 
-def test_snapshot_load_timeout_of_subquery(started_cluster):
-    """`delta_lake_snapshot_load_timeout_ms` set in the `SETTINGS` of a subquery bounds the snapshot
-    load of the table function in that subquery, although the outer query has the default timeout."""
+@pytest.mark.parametrize(
+    "subquery_setting, expected_message",
+    [
+        (
+            "delta_lake_snapshot_load_timeout_ms = 1000",
+            "delta_lake_snapshot_load_timeout_ms",
+        ),
+        ("max_execution_time = 1", "max_execution_time is exceeded"),
+    ],
+)
+def test_snapshot_load_timeout_of_subquery(
+    started_cluster, subquery_setting, expected_message
+):
+    """A timeout set in the `SETTINGS` of a subquery bounds the snapshot load of the table function
+    in that subquery, although the outer query has no such limit."""
     instance = started_cluster.instances["node1"]
     TABLE_NAME = randomize_table_name("test_snapshot_load_timeout_of_subquery")
     engine_args = prepare_paused_snapshot_load(started_cluster, TABLE_NAME)
     try:
         error = instance.query_and_get_error(
             f"SELECT * FROM (SELECT count() FROM deltaLake({engine_args}) "
-            f"SETTINGS delta_lake_snapshot_load_timeout_ms = 1000)",
+            f"SETTINGS {subquery_setting}) "
+            f"SETTINGS max_execution_time = 0, delta_lake_snapshot_load_timeout_ms = 0",
             timeout=120,
         )
-        assert (
-            "TIMEOUT_EXCEEDED" in error
-            and "delta_lake_snapshot_load_timeout_ms" in error
-        ), error
+        assert "TIMEOUT_EXCEEDED" in error and expected_message in error, error
     finally:
         release_paused_snapshot_load(instance)
 
