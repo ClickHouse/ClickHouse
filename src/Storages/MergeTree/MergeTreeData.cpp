@@ -15192,7 +15192,7 @@ void MergeTreeData::Transaction::clear()
     precommitted_parts.clear();
     precommitted_parts_need_rename.clear();
     published_parts_pending_commit.clear();
-    abandoned_published_parts.clear();
+    published_renames_abandoned = false;
     commit_prepared = false;
     covered_parts_for_commit.clear();
     covering_parts.clear();
@@ -15254,21 +15254,22 @@ void MergeTreeData::Transaction::renameParts()
     precommitted_parts_need_rename.clear();
 }
 
-/// Moves the parts of all entries of the journal of published parts to the abandoned ones.
-/// An entry leaves the journal in the same step in which its part is recorded as abandoned, and that step cannot
-/// throw: the storage is reserved first, and moving a pointer does not allocate. So if anything here throws (the
-/// reservation, the log message), every entry that is still in the journal is intact. The transaction rollback
-/// calls the undo again after an exception, and it must never find an entry whose part was moved out.
-template <typename Journal, typename AbandonedParts, typename Log>
-static void abandonPublishedParts(Journal & journal, AbandonedParts & abandoned_parts, Log & log, std::string_view reason)
+/// Abandons the parts that are still in the journal of published parts: they stay under their persistent names.
+/// The decision is recorded first, by an assignment, and nothing is moved or allocated for it, so it cannot fail and
+/// cannot be lost: the rollback of the transaction calls the undo again, also after an exception, and with a healthy
+/// lease the undo of a journal that was not marked would rename back exactly the parts that had to stay.
+void MergeTreeData::Transaction::abandonPublishedParts(std::string_view reason) noexcept
 {
-    abandoned_parts.reserve(abandoned_parts.size() + journal.size());
-    while (!journal.empty())
+    published_renames_abandoned = true;
+
+    try
     {
-        auto & entry = journal.back();
-        LOG_WARNING(log, "Leaving published part {} in place: {}", entry.first->name, reason);
-        abandoned_parts.push_back(std::move(entry.first));
-        journal.pop_back();
+        for (const auto & entry : published_parts_pending_commit)
+            LOG_WARNING(data.log, "Leaving published part {} in place: {}", entry.first->name, reason);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(data.log, "While reporting the published parts that are left in place");
     }
 }
 
@@ -15301,6 +15302,11 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// Ownership is rechecked before every entry, not only once: each undo is a remote rename that
     /// can stall long enough for the lease to expire, and a successor can then adopt the remaining
     /// published parts. Once ownership is lost, the rest of the journal is abandoned.
+    ///
+    /// An abandoned journal is never undone, whoever abandoned it and whatever the state of the lease is now.
+    if (published_renames_abandoned)
+        return;
+
     auto owns_publish_epoch = [&]
     {
         return !publish_fence_epoch
@@ -15317,8 +15323,7 @@ void MergeTreeData::Transaction::undoPublishedRenames()
         if (!owns_publish_epoch())
         {
             /// The entries whose undo failed earlier are not retried by anyone else either.
-            abandonPublishedParts(published_parts_pending_commit, abandoned_published_parts, data.log,
-                "this node no longer holds the leader lease in the epoch of the publish");
+            abandonPublishedParts("this node no longer holds the leader lease in the epoch of the publish");
             first_exception = nullptr;
             break;
         }
@@ -15359,15 +15364,27 @@ void MergeTreeData::Transaction::undoPublishedRenames()
         std::rethrow_exception(first_exception);
 }
 
-void MergeTreeData::Transaction::abandonPublishedRenames()
+void MergeTreeData::Transaction::abandonPublishedRenames() noexcept
 {
-    abandonPublishedParts(published_parts_pending_commit, abandoned_published_parts, data.log,
-        "the other side of the operation cannot retract its publish");
+    abandonPublishedParts("the other side of the operation cannot retract its publish");
 }
 
 bool MergeTreeData::Transaction::isAbandonedPublishedPart(const MutableDataPartPtr & part) const
 {
-    return std::find(abandoned_published_parts.begin(), abandoned_published_parts.end(), part) != abandoned_published_parts.end();
+    return published_renames_abandoned
+        && std::ranges::any_of(published_parts_pending_commit, [&](const auto & entry) { return entry.first == part; });
+}
+
+MergeTreeData::MutableDataPartsVector MergeTreeData::Transaction::getAbandonedPublishedParts() const
+{
+    MutableDataPartsVector res;
+    if (published_renames_abandoned)
+    {
+        res.reserve(published_parts_pending_commit.size());
+        for (const auto & entry : published_parts_pending_commit)
+            res.push_back(entry.first);
+    }
+    return res;
 }
 
 void MergeTreeData::Transaction::validateCommitPreconditions()

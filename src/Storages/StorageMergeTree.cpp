@@ -5260,8 +5260,26 @@ void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVect
     if (!transaction.getMergeTreeTransaction())
     {
         Strings not_removed_parts;
+
+        /// Under `leader_election` the undo of the publish leaves in place the parts that this node may no longer
+        /// take back, because the next leader may have adopted them (see `Transaction::undoPublishedRenames`). They
+        /// leave the working set like the others, but their directories must not be removed below either. They are
+        /// put after the first `num_parts_to_remove` parts while the transaction still knows them: the rollback
+        /// forgets it. Nothing is allocated for that, so it cannot fail, and a part that was set aside stays there.
+        size_t num_parts_to_remove = new_parts.size();
+        auto set_aside_parts_left_in_place = [&]() noexcept
+        {
+            auto first_left_in_place = std::partition(
+                new_parts.begin(), new_parts.begin() + static_cast<std::ptrdiff_t>(num_parts_to_remove),
+                [&](const MutableDataPartPtr & part) { return !part || !transaction.isAbandonedPublishedPart(part); });
+            num_parts_to_remove = static_cast<size_t>(first_left_in_place - new_parts.begin());
+        };
+
         try
         {
+            /// The rollback does the undo itself, but then it is too late to ask which parts were left in place.
+            transaction.undoPublishedRenames();
+            set_aside_parts_left_in_place();
             transaction.rollback();
         }
         catch (...)
@@ -5279,12 +5297,15 @@ void StorageMergeTree::removeRolledBackEmptyPartsAndRethrow(MutableDataPartsVect
                     if (part && part->getState() == DataPartState::PreActive)
                         preactive_parts.push_back(part);
                 removePartsFromWorkingSetImmediatelyAndSetTemporaryState(preactive_parts, parts_lock);
+                /// Once more, before the transaction forgets them, so that it holds wherever the exception came from.
+                set_aside_parts_left_in_place();
                 transaction.clear();
             }
             preactive_parts_cv.notify_all();
         }
-        for (auto & part : new_parts)
+        for (size_t i = 0; i < num_parts_to_remove; ++i)
         {
+            auto & part = new_parts[i];
             if (!part)
                 continue;
             String part_name = part->name;

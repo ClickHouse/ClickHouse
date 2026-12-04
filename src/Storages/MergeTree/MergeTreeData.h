@@ -477,13 +477,16 @@ public:
         /// Leave every part still published by `renameParts` in place, as `undoPublishedRenames` does
         /// when this node no longer owns the shared storage. Used by two-table operations when the
         /// other side's publish can no longer be retracted, so that the data survives in at least one
-        /// of the tables.
-        void abandonPublishedRenames();
+        /// of the tables. It cannot fail: if it could, the rollback of this transaction would then
+        /// rename the parts back, which is the opposite of what was decided.
+        void abandonPublishedRenames() noexcept;
 
         /// Whether `undoPublishedRenames` or `abandonPublishedRenames` left some published parts in
         /// place. Valid until the transaction is cleared (by a rollback or commit).
-        [[nodiscard]] bool hasAbandonedPublishedParts() const { return !abandoned_published_parts.empty(); }
-        [[nodiscard]] const MutableDataPartsVector & getAbandonedPublishedParts() const { return abandoned_published_parts; }
+        [[nodiscard]] bool hasAbandonedPublishedParts() const { return published_renames_abandoned && !published_parts_pending_commit.empty(); }
+        [[nodiscard]] MutableDataPartsVector getAbandonedPublishedParts() const;
+        /// Whether the part is one of them. Unlike building the list, it allocates nothing.
+        [[nodiscard]] bool isAbandonedPublishedPart(const MutableDataPartPtr & part) const;
 
         void addPart(MutableDataPartPtr & part, bool need_rename);
 
@@ -533,13 +536,16 @@ public:
         /// fence is armed.
         std::vector<std::pair<MutableDataPartPtr, String>> published_parts_pending_commit;
 
-        /// Published parts that `undoPublishedRenames` left under their persistent names because
-        /// this node no longer owned the shared storage in the epoch of the publish: another
-        /// leader may have adopted them. The rollback removes them from the working set without
-        /// touching their directories.
-        MutableDataPartsVector abandoned_published_parts;
+        /// Set when the parts that are still in `published_parts_pending_commit` have to stay under
+        /// their persistent names: this node no longer owned the shared storage in the epoch of the
+        /// publish, so another leader may have adopted them (`undoPublishedRenames`), or the other
+        /// side of a two-table operation could not retract its publish (`abandonPublishedRenames`).
+        /// From then on the journal is the list of the abandoned parts: nothing is renamed back, and
+        /// the rollback removes them from the working set without touching their directories.
+        /// It is a flag and not a second list, so that recording the decision cannot fail.
+        bool published_renames_abandoned = false;
 
-        [[nodiscard]] bool isAbandonedPublishedPart(const MutableDataPartPtr & part) const;
+        void abandonPublishedParts(std::string_view reason) noexcept;
     };
 
     using TransactionUniquePtr = std::unique_ptr<Transaction>;
