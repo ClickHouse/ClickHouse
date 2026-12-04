@@ -227,6 +227,13 @@ struct DataLakeStorageSettings
     /// Returns the canonical name of a setting given under one of its aliases.
     static std::string_view resolveName(std::string_view name);
 
+    /// Whether `name` is a deprecated setting that connected a table to a catalog. A table rejects these settings when
+    /// it gets its catalog (see `checkNoDeprecatedCatalogSettings`), so a `DataLakeCatalog` database does not give them.
+    static bool isDeprecatedCatalogSetting(std::string_view name);
+
+    /// Throws if one of the deprecated settings that connected a table to a catalog is set.
+    void checkNoDeprecatedCatalogSettings() const;
+
     void serialize(WriteBuffer & out) const;
     static DataLakeStorageSettings deserialize(ReadBuffer & in);
 

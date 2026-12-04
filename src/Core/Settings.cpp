@@ -7393,6 +7393,14 @@ The setting has no effect on tables in a catalog that writes the metadata files 
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
 Data files smaller than this are selected for compaction.
 
+More precisely, it applies to sorted runs: the files written by the pieces of one compaction merge, which cover
+consecutive ranges of the sort key. A file not written by compaction is a run of one file. The runs of a partition smaller
+than this are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` and `iceberg_max_number_datafiles_to_compact`). The bigger runs of a table with a
+sort order are merged with each other by the merge selector of `MergeTree`, which merges the runs of similar size, so that
+the number of runs grows logarithmically with the amount of data. In a table without a sort order the bigger runs are not
+merged.
+
 The default is `0.75` of the documented default of the Iceberg table property `write.target-file-size-bytes`
 (512 MiB), which is how the `rewrite_data_files` procedure derives its `min-file-size-bytes` option,
 see https://iceberg.apache.org/docs/1.5.2/configuration/.
@@ -7411,6 +7419,9 @@ The same as `max_bytes_to_merge_at_max_space_in_pool` for `MergeTree`: when the 
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, the limit is lowered down to `max_bytes_to_merge_at_min_space_in_pool`
 (both from the `merge_tree` section of the config).
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
+In a table with a sort order, it also limits the total size of the sorted runs merged together; such a merge is split into pieces by
+ranges of the sort key, of about twice `iceberg_data_file_size_lower_threshold_compaction` each, which write one file each, run in
+parallel and commit independently.
 )", 0, \
         {"26.11", 150_GiB, 150_GiB, "New setting. Limits the total size of the files of a compaction merge, the same way as `max_bytes_to_merge_at_max_space_in_pool` does for `MergeTree`."}) \
     DECLARE(UInt64, iceberg_compaction_max_rows_to_merge, std::numeric_limits<UInt64>::max(), R"(
@@ -10498,7 +10509,7 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 )", 0, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(Bool, distributed_index_analysis_on_stateless_workers, false, R"(
-Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
+Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the reads of tables on object storage of a shared table whose primary key condition can prune, except reads with `FINAL`, `SAMPLE`, a `_part_offset` condition, vector search, top-k or an `IN` set that cannot be shipped. The workers neither fold the partition values into the condition (`use_constant_folding_in_index_analysis`) nor bound key columns by the partition minmax index, so they can select more granules than the local analysis. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
@@ -11257,6 +11268,21 @@ Max backoff in milliseconds for parts update when using `select_sequential_consi
 Max retries for parts update when using `select_sequential_consistency` with `SharedMergeTree`. Only available in ClickHouse Cloud.
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
+    DECLARE(UInt64, shared_merge_tree_max_replica_delay_for_sequential_consistency, 0, R"(
+Forces sequential consistency (as if `select_sequential_consistency` were enabled) for `SELECT` queries executed on a replica whose replication lag is greater than or equal to this value, in seconds.
+
+This allows keeping `select_sequential_consistency` disabled to avoid the synchronous ZooKeeper request on up-to-date replicas, while still getting consistent reads on replicas that fell behind.
+
+Possible values:
+
+- Positive integer - a replica lagging by at least this many seconds reads with sequential consistency.
+- 0 - Replica lag is not checked.
+
+See also:
+
+- [select_sequential_consistency](#select_sequential_consistency)
+)", 0, \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
 If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
@@ -11973,7 +11999,7 @@ Serialize the distributed query plan for execution at replicas.
 )", PRIVATE_PREVIEW, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
-Name of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
+Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
 )", PRIVATE_PREVIEW, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(

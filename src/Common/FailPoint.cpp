@@ -379,6 +379,7 @@ namespace DB
     PAUSEABLE(sc_inner_table_drop_pause) \
     PAUSEABLE(sc_drop_intention_pause) \
     REGULAR(sc_intentions_commit_fail) \
+    ONCE(sc_local_drop_fail) \
     REGULAR(sleep_in_logs_flush) \
     REGULAR(system_log_flush_throw) \
     ONCE(database_replicated_drop_before_removing_keeper_failed) \
@@ -510,6 +511,7 @@ namespace DB
     ONCE(iceberg_compaction_lose_metadata_commit_response) \
     ONCE(iceberg_compaction_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(iceberg_compaction_pause_before_commit_reconciliation) \
+    PAUSEABLE_ONCE(iceberg_expire_snapshots_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(iceberg_reader_pause_before_next_file) \
     PAUSEABLE_ONCE(datalake_optimize_pause_before_arming_compaction) \
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
