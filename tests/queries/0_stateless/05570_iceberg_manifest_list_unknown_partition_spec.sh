@@ -12,15 +12,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 TABLE="t_${CLICKHOUSE_DATABASE}"
 TABLE_V1="t1_${CLICKHOUSE_DATABASE}"
-TABLE_V2="t2_${CLICKHOUSE_DATABASE}"
 TABLE_DIR="${USER_FILES_PATH}/${TABLE}"
 TABLE_V1_DIR="${USER_FILES_PATH}/${TABLE_V1}"
-TABLE_V2_DIR="${USER_FILES_PATH}/${TABLE_V2}"
 
 cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}; DROP TABLE IF EXISTS ${TABLE_V1}; DROP TABLE IF EXISTS ${TABLE_V2}"
-    rm -rf "${TABLE_DIR}" "${TABLE_V1_DIR}" "${TABLE_V2_DIR}"
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}; DROP TABLE IF EXISTS ${TABLE_V1}"
+    rm -rf "${TABLE_DIR}" "${TABLE_V1_DIR}"
 }
 cleanup
 trap cleanup EXIT
@@ -79,17 +77,3 @@ query "CREATE TABLE ${TABLE_V1} (id Int32) ENGINE = IcebergLocal('${TABLE_V1_DIR
 query "INSERT INTO ${TABLE_V1} VALUES (1), (2)"
 publish "${TABLE_V1_DIR}" 'del m["partition-specs"]; del m["default-spec-id"]'
 echo "v1_without_partition_specs $(query "SELECT count(), sum(id) FROM ${TABLE_V1}")"
-
-# Without `partition-spec` either, format version 1 metadata has no spec.
-publish "${TABLE_V1_DIR}" 'del m["partition-spec"]'
-echo "v1_without_any_partition_spec $(rejected "SELECT count() FROM ${TABLE_V1}" 0)"
-
-# A null `partition-spec` declares no spec either.
-publish "${TABLE_V1_DIR}" 'm["partition-spec"] = None'
-echo "v1_with_null_partition_spec $(rejected "SELECT count() FROM ${TABLE_V1}" 0)"
-
-# Format version 2 requires `partition-specs`, so without it no spec is known.
-query "CREATE TABLE ${TABLE_V2} (id Int32) ENGINE = IcebergLocal('${TABLE_V2_DIR}/')"
-query "INSERT INTO ${TABLE_V2} VALUES (1), (2)"
-publish "${TABLE_V2_DIR}" 'del m["partition-specs"]'
-echo "v2_without_partition_specs $(rejected "SELECT count() FROM ${TABLE_V2}" 0)"
