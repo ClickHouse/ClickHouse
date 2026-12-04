@@ -433,6 +433,25 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
             continue;
         }
 
+        /// An `Alias` forwards the lock to its target, loaded or not, so the sweep controls every table of its chain.
+        /// As with the command addressed to the alias, this requires the right on each of them; otherwise the alias is skipped.
+        if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+        {
+            bool granted_on_chain = true;
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+            {
+                if (!access->isGranted(required_access_type, target_database, target_table))
+                {
+                    LOG_INFO(log, "Access {} denied on {}.{}, the target of the alias {}.{}, skipping it",
+                        toString(required_access_type), target_database, target_table, database_name, iterator->name());
+                    granted_on_chain = false;
+                    break;
+                }
+            }
+            if (!granted_on_chain)
+                continue;
+        }
+
         if (start)
         {
             manager->remove(table, action_type);
