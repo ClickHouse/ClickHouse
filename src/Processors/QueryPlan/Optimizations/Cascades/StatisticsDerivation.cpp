@@ -65,6 +65,21 @@ static EquivalenceClasses<String> keepEquivalencesBetween(const EquivalenceClass
 
 /// A step that has no estimate of its own gets the rows of its first input, and the statistics of the columns
 /// that it passes with the same name and type. A column that the step adds or changes has no statistics.
+/// Marks `output` as not known when its number of distinct values is derived from that of `input` (its minimum,
+/// sum or the same) and the number of `input` is not known: estimated from metadata or guessed. Then the estimate
+/// of an equi-join over the output column still takes the row counts of the keys, see `KeyDistinctValues`. An
+/// estimate from metadata takes precedence, as it is the one that makes `KeyDistinctValues` take the row counts.
+static void keepOriginOfUnknownDistinctValues(ColumnStats & output, const ColumnStats & input)
+{
+    if (input.num_distinct_values == 0)
+        return;
+    const auto origin = input.ndv_provenance.origin;
+    if (origin == ColumnStatsOrigin::EstimatedFromMetadata)
+        output.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+    else if (origin == ColumnStatsOrigin::SyntheticFallback && output.ndv_provenance.origin != ColumnStatsOrigin::EstimatedFromMetadata)
+        output.ndv_provenance.origin = ColumnStatsOrigin::SyntheticFallback;
+}
+
 static ExpressionStatistics deriveStatisticsOfPassedColumns(const IQueryPlanStep & step, const ExpressionStatistics & input_statistics)
 {
     ExpressionStatistics result = input_statistics;
@@ -194,11 +209,8 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
                     auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
                     if (other_column == other.column_statistics.end())
                         continue;
-                    /// A distinct count estimated from metadata stays marked as such in the minimum, so that the estimate
-                    /// of an equi-join over this column still takes the row count of the other key, see `KeyDistinctValues`.
-                    if (other_column->second.num_distinct_values > 0
-                        && other_column->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata)
-                        output_column->second.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+                    /// A distinct count estimated from metadata or guessed stays marked as such in the minimum.
+                    keepOriginOfUnknownDistinctValues(output_column->second, other_column->second);
                     output_column->second.num_distinct_values
                         = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
                 }
@@ -831,10 +843,12 @@ ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const Agg
     {
         auto & key_statistics = aggregation_statistics.column_statistics[key];
         key_statistics.num_distinct_values = QueryPlanOptimizations::toUInt64Saturating(keyDistinctValues(key, input_statistics));
+        /// A key without a distinct count in the input gets a guess, see `keyDistinctValues`.
         if (auto input_key_statistics = input_statistics.column_statistics.find(key);
-            input_key_statistics != input_statistics.column_statistics.end() && input_key_statistics->second.num_distinct_values > 0
-            && input_key_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata)
-            key_statistics.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+            input_key_statistics != input_statistics.column_statistics.end() && input_key_statistics->second.num_distinct_values > 0)
+            keepOriginOfUnknownDistinctValues(key_statistics, input_key_statistics->second);
+        else
+            key_statistics.ndv_provenance.origin = ColumnStatsOrigin::SyntheticFallback;
     }
 
     UnorderedSetWithMemoryTracking<String> keys_missing_in_a_set;
@@ -978,7 +992,7 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
         /// its distinct values. If no input has a distinct count, the output has none.
         Float64 distinct_values = 0;
         bool has_distinct_count = false;
-        bool distinct_count_estimated_from_metadata = false;
+        ColumnStats origin_of_distinct_count;
         Float64 bytes = 0;
         for (size_t input_index = 0; input_index < inputs_statistics.size(); ++input_index)
         {
@@ -994,8 +1008,7 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
             {
                 has_distinct_count = true;
                 distinct_values += Float64(input_column_statistics->second.num_distinct_values);
-                if (input_column_statistics->second.ndv_provenance.origin == ColumnStatsOrigin::EstimatedFromMetadata)
-                    distinct_count_estimated_from_metadata = true;
+                keepOriginOfUnknownDistinctValues(origin_of_distinct_count, input_column_statistics->second);
             }
             else
             {
@@ -1016,10 +1029,9 @@ ExpressionStatistics StatisticsDerivation::deriveUnionStatistics(
         {
             column_statistics.num_distinct_values
                 = QueryPlanOptimizations::toUInt64Saturating(std::min(distinct_values, statistics.estimated_row_count));
-            /// The sum includes a distinct count estimated from metadata, so it gives no guarantee either, and the estimate
-            /// of an equi-join over this column still takes the row count of the other key, see `KeyDistinctValues`.
-            if (distinct_count_estimated_from_metadata)
-                column_statistics.ndv_provenance.origin = ColumnStatsOrigin::EstimatedFromMetadata;
+            /// A sum that includes a distinct count estimated from metadata or guessed is not known either.
+            if (origin_of_distinct_count.ndv_provenance.origin != ColumnStatsOrigin::Unknown)
+                column_statistics.ndv_provenance.origin = origin_of_distinct_count.ndv_provenance.origin;
         }
     }
 
