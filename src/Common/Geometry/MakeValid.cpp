@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/MakeValidRing.h>
+#include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Polygonize.h>
 #include <Common/Geometry/Relation.h>
 #include <Common/Geometry/TopologyOverlay.h>
@@ -116,7 +117,8 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
 
         const size_t separator = entry.find('=');
         if (separator == std::string_view::npos)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The entry '{}' of the parameters of `makeValid` has no '='", entry);
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "The entry '{}' of the parameters of `makeValid` has no '='", excerptForMessage(entry));
         const std::string_view name = entry.substr(0, separator);
         const std::string_view value = entry.substr(separator + 1);
 
@@ -132,7 +134,7 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Unsupported value '{}' of the parameter 'method' of `makeValid`: it must be 'linework' or 'structure'",
-                    value);
+                    excerptForMessage(value));
         }
         else if (equalsIgnoreCase(name, "keepcollapsed") && !has_keep_collapsed)
         {
@@ -145,7 +147,7 @@ MakeValidOptions parseMakeValidOptions(std::string_view parameters)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Unsupported value '{}' of the parameter 'keepcollapsed' of `makeValid`: it must be 'true' or 'false'",
-                    value);
+                    excerptForMessage(value));
         }
     }
     return options;

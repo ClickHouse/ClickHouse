@@ -47,4 +47,18 @@ inline void checkInterruptAtStep(size_t index)
         checkInterruptNow();
 }
 
+/// For a pass without a call in its loop over the elements of one thing that is gone through more than once:
+/// over the digits of a number, which are found and then parsed, over the characters of a string or of the text
+/// of an element of XML, over the points of a geometry that has been read. It is called after the pass with
+/// the number of the elements. The number, the string or the geometry of an ordinary size adds nothing to the steps
+/// of the loop that it is an element of; one of megabytes is many steps, so that the query is looked at before
+/// the next pass over it. A reader of a text does not look at the query at every character: that costs it
+/// a tenth of its instructions and more.
+inline void checkInterruptAfterPass(size_t elements)
+{
+    constexpr size_t elements_of_step = 64;
+    if (elements >= elements_of_step) [[unlikely]]
+        checkInterrupt(elements / elements_of_step);
+}
+
 }

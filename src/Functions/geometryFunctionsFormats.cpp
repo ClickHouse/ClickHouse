@@ -585,7 +585,7 @@ Returns the degrees, minutes and seconds of a point, the same as `ST_AsLatLonTex
 
 A latitude outside of the range from -90 to 90 and a longitude outside of the range from -180 to 180 are brought into the range.
 
-An exception is thrown if the geometry is not a point, if the point is empty or has a coordinate that is not finite, and if the format is wrong.
+An exception is thrown if the geometry is not a point, if the point is empty or has a coordinate that is not finite, and if the format is wrong or is longer than 1024 bytes, which is the limit of PostGIS too.
 )",
             "asLatLonText(point[, format])",
             {{"point", "A point with the coordinates in degrees: the longitude and the latitude.", {"Geometry", "String", "Point"}},

@@ -1,6 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <fast_float/fast_float.h>
 #include <fmt/format.h>
@@ -419,6 +420,9 @@ constexpr size_t SECONDS = 2;
 constexpr size_t COMPASS = 3;
 constexpr size_t LAT_LON_FIELDS = 4;
 
+/// The limit of PostGIS. The text of a coordinate is as long as the format, or longer.
+constexpr size_t MAX_LAT_LON_FORMAT_SIZE = 1024;
+
 /// A place of a format where a number or the letter of the direction is written: `DDD.DD`, `M`, `S.SSS`, `C`.
 struct LatLonToken
 {
@@ -652,6 +656,7 @@ void readEncodedPolyline(std::string_view text, Int64 precision, Geometry & geom
     size_t pos = 0;
     while (pos < text.size())
     {
+        checkInterrupt();
         latitude += readPolylineValue(text, pos);
         longitude += readPolylineValue(text, pos);
         if (latitude < MIN_POLYLINE_VALUE || latitude > MAX_POLYLINE_VALUE
@@ -736,6 +741,10 @@ void writeLatLonText(const GeometryView & point, std::string_view format, String
 
     if (format.empty())
         format = DEFAULT_LAT_LON_FORMAT;
+    if (format.size() > MAX_LAT_LON_FORMAT_SIZE)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "The format of the coordinates is {} bytes long, it must be at most {} bytes",
+            format.size(), MAX_LAT_LON_FORMAT_SIZE);
     const LatLonTokens tokens = parseLatLonFormat(format);
 
     Float64 longitude = 0;

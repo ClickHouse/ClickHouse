@@ -1,6 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <bit>
 #include <cmath>
@@ -225,6 +226,10 @@ private:
 
     UInt32 readUInt32(bool little_endian)
     {
+        /// Every loop of the reader over the members, the rings and the lines reads the type or the count of one
+        /// for a step, and it can have no points. So the steps are counted here.
+        checkInterrupt();
+
         checkRemaining(4);
         UInt8 bytes[4];
         input.read(bytes, 4);
@@ -347,6 +352,7 @@ private:
             const size_t skip = size - 2 * sizeof(Float64);
             for (UInt32 i = 0; i < count; ++i)
             {
+                checkInterruptAtStep(i);
                 out[i].x = readFloat64(header.little_endian);
                 out[i].y = readFloat64(header.little_endian);
                 input.skip(skip);
@@ -584,6 +590,7 @@ void readGeometryHexWKB(std::string_view text, Geometry & geometry, Int32 * srid
         if (hexDigit(text[i]) < 0)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from hexadecimal WKB: not a hexadecimal digit at position {}", i);
+    checkInterruptAfterPass(text.size());
 
     geometry.clear(GeometryType::Point);
     WKBReader<HexInput>(HexInput(text), geometry).read(srid);

@@ -526,8 +526,16 @@ private:
 
     void skipWhitespace()
     {
-        while (pos != end && isWhitespace(*pos))
+        if (pos == end || !isWhitespace(*pos))
+            return;
+
+        /// The text is gone through three times, and a run of whitespace can be nearly all of it.
+        const char * const whitespace_begin = pos;
+        do
+        {
             ++pos;
+        } while (pos != end && isWhitespace(*pos));
+        checkInterruptAfterPass(static_cast<size_t>(pos - whitespace_begin));
     }
 
     bool tryChar(char c)
@@ -545,6 +553,7 @@ private:
     /// other not deeper than the limit of it.
     void validateValue(size_t depth)
     {
+        checkInterrupt();
         if (depth >= GEOJSON_MAX_DEPTH)
             fail("the arrays and the objects are nested too deep");
         if (pos == end)
@@ -623,6 +632,7 @@ private:
 
     void validateString()
     {
+        const char * const string_begin = pos;
         ++pos;
         while (true)
         {
@@ -633,6 +643,7 @@ private:
             if (c == '"')
             {
                 ++pos;
+                checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
                 return;
             }
             if (static_cast<unsigned char>(c) < 0x20)
@@ -718,6 +729,7 @@ private:
     /// A string without its content.
     void skipString()
     {
+        const char * const string_begin = pos;
         ++pos;
         while (pos != end && *pos != '"')
         {
@@ -727,13 +739,16 @@ private:
         }
         if (pos != end)
             ++pos;
+        checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
     }
 
     /// A number, `true`, `false` or `null`.
     void skipScalar()
     {
+        const char * const scalar_begin = pos;
         while (pos != end && !isWhitespace(*pos) && *pos != ',' && *pos != ']' && *pos != '}')
             ++pos;
+        checkInterruptAfterPass(static_cast<size_t>(pos - scalar_begin));
     }
 
     /// A value of any kind. Only the strings and the brackets are looked at: no function is called for a nested value.
@@ -763,6 +778,8 @@ private:
             ++pos;
             if (c == '[' || c == '{')
             {
+                /// A member that is not of a geometry can be all of the text: an array or an object is a step.
+                checkInterrupt();
                 ++depth;
             }
             else if (c == ']' || c == '}')
@@ -779,6 +796,7 @@ private:
     template <typename Sink>
     void decodeString(Sink && sink)
     {
+        const char * const string_begin = pos;
         ++pos;
         while (pos != end && *pos != '"')
         {
@@ -835,6 +853,7 @@ private:
         }
         if (pos != end)
             ++pos;
+        checkInterruptAfterPass(static_cast<size_t>(pos - string_begin));
     }
 
     /// The four hexadecimal digits after `\u`.
@@ -909,6 +928,7 @@ private:
 
         while (pos != end)
         {
+            checkInterrupt();
             const ShortString name = readShortString();
             skipWhitespace();
             tryChar(':');
@@ -953,6 +973,8 @@ private:
     /// then `pos` is after the array.
     bool nextElement()
     {
+        /// Every element of every array is a step: a coordinate, an empty array, a value that is skipped.
+        checkInterrupt();
         skipWhitespace();
         if (tryChar(','))
         {
@@ -965,7 +987,6 @@ private:
 
     Float64 readCoordinate()
     {
-        checkInterrupt();
         switch (peek())
         {
             case '"':
@@ -1211,8 +1232,9 @@ private:
 
 bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow)
 {
-    /// The readers of GML and of KML read every coordinate here.
+    /// The readers of GML and of KML read every coordinate here, when they have found where it ends.
     checkInterrupt();
+    checkInterruptAfterPass(text.size());
     is_overflow = false;
 
     bool is_negative = false;

@@ -315,8 +315,16 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
         {
             state.parsed_row = no_row;
             readGeometryFromString(state.strings->getDataAt(row), state.parsed, &state.parsed_srid);
+
+            /// The geometry of a text of hundreds of megabytes is gone through a few times more. Every pass is
+            /// linear and has no look at the query in its loop, so the query is looked at between the passes.
+            const size_t parsed_size
+                = state.parsed.points.size() + state.parsed.part_ends.size() + state.parsed.polygon_ends.size();
+            Geo::checkInterruptAfterPass(parsed_size);
             prepareParsedGeometry(state.parsed, state.buffer, state.correction, state.check_finite);
+            Geo::checkInterruptAfterPass(parsed_size);
             state.parsed_view = state.parsed.view(state.parsed_parts);
+            Geo::checkInterruptAfterPass(parsed_size);
             state.parsed_row = row;
         }
         view = state.parsed_view;

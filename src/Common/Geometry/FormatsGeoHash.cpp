@@ -1,6 +1,7 @@
 #include <Common/Geometry/Formats.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <algorithm>
 #include <cmath>
@@ -198,6 +199,9 @@ Box boxFromGeoHash(std::string_view hash, Int64 precision)
     bool is_longitude = true;
     for (size_t i = 0; i < length; ++i)
     {
+        /// A hash is as long as its string, and every character of it is checked and halves the box five times.
+        checkInterruptAtStep(i);
+
         const int value = geoHashValue(hash[i]);
         if (value < 0)
         {

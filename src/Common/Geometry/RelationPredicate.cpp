@@ -1,6 +1,7 @@
 #include <Common/Geometry/RelationPredicate.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/MessageExcerpt.h>
 
 #include <algorithm>
 
@@ -86,7 +87,7 @@ bool IntersectionMatrix::matches(std::string_view pattern) const
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The pattern of an intersection matrix must have 9 characters, got {}: '{}'",
-            pattern.size(), pattern);
+            pattern.size(), excerptForMessage(pattern));
 
     for (size_t i = 0; i < 9; ++i)
     {
@@ -113,7 +114,8 @@ IntersectionMatrix IntersectionMatrix::fromString(std::string_view text)
     {
         const Int8 entry = symbolEntry(upperCaseOfTrueFalse(text[i]));
         if (entry == invalid_entry)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown symbol '{}' in the intersection matrix '{}'", text[i], text);
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Unknown symbol '{}' in the intersection matrix '{}'", text[i], excerptForMessage(text));
         result.entries[i] = entry;
     }
     return result;
@@ -133,7 +135,7 @@ void parsePattern(std::string_view pattern, Int8 * entries)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The pattern of an intersection matrix must have at least 9 characters, got {}: '{}'",
-            pattern.size(), pattern);
+            pattern.size(), excerptForMessage(pattern));
 
     for (size_t i = 0; i < 9; ++i)
     {
@@ -142,7 +144,7 @@ void parsePattern(std::string_view pattern, Int8 * entries)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Unknown symbol '{}' in the pattern of an intersection matrix '{}': expected 'T', 'F', '*', '0', '1' or '2'",
-                pattern[i], pattern);
+                pattern[i], excerptForMessage(pattern));
     }
 }
 

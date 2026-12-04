@@ -2,11 +2,14 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/FormatsJSON.h>
+#include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <limits>
 
 namespace DB
@@ -410,6 +413,7 @@ private:
         for (const char * p = from; p < to; ++p)
             if (isForbidden(*p))
                 fail("a control character");
+        checkInterruptAfterPass(static_cast<size_t>(to - from));
     }
 
     /// A reference at `p`: to a character, `&#49;` or `&#x31;`, or to one of the five predefined entities.
@@ -594,6 +598,7 @@ private:
     {
         while (true)
         {
+            checkInterrupt();
             skipSpaces();
             if (startsWith("<!--"))
                 skipComment();
@@ -636,11 +641,13 @@ private:
 
     void readCharacterData(String * sink)
     {
+        const char * const data_begin = pos;
         const char * run_begin = pos;
         while (pos < end && *pos != '<')
         {
             if (*pos == '&')
             {
+                checkInterrupt();
                 if (sink)
                     sink->append(run_begin, pos);
                 readReference(pos, end, sink);
@@ -655,6 +662,9 @@ private:
         }
         if (sink)
             sink->append(run_begin, pos);
+
+        /// The text of an element is gone through again by the one who reads it.
+        checkInterruptAfterPass(static_cast<size_t>(pos - data_begin));
     }
 
     void readCharacterDataSection(String * sink)
@@ -681,6 +691,7 @@ private:
         bool is_empty_tag = false;
         while (true)
         {
+            checkInterrupt();
             const bool has_space = skipSpaces() != 0;
             if (pos == end)
                 fail("a start tag is not closed");
@@ -707,6 +718,7 @@ private:
                 fail("the value of an attribute is not quoted");
             const char quote = *pos;
             ++pos;
+            const char * const value_begin = pos;
             while (pos < end && *pos != quote)
             {
                 if (*pos == '<')
@@ -714,18 +726,22 @@ private:
                 if (isForbidden(*pos))
                     fail("a control character");
                 if (*pos == '&')
+                {
+                    checkInterrupt();
                     readReference(pos, end, nullptr);
+                }
                 else
                     ++pos;
             }
             if (pos == end)
                 fail("the value of an attribute is not closed");
+            checkInterruptAfterPass(static_cast<size_t>(pos - value_begin));
             ++pos;
         }
 
         if (attribute_names.size() > 1)
         {
-            std::sort(attribute_names.begin(), attribute_names.end());
+            interruptibleSort(attribute_names.begin(), attribute_names.end(), std::less<>());
             if (std::adjacent_find(attribute_names.begin(), attribute_names.end()) != attribute_names.end())
                 fail("an attribute is repeated");
         }
@@ -751,6 +767,9 @@ private:
     /// is one.
     Token next(String * sink)
     {
+        /// Every loop over the content of an element takes a piece of it here for a step.
+        checkInterrupt();
+
         if (stack.back().is_empty_tag)
         {
             closeElement();
@@ -1082,6 +1101,8 @@ private:
 
     Float64 readNumberOfGML(size_t from, size_t to, bool can_start_with_whitespace)
     {
+        /// The number has been found, and it is gone through twice more: its step is counted where it is parsed.
+        checkInterruptAfterPass(to - from);
         Float64 value = 0;
         if (!parseNumberOfGML(std::string_view(text.data() + from, to - from), can_start_with_whitespace, value))
             xml.fail("cannot parse a number");

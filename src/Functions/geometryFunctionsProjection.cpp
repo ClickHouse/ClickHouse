@@ -137,6 +137,7 @@ The differences from `ST_Transform` of PostGIS:
 - An integer is the same system as `EPSG:n` in every form. In the forms where one system is an integer and the other one is a string, PostGIS takes for the integer the PROJ string of its table of systems, which has `+towgs84` for about 2100 of the built-in systems, and goes through WGS 84 with these parameters, so its own result differs from the one of its form with two integers: by more than a meter for about 380 systems when the string is `EPSG:4326` (by 363 m for the SRID 5175). This function returns the result of the form with two integers. A PROJ string with `+towgs84` gives the other one.
 - A system in the form of WKT or PROJJSON, and a pipeline of PROJ (`+proj=pipeline`), are not accepted.
 - A parameter of a PROJ string that is not known or not supported is an exception and is not ignored.
+- A `String` with a system is at most 4096 bytes long. PostGIS has no limit of its length.
 - PostGIS has a table of about 8500 systems, and 3461 of them, the ones in common use, are built in here. Another system, also one that a user adds to the table of PostGIS, is given as a PROJ string.
 - The SRID 900913 is the system that PostGIS has under this number. It is not Web Mercator: its northing differs from the one of the SRID 3857 by up to 40 km.
 )",

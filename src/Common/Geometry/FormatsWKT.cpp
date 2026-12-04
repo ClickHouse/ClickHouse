@@ -218,6 +218,8 @@ private:
                 }
             }
 
+            checkInterruptAfterPass(static_cast<size_t>(p - number_begin));
+
             /// The syntax is checked above, so only the range can be wrong: a number that is too large is
             /// the infinity and a number that is too small is zero, as `strtod` gives them.
             const auto res = fast_float::from_chars(number_begin, p, value);
@@ -242,6 +244,8 @@ private:
     /// An `EMPTY` member of a multi-geometry.
     void checkEmptyMember()
     {
+        /// A member without numbers: the steps of the other members are counted where a number is read.
+        checkInterrupt();
         if (!has_qualifier)
             checkCoordinateCount(2);
     }

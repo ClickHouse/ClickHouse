@@ -5,6 +5,7 @@
 #include <Common/Geometry/BufferSort.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/NodingIntersection.h>
 #include <Common/Geometry/TopologyScaling.h>
 
@@ -246,7 +247,10 @@ Int64 parseIntegerPrefix(std::string_view text)
     Int64 value = 0;
     constexpr Int64 limit = std::numeric_limits<Int32>::max();
     for (; pos < text.size() && text[pos] >= '0' && text[pos] <= '9'; ++pos)
+    {
+        checkInterruptAtStep(pos);
         value = std::min<Int64>(value * 10 + (text[pos] - '0'), limit);
+    }
     return is_negative ? -value : value;
 }
 
@@ -284,6 +288,7 @@ Float64 parseFloatPrefix(std::string_view text)
         bool after_point = false;
         for (; digits_pos < text.size(); ++digits_pos)
         {
+            checkInterruptAtStep(digits_pos);
             if (text[digits_pos] == '.' && !after_point)
             {
                 after_point = true;
@@ -355,7 +360,7 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
 
         const size_t equals = word.find('=');
         if (equals == std::string_view::npos || equals + 1 == word.size())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing value for buffer parameter '{}'", word);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing value for buffer parameter '{}'", excerptForMessage(word));
         const std::string_view key = word.substr(0, equals);
         const std::string_view value = word.substr(equals + 1);
 
@@ -369,7 +374,8 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
                 parameters.end_cap = BufferEndCap::Square;
             else
                 throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS, "Invalid buffer end cap style: '{}' (accept: 'round', 'flat', 'butt' or 'square')", value);
+                    ErrorCodes::BAD_ARGUMENTS, "Invalid buffer end cap style: '{}' (accept: 'round', 'flat', 'butt' or 'square')",
+                    excerptForMessage(value));
         }
         else if (key == "join")
         {
@@ -381,7 +387,8 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
                 parameters.join = BufferJoin::Bevel;
             else
                 throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS, "Invalid buffer join style: '{}' (accept: 'round', 'mitre', 'miter' or 'bevel')", value);
+                    ErrorCodes::BAD_ARGUMENTS, "Invalid buffer join style: '{}' (accept: 'round', 'mitre', 'miter' or 'bevel')",
+                    excerptForMessage(value));
         }
         else if (key == "mitre_limit" || key == "miter_limit")
         {
@@ -403,18 +410,19 @@ void parseParameters(std::string_view text, ParameterSet set, BufferParameters &
                 parameters.negate_distance = !parameters.negate_distance;
             }
             else
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid side parameter: '{}' (accept: 'right', 'left', 'both')", value);
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS, "Invalid side parameter: '{}' (accept: 'right', 'left', 'both')", excerptForMessage(value));
         }
         else if (set == ParameterSet::Buffer)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Invalid buffer parameter: '{}' (accept: 'endcap', 'join', 'mitre_limit', 'miter_limit', 'quad_segs' and 'side')",
-                key);
+                excerptForMessage(key));
         else
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Invalid buffer parameter: '{}' (accept: 'join', 'mitre_limit', 'miter_limit' and 'quad_segs')",
-                key);
+                excerptForMessage(key));
     }
 }
 

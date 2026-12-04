@@ -4,6 +4,7 @@
 #include <Common/Geometry/Accessors.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Predicates.h>
 
 #include <algorithm>
@@ -1131,7 +1132,7 @@ void swapOrdinates(const GeometryView & geometry, std::string_view ordinates, Ge
 {
     if (ordinates.size() != 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The ordinates to swap must be two letters, each of them `x` or `y`, got '{}'", ordinates);
+            "The ordinates to swap must be two letters, each of them `x` or `y`, got '{}'", excerptForMessage(ordinates));
 
     auto index_of = [&](char letter)
     {
@@ -1140,7 +1141,8 @@ void swapOrdinates(const GeometryView & geometry, std::string_view ordinates, Ge
         if (letter == 'y' || letter == 'Y')
             return 1;
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The ordinates to swap must be `x` or `y` (geometries have no other ordinates), got '{}'", ordinates);
+            "The ordinates to swap must be `x` or `y` (geometries have no other ordinates), got '{}'",
+            excerptForMessage(ordinates));
     };
 
     const int first = index_of(ordinates[0]);

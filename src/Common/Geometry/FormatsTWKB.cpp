@@ -419,6 +419,10 @@ private:
     /// another byte follows.
     UInt64 readVarint()
     {
+        /// Every loop of the reader reads a number for a step: a coordinate, a count of a member that can be empty,
+        /// an identifier. So the steps are counted here.
+        checkInterrupt();
+
         UInt64 value = 0;
         for (size_t shift = 0;; shift += 7)
         {
@@ -456,7 +460,6 @@ private:
 
     Int64 readCoordinate(Int64 & last)
     {
-        checkInterrupt();
         const Int64 difference = unZigZag(readVarint());
         if (difference > 0 ? last > std::numeric_limits<Int64>::max() - difference : last < std::numeric_limits<Int64>::min() - difference)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read TWKB: the coordinate that ends at position {} is too large", pos);

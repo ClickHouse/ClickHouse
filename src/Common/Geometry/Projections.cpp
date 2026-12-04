@@ -318,8 +318,18 @@ void buildSystemBySRID(Int64 srid, System & system)
     buildSystemByCode(srid, 'E', false, system);
 }
 
+/// A definition is a parameter of a transformation and not its data, and it is short. The limit keeps what is done
+/// with a definition small: it is quoted in the messages of the errors, its parameters are searched one by one,
+/// and the transformations that a thread has built are kept with their definitions.
+constexpr size_t max_definition_size = 4096;
+
 void buildSystemByText(std::string_view definition, System & system)
 {
+    if (definition.size() > max_definition_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The definition of a coordinate reference system is {} bytes long, it must be at most {} bytes",
+            definition.size(), max_definition_size);
+
     const std::string_view text = trim(definition);
     if (text.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The definition of a coordinate reference system is empty");
