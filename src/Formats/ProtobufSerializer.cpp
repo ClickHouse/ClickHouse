@@ -1,6 +1,10 @@
 #include <Formats/ProtobufSerializer.h>
 #include <Common/Arena.h>
 #include <base/sanitizer_defs.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
 #    include <AggregateFunctions/IAggregateFunction.h>
@@ -1120,7 +1124,7 @@ namespace
         std::function<void(std::string_view)> write_function;
         std::function<void(PaddedPODArray<UInt8> &)> read_function;
         std::function<String()> default_function;
-        std::unordered_map<std::string_view, int> string_to_protobuf_enum_value_map;
+        UnorderedMapWithMemoryTracking<std::string_view, int> string_to_protobuf_enum_value_map;
         PaddedPODArray<UInt8> text_buffer;
         std::optional<PaddedPODArray<UInt8>> default_string;
     };
@@ -1259,7 +1263,7 @@ namespace
                 string_to_protobuf_enum_value_seq.emplace_back(enum_descriptor.value(i)->name(), enum_descriptor.value(i)->number());
             string_to_protobuf_enum_value_map.adopt_sequence(std::move(string_to_protobuf_enum_value_seq));
 
-            std::vector<NumberType> not_found_by_name_values;
+            VectorWithMemoryTracking<NumberType> not_found_by_name_values;
             not_found_by_name_values.reserve(enum_data_type->getValues().size());
 
             /// Find mapping between enum_data_type and protobuf_enum by name (case insensitively),
@@ -1322,8 +1326,8 @@ namespace
         [[noreturn]] void cannotConvertValue(std::string_view src_value, std::string_view src_type_name, std::string_view dest_type_name) const { ProtobufSerializerSingleValue::cannotConvertValue(src_value, src_type_name, dest_type_name); }
 
         const std::shared_ptr<const EnumDataType> enum_data_type;
-        std::unordered_map<NumberType, int> enum_data_type_value_to_protobuf_enum_value_map;
-        std::unordered_map<int, NumberType> protobuf_enum_value_to_enum_data_type_value_map;
+        UnorderedMapWithMemoryTracking<NumberType, int> enum_data_type_value_to_protobuf_enum_value_map;
+        UnorderedMapWithMemoryTracking<int, NumberType> protobuf_enum_value_to_enum_data_type_value_map;
     };
 
 
@@ -2660,7 +2664,7 @@ namespace
             std::string_view column_name_,
             const std::shared_ptr<const DataTypeTuple> & tuple_data_type_,
             const FieldDescriptor & field_descriptor_,
-            std::vector<std::unique_ptr<ProtobufSerializer>> element_serializers_)
+            VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers_)
             : column_name(column_name_)
             , tuple_data_type(tuple_data_type_)
             , tuple_size(tuple_data_type->getElements().size())
@@ -2768,7 +2772,7 @@ namespace
         const std::shared_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
         const FieldDescriptor & field_descriptor;
-        const std::vector<std::unique_ptr<ProtobufSerializer>> element_serializers;
+        const VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers;
         ColumnPtr column;
         size_t current_element_index = 0;
     };
@@ -2780,13 +2784,13 @@ namespace
     public:
         struct FieldDesc
         {
-            std::vector<size_t> column_indices;
+            VectorWithMemoryTracking<size_t> column_indices;
             const FieldDescriptor * field_descriptor;
             std::unique_ptr<ProtobufSerializer> field_serializer;
         };
 
         ProtobufSerializerMessage(
-            std::vector<FieldDesc> && field_descs_,
+            VectorWithMemoryTracking<FieldDesc> && field_descs_,
             const FieldDescriptor * parent_field_descriptor_,
             bool with_length_delimiter_,
             bool google_wrappers_special_treatment_,
@@ -2849,7 +2853,7 @@ namespace
                 for (size_t i : collections::range(num_columns_))
                     mutable_columns[i] = borrowColumnRef(columns_[i]).getPtr();
 
-                std::vector<UInt8> column_is_missing;
+                VectorWithMemoryTracking<UInt8> column_is_missing;
                 column_is_missing.resize(num_columns_, true);
                 for (const FieldInfo & info : field_infos)
                     for (size_t i : info.column_indices)
@@ -3094,7 +3098,7 @@ namespace
         struct FieldInfo
         {
             FieldInfo(
-                std::vector<size_t> && column_indices_,
+                VectorWithMemoryTracking<size_t> && column_indices_,
                 const FieldDescriptor * field_descriptor_,
                 std::unique_ptr<ProtobufSerializer> field_serializer_)
                 : column_indices(std::move(column_indices_))
@@ -3104,7 +3108,7 @@ namespace
                 , field_serializer(std::move(field_serializer_))
             {
             }
-            std::vector<size_t> column_indices;
+            VectorWithMemoryTracking<size_t> column_indices;
             const FieldDescriptor * field_descriptor;
             int field_tag;
             bool should_pack_repeated;
@@ -3120,8 +3124,8 @@ namespace
         const bool should_skip_if_empty;
         ProtobufReader * const reader;
         ProtobufWriter * const writer;
-        std::vector<FieldInfo> field_infos;
-        std::unordered_map<int, size_t> field_index_by_field_tag;
+        VectorWithMemoryTracking<FieldInfo> field_infos;
+        UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
         int last_field_tag = 0;
@@ -3280,7 +3284,7 @@ namespace
     {
     public:
         explicit ProtobufSerializerFlattenedNestedAsArrayOfNestedMessages(
-            const std::vector<std::string_view> & column_names_,
+            const VectorWithMemoryTracking<std::string_view> & column_names_,
             const FieldDescriptor * parent_field_descriptor_,
             std::unique_ptr<ProtobufSerializer> message_serializer_,
             const std::function<String(size_t)> & get_root_desc_function_)
@@ -3469,7 +3473,7 @@ namespace
                 return buf.str();
             };
 
-            std::vector<size_t> used_column_indices;
+            VectorWithMemoryTracking<size_t> used_column_indices;
             auto message_serializer = buildMessageSerializerImpl(
                 /* num_columns = */ column_names.size(),
                 column_names.data(),
@@ -3584,7 +3588,7 @@ namespace
         static bool findFieldsByColumnName(
             std::string_view column_name,
             const MessageDescriptor & message_descriptor,
-            std::vector<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
             bool google_wrappers_special_treatment)
         {
             out_field_descriptors_with_suffixes.clear();
@@ -3634,7 +3638,7 @@ namespace
         /// Removes TypeIndex::Array from the specified vector of data types,
         /// and also removes corresponding elements from two other vectors.
         template <typename T1, typename T2>
-        static void removeNonArrayElements(DataTypes & data_types, std::vector<T1> & elements1, std::vector<T2> & elements2)
+        static void removeNonArrayElements(DataTypes & data_types, VectorWithMemoryTracking<T1> & elements1, VectorWithMemoryTracking<T2> & elements2)
         {
             size_t initial_size = data_types.size();
             chassert(initial_size == elements1.size() && initial_size == elements2.size());
@@ -3657,7 +3661,7 @@ namespace
 
         /// Treats specified column indices as indices in another vector of column indices.
         /// Useful for handling of nested messages.
-        static void transformColumnIndices(std::vector<size_t> & column_indices, const std::vector<size_t> & outer_indices)
+        static void transformColumnIndices(VectorWithMemoryTracking<size_t> & column_indices, const VectorWithMemoryTracking<size_t> & outer_indices)
         {
             for (size_t & idx : column_indices)
                 idx = outer_indices[idx];
@@ -3683,11 +3687,11 @@ namespace
             bool google_wrappers_special_treatment,
             bool oneof_presence,
             const FieldDescriptor * parent_field_descriptor,
-            std::vector<size_t> & used_column_indices,
+            VectorWithMemoryTracking<size_t> & used_column_indices,
             bool columns_are_reordered_outside,
             bool check_nested_while_filling_missing_columns)
         {
-            std::vector<std::string_view> column_names_sv;
+            VectorWithMemoryTracking<std::string_view> column_names_sv;
             column_names_sv.reserve(num_columns);
             for (size_t i = 0; i != num_columns; ++i)
                 column_names_sv.emplace_back(column_names[i]);
@@ -3715,7 +3719,7 @@ namespace
             bool google_wrappers_special_treatment,
             bool oneof_presence,
             const FieldDescriptor * parent_field_descriptor,
-            std::vector<size_t> & used_column_indices,
+            VectorWithMemoryTracking<size_t> & used_column_indices,
             bool columns_are_reordered_outside,
             bool check_nested_while_filling_missing_columns)
         {
@@ -3731,7 +3735,7 @@ namespace
             ++message_nesting_depth;
             SCOPE_EXIT({ --message_nesting_depth; });
 
-            std::vector<ProtobufSerializerMessage::FieldDesc> field_descs;
+            VectorWithMemoryTracking<ProtobufSerializerMessage::FieldDesc> field_descs;
             boost::container::flat_map<const FieldDescriptor *, std::string_view> field_descriptors_in_use;
 
             used_column_indices.clear();
@@ -3741,7 +3745,7 @@ namespace
             size_t sequential_column_index = 0;
 
             auto add_field_serializer = [&](std::string_view column_name_,
-                                            std::vector<size_t> && column_indices_,
+                                            VectorWithMemoryTracking<size_t> && column_indices_,
                                             const FieldDescriptor & field_descriptor_,
                                             std::unique_ptr<ProtobufSerializer> field_serializer_)
             {
@@ -3848,7 +3852,7 @@ namespace
                                                size_t num_columns_,
                                                const std::string_view * column_names_,
                                                const DataTypePtr * data_types_,
-                                               std::vector<size_t> & used_columns_for_field) -> bool
+                                               VectorWithMemoryTracking<size_t> & used_columns_for_field) -> bool
             {
                 if (oneof_presence && oneof_descriptor)
                 {
@@ -3888,7 +3892,7 @@ namespace
                 return false;
             };
 
-            std::vector<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -3911,7 +3915,7 @@ namespace
 
                     if (field_serializer)
                     {
-                        std::vector<size_t> idxs = {column_idx};
+                        VectorWithMemoryTracking<size_t> idxs = {column_idx};
 
                         maybe_add_oneof_wrapper(
                             field_serializer,
@@ -3933,8 +3937,8 @@ namespace
                     if (suffix.empty())
                         continue;
 
-                    std::vector<size_t> nested_column_indices;
-                    std::vector<std::string_view> nested_column_names;
+                    VectorWithMemoryTracking<size_t> nested_column_indices;
+                    VectorWithMemoryTracking<std::string_view> nested_column_names;
                     nested_column_indices.reserve(num_columns - used_column_indices.size());
                     nested_column_names.reserve(num_columns - used_column_indices.size());
                     nested_column_indices.push_back(column_idx);
@@ -3977,7 +3981,7 @@ namespace
                         }
                     }
 
-                    std::vector<size_t> used_column_indices_in_nested;
+                    VectorWithMemoryTracking<size_t> used_column_indices_in_nested;
                     auto attempt_build_serializer = [&](const DataTypes & passed_nested_data_types)
                     {
                         std::unique_ptr<ProtobufSerializer> message_serializer =  buildMessageSerializerImpl(
@@ -4025,7 +4029,7 @@ namespace
 
                         if (auto serializer = attempt_build_serializer(unwrapped_nested_data_types))
                         {
-                            std::vector<std::string_view> column_names_used;
+                            VectorWithMemoryTracking<std::string_view> column_names_used;
                             column_names_used.reserve(used_column_indices_in_nested.size());
                             for (const size_t i : used_column_indices_in_nested)
                                 column_names_used.emplace_back(nested_column_names[i]);
@@ -4115,7 +4119,7 @@ namespace
                     }
 
                     std::unique_ptr<ProtobufSerializer> field_serializer;
-                    std::vector<size_t> idxs;
+                    VectorWithMemoryTracking<size_t> idxs;
                     bool wrapped = maybe_add_oneof_wrapper(
                         field_serializer, oneof_descriptor, field_descriptor.number(), num_columns, column_names, data_types, idxs);
 
@@ -4287,7 +4291,7 @@ namespace
                             Names column_names = {std::string(field_descriptor.message_type()->field(0)->name())};
                             DataTypes data_types = {data_type};
                             /// Try to serialize as a nested message.
-                            std::vector<size_t> used_column_indices;
+                            VectorWithMemoryTracking<size_t> used_column_indices;
                             auto message_serializer = buildMessageSerializerImpl(
                                 1,
                                 column_names.data(),
@@ -4353,7 +4357,7 @@ namespace
                         }
 
                         /// Try to serialize as a nested message.
-                        std::vector<size_t> used_column_indices;
+                        VectorWithMemoryTracking<size_t> used_column_indices;
                         auto message_serializer = buildMessageSerializerImpl(
                             size_of_tuple,
                             element_names.data(),
@@ -4384,7 +4388,7 @@ namespace
                     if (!allow_repeat && (size_of_tuple > 1))
                         throwFieldNotRepeated(field_descriptor, column_name);
 
-                    std::vector<std::unique_ptr<ProtobufSerializer>> nested_serializers;
+                    VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> nested_serializers;
                     for (const auto & nested_data_type : tuple_data_type.getElements())
                     {
                         auto nested_serializer = buildFieldSerializer(
@@ -4440,7 +4444,7 @@ namespace
     template <typename Type>
     DataTypePtr getEnumDataType(const google::protobuf::EnumDescriptor * enum_descriptor)
     {
-        std::vector<std::pair<String, Type>> values;
+        typename EnumValues<Type>::Values values;
         for (int i = 0; i != enum_descriptor->value_count(); ++i)
         {
             const auto * enum_value_descriptor = enum_descriptor->value(i);
@@ -4456,7 +4460,7 @@ namespace
         const google::protobuf::FieldDescriptor * field_descriptor,
         bool skip_unsupported_fields,
         bool allow_repeat,
-        std::unordered_set<const google::protobuf::FieldDescriptor *> & unresolved_descriptors)
+        UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> & unresolved_descriptors)
     {
         checkStackSize();
 
@@ -4614,7 +4618,7 @@ namespace
         const google::protobuf::FieldDescriptor * field_descriptor, bool skip_unsupported_fields, bool allow_repeat = true)
     {
         /// Keep track of the fields that are pending resolution to avoid recursive types, which are unsupported
-        std::unordered_set<const google::protobuf::FieldDescriptor *> unresolved_descriptors{};
+        UnorderedSetWithMemoryTracking<const google::protobuf::FieldDescriptor *> unresolved_descriptors{};
         unresolved_descriptors.emplace(field_descriptor);
         return getNameAndDataTypeFromFieldRecursive(field_descriptor, skip_unsupported_fields, allow_repeat, unresolved_descriptors);
     }
@@ -4663,14 +4667,14 @@ NamesAndTypesList protobufSchemaToCHSchema(const google::protobuf::Descriptor * 
     NamesAndTypesList schema;
     NamesAndTypesList oneofs;
 
-    std::set<std::string_view> known_oneofs;
+    SetWithMemoryTracking<std::string_view> known_oneofs;
 
     auto add_oneof_column = [&](const OneofDescriptor * oneof_descriptor)
     {
         if (known_oneofs.contains(oneof_descriptor->name()))
             return;
 
-        std::vector<std::pair<String, Int8>> values;
+        EnumValues<Int8>::Values values;
         values.emplace_back("omitted", 0);
 
         for (int fnum = 0; fnum < oneof_descriptor->field_count(); ++fnum)
