@@ -50,4 +50,39 @@ CREATE DICTIONARY ${D}_w.aab (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHO
 LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
 CREATE VIEW ${D}_w.aac AS SELECT id FROM ${D}_w.aaa"
 
+# `--dump-schema-dir` replays the file of a reader of a named collection after the files it may read, but a file that
+# needs the reader's database first stays after it, with a warning instead of a refusal.
+dir_round_trip() {
+    $CLICKHOUSE_CLIENT --dump-schema="$1" --dump-schema-dir="$WORK/$2" > "$WORK/$2.txt" 2> "$WORK/$2.err"
+    echo "dump rc=$?"
+    normalize < "$WORK/$2.txt"
+    normalize < "$WORK/$2.err"
+    local names
+    IFS=, read -ra names <<< "$1"
+    drop "${names[@]}"
+    for file in $(grep -oE '[^ ]+\.sql$' "$WORK/$2.txt"); do
+        $CLICKHOUSE_CLIENT --multiquery --queries-file "$file" || echo "replay of $(basename "$file" | normalize) failed"
+    done
+    $CLICKHOUSE_CLIENT --dump-schema="$1" --dump-schema-dir="$WORK/$2_again" > /dev/null 2>&1
+    diff -r "$WORK/$2" "$WORK/$2_again" && echo 'equal'
+    drop "${names[@]}"
+}
+run "
+CREATE NAMED COLLECTION ${D}_dir_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_dz', table = 'src';
+CREATE DATABASE ${D}_da;
+CREATE DATABASE ${D}_dz;
+CREATE TABLE ${D}_dz.src (id UInt64, v UInt64) ENGINE = Memory;
+CREATE DICTIONARY ${D}_da.d (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_dir_nc))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+CREATE NAMED COLLECTION ${D}_own_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_dx', table = 'base';
+CREATE DATABASE ${D}_dx;
+CREATE DATABASE ${D}_dy;
+CREATE TABLE ${D}_dx.base (id UInt64, v UInt64) ENGINE = Memory;
+CREATE DICTIONARY ${D}_dx.d (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_own_nc))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+CREATE VIEW ${D}_dy.v AS SELECT id FROM ${D}_dx.base"
+dir_round_trip "${D}_da,${D}_dz" dir_read
+dir_round_trip "${D}_dx,${D}_dy" dir_own
+run "DROP NAMED COLLECTION ${D}_dir_nc; DROP NAMED COLLECTION ${D}_own_nc"
+
 rm -rf "$WORK"

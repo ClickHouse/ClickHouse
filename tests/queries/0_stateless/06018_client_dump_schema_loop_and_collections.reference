@@ -64,3 +64,16 @@ dump rc=0
 replay rc=0
 re-dump equal
 cyclic dependencies: 0
+dump rc=0
+Dumped database d_dz schema to WORK/dir_read/d_dz.sql
+Dumped database d_da schema to WORK/dir_read/d_da.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_da.d uses named collection d_dir_nc, which the dump does not create; create it before replaying.
+equal
+dump rc=0
+Dumped database d_dx schema to WORK/dir_own/d_dx.sql
+Dumped database d_dy schema to WORK/dir_own/d_dy.sql
+Note: some tables depend on tables in another dumped database; replay these files in the order printed above.
+Warning: d_dx.d uses named collection d_own_nc, which the dump does not create; create it before replaying.
+Warning: d_dx.d reads a named collection, so it may read a table of database d_dy, whose file is replayed after its own.
+equal

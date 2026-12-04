@@ -1669,6 +1669,7 @@ void dumpDatabaseSchema(
 
     /// A reader of a named collection can read any table, so it goes after every emitted object that does not depend on
     /// it. This orders the readers among themselves too, without a cycle.
+    std::map<QualifiedName, std::set<String>> reader_databases;
     for (const auto & reader : collection_readers)
     {
         std::map<QualifiedName, std::vector<QualifiedName>> dependents;
@@ -1689,8 +1690,48 @@ void dumpDatabaseSchema(
         }
         for (const auto & object : objects)
             if (object.emit && !after.contains(object.key()))
+            {
                 objects[index.at(reader)].edges.insert(object.key());
+                if (object.database != reader.first)
+                    reader_databases[reader].insert(object.database);
+            }
     }
+
+    /// Its file goes after those databases' files too, unless one of them already needs its database first: what it reads
+    /// is unknown, so the dump warns instead of refusing that cycle.
+    std::map<QualifiedName, std::set<String>> reader_files_after;
+    auto needs_database = [&](const String & database, const String & needed)
+    {
+        std::set<String> seen{database};
+        VectorWithMemoryTracking<String> pending;
+        pending.push_back(database);
+        while (!pending.empty())
+        {
+            const auto edges = database_edges.find(pending.back());
+            pending.pop_back();
+            if (edges == database_edges.end())
+                continue;
+            for (const auto & next : edges->second)
+            {
+                if (next == needed)
+                    return true;
+                if (seen.insert(next).second)
+                    pending.push_back(next);
+            }
+        }
+        return false;
+    };
+    for (const auto & [reader, read_databases] : reader_databases)
+        for (const auto & database : read_databases)
+        {
+            if (needs_database(database, reader.first))
+                reader_files_after[reader].insert(database);
+            else
+            {
+                database_edges[reader.first].insert(database);
+                has_cross_database_dependency = true;
+            }
+        }
 
     for (auto & object : objects)
     {
@@ -1779,6 +1820,11 @@ void dumpDatabaseSchema(
             throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE, "Failed writing the schema dump to the output");
         return;
     }
+
+    for (const auto & [reader, later_databases] : reader_files_after)
+        for (const auto & database : later_databases)
+            err << "Warning: " << fullName(reader) << " reads a named collection, so it may read a table of database "
+                << backQuoteIfNeed(database) << ", whose file is replayed after its own.\n";
 
     /// Each database's tables land in their own file, so the files must be replayed in order too.
     const auto database_order = orderDatabases(target_databases, database_edges);
