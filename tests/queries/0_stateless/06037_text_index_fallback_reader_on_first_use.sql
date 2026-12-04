@@ -86,6 +86,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['TextIndexPhraseFallbacks'] > 0, ProfileEvents['TextIndexDiscardPatternScan'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND startsWith(log_comment, '06037_')
+    AND NOT startsWith(log_comment, '06037_text_index_fallback_reader_on_first_use')
 ORDER BY log_comment;
 
 DROP TABLE tab_pfor;
