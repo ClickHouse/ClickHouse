@@ -126,8 +126,12 @@ public:
 
     [[nodiscard]] String getSignatureString() const override { return "(MaybeNullable(String | IsNothing)) -> Geometry"; }
 
-    /// The result is not Nullable, a NULL row is the NULL of the Variant.
+    /// `Geometry` cannot be inside `Nullable`, so a NULL row is written as the NULL of the `Variant`.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// These follow `useDefaultImplementationForNulls` by default, keep them for `Dynamic` and `Variant` arguments.
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
