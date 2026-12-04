@@ -79,8 +79,8 @@ namespace
 
 std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(const IStorage & storage, const ContextPtr & context)
 {
-    /// Checked before the engine or the metadata of the table is revealed.
-    context->checkAccess(AccessType::SELECT, storage.getStorageID());
+    /// Checked before the engine or the metadata of the table is revealed, as `DESCRIBE TABLE` of it does. Reading checks SELECT.
+    context->checkAccess(AccessType::SHOW_COLUMNS, storage.getStorageID());
 
     if (typeid_cast<const StorageTimeSeries *>(&storage))
         return {};
@@ -128,7 +128,10 @@ UInt64 outerSamplesVersion(const IStorage & storage, const StorageInMemoryMetada
 {
     if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         return time_series->getVersion();
-    /// A Distributed table has no version, so it is taken from the name of its samples column.
+    /// A Distributed table has no version, so it is taken from its columns: with the `histograms` column the result has
+    /// the columns of the histogram samples, as over its shard-local TimeSeries tables.
+    if (metadata.columns.has(TimeSeriesColumnNames::Histograms))
+        return TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS;
     return metadata.columns.has(TimeSeriesColumnNames::Samples) ? TimeSeriesVersion::MIN_WITH_SAMPLES_OUTER_COLUMN
                                                                 : TimeSeriesVersion::MIN_SUPPORTED;
 }

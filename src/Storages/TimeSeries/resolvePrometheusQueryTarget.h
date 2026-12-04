@@ -24,11 +24,11 @@ struct PrometheusQueryDistributedTarget
     bool series_on_one_shard = false;
 };
 
-/// Checks the SELECT grant (and READ ON REMOTE for a Distributed table) and that the table is a TimeSeries table or a Distributed table over them.
+/// Checks the SHOW COLUMNS grant (and READ ON REMOTE for a Distributed table) and that the table is a TimeSeries table or a Distributed table over them.
 /// Returns std::nullopt for a TimeSeries table.
 std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(const IStorage & storage, const ContextPtr & context);
 
-/// The version of the outer samples column. A Distributed table has no version, so it is taken from its column.
+/// The version of the outer columns. A Distributed table has no version, so it is taken from its columns.
 UInt64 outerSamplesVersion(const IStorage & storage, const StorageInMemoryMetadata & metadata);
 
 /// The shard-local tables are read, so checks the SELECT grant and refuses a row policy or a filter that would not apply.
