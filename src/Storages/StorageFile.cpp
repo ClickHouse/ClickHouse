@@ -3719,6 +3719,17 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     if (!canUseTopKQueryConditionCache())
         return {};
 
+    /// The hash of the filter sees a column with a `DEFAULT` expression only as an input, not the expression computed
+    /// above the format (which may depend on the query), so other rows may pass the same filter on a rerun.
+    auto reads_column_with_default = [&](const ActionsDAG & dag)
+    {
+        return std::ranges::any_of(
+            dag.getInputs(), [&](const auto * input) { return info.hasDefaultOfColumnOrParent(input->result_name); });
+    };
+    if ((filter_actions_dag && reads_column_with_default(*filter_actions_dag))
+        || (query_info.prewhere_info && reads_column_with_default(query_info.prewhere_info->prewhere_actions)))
+        return {};
+
     const auto & settings = getContext()->getSettingsRef();
     auto key = std::make_shared<StorageFileSource::TopKQueryConditionCacheKey>();
     size_t condition_hash = 0;

@@ -13,10 +13,13 @@ poison: same results
 nofilter_desc: same results
 unsettled_peer: same results
 settled_peers: same results
+defaults: same results
 count with the cache	73714
 count without the cache	73714
 06016_asc_1	0	0
 06016_asc_2	1	1
+06016_defaults_1	0	0
+06016_defaults_2	0	0
 06016_desc_1	0	0
 06016_desc_2	1	1
 06016_long_prefix_desc_1	0	0

@@ -10,7 +10,8 @@
 # with NULLs has no range of the sort column, so it is read again. The files are in a directory of this test's database,
 # so the first runs miss the cache. Every file of a glob decides the threshold, so a glob with a file whose version token
 # is not settled yet (an mtime less than 3 s ago) uses no TopK entries. The strings of `06016_long.parquet` share their
-# first 8 bytes, so their order is decided after them.
+# first 8 bytes, so their order is decided after them. A filter on a column with a `DEFAULT` expression, which can depend
+# on the query (here on a custom setting), uses no TopK entries.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -38,7 +39,12 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO FUNCTION file('${DIR}/06016_plain.parquet', Parquet, 's String, n UInt64')
         SELECT ${DATA}, number FROM numbers(100000) SETTINGS ${WRITE}, output_format_parquet_max_dictionary_size = 0;
     INSERT INTO FUNCTION file('${DIR}/06016_long.parquet', Parquet, 's String, n UInt64')
-        SELECT if(number % 7 = 0, '', concat('prefix__', ${DATA})), number FROM numbers(100000) SETTINGS ${WRITE};"
+        SELECT if(number % 7 = 0, '', concat('prefix__', ${DATA})), number FROM numbers(100000) SETTINGS ${WRITE};
+    INSERT INTO FUNCTION file('${DIR}/06016_sorted.parquet', Parquet, 's String, n UInt64')
+        SELECT concat('prefix__', leftPad(toString(number), 6, '0')), number FROM numbers(12000) SETTINGS ${WRITE};
+    DROP TABLE IF EXISTS t_06016_defaults;
+    CREATE TABLE t_06016_defaults (s String, n UInt64, d UInt64 DEFAULT if(getSettingOrDefault('custom_06016_shift', 0) = 0, n, 11999 - n))
+        ENGINE = File(Parquet, '${DIR}/06016_sorted.parquet');"
 # An mtime in the past, so that the query condition cache trusts the version token of the file.
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}"/*.parquet
 
@@ -50,18 +56,19 @@ ${CLICKHOUSE_CLIENT} --query "
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}/06016_peer_a.parquet"
 touch -d 'tomorrow' "${USER_FILES_PATH:?}/${DIR}/06016_peer_b.parquet"
 
-# $1: name, $2: query
+# $1: name, $2: query, $3: extra settings of the reruns (optional)
 run_case() {
-    local reference result expected
-    reference=$(${CLICKHOUSE_CLIENT} --query "$2 SETTINGS ${SETTINGS}, use_query_condition_cache = 0")
+    local first reference result expected
+    first=$(${CLICKHOUSE_CLIENT} --query "$2 SETTINGS ${SETTINGS}, use_query_condition_cache = 0")
+    reference=$(${CLICKHOUSE_CLIENT} --query "$2 SETTINGS ${SETTINGS}${3:+, $3}, use_query_condition_cache = 0")
     # One session: the server writes the TopK entries of a query when it destroys its pipeline, before it reads the next one.
     # Three reruns: a concurrent test that attaches a MergeTree table clears the whole query condition cache.
     result=$(${CLICKHOUSE_CLIENT} --query "
         $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_1';
-        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';
-        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';
-        $2 SETTINGS ${SETTINGS}, log_comment = '06016_$1_2';")
-    expected=$(for _ in 1 2 3 4; do echo "${reference}"; done)
+        $2 SETTINGS ${SETTINGS}${3:+, $3}, log_comment = '06016_$1_2';
+        $2 SETTINGS ${SETTINGS}${3:+, $3}, log_comment = '06016_$1_2';
+        $2 SETTINGS ${SETTINGS}${3:+, $3}, log_comment = '06016_$1_2';")
+    expected=$(echo "${first}"; for _ in 1 2 3; do echo "${reference}"; done)
     [ "${result}" = "${expected}" ] && echo "$1: same results" || echo "$1: different results"
 }
 
@@ -87,6 +94,7 @@ PEERS="SELECT s FROM file('${DIR}/06016_peer_*.parquet', Parquet, 's String, n U
 run_case unsettled_peer "${PEERS}"
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${DIR}/06016_peer_b.parquet"
 run_case settled_peers "${PEERS}"
+run_case defaults "SELECT s, n FROM t_06016_defaults WHERE d < 10 ORDER BY s LIMIT 3" "custom_06016_shift = 1"
 
 # The reruns of the `poison` query read only the row groups that its TopK entry kept, so they must not write an entry of
 # its predicate, which would drop the other row groups for every read with that predicate.
@@ -95,15 +103,17 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT 'count without the cache', count() FROM t_06016 WHERE s > 'c' SETTINGS ${SETTINGS}, use_query_condition_cache = 0;"
 
 # A rerun skips the row groups through the cache, and reads a few of the 100 row groups, except over the file with
-# NULLs, where no row group has a range of the sort column, and over the glob with an unsettled file. Only the queries
-# above: the test runner gives the other queries of this test its file name as log_comment, which starts with 06016_ as well.
+# NULLs, where no row group has a range of the sort column, over the glob with an unsettled file, and with a filter on a
+# column with a `DEFAULT`. Only the queries above: the test runner gives the other queries of this test its file name as
+# log_comment, which starts with 06016_ as well.
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT log_comment, max(ProfileEvents['QueryConditionCacheHits'] > 0), max(ProfileEvents['ParquetReadRowGroups'] < 10)
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|long_prefix_desc|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers)_[12]\$')
+        AND match(log_comment, '^06016_(asc|desc|offset|nullable|lowcardinality|lowcardinality_desc|lowcardinality_nullable|plain|long_prefix_desc|nulls|nulls_first|poison|nofilter_desc|unsettled_peer|settled_peers|defaults)_[12]\$')
     GROUP BY log_comment
     ORDER BY log_comment;
-    DROP TABLE t_06016;"
+    DROP TABLE t_06016;
+    DROP TABLE t_06016_defaults;"
 rm -rf "${USER_FILES_PATH:?}/${DIR}"
