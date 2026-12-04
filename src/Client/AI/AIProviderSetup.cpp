@@ -7,6 +7,7 @@
 #include <Common/XDGBaseDirectories.h>
 #include <IO/Ask.h>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
@@ -67,6 +68,7 @@ constexpr Poco::Timespan::TimeDiff MODEL_SERVER_TIMEOUT_MICROSECONDS = 1'000'000
 constexpr size_t MAX_MODEL_LIST_BYTES = 1 << 20;
 constexpr size_t MAX_MODEL_NAME_BYTES = 200;
 constexpr size_t MAX_MODELS_SHOWN = 20;
+constexpr size_t MAX_ANT_SCRIPT_BYTES_READ = 1 << 16;
 
 /// A local model server takes no key, but the client of the OpenAI API always sends one. A
 /// placeholder is set, so that a real key from the environment is never sent there instead.
@@ -129,20 +131,37 @@ std::optional<AIProviderSetup::ModelList> listModelsOfServer(const String & url)
     }
 }
 
-/// Whether the program is the command-line tool of Anthropic. Apache Ant, the build tool, has
-/// the same name: it either does not take `--version` or names itself in the answer.
-bool isAnthropicCLI(const String & path)
+/// Whether the program is Apache Ant, the build tool, which has the same name as the tool of
+/// Anthropic. The program is not run to find out, because nothing is run before the user chooses
+/// it: Apache Ant is started by a shell script, which names it.
+bool isApacheAnt(const String & path)
 {
+    String head;
     try
     {
-        const auto result = AIClientFactory::runCommand(AIProviderSetup::quoteForShell(path) + " --version");
-        return result.exit_code == 0 && !result.output.contains("Apache") && !result.errors.contains("Apache");
+        ReadBufferFromFile file(path);
+        head.resize(MAX_ANT_SCRIPT_BYTES_READ);
+        head.resize(file.read(head.data(), head.size()));
     }
     catch (const Exception &)
     {
-        /// A program that cannot be run is not a tool to offer.
+        /// A program that can be run but not read is not a script: whether it is the tool of
+        /// Anthropic is checked when it is chosen.
         return false;
     }
+
+    return head.starts_with("#!") && (head.contains("Apache") || head.contains("ANT_HOME"));
+}
+
+/// Make sure the chosen program is the command-line tool of Anthropic. Apache Ant either does not
+/// take `--version` or names itself in the answer.
+void checkAnthropicCLI(const String & path)
+{
+    const auto result = AIClientFactory::runCommand(AIProviderSetup::quoteForShell(path) + " --version");
+    if (result.exit_code != 0 || result.output.contains("Apache") || result.errors.contains("Apache"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The program {} is not the command-line tool of Anthropic: `{} --version` {}",
+            path, path, result.exit_code != 0 ? fmt::format("exited with code {}", result.exit_code) : String("names Apache"));
 }
 
 /// The `ant` tool of Anthropic among the programs of `PATH`, by its full path: the name alone
@@ -169,7 +188,7 @@ std::optional<String> findAnthropicCLI()
         if (0 != ::access(candidate.c_str(), X_OK) || !fs::is_regular_file(candidate, ec))
             continue;
 
-        if (isAnthropicCLI(candidate))
+        if (!isApacheAnt(candidate))
             return candidate;
     }
 
@@ -549,6 +568,8 @@ std::optional<AIConfiguration> AIProviderSetup::setUpAnthropicCLI(const String &
 {
     /// The tool prints a short-lived access token and renews it when needed, so the command is
     /// what the client keeps, and it is run again whenever a token is needed.
+    checkAnthropicCLI(path);
+
     const String command = quoteForShell(path) + " auth print-credentials --access-token";
 
     String reason;

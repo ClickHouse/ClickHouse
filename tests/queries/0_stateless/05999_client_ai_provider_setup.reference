@@ -45,6 +45,12 @@ ant_sign_in:
 apache_ant:
   offered: no
   saved: no file
+ant_not_run_before_chosen:
+  offered: yes
+  ran before the choice: no
+  refused: yes
+  ran after the choice: yes
+  saved: no file
 configured_provider:
   refused: yes
   offered: no

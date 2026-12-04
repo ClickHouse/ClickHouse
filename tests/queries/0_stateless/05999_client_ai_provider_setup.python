@@ -10,7 +10,8 @@
 #   next session without any question.
 # - The `ant` command-line tool of Anthropic is offered when it is installed. If nobody is signed
 #   in, the client offers to run `ant auth login`. What is kept is the command that prints a token,
-#   never a token. Apache Ant, a build tool with the same name, is not offered.
+#   never a token. Apache Ant, a build tool with the same name, is not offered. No `ant` is run
+#   before the user chooses it.
 # - A provider in the client configuration takes precedence, so `? login` does not offer a choice
 #   that would change nothing.
 #
@@ -442,6 +443,32 @@ def apache_ant(base):
         session.close()
 
 
+def ant_not_run_before_chosen(base):
+    """An `ant` on `PATH` is not run until the user chooses it: discovery only reads the file.
+    A program that is not the tool of Anthropic is refused when it is chosen."""
+    home = os.path.join(WORK_DIR, "ant_not_run_before_chosen")
+    marker = os.path.join(home, "ran")
+    other_ant = f"""#!/bin/sh
+: > "{marker}"
+exit 1
+"""
+    session = Session("ant_not_run_before_chosen", base, home=home, tools={"ant": other_ant})
+    try:
+        session.send("? login")
+        entries = session.choices()
+        show(f"  offered: {'yes' if any('`ant`' in entry for entry in entries.values()) else 'no'}")
+        show(f"  ran before the choice: {'yes' if os.path.exists(marker) else 'no'}")
+        session.choose(entries, "`ant`")
+        text = session.expect(CHOICE_PROMPT)
+        show(f"  refused: {'yes' if 'is not the command-line tool of Anthropic' in text else 'no'}")
+        show(f"  ran after the choice: {'yes' if os.path.exists(marker) else 'no'}")
+        session.send("0")
+        session.expect(":?", ":)")
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+
 def configured_provider(base):
     configuration = (
         "<clickhouse><ai><provider>openai</provider><api_key>configured-key</api_key>"
@@ -476,6 +503,7 @@ def main():
         model_server(base)
         ant_sign_in(base)
         apache_ant(base)
+        ant_not_run_before_chosen(base)
         configured_provider(base)
     finally:
         server.shutdown()
