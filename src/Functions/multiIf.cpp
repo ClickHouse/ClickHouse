@@ -665,8 +665,9 @@ private:
     {
         PaddedPODArray<UInt32> branch_of_row(rows, static_cast<UInt32>(instructions.size()));
         /// From the last instruction to the first: an earlier instruction overwrites a later one.
-        for (size_t i = instructions.size(); i-- > 0;)
+        for (size_t reverse_index = 0; reverse_index < instructions.size(); ++reverse_index)
         {
+            const size_t i = instructions.size() - 1 - reverse_index;
             const auto & instruction = instructions[i];
             if (instruction.condition_always_true)
             {

@@ -506,3 +506,29 @@ SELECT '-- Map and transform reject FixedString types with different representat
 WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2, 'Hex')) AS b SELECT map(a, 7)[b]; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2, 'Hex')) AS b SELECT transform(a, [b], [1], 0); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a SELECT map(a, 7)[a], transform(a, [a], [1], 0), map(a, 7)['AKb'], transform('AKb', [a], [1], 0);
+
+SELECT '-- Conjunction of comparisons with nested Strings';
+WITH [CAST('abcd' AS FixedString(2, 'Hex'))] AS x SELECT s = ['ABCD'], s = x, s = ['ABCD'] AND s = x FROM (SELECT arrayJoin([['ABCD'], ['abcd']]) AS s);
+WITH [CAST('abcd' AS FixedString(2, 'Hex'))] AS x SELECT s FROM (SELECT arrayJoin([['ABCD'], ['abcd']]) AS s) WHERE s = ['ABCD'] AND s = x;
+
+SELECT '-- Distributed table: both shards read the same table, so every row comes once for each shard that the query is sent to';
+DROP TABLE IF EXISTS t_fs_shard_string;
+DROP TABLE IF EXISTS t_fs_shard_string_dist;
+CREATE TABLE t_fs_shard_string (s String) ENGINE = Memory;
+CREATE TABLE t_fs_shard_string_dist AS t_fs_shard_string ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t_fs_shard_string, cityHash64(s));
+INSERT INTO t_fs_shard_string VALUES ('ABCD'), ('abcd'), ('6364');
+SELECT s FROM t_fs_shard_string_dist WHERE s = CAST('abcd' AS FixedString(2, 'Hex')) ORDER BY s SETTINGS optimize_skip_unused_shards = 0;
+SELECT s FROM t_fs_shard_string_dist WHERE s = CAST('abcd' AS FixedString(2, 'Hex')) ORDER BY s SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 0;
+SELECT s FROM t_fs_shard_string_dist WHERE s IN (CAST('abcd' AS FixedString(2, 'Hex'))) ORDER BY s SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 0;
+DROP TABLE t_fs_shard_string_dist;
+DROP TABLE t_fs_shard_string;
+
+SELECT '-- Distributed IN list of a represented FixedString is not rewritten';
+DROP TABLE IF EXISTS t_fs_shard_ids;
+DROP TABLE IF EXISTS t_fs_shard_ids_dist;
+CREATE TABLE t_fs_shard_ids (id FixedString(2, 'Base58')) ENGINE = Memory;
+CREATE TABLE t_fs_shard_ids_dist AS t_fs_shard_ids ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t_fs_shard_ids, cityHash64(id));
+INSERT INTO t_fs_shard_ids VALUES ('11'), ('4k8'), ('4k9'), ('4kA'), ('4kB');
+SELECT id FROM t_fs_shard_ids_dist WHERE id IN (CAST('4k8' AS FixedString(2, 'Base58')), CAST('4k9' AS FixedString(2, 'Base58')), CAST('4kA' AS FixedString(2, 'Base58')), CAST('4kB' AS FixedString(2, 'Base58'))) ORDER BY id SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 1;
+DROP TABLE t_fs_shard_ids_dist;
+DROP TABLE t_fs_shard_ids;

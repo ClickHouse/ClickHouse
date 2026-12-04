@@ -215,6 +215,11 @@ public:
 
         if (auto * constant = arguments[1]->as<ConstantNode>())
         {
+            /// The members of the tuple are `Field`s without their types: the bytes of a represented `FixedString` would be read as text again,
+            /// and a rebuilt tuple would lose their types. Leave the list as it is: the shard filters it.
+            if (hasFixedStringWithTextRepresentation(*column->getResultType()) || hasFixedStringWithTextRepresentation(*constant->getResultType()))
+                return;
+
             if (isTuple(constant->getResultType()))
             {
                 const auto tuple = constant->getValue().safeGet<Tuple>();

@@ -611,6 +611,43 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type)
     return false;
 }
 
+bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
+    const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
+
+    const auto is_text_representation = [](const DataTypePtr & type)
+    {
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get());
+        return fixed_string && fixed_string->hasCustomTextRepresentation();
+    };
+    if ((is_text_representation(left) && WhichDataType(right).isString()) || (WhichDataType(left).isString() && is_text_representation(right)))
+        return true;
+
+    const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
+    const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
+    if (left_array && right_array)
+        return isStringFacingTextRepresentation(left_array->getNestedType(), right_array->getNestedType());
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
+    if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (isStringFacingTextRepresentation(left_tuple->getElements()[i], right_tuple->getElements()[i]))
+                return true;
+        return false;
+    }
+
+    const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
+    const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
+    if (left_map && right_map)
+        return isStringFacingTextRepresentation(left_map->getKeyType(), right_map->getKeyType())
+            || isStringFacingTextRepresentation(left_map->getValueType(), right_map->getValueType());
+
+    return false;
+}
+
 namespace
 {
 

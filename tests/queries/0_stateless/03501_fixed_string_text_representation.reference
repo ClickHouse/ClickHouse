@@ -376,3 +376,29 @@ ab	LowCardinality(FixedString(2))
 1
 -- Map and transform reject FixedString types with different representations
 7	1	7	1
+-- Conjunction of comparisons with nested Strings
+1	1	1
+0	1	0
+['ABCD']
+-- Distributed table: both shards read the same table, so every row comes once for each shard that the query is sent to
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+-- Distributed IN list of a represented FixedString is not rewritten
+4k8
+4k8
+4k9
+4k9
+4kA
+4kA
+4kB
+4kB

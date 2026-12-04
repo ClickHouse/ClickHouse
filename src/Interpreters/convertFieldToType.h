@@ -95,6 +95,11 @@ Field convertFieldToType(
 /// so the type of a value that already holds bytes must be passed as `from_type_hint`.
 bool hasFixedStringWithTextRepresentation(const IDataType & type);
 
+/// Whether a `String` faces a `FixedString(N, 'representation')`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
+/// The `String` is then parsed as a text representation, which throws on an empty string, so a function that does so must not run on the
+/// default value of a NULL row or of the dictionary of a `LowCardinality`.
+bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
+
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
 
