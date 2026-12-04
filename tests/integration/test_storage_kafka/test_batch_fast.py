@@ -474,8 +474,6 @@ def test_kafka_consumer_hang(kafka_cluster):
     # logging.debug("Attempt to drop")
     instance.query(f"DROP TABLE test.{kafka_table}")
 
-    # kafka_cluster.open_bash_shell('instance')
-
     instance.query(f"""
         DROP TABLE test.{kafka_table}_consumer;
         DROP TABLE test.{kafka_table}_view;
@@ -543,9 +541,6 @@ def test_kafka_consumer_hang2(kafka_cluster):
     # second consumer do the same leading to rebalance in the first
     # consumer, try to poll some data
     instance.query(f"SELECT * FROM test.{kafka_table}_2")
-
-    # echo 'SELECT * FROM test.{kafka_table}; SELECT * FROM test.{kafka_table}2; DROP TABLE test.{kafka_table};' | clickhouse client -mn &
-    #    kafka_cluster.open_bash_shell('instance')
 
     # first consumer has pending rebalance callback unprocessed (no poll after select)
     # one of those queries was failing because of
@@ -1818,9 +1813,6 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
             instance.wait_for_log_line(log_line, repetitions=4)
 
             k.describe_consumer_group(kafka_cluster, consumer_group)
-            # pprint.pprint(members)
-            # members[0]['client_id'] = 'ClickHouse-instance-test-kafka-0'
-            # members[1]['client_id'] = 'ClickHouse-instance-test-kafka-1'
 
             result = instance.query(
                 f"SELECT * FROM test.{kafka_table}_view ORDER BY value", ignore_error=True
@@ -2581,10 +2573,8 @@ def test_kafka_no_holes_when_write_suffix_failed(
         )
         logging.debug(result)
 
-        # kafka_cluster.open_bash_shell('instance')
-
         instance.query(f"""
-            DROP TABLE test.{kafka_table}_consumer;
+            DROP TABLE test.{kafka_table}_consumer SYNC;
             DROP TABLE test.{kafka_table}_view SYNC;
             DROP USER {definer};
         """)
@@ -2618,7 +2608,6 @@ def test_exception_from_destructor(kafka_cluster):
     """)
     instance.query(f"DROP TABLE test.{kafka_table}")
 
-    # kafka_cluster.open_bash_shell('instance')
     assert TSV(instance.query("SELECT 1")) == TSV("1")
 
 
@@ -2714,9 +2703,6 @@ def test_commits_of_unprocessed_messages_on_drop(kafka_cluster, create_query_gen
 
     cancel.set()
 
-    # kafka_cluster.open_bash_shell('instance')
-    # SELECT key, _timestamp, _offset FROM test.{kafka_table}_destination where runningDifference(key) <> 1 ORDER BY key;
-
     result = instance.query_with_retry(
         f"SELECT count(), uniqExact(key), max(key) FROM test.{kafka_table}_destination",
         sleep_time=1,
@@ -2753,6 +2739,13 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
         "key UInt64, value UInt64",
         topic_list=topic_name,
         consumer_group=topic_name,
+        settings={
+            # The block is flushed when both messages are in it; 10 empty polls of 5 s keep it open across EOF.
+            "kafka_max_block_size": 2,
+            "kafka_poll_max_batch_size": 1,
+            "kafka_poll_timeout_ms": 5000,
+            "kafka_flush_interval_ms": 120000,
+        },
     )
     instance.query(
         f"""
@@ -2799,11 +2792,11 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
     instance.wait_for_log_line(f"{kafka_table}.*Polled batch of 1 messages")
     instance.wait_for_log_line(f"{kafka_table}.*Stalled")
 
+    # reaching EOF must not flush the block
+    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
+
     # produce more messages after delay
     k.kafka_produce(kafka_cluster, topic_name, messages)
-
-    # data was not flushed yet (it will be flushed 7.5 sec after creating MV)
-    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
 
     instance.wait_for_log_line(f"{kafka_table}.*Committed offset 2")
 
@@ -2972,6 +2965,139 @@ def test_kafka_engine_put_errors_to_stream(kafka_cluster, create_query_generator
             DROP TABLE test.{kafka_table};
             DROP TABLE test.{kafka_table}_data;
             DROP TABLE test.{kafka_table}_errors;
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_engine_put_errors_to_stream_enum_type_default(
+    kafka_cluster, create_query_generator
+):
+    # The row of a message that fails to parse gets the type default: the smallest element of an Enum without 0.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    topic_name = "kafka_engine_put_errors_to_stream_enum" + k.get_topic_postfix(
+        create_query_generator
+    )
+    create_query = create_query_generator(
+        kafka_table,
+        "i Int64, e Enum8('a' = 1, 'b' = 2)",
+        topic_list=topic_name,
+        consumer_group=topic_name,
+        settings={"kafka_handle_error_mode": "stream"},
+    )
+    instance.query(
+        f"""
+        DROP TABLE IF EXISTS test.{kafka_table};
+        DROP TABLE IF EXISTS test.{kafka_table}_data;
+        {create_query};
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (i Int64, e Enum8('a' = 1, 'b' = 2), failed UInt8)
+            ENGINE = MergeTree
+            ORDER BY i
+            AS SELECT i, e, length(_error) > 0 AS failed FROM test.{kafka_table};
+
+        DETACH TABLE test.{kafka_table} SYNC;
+        ATTACH TABLE test.{kafka_table};
+        """
+    )
+
+    k.kafka_produce(kafka_cluster, topic_name, [json.dumps({"i": 1, "e": "b"}), "not json"])
+    with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query_with_retry(
+            f"SELECT count() FROM test.{kafka_table}_data",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda x: int(x) == 2,
+        )
+        assert (
+            instance.query(f"SELECT i, e, failed FROM test.{kafka_table}_data ORDER BY i")
+            == "0\ta\t1\n1\tb\t0\n"
+        )
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table};
+            DROP TABLE test.{kafka_table}_data;
+        """)
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_values_format_does_not_interpret_expressions(
+    kafka_cluster, create_query_generator
+):
+    # The `Values` format can interpret SQL expressions found in the data. The table consumes the messages in the
+    # background without a user, so an expression in a message would run with unrestricted access on behalf of
+    # whoever produced the message. Only literals are accepted there, whatever the format settings of the table say.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    topic_name = "kafka_values_format_no_expressions" + k.get_topic_postfix(
+        create_query_generator
+    )
+    create_query = create_query_generator(
+        kafka_table,
+        "key UInt64, value String",
+        topic_list=topic_name,
+        consumer_group=topic_name,
+        format="Values",
+        settings={
+            "kafka_handle_error_mode": "stream",
+            "input_format_values_interpret_expressions": 1,
+            "input_format_values_deduce_templates_of_expressions": 1,
+        },
+    )
+    instance.query(
+        f"""
+        DROP TABLE IF EXISTS test.{kafka_table};
+        DROP TABLE IF EXISTS test.{kafka_table}_data;
+        DROP TABLE IF EXISTS test.{kafka_table}_secret;
+        CREATE TABLE test.{kafka_table}_secret (s String) ENGINE = Memory;
+        INSERT INTO test.{kafka_table}_secret VALUES ('top secret');
+        {create_query};
+        CREATE MATERIALIZED VIEW test.{kafka_table}_data (key UInt64, value String, message String, refused UInt8)
+            ENGINE = MergeTree
+            ORDER BY (key, message)
+            AS SELECT key, value, _raw_message AS message, _error LIKE '%Only literals are accepted%' AS refused
+            FROM test.{kafka_table};
+        """
+    )
+
+    # The value `1e1` is a literal which the streaming parser of `UInt64` does not take,
+    # so it goes through the SQL parser as the expressions do.
+    messages = [
+        "(1, 'a literal')",
+        f"(2, (SELECT s FROM test.{kafka_table}_secret))",
+        "(3, concat('a ', 'function'))",
+        "(1e1, 'a literal for the SQL parser')",
+    ]
+    k.kafka_produce(kafka_cluster, topic_name, messages)
+    with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query_with_retry(
+            f"SELECT count() FROM test.{kafka_table}_data",
+            retry_count=120,
+            sleep_time=1,
+            check_callback=lambda x: int(x) == len(messages),
+        )
+        assert instance.query(
+            f"SELECT key, value, refused FROM test.{kafka_table}_data ORDER BY key, message"
+        ) == TSV(
+            [
+                [0, "", 1],
+                [0, "", 1],
+                [1, "a literal", 0],
+                [10, "a literal for the SQL parser", 0],
+            ]
+        )
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table};
+            DROP TABLE test.{kafka_table}_data;
+            DROP TABLE test.{kafka_table}_secret;
         """)
 
 
@@ -3867,7 +3993,6 @@ def test_kafka_json_type(kafka_cluster):
 
     instance.query(
         f"""
-        SET enable_json_type = 1;
         CREATE TABLE test.dst (
             a Int64,
         )

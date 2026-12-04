@@ -2,9 +2,11 @@
 
 import difflib
 import hashlib
+import http.client
 import json
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -246,6 +248,23 @@ def manifest_url(job):
     branch = urllib.parse.quote(job["head_ref"], safe="/")
     name = re.sub(r"[^a-z0-9]+", "_", job["check_name"].lower()).strip("_")
     return f"https://s3.amazonaws.com/clickhouse-test-reports/REFs/{branch}/{job['commit_sha']}/nightlycoverage/{name}/manifest.json"
+
+
+def read_manifest(url):
+    # 403 and 404 are answers: `coverage_cohort` treats them as an unpublished manifest.
+    for attempt in range(1, 6):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return json.load(response)
+        except (OSError, http.client.HTTPException) as error:
+            if attempt == 5 or (
+                isinstance(error, urllib.error.HTTPError) and error.code < 500
+            ):
+                raise
+            print(
+                f"WARNING: Coverage manifest read failed, attempt {attempt}: {url}: {error}"
+            )
+            time.sleep(2**attempt)
 
 
 def coverage_identity(manifest):
@@ -496,11 +515,6 @@ class PerformanceSelection(Targeting):
               AND check_start_time + toIntervalSecond(ceil(check_duration_ms / 1000)) < toDateTime({sql_string(cutoff)}, 'UTC')
             ORDER BY check_start_time DESC FORMAT JSONEachRow
         """)
-
-        def read_manifest(url):
-            with urllib.request.urlopen(url, timeout=60) as response:
-                return json.load(response)
-
         jobs, manifests, superseded = coverage_cohort(jobs, read_manifest)
         snapshots, tests = validate_manifests(manifests, cutoff)
         rows = self.rows(f"""
@@ -570,12 +584,9 @@ class PerformanceSelection(Targeting):
                 "Changed files or setting default changes are unavailable"
             )
         snapshots, covered_tests, binary_sha = self.snapshot()
-        metadata = self._github_get(f"pulls/{self.pr_number}").json()
-        if metadata["head"]["sha"] != self.info.sha:
-            raise ValueError("PR head changed before performance selection")
-        compare = f"compare/{metadata['base']['sha']}...{self.info.sha}"
-        base = self._github_get(compare).json()["merge_base_commit"]["sha"]
-        diff = self._github_get(compare, accept="application/vnd.github.diff").text
+        change_diff = self.get_change_diff()
+        base = change_diff["merge_base_sha"]
+        diff = change_diff["diff"]
         self.fetch_revisions(base, binary_sha)
         # Added files have no old text. They are explicitly recorded as unmapped,
         # not attributed to arbitrary nearby code or a fabricated full-suite rule.
