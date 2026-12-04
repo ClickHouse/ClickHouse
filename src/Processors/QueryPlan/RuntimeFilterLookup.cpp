@@ -319,7 +319,7 @@ void hashFixedSizeColumn(const char * raw_data, size_t value_size, size_t row_co
     }
 }
 
-/// The column whose values a Bloom filter hashes and the NULL map of its rows (null if it has none).
+/// The column whose values a Bloom filter hashes or a dense bitset keeps, and the NULL map of its rows (null if it has none).
 struct ColumnInternals
 {
     ColumnPtr column;
@@ -384,17 +384,18 @@ void forEachColumnHashBatch(const IColumn & column, UInt64 seed, ProcessBatch &&
 
 using DenseBitsetKeyDataTypes = TypeList<DataTypeUInt8, DataTypeUInt16, DataTypeInt8, DataTypeInt16>;
 
-/// Calls `op` with the keys of `column`, which must be a column of `type`.
+/// Calls `op` with the keys of `column`, which must be a column of `type` or of `Nullable(type)`, and with the NULL map
+/// of the keys, null if they have none.
 template <typename Op>
 void visitDenseBitsetKeys(const DataTypePtr & type, const ColumnPtr & column, Op && op)
 {
-    const ColumnPtr full_column = column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const auto internals = getColumnInternals(column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
     const bool visited = castTypeToEither(DenseBitsetKeyDataTypes{}, type.get(), [&](const auto & data_type)
     {
-        const auto * typed_column = typeid_cast<const typename std::decay_t<decltype(data_type)>::ColumnType *>(full_column.get());
+        const auto * typed_column = typeid_cast<const typename std::decay_t<decltype(data_type)>::ColumnType *>(internals.keys);
         if (!typed_column)
             return false;
-        op(typed_column->getData());
+        op(typed_column->getData(), internals.null_map);
         return true;
     });
     if (!visited)
@@ -789,22 +790,26 @@ ApproximateSetRuntimeFilter ApproximateSetRuntimeFilter::deserialize(ReadBuffer 
 
 bool DenseBitsetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
-    return castTypeToEither(DenseBitsetKeyDataTypes{}, data_type.get(), [](const auto &) { return true; });
+    /// A `Nullable` key keeps the bits of its non-NULL values, see `getColumnInternals`.
+    return castTypeToEither(DenseBitsetKeyDataTypes{}, removeNullable(data_type).get(), [](const auto &) { return true; });
 }
 
 DenseBitsetRuntimeFilter::DenseBitsetRuntimeFilter(const DataTypePtr & filter_column_target_type_)
     : filter_column_target_type(filter_column_target_type_)
-    , words((1ULL << (8 * filter_column_target_type_->getSizeOfValueInMemory())) / 64, 0)
+    , key_type(removeNullable(filter_column_target_type_))
+    , words((1ULL << (8 * key_type->getSizeOfValueInMemory())) / 64, 0)
 {
     chassert(isDataTypeSupported(filter_column_target_type));
 }
 
 void DenseBitsetRuntimeFilter::insert(const ColumnPtr & values, size_t first_row)
 {
-    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys)
+    visitDenseBitsetKeys(key_type, values, [&](const auto & keys, ConstNullMapPtr null_map)
     {
         for (size_t row = first_row; row < keys.size(); ++row)
         {
+            if (null_map && (*null_map)[row])
+                continue;
             const size_t index = denseBitsetIndex(keys[row]);
             words[index / 64] |= 1ULL << (index % 64);
         }
@@ -823,12 +828,13 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
     auto result = ColumnUInt8::create(values.column->size());
     auto & result_data = result->getData();
     size_t passed = 0;
-    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys)
+    visitDenseBitsetKeys(key_type, values.column, [&](const auto & keys, ConstNullMapPtr null_map)
     {
         for (size_t row = 0; row < keys.size(); ++row)
         {
             const size_t index = denseBitsetIndex(keys[row]);
-            const UInt8 found = (words[index / 64] >> (index % 64)) & 1;
+            /// A NULL key never matches, whatever the bit of the default value under it says.
+            const UInt8 found = ((words[index / 64] >> (index % 64)) & 1) & !(null_map && (*null_map)[row]);
             result_data[row] = found;
             passed += found;
         }
@@ -840,7 +846,7 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
 ColumnPtr DenseBitsetRuntimeFilter::getValuesColumn() const
 {
     ColumnPtr result;
-    castTypeToEither(DenseBitsetKeyDataTypes{}, filter_column_target_type.get(), [&](const auto & data_type)
+    castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [&](const auto & data_type)
     {
         using DataType = std::decay_t<decltype(data_type)>;
         auto keys = DataType::ColumnType::create();
@@ -850,6 +856,9 @@ ColumnPtr DenseBitsetRuntimeFilter::getValuesColumn() const
         result = std::move(keys);
         return true;
     });
+    /// The values have the type of the filter, as the exact set that a merge builds from them expects.
+    if (filter_column_target_type->isNullable())
+        result = makeNullable(result);
     return result;
 }
 

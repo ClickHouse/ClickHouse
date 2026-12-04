@@ -1,4 +1,5 @@
--- A `Nullable` or `LowCardinality(Nullable)` key whose exact set overflows gets a Bloom filter over its nested values.
+-- A `Nullable` or `LowCardinality(Nullable)` key whose exact set overflows gets a Bloom filter over its nested values,
+-- or a dense bitset for a (U)Int8 or (U)Int16 key.
 -- The result of every query does not depend on the filter, NULL probe rows never pass it, and NULL build rows add nothing.
 -- The corner cases are in `05857_join_runtime_filter_nullable_key_corner_cases`.
 
@@ -94,7 +95,7 @@ SETTINGS {{ variant_settings }}, log_comment = 'batch {{ batch }}, {{ variant }}
 SELECT variant, count() AS cases, countIf(rows > 0) AS cases_with_rows FROM results GROUP BY variant ORDER BY variant;
 SELECT 'depends on the filter', batch, query FROM results GROUP BY batch, query HAVING uniqExact(rows, checksum) > 1 ORDER BY ALL;
 
--- Every key gets a Bloom filter once its exact set overflows.
+-- Every key gets a Bloom filter once its exact set overflows, a (U)Int8 or (U)Int16 key a dense bitset.
 {% for probe_key, build_key in keys + types %}
 SELECT 'p.{{ probe_key }} = b.{{ build_key }}', extract(explain, 'Runtime filter \\(([a-z ]+)')
 FROM (EXPLAIN ANALYZE SELECT count() FROM probe AS p INNER JOIN build AS b ON p.{{ probe_key }} = b.{{ build_key }}
@@ -115,13 +116,18 @@ SELECT 'null probe, int64', count() FROM probe_only_nulls AS p INNER JOIN build 
 SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, int64';
 SELECT 'null probe, string', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.string = b.string
 SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, string';
+SELECT 'null probe, uint16', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.uint16 = b.uint16
+SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null probe, uint16';
 
 -- The NULL build rows hold nested values that are not keys (62, 217, ...), so the probe rows with these values do not
--- pass. An integer key drops its NULLs in the exact set, so they reach the Bloom filter only after the switch.
+-- pass. An integer key drops its NULLs in the exact set, so they reach the Bloom filter or the dense bitset only after
+-- the switch.
 SELECT 'null build, int64', count() FROM probe AS p INNER JOIN build AS b ON p.int64 = b.int64
 SETTINGS join_runtime_filter_exact_values_limit = 1, max_threads = 1, log_comment = 'null build, int64';
 SELECT 'null build, string', count() FROM probe AS p INNER JOIN build AS b ON p.string = b.string
 SETTINGS join_runtime_filter_exact_values_limit = 1, log_comment = 'null build, string';
+SELECT 'null build, uint16', count() FROM probe AS p INNER JOIN build AS b ON p.uint16 = b.uint16
+SETTINGS join_runtime_filter_exact_values_limit = 1, max_threads = 1, log_comment = 'null build, uint16';
 
 SYSTEM FLUSH LOGS query_log;
 INSERT INTO events SELECT log_comment, ProfileEvents FROM system.query_log
