@@ -14,6 +14,9 @@ ACCESS_DENIED
 t_ai AS ai_1
 ACCESS_DENIED
 0
+t_has_column AS has_column_1
+ACCESS_DENIED
+0
 t_dict AS dict_2 ON CLUSTER test_shard_localhost
 ACCESS_DENIED
 0
@@ -47,10 +50,15 @@ ACCESS_DENIED
 0
 t_unqualified AS unqualified_2
 1
+t_join_folded AS join_folded_2
+1
 t_join AS join_4
 ACCESS_DENIED
 0
 t_unqualified AS unqualified_3
+ACCESS_DENIED
+0
+t_join_folded AS join_folded_3
 ACCESS_DENIED
 0
 1	secret

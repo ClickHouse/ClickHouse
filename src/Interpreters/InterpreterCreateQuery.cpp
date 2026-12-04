@@ -1197,24 +1197,56 @@ void checkAccessForTableInExpression(const String & database, const String & tab
     checkNoRowPolicyForTableInExpression(database, table, context);
 }
 
+/// `hasColumnInTable` checks the privilege only when it is executed.
+void checkAccessForHasColumnInTable(const ASTs & arguments, const ContextPtr & context)
+{
+    const auto * database = arguments[0]->as<ASTLiteral>();
+    const auto * table = arguments[1]->as<ASTLiteral>();
+    if (!database || !table || database->value.getType() != Field::Types::String || table->value.getType() != Field::Types::String
+        || database->value.safeGet<String>().empty())
+    {
+        context->checkAccess(AccessType::SHOW_COLUMNS);
+        return;
+    }
+
+    const StorageID table_id{database->value.safeGet<String>(), table->value.safeGet<String>()};
+    context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
+
+    /// An `Alias` reports the columns of its target, so seeing them takes the privilege on the target.
+    const auto storage = DatabaseCatalog::instance().tryGetTable(table_id, context);
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr; alias && !alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {}))
+        throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to check metadata exposed by {}", table_id.getNameForLogs());
+}
+
+bool hasIdentifiers(const ASTPtr & ast)
+{
+    return dynamic_cast<const ASTIdentifier *>(ast.get()) || std::ranges::any_of(ast->children, hasIdentifiers);
+}
+
 /// Only a string literal with a database names the same object wherever the expression is computed.
 void checkAccessForNameInExpression(AccessType access_type, const ASTs & arguments, size_t position, const ContextPtr & context)
 {
     if (position >= arguments.size())
         return;
 
-    const auto * literal = arguments[position]->as<ASTLiteral>();
-    if (!literal)
+    Field name_field;
+    if (const auto * literal = arguments[position]->as<ASTLiteral>())
+        name_field = literal->value;
+    else
     {
+        /// The server can compute another name later, for example with `currentDatabase`, so the right for every database
+        /// is needed. The name of a table that does not depend on the columns is computed here to check that table as well.
         context->checkAccess(access_type);
-        return;
+        if (access_type != AccessType::SELECT || hasIdentifiers(arguments[position]))
+            return;
+        name_field = evaluateConstantExpression(arguments[position], context).first;
     }
 
     /// A value of another type or an empty string names no object.
-    if (literal->value.getType() != Field::Types::String || literal->value.safeGet<String>().empty())
+    if (name_field.getType() != Field::Types::String || name_field.safeGet<String>().empty())
         return;
 
-    const auto & name = literal->value.safeGet<String>();
+    const auto & name = name_field.safeGet<String>();
     const auto qualified_name = QualifiedTableName::tryParseFromString(name);
     const bool has_database = qualified_name && !qualified_name->database.empty();
 
@@ -1276,6 +1308,8 @@ void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create,
                 checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, context);
             else if (functionIsJoinGet(function_name))
                 checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, context);
+            else if (function_name == "hasColumnInTable" && arguments.size() == 3)
+                checkAccessForHasColumnInTable(arguments, context);
             else if (functionIsInOrGlobalInOperator(function_name) && arguments.size() > 1)
             {
                 /// `x IN table`. The name of the table can be an `ASTTableIdentifier`, which `as` does not match.

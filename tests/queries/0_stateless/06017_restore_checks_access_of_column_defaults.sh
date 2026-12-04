@@ -23,6 +23,8 @@ CREATE TABLE $db.j (id UInt64, value String, other String) ENGINE = Join(ANY, LE
 INSERT INTO $db.j VALUES (1, 'secret', 'other');
 CREATE TABLE $db.t_dict (id UInt64, v String DEFAULT dictGetString('$db.d', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_join (id UInt64, v String DEFAULT joinGet('$db.j', 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_join_folded (id UInt64, v String DEFAULT joinGet(concat('$db', '.j'), 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_has_column (id UInt64, v UInt8 DEFAULT hasColumnInTable(currentDatabase(), 'src', 'value')) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
 CREATE TABLE $db.t_in (id UInt64, v UInt8 DEFAULT id IN $db.ids) ENGINE = MergeTree ORDER BY id;
@@ -34,7 +36,7 @@ CREATE DICTIONARY $db.nb (ngram String, class_id UInt32 DEFAULT 0, count UInt64 
 CREATE TABLE $db.t_bayes (text String, cls UInt32 DEFAULT naiveBayesClassifier('$db.nb', text)) ENGINE = MergeTree ORDER BY text;
 CREATE TABLE $db.t_ai (x String, y String DEFAULT aiGenerate(x)) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
-BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -56,6 +58,8 @@ restore t_in in_1
 restore t_bayes bayes_1
 # A function can check a privilege when it is created.
 restore t_ai ai_1
+# `hasColumnInTable` checks the privilege only when it is executed.
+restore t_has_column has_column_1
 restore t_dict dict_2 "ON CLUSTER test_shard_localhost"
 # A function that the settings of the session disable is not an obstacle.
 restore t_plain plain_1
@@ -88,10 +92,13 @@ restore t_dict dict_4 "ON CLUSTER test_shard_localhost"
 restore t_unqualified unqualified_1
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON *.* TO $user"
 restore t_unqualified unqualified_2
+restore t_join_folded join_folded_2
 # A table is read in full when a default is computed, so a row policy would not be applied.
 ${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY $policy ON $db.j USING id = 0 TO $user"
 restore t_join join_4
 restore t_unqualified unqualified_3
+# A name that is not a literal is computed if it does not depend on the columns.
+restore t_join_folded join_folded_3
 ${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY $policy ON $db.j"
 ${CLICKHOUSE_CLIENT} <<EOL
 INSERT INTO $db.dict_3 (id) VALUES (1);
