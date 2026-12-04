@@ -52,6 +52,11 @@ SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_
 SELECT count() FROM joins_log_probe AS p INNER JOIN joins_log_build AS b ON concat(p.s, 'secret_literal') = concat(b.s, 'secret_literal')
 SETTINGS join_algorithm = 'hash', log_comment = '06016_masked_keys';
 
+-- A quote in a column name, which the key names do not quote, must not unmask the literal after it.
+SELECT count() FROM (SELECT s AS `it's` FROM joins_log_probe) AS p INNER JOIN joins_log_build AS b
+    ON concat(p.`it's`, 'secret_literal') = concat(b.s, 'secret_literal')
+SETTINGS join_algorithm = 'hash', log_comment = '06016_masked_keys_quoted_name';
+
 SELECT sum(b.k) FROM joins_log_probe AS p INNER JOIN joins_log_build AS b ON p.k = b.k
 SETTINGS join_algorithm = 'hash', log_joins = 0, log_comment = '06016_disabled';
 
@@ -116,6 +121,8 @@ FROM joins_log_rows WHERE comment = '06016_runtime_filter';
 SELECT '-- masked keys';
 SELECT length(probe_keys), arrayExists(x -> position(x, 'secret_literal') > 0, arrayConcat(probe_keys, build_keys)), output_rows
 FROM joins_log_rows WHERE comment = '06016_masked_keys';
+SELECT length(probe_keys), arrayExists(x -> position(x, 'secret_literal') > 0, arrayConcat(probe_keys, build_keys)), output_rows
+FROM joins_log_rows WHERE comment = '06016_masked_keys_quoted_name';
 
 SELECT '-- disabled';
 SELECT count() FROM joins_log_rows WHERE comment = '06016_disabled';

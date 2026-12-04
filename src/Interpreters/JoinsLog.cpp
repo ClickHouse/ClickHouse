@@ -72,28 +72,17 @@ Field toField(const std::optional<Float64> & value)
 
 /// Key names are the names of the columns of the join's inputs. A key that an expression computes is
 /// named by the expression, with its constants in it, which may be anything the query has, like the
-/// literals of `t1.email = 'name@example.com'`: replace every quoted literal with `?`.
+/// literals of `t1.email = 'name@example.com'`. The names do not quote identifiers, so a quote in a
+/// column name, like `it's`, cannot be told from the start of a literal: replace everything from the
+/// first quote to the last one with `?`. Every string literal lies in between.
 String maskLiterals(const String & name)
 {
-    String result;
-    result.reserve(name.size());
-    for (size_t i = 0; i < name.size(); ++i)
-    {
-        if (name[i] != '\'')
-        {
-            result += name[i];
-            continue;
-        }
+    const size_t first = name.find('\'');
+    if (first == String::npos)
+        return name;
 
-        result += '?';
-        /// Skip to the closing quote, honouring backslash escapes.
-        for (++i; i < name.size() && name[i] != '\''; ++i)
-        {
-            if (name[i] == '\\')
-                ++i;
-        }
-    }
-    return result;
+    const size_t last = name.rfind('\'');
+    return name.substr(0, first) + '?' + name.substr(last + 1);
 }
 
 UInt64 nanosecondsToMicroseconds(UInt64 ns)

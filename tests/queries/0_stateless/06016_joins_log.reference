@@ -9,6 +9,7 @@
 49500
 49500
 100
+100
 49500
 -- hash
 HASH	INNER	1	1	1	1	['UInt64']	1	0	0	100	100	1	1000	100	100	1	1	0.1	0	0
@@ -31,6 +32,7 @@ FULL_SORTING_MERGE	100
 -- runtime filter
 1	1	1	1	1	1	1	100
 -- masked keys
+1	0	100
 1	0	100
 -- disabled
 0
