@@ -681,7 +681,7 @@ static size_t addChildQueryGraph(
         stats = getRandomizedStats(seed, graph.relation_stats.size(), stats.table_name, *node->step->getOutputHeader());
 
     LOG_TRACE(getLogger("optimizeJoin"), "Estimated statistics{} for {} {}",
-        num_rows_from_cache.has_value() ? " (from cache)" : "",
+        stats.source == RowEstimateSource::HashTableCache ? " (from cache)" : "",
         node->step->getName(), dumpRelationStatsForLogs(stats));
     graph.relation_stats.push_back(stats);
     return 1;
