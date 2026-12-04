@@ -596,11 +596,6 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                     continue;
                 }
 
-                /// A part is attached by a query once: unlike an INSERT, it is not repeated by a client that has got an exception,
-                /// so there is no data to wait for. The part of the block is in the common set, so the attached part is a duplicate.
-                if (parts[i].is_attach)
-                    continue;
-
                 /// The usual case: the replica has the part.
                 if (getActiveContainingPart(existing_info))
                     continue;
@@ -720,7 +715,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
         if (watch.elapsedMilliseconds() >= timeout_ms)
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
                 "The inserted data is a duplicate of the data in part {} that was inserted by replica {}, but this replica "
-                "could not obtain that part in {} ms, so it cannot confirm that the data is not lost. The INSERT has to be repeated",
+                "could not obtain that part in {} ms, so it cannot confirm that the data is not lost. The query has to be repeated",
                 part_to_wait, creator_of_part_to_wait, timeout_ms);
 
         /// The part will be fetched by a background task.
@@ -910,6 +905,10 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
     /// The parts that are attached to several replicas are attached to the table only once:
     /// the hash of the part is used as the identifier of the block for deduplication.
     /// For the same reason, if the query attaches several parts with the same data, only one of them is attached.
+    /// A part is skipped as a duplicate only if the data of the part that was attached earlier is not lost, as for an INSERT,
+    /// see `ensureDuplicatesAreNotLost`: the query that had attached it could have failed after the part was added to the common set,
+    /// and then that part is only in the `detached` directory of its replica. If this replica does not have that part,
+    /// the part that is being attached is stored under its name.
     std::vector<NewPart> new_parts;
     std::vector<size_t> indexes;
     NameSet block_ids;
@@ -929,7 +928,6 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
         new_part.part = loaded_parts[i];
         new_part.block_ids.push_back(std::move(block_id));
         new_part.reset_level = true;
-        new_part.is_attach = true;
         new_parts.push_back(std::move(new_part));
         indexes.push_back(i);
     }
@@ -937,6 +935,28 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
     Strings old_names;
     for (const auto & part : loaded_parts)
         old_names.push_back(part->name);
+
+    auto add_result = [&](const NewPart & new_part, size_t index)
+    {
+        results.push_back(PartitionCommandResultInfo{
+            .command_type = "ATTACH_PART",
+            .partition_id = new_part.part->info.getPartitionId(),
+            .part_name = new_part.part->name,
+            .old_part_name = renamed_parts.old_and_new_names[index].old_dir,
+        });
+
+        /// The directory in `detached` does not exist anymore.
+        renamed_parts.old_and_new_names[index].old_dir.clear();
+        LOG_INFO(log, "Attached part {} as {}", old_names[index], new_part.part->name);
+    };
+
+    /// A part that is stored under the name of an existing part is in the table, also if the query fails after that
+    /// (while it checks another part): its directory is not in `detached` anymore, and it must not be renamed back.
+    SCOPE_EXIT({
+        for (size_t i = 0; i < new_parts.size(); ++i)
+            if (new_parts[i].is_stored_as_existing_part)
+                renamed_parts.old_and_new_names[indexes[i]].old_dir.clear();
+    });
 
     while (!new_parts.empty())
     {
@@ -954,6 +974,12 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
                 remaining_parts.push_back(std::move(new_parts[i]));
                 remaining_indexes.push_back(indexes[i]);
             }
+            else if (new_parts[i].is_stored_as_existing_part)
+            {
+                /// The same part is attached to the table, but this replica did not have it: the part is in the table
+                /// of this replica under the name of that part.
+                add_result(new_parts[i], indexes[i]);
+            }
             else
             {
                 LOG_INFO(log, "Part {} is not attached, because the same part is already attached to the table", old_names[indexes[i]]);
@@ -965,20 +991,7 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
     }
 
     for (size_t i = 0; i < new_parts.size(); ++i)
-    {
-        size_t index = indexes[i];
-
-        results.push_back(PartitionCommandResultInfo{
-            .command_type = "ATTACH_PART",
-            .partition_id = new_parts[i].part->info.getPartitionId(),
-            .part_name = new_parts[i].part->name,
-            .old_part_name = renamed_parts.old_and_new_names[index].old_dir,
-        });
-
-        /// The directory in `detached` does not exist anymore.
-        renamed_parts.old_and_new_names[index].old_dir.clear();
-        LOG_INFO(log, "Attached part {} as {}", old_names[index], new_parts[i].part->name);
-    }
+        add_result(new_parts[i], indexes[i]);
 
     return results;
 }

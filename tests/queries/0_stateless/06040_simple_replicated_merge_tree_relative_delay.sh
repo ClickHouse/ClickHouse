@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
 # no-shared-merge-tree: the test is about another table engine.
+# no-replicated-database: the test relies on the number of replicas of the table: in a `Replicated` database the tables
+# have replicas on the other servers as well, and the relative delay is counted from the least delayed of all replicas.
 
 # The relative delay of a replica is how much its delay is greater than the least delay of the other active replicas.
 # `/replicas_status` reports it, and the server stops answering `Ok.` when it reaches `min_relative_delay_to_close`.

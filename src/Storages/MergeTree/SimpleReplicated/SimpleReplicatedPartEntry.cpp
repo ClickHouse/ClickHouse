@@ -70,6 +70,7 @@ String SimpleReplicatedPartEntry::toString() const
     out << "format version: 1\n"
         << "type: " << typeToString(type) << "\n"
         << "create time: " << static_cast<UInt64>(create_time) << "\n"
+        << "oldest rows time: " << static_cast<UInt64>(oldest_rows_time) << "\n"
         << "creator: " << escape << creator << "\n";
 
     out << "source parts: ";
@@ -97,11 +98,12 @@ String SimpleReplicatedPartEntry::toString() const
     writeStrings(out, replicas_with_sources);
 
     out << "replicas with some sources: " << replicas_with_some_sources.size() << "\n";
-    for (const auto & [replica, parts] : replicas_with_some_sources)
+    for (const auto & elem : replicas_with_some_sources)
     {
-        out << "replica: " << escape << replica << "\n";
+        out << "replica: " << escape << elem.replica << "\n";
         out << "parts: ";
-        writeStrings(out, parts);
+        writeStrings(out, elem.parts);
+        out << "rows missing since: " << static_cast<UInt64>(elem.rows_missing_since) << "\n";
     }
 
     return out.str();
@@ -133,6 +135,10 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     UInt64 create_time = 0;
     in >> "create time: " >> create_time >> "\n";
     res.create_time = static_cast<time_t>(create_time);
+
+    UInt64 oldest_rows_time = 0;
+    in >> "oldest rows time: " >> oldest_rows_time >> "\n";
+    res.oldest_rows_time = static_cast<time_t>(oldest_rows_time);
 
     in >> "creator: " >> escape >> res.creator >> "\n";
 
@@ -171,6 +177,11 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
         in >> "replica: " >> escape >> replica_with_some_sources.replica >> "\n";
         in >> "parts: ";
         replica_with_some_sources.parts = readStrings(in);
+
+        UInt64 rows_missing_since = 0;
+        in >> "rows missing since: " >> rows_missing_since >> "\n";
+        replica_with_some_sources.rows_missing_since = static_cast<time_t>(rows_missing_since);
+
         res.replicas_with_some_sources.push_back(std::move(replica_with_some_sources));
     }
 
@@ -214,15 +225,15 @@ Strings SimpleReplicatedPartEntry::getReplicasWithData() const
 Strings SimpleReplicatedPartEntry::getReplicasWithDataOfPart(const MergeTreePartInfo & info, MergeTreeDataFormatVersion format_version) const
 {
     Strings res = getReplicasWithData();
-    for (const auto & [replica, parts] : replicas_with_some_sources)
+    for (const auto & elem : replicas_with_some_sources)
     {
-        bool has_part = std::ranges::any_of(parts, [&](const String & part_name)
+        bool has_part = std::ranges::any_of(elem.parts, [&](const String & part_name)
         {
             return MergeTreePartInfo::fromPartName(part_name, format_version).contains(info);
         });
 
         if (has_part)
-            addReplicaIfNotExists(res, replica);
+            addReplicaIfNotExists(res, elem.replica);
     }
     return res;
 }
@@ -235,6 +246,18 @@ Strings SimpleReplicatedPartEntry::getReplicasWithSomeData() const
     return res;
 }
 
+time_t SimpleReplicatedPartEntry::getRowsMissingSince(const String & replica) const
+{
+    if (hasReplica(replica) || std::ranges::find(replicas_with_sources, replica) != replicas_with_sources.end())
+        return create_time;
+
+    for (const auto & elem : replicas_with_some_sources)
+        if (elem.replica == replica && elem.rows_missing_since)
+            return elem.rows_missing_since;
+
+    return getOldestRowsTime();
+}
+
 bool SimpleReplicatedPartEntry::addReplicaWithSourcePart(
     const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version)
 {
@@ -244,7 +267,7 @@ bool SimpleReplicatedPartEntry::addReplicaWithSourcePart(
     auto it = std::ranges::find_if(replicas_with_some_sources, [&](const ReplicaWithSomeSources & elem) { return elem.replica == replica; });
     if (it == replicas_with_some_sources.end())
     {
-        replicas_with_some_sources.push_back(ReplicaWithSomeSources{.replica = replica, .parts = {part_name}});
+        replicas_with_some_sources.push_back(ReplicaWithSomeSources{.replica = replica, .parts = {part_name}, .rows_missing_since = 0});
         return true;
     }
 
@@ -270,6 +293,16 @@ void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleR
 
     replicas_with_sources.clear();
     replicas_with_some_sources.clear();
+
+    auto update_min_time = [](time_t & min_time, time_t time)
+    {
+        if (time && (!min_time || time < min_time))
+            min_time = time;
+    };
+
+    oldest_rows_time = 0;
+    for (const auto & source_entry : source_entries)
+        update_min_time(oldest_rows_time, source_entry.getOldestRowsTime());
 
     /// For every source part: the replicas that have all its rows.
     std::vector<Strings> replicas_with_data;
@@ -310,6 +343,8 @@ void SimpleReplicatedPartEntry::setReplicasWithSources(const std::vector<SimpleR
                 replica_with_some_sources.parts.push_back(source_parts[i]);
                 continue;
             }
+
+            update_min_time(replica_with_some_sources.rows_missing_since, source_entries[i].getRowsMissingSince(replica));
 
             for (const auto & elem : source_entries[i].replicas_with_some_sources)
                 if (elem.replica == replica)

@@ -42,6 +42,12 @@ struct SimpleReplicatedPartEntry
     Type type = Type::Insert;
     time_t create_time = 0;
 
+    /// The time when the oldest rows of the part were added to the table (for `Merge` and `Mutate`): the earliest creation time
+    /// of the parts that were written as a whole and that the part is made of. The entries of those parts do not exist anymore,
+    /// and a replica that has none of the rows of the part does not have them since that time, see `getRowsMissingSince`.
+    /// For the other types it is zero, and the time is `create_time`.
+    time_t oldest_rows_time = 0;
+
     /// The replica that has created the entry.
     String creator;
 
@@ -98,6 +104,10 @@ struct SimpleReplicatedPartEntry
     {
         String replica;
         Strings parts;
+        /// The time since which the replica does not have the other rows of the part: the earliest time of the source parts
+        /// that it did not have when the entry was created. Zero if it is not known (the replica was added to the list later):
+        /// then it is the time of the oldest rows of the part.
+        time_t rows_missing_since = 0;
     };
     std::vector<ReplicaWithSomeSources> replicas_with_some_sources;
 
@@ -118,12 +128,24 @@ struct SimpleReplicatedPartEntry
     /// The replicas that have at least some rows of the part.
     [[nodiscard]] Strings getReplicasWithSomeData() const;
 
+    /// The time when the oldest rows of the part were added to the table.
+    [[nodiscard]] time_t getOldestRowsTime() const { return oldest_rows_time ? oldest_rows_time : create_time; }
+
+    /// The time since which a replica that does not have the part does not have some of its rows, as far as the entry tells:
+    /// - a replica that had all rows of the part when the entry was created has lost them after that;
+    /// - a replica that had the rows of some source parts does not have the rows of the other source parts
+    ///   since the earliest of them was added to the table;
+    /// - a replica that had no rows of the part (it also was not running, or it did not exist) does not have its oldest rows.
+    /// A merge or a mutation replaces the entries of the parts, but it does not make a replica less stale,
+    /// and the replica finds it out from the entry of the result, even if it has not seen the entries of the source parts.
+    [[nodiscard]] time_t getRowsMissingSince(const String & replica) const;
+
     /// Remembers in `replicas_with_some_sources` that the replica has the rows of the part `part_name` that is inside this part.
     /// Returns false if it is already known.
     bool addReplicaWithSourcePart(const String & replica, const String & part_name, MergeTreeDataFormatVersion format_version);
 
-    /// Fills `replicas_with_sources` and `replicas_with_some_sources` of an entry that replaces the parts `source_entries`
-    /// (they correspond to `source_parts`) in the common set.
+    /// Fills `replicas_with_sources`, `replicas_with_some_sources` and `oldest_rows_time` of an entry that replaces
+    /// the parts `source_entries` (they correspond to `source_parts`) in the common set.
     void setReplicasWithSources(const std::vector<SimpleReplicatedPartEntry> & source_entries);
 
     /// Whether some replica has the part, so it can be fetched.

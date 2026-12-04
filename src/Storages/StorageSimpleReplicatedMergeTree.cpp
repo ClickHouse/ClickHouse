@@ -28,12 +28,14 @@
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/EventNotifier.h>
 #include <Common/FailPoint.h>
 #include <Common/Hex.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/ThreadStatus.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
@@ -121,6 +123,8 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
     extern const char simple_replicated_merge_tree_pause_before_checking_commit[];
     extern const char simple_replicated_merge_tree_pause_before_removing_old_blocks[];
+    extern const char simple_replicated_merge_tree_pause_after_dropping_replica[];
+    extern const char simple_replicated_merge_tree_pause_before_removing_table_nodes[];
 }
 
 namespace ActionLocks
@@ -424,6 +428,21 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         }
         else
         {
+            /// The nodes are the leftovers of a table whose last replica was removed: the query that has removed it is removing them
+            /// right now, or it did not finish it. A table cannot be created until they are removed: the removal would remove its nodes.
+            if (zookeeper->exists(fs::path(zookeeper_path) / "dropped"))
+            {
+                if (!tryRemoveLeftoversOfRemovedTable(zookeeper, zookeeper_path, log.load()))
+                {
+                    /// The lock is an ephemeral node of the query that removes the nodes: it disappears along with the last nodes
+                    /// of the table, or when the session of that query is lost. The removal of a large table can take minutes.
+                    const auto is_query_cancelled = [] { return CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled(); };
+                    if (!zookeeper->waitForDisappear(fs::path(zookeeper_path) / "dropped" / "lock", is_query_cancelled))
+                        CurrentThread::get().throwIfQueryCanceled();
+                }
+                continue;
+            }
+
             /// The table already exists: check that its structure is the same.
             LOG_DEBUG(log, "The table already exists in Keeper at {}, will add the replica {}", zookeeper_path, replica_name);
 
@@ -433,8 +452,7 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
             if (!zookeeper->tryGet(fs::path(zookeeper_path) / "metadata", metadata_from_keeper_str, &metadata_stat)
                 || !zookeeper->tryGet(fs::path(zookeeper_path) / "columns", columns_from_keeper_str))
             {
-                /// The table is being removed right now.
-                sleepForMilliseconds(100);
+                /// The removal of the table has started after the check above: the next try waits for it.
                 continue;
             }
 
@@ -479,8 +497,7 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
 
             if (!removeReplicaFromPartEntries(zookeeper))
             {
-                /// The table is being removed right now.
-                sleepForMilliseconds(100);
+                /// The removal of the table has started after the check above: the next try waits for it.
                 continue;
             }
         }
@@ -511,9 +528,8 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
 
         if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
         {
-            /// The table is being removed by its last replica or its metadata has just been changed. Try again.
+            /// The table is being removed by its last replica (the next try waits for it), or its metadata has just been changed.
             LOG_INFO(log, "The table in Keeper at {} was changed or removed concurrently, will retry", zookeeper_path);
-            sleepForMilliseconds(100);
             continue;
         }
 
@@ -521,8 +537,9 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
     }
 
     throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED,
-        "Cannot create the table in Keeper at {}: it is being removed for too long. "
-        "If it was not removed completely, remove the node manually", zookeeper_path);
+        "Cannot create the table in Keeper at {}: the nodes at this path are neither a table nor the leftovers of a removed table, "
+        "or they were changed by other queries during all {} tries. If a table was not removed completely, remove the node manually",
+        zookeeper_path, max_tries);
 }
 
 bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil::ZooKeeperPtr & zookeeper) const
@@ -643,8 +660,22 @@ bool StorageSimpleReplicatedMergeTree::removeReplicaFromPartEntries(const zkutil
 
 void StorageSimpleReplicatedMergeTree::removeTableFromKeeperIfNoReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger)
 {
+    const String replicas_path = fs::path(table_path) / "replicas";
+    const String dropped_path = fs::path(table_path) / "dropped";
+    const String drop_lock_path = fs::path(dropped_path) / "lock";
+
     /// The `replicas` node can be removed only if there are no replicas, and no replica can be created after it is removed.
-    auto code = zookeeper->tryRemove(fs::path(table_path) / "replicas");
+    /// The same transaction marks the nodes of the table as leftovers (the `dropped` node), and it makes this query the only one
+    /// that removes them (the ephemeral `dropped/lock` node). A table can be created at the same path as soon as the nodes are removed,
+    /// so a query that has removed another replica at the same time must not remove anything: it would remove the nodes of the new table.
+    /// And the table cannot be created while the lock exists, see `createTableAndReplicaInKeeper`.
+    Coordination::Requests ops;
+    ops.emplace_back(zkutil::makeRemoveRequest(replicas_path, -1));
+    ops.emplace_back(zkutil::makeCreateRequest(dropped_path, "", zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(drop_lock_path, "", zkutil::CreateMode::Ephemeral));
+
+    Coordination::Responses responses;
+    auto code = zookeeper->tryMulti(ops, responses);
 
     if (code == Coordination::Error::ZNOTEMPTY)
     {
@@ -652,11 +683,93 @@ void StorageSimpleReplicatedMergeTree::removeTableFromKeeperIfNoReplicas(const z
         return;
     }
 
-    if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
-        throw Coordination::Exception::fromPath(code, fs::path(table_path) / "replicas");
+    if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZNODEEXISTS)
+    {
+        /// If that query does not finish it, the leftovers are removed by the query that creates a table at this path.
+        LOG_INFO(logger, "The table at {} is already removed from Keeper, or it is being removed by another query", table_path);
+        return;
+    }
+
+    if (code != Coordination::Error::ZOK)
+        zkutil::KeeperMultiException::check(code, ops, responses);
 
     LOG_INFO(logger, "Removing the table from Keeper at {}, because its last replica was removed", table_path);
-    zookeeper->tryRemoveRecursive(table_path);
+    auto drop_lock = zkutil::EphemeralNodeHolder::existing(drop_lock_path, *zookeeper);
+
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_table_nodes);
+
+    removeTableNodesFromKeeper(zookeeper, table_path, drop_lock, logger);
+}
+
+bool StorageSimpleReplicatedMergeTree::removeTableNodesFromKeeper(
+    const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, const zkutil::EphemeralNodeHolder::Ptr & drop_lock, LoggerPtr logger)
+{
+    /// The lock belongs to the session of `zookeeper`: if the session expires, the lock disappears, and the requests fail.
+    Strings children;
+    auto code = zookeeper->tryGetChildren(table_path, children);
+    if (code == Coordination::Error::ZNONODE)
+    {
+        LOG_WARNING(logger, "The table at {} was removed from Keeper by something else", table_path);
+        drop_lock->setAlreadyRemoved();
+        return false;
+    }
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, table_path);
+
+    for (const auto & child : children)
+        if (child != "dropped")
+            zookeeper->tryRemoveRecursive(fs::path(table_path) / child);
+
+    /// The lock is released along with the removal of the last nodes, so a table that is created at this path is created from scratch.
+    Coordination::Requests ops;
+    ops.emplace_back(zkutil::makeRemoveRequest(drop_lock->getPath(), -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(fs::path(table_path) / "dropped", -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(table_path, -1));
+
+    Coordination::Responses responses;
+    code = zookeeper->tryMulti(ops, responses);
+
+    if (code == Coordination::Error::ZOK)
+    {
+        drop_lock->setAlreadyRemoved();
+        LOG_INFO(logger, "The table at {} is removed from Keeper", table_path);
+        return true;
+    }
+
+    if (code == Coordination::Error::ZNOTEMPTY || code == Coordination::Error::ZNONODE)
+    {
+        /// The lock is released by its holder, and the `dropped` node remains.
+        LOG_WARNING(logger, "The table at {} is not removed from Keeper completely: its nodes were changed by something else ({}). "
+            "The leftovers will be removed when a table is created at this path", table_path, code);
+        return false;
+    }
+
+    zkutil::KeeperMultiException::check(code, ops, responses);
+    return false;
+}
+
+bool StorageSimpleReplicatedMergeTree::tryRemoveLeftoversOfRemovedTable(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger)
+{
+    const String drop_lock_path = fs::path(table_path) / "dropped" / "lock";
+
+    auto code = zookeeper->tryCreate(drop_lock_path, "", zkutil::CreateMode::Ephemeral);
+
+    /// The query that has removed the last replica is removing the nodes right now.
+    if (code == Coordination::Error::ZNODEEXISTS)
+        return false;
+
+    /// The nodes were removed in the meantime.
+    if (code == Coordination::Error::ZNONODE)
+        return true;
+
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, drop_lock_path);
+
+    /// The query that has removed the last replica did not finish the removal.
+    LOG_WARNING(logger, "Removing the leftovers of the table that was removed from Keeper at {}", table_path);
+    auto drop_lock = zkutil::EphemeralNodeHolder::existing(drop_lock_path, *zookeeper);
+    removeTableNodesFromKeeper(zookeeper, table_path, drop_lock, logger);
+    return true;
 }
 
 void StorageSimpleReplicatedMergeTree::dropReplica(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, const String & replica, LoggerPtr logger)
@@ -669,6 +782,10 @@ void StorageSimpleReplicatedMergeTree::dropReplica(const zkutil::ZooKeeperPtr & 
 
     LOG_INFO(logger, "Removing the replica {} from Keeper", path);
     zookeeper->tryRemoveRecursive(path);
+
+    /// The last replica of the table can be removed by another query at this moment.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_after_dropping_replica);
+
     removeTableFromKeeperIfNoReplicas(zookeeper, table_path, logger);
 }
 
@@ -1278,6 +1395,7 @@ void StorageSimpleReplicatedMergeTree::syncWithKeeper(const zkutil::ZooKeeperPtr
     }
 
     reconcileParts(zookeeper);
+    loadEntriesOfNewMissingParts(zookeeper);
     registerReplicaForObtainedParts(zookeeper);
     updateMutationsState(zookeeper);
     reportDelayStartTime(zookeeper);
@@ -1610,6 +1728,71 @@ bool StorageSimpleReplicatedMergeTree::hasCommonPart(const MergeTreePartInfo & i
 
     auto part_it = it->second.find(info);
     return part_it != it->second.end() && part_it->second == part_name;
+}
+
+bool StorageSimpleReplicatedMergeTree::updateMissingPartFromEntry(const String & part_name, const PartEntry & entry)
+{
+    bool has_source_parts = entry.type == PartEntry::Type::Merge || entry.type == PartEntry::Type::Mutate;
+    for (const auto & source_part_name : entry.source_parts)
+        has_source_parts = has_source_parts && getPartIfExists(source_part_name, {DataPartState::Active});
+
+    std::lock_guard lock(state_mutex);
+
+    auto it = missing_parts.find(part_name);
+    if (it == missing_parts.end())
+        return false;
+
+    auto & part_state = it->second;
+    const bool rows_are_found = has_source_parts && !part_state.has_source_parts;
+    part_state.type = entry.type;
+    part_state.has_source_parts = has_source_parts;
+
+    /// The replica can find out about a part long after its rows were added to the table: when it starts, when it gets a session
+    /// with Keeper again, or when the parts that it did not have were replaced by the part before the replica has seen them.
+    if (const time_t time = entry.getRowsMissingSince(replica_name))
+        part_state.rows_missing_since = std::min(part_state.rows_missing_since, time);
+
+    return rows_are_found;
+}
+
+void StorageSimpleReplicatedMergeTree::loadEntriesOfNewMissingParts(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// The names and the paths of the parts.
+    std::vector<std::pair<String, String>> parts;
+    {
+        std::lock_guard lock(state_mutex);
+        for (const auto & [part_name, missing_part] : missing_parts)
+            if (!missing_part.type)
+                parts.emplace_back(part_name, getPartPath(missing_part.info, part_name));
+    }
+
+    for (size_t batch_begin = 0; batch_begin < parts.size(); batch_begin += KEEPER_BATCH_SIZE)
+    {
+        const size_t batch_end = std::min(parts.size(), batch_begin + KEEPER_BATCH_SIZE);
+
+        std::vector<String> paths;
+        paths.reserve(batch_end - batch_begin);
+        for (size_t i = batch_begin; i < batch_end; ++i)
+            paths.push_back(parts[i].second);
+
+        auto responses = zookeeper->tryGet(paths);
+
+        for (size_t i = batch_begin; i < batch_end; ++i)
+        {
+            const auto & response = responses[i - batch_begin];
+
+            /// The part was replaced or removed in the meantime. The partition will be listed again: its watch has been triggered.
+            if (response.error == Coordination::Error::ZNONODE)
+                continue;
+
+            if (response.error != Coordination::Error::ZOK)
+                throw Coordination::Exception::fromPath(response.error, paths[i - batch_begin]);
+
+            const auto entry = PartEntry::parse(response.data);
+            if (entry.type != PartEntry::Type::Drop)
+                updateMissingPartFromEntry(parts[i].first, entry);
+        }
+    }
 }
 
 std::map<String, StorageSimpleReplicatedMergeTree::MissingPart>::iterator StorageSimpleReplicatedMergeTree::forgetReplacedMissingPart(
@@ -2081,8 +2264,10 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
     while (true)
     {
+        /// The same error as `ReplicatedMergeTree` has for a query that modifies a table that is being shut down
+        /// (for example, an `INSERT` into a table of a database that is being dropped): nothing was written, and the query can be repeated.
         if (shutdown_called)
-            throw Exception(ErrorCodes::ABORTED, "The table is shut down");
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to shutdown (replica path: {})", replica_path);
 
         assertNotReadonly();
         auto zookeeper = getZooKeeper();
@@ -2179,7 +2364,9 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                 sleepForMilliseconds(100 * (1ULL << std::min<size_t>(tries_after_connection_loss, 6)));
 
                 if (shutdown_called)
-                    throw Exception(ErrorCodes::ABORTED, "The table is shut down");
+                    throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+                        "Unknown status of a transaction in Keeper, it may be committed or not: "
+                        "the table was shut down before it was found out. The last error: {}", last_error);
 
                 try
                 {
@@ -2472,31 +2659,9 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             continue;
 
         /// For the status of the replica and of the mutations on it.
-        {
-            bool has_source_parts = entry.type == PartEntry::Type::Merge || entry.type == PartEntry::Type::Mutate;
-            for (const auto & source_part_name : entry.source_parts)
-                has_source_parts = has_source_parts && getPartIfExists(source_part_name, {DataPartState::Active});
-
-            bool rows_are_found = false;
-            {
-                std::lock_guard lock(state_mutex);
-                if (auto it = missing_parts.find(part_name); it != missing_parts.end())
-                {
-                    rows_are_found = has_source_parts && !it->second.has_source_parts;
-                    it->second.type = entry.type;
-                    it->second.has_source_parts = has_source_parts;
-
-                    /// The replica can find out about a part long after the part was added to the table: when it starts
-                    /// or when it gets a session with Keeper again. The rows are missing since the part was created, at the latest.
-                    if (entry.create_time)
-                        it->second.rows_missing_since = std::min(it->second.rows_missing_since, entry.create_time);
-                }
-            }
-
-            /// A mutation can be done on the replica now, see `updateMutationsState`.
-            if (rows_are_found)
-                sync_task->schedule();
-        }
+        /// A mutation can be done on the replica now, see `updateMutationsState`.
+        if (updateMissingPartFromEntry(part_name, entry))
+            sync_task->schedule();
 
         if (entry.hasReplica(replica_name))
         {

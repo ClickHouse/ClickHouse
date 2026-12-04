@@ -42,6 +42,8 @@ namespace DB
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_checking_commit) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_old_blocks) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_lost_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_after_dropping_replica) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_table_nodes) \
     REGULAR(simple_replicated_merge_tree_session_expired) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \

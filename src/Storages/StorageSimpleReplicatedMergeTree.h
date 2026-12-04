@@ -25,6 +25,7 @@
 #include <Storages/TableZnodeInfo.h>
 #include <Common/ActionBlocker.h>
 #include <Common/EventNotifier.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/Throttler.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
@@ -342,9 +343,10 @@ private:
         /// The time since which the replica does not have the rows of the part. It is earlier than `first_seen_time`
         /// if the part was added to the table long before the replica has found out about it (the replica was not running),
         /// or if the part has replaced the parts that the replica did not have: a merge or a mutation that is assigned
-        /// by another replica does not make this replica less stale, see `forgetReplacedMissingPart`.
+        /// by another replica does not make this replica less stale, see `forgetReplacedMissingPart`
+        /// and `PartEntry::getRowsMissingSince`.
         time_t rows_missing_since = 0;
-        /// How the part was created. It is known since the first attempt to obtain the part.
+        /// How the part was created. It is known since the entry of the part is read, see `loadEntriesOfNewMissingParts`.
         std::optional<PartEntry::Type> type;
         /// The replica has all source parts of the merge or of the mutation:
         /// it has the rows of the part, and only the form of the data is behind.
@@ -424,9 +426,6 @@ private:
         Strings block_ids;
         /// The part is attached from the `detached` directory: its level and mutation version are not kept.
         bool reset_level = false;
-        /// If the part is a duplicate of a part that is already in the table, it is skipped and its data remains where it was
-        /// (in the `detached` directory), so there is no need to check that the data of the earlier part is not lost.
-        bool is_attach = false;
         /// The part had exactly the data of a part of the common set that the replica did not have, and it is already in the table
         /// under the name of that part, see `ensureDuplicatesAreNotLost`. It is a duplicate as a whole, and it is not a new part anymore:
         /// it must not be committed again.
@@ -544,6 +543,12 @@ private:
     MutationCounters mutation_counters;
     /// The versions of the mutations that were removed before they were done (killed).
     std::set<Int64> killed_mutations;
+    /// The mutations that the queries of this replica are creating right now: the version that the transaction of the query
+    /// can create the mutation with, and whether the mutation was loaded from Keeper. A mutation can be loaded by the synchronization,
+    /// done on all replicas and removed from Keeper before its query continues (the query can take long to find out whether
+    /// its transaction was committed, see `commitWithBlockNumbers`). Such a mutation must not look like a mutation
+    /// that was killed right after it was created, see `loadCreatedMutation`.
+    MapWithMemoryTracking<Int64, bool> mutations_being_created;
     Int64 mutation_pointer_in_keeper = -1;
 
     /// The value and the version of the `incompatible_alter` node. They are updated after the metadata of that ALTER is applied on this replica.
@@ -592,7 +597,15 @@ private:
     /// Remove the name from the entries of all parts before the replica is created: the new replica does not have these parts and their rows.
     /// Returns false if the table is being removed from Keeper.
     bool removeReplicaFromPartEntries(const zkutil::ZooKeeperPtr & zookeeper) const;
+    /// It is called after a replica is removed. If it was the last one, the query becomes the only one that removes the nodes of the table.
     static void removeTableFromKeeperIfNoReplicas(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger);
+    /// Removes the nodes of a table that has no replicas. It is called by the query that holds `drop_lock` (the `dropped/lock` node).
+    /// Returns false if the nodes are not removed completely.
+    static bool removeTableNodesFromKeeper(
+        const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, const zkutil::EphemeralNodeHolder::Ptr & drop_lock, LoggerPtr logger);
+    /// The nodes of a table whose last replica was removed (it has the `dropped` node) are removed, if nobody is removing them right now.
+    /// Returns false if another query is removing them.
+    static bool tryRemoveLeftoversOfRemovedTable(const zkutil::ZooKeeperPtr & zookeeper, const String & table_path, LoggerPtr logger);
 
     /// --- The tasks ---
 
@@ -624,6 +637,13 @@ private:
     /// the latter takes over the time since which the rows are missing. Returns the iterator to the next part.
     /// Requires `state_mutex`.
     std::map<String, MissingPart>::iterator forgetReplacedMissingPart(std::map<String, MissingPart>::iterator it);
+    /// Remembers what the entry of a part that the replica does not have tells: how the part was created, whether the replica
+    /// has its source parts, and since when the replica does not have its rows, see `PartEntry::getRowsMissingSince`.
+    /// Returns true if the replica has found out that it has the source parts.
+    bool updateMissingPartFromEntry(const String & part_name, const PartEntry & entry);
+    /// Reads the entries of the parts that the replica has just found out about. So the delay of the replica is known
+    /// when the synchronization is finished, before the tasks that obtain the parts are selected.
+    void loadEntriesOfNewMissingParts(const zkutil::ZooKeeperPtr & zookeeper);
     /// The time since which the replica does not have the rows of some part of the common set, 0 if it has the rows of all parts.
     /// Requires `state_mutex`.
     time_t getDelayStartTime() const;
@@ -802,9 +822,24 @@ private:
     MutationCommandsConstPtr getMutationCommands(
         Int64 from_version, Int64 to_version, Int32 required_mutations_version, Strings & mutation_ids, Int64 & max_alter_version) const;
 
+    /// Keeps the version of a mutation that a query is creating in `mutations_being_created`.
+    class MutationBeingCreated
+    {
+    public:
+        explicit MutationBeingCreated(StorageSimpleReplicatedMergeTree & storage_) : storage(storage_) {}
+        ~MutationBeingCreated();
+
+        /// The transaction is going to create the mutation with this version. The previous attempt was not committed.
+        void setVersion(Int64 version_);
+
+    private:
+        StorageSimpleReplicatedMergeTree & storage;
+        std::optional<Int64> version;
+    };
+
     /// Returns the version of the created mutation.
     Int64 createMutation(const MutationCommands & commands);
-    /// Loads the mutation that was just created by this replica.
+    /// Loads the mutation that was just created by this replica. The version must be in `mutations_being_created`.
     void loadCreatedMutation(const zkutil::ZooKeeperPtr & zookeeper, Int64 version);
     void waitForMutation(Int64 version, size_t mutations_sync, ContextPtr query_context);
     /// Mark the mutations that are applied to all parts of the replica as done and update the pointer in Keeper.
