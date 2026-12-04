@@ -535,6 +535,17 @@ HashJoin::HashJoin(
     CurrentMemoryTracker::check();
 }
 
+bool HashJoin::isStoredNullMap(const StoredBlock & stored, const IColumn * null_map)
+{
+    return std::ranges::any_of(
+        stored.columns,
+        [&](const ColumnPtr & column)
+        {
+            const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
+            return nullable && &nullable->getNullMapColumn() == null_map;
+        });
+}
+
 size_t HashJoin::NullMapHolder::allocatedBytes() const
 {
     if (!column)
@@ -1367,19 +1378,23 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 used_flags->reinit<kind_, strictness_, mapsKindOf<Maps>()>(stream, stored_block.block_no, stored_block.blockRows());
         });
 
-    if (!flag_per_row && save_nullmap && is_inserted)
+    const auto keep_null_map = [&](ColumnPtr map)
     {
-        auto & h = build_stream.nullmaps.emplace_back(&stored_block, null_map_holder);
+        auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(map));
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
+        if (spill_budget && !isStoredNullMap(stored_block, h.column.get()))
+        {
+            h.budget_bytes = h.allocatedBytes();
+            spill_budget->acquireUnchecked(h.budget_bytes);
+        }
         res.referenced = true;
-    }
+    };
+
+    if (!flag_per_row && save_nullmap && is_inserted)
+        keep_null_map(null_map_holder);
 
     if (!flag_per_row && not_joined_map && has_right_not_joined)
-    {
-        auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(not_joined_map));
-        data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-        res.referenced = true;
-    }
+        keep_null_map(std::move(not_joined_map));
 
     /// Per-row used flags are keyed by the stored block, so they keep it alive - except on a set map, which is
     /// never `flagged` (see `MapGetter`), so there are no such flags to begin with.
@@ -1754,6 +1769,9 @@ HashJoin::~HashJoin()
         LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         releaseJoinMaps();
         spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
+        for (auto & build_stream : data->build_streams)
+            for (auto & nullmap : build_stream.nullmaps)
+                spill_budget->release(std::exchange(nullmap.budget_bytes, 0));
     }
 }
 
@@ -2206,7 +2224,11 @@ HashJoin::PoppedStoredBlock HashJoin::popStoredBlock(size_t & next_stream)
     {
         auto & build_stream = data->build_streams[next_stream];
         for (const auto & nullmap : build_stream.nullmaps)
+        {
             data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
+            if (spill_budget)
+                spill_budget->release(nullmap.budget_bytes);
+        }
         build_stream.nullmaps.clear();
         if (build_stream.columns.empty())
         {
@@ -2240,6 +2262,9 @@ HashJoin::StoredBlocksList HashJoin::takeStoredBlocks()
     });
     data->spliceBuildStreamLists();
     auto & stored = data->build_streams.front();
+    if (spill_budget)
+        for (const auto & nullmap : stored.nullmaps)
+            spill_budget->release(nullmap.budget_bytes);
     stored.nullmaps.clear();
     data->setBytes(data->nullmaps_allocated_size, 0);
     const size_t stored_bytes = data->allocated_size.load(std::memory_order_relaxed);

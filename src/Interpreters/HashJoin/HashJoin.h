@@ -700,6 +700,8 @@ public:
         const StoredBlock * columns{};
         ColumnPtr column;
         size_t selector_rows = 0;
+        /// What the holder counts in `spill_budget`: nothing for the null map of a stored column, which its block counts.
+        size_t budget_bytes = 0;
 
         NullMapHolder() = default;
         explicit NullMapHolder(const StoredBlock * columns_, ColumnPtr column_)
@@ -994,6 +996,8 @@ private:
     void addWaitingBlock(StoredBlocksList & new_block, HashJoinArrival & arrival, JoinBuildContext context, bool & refused, bool checked, bool shrunk);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
+    /// Whether `null_map` is the null map of a `Nullable` column of `stored`.
+    static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
     /// An insert of a block on arrival, for a join that drops blocks once its keys stopped, see `TwoPhaseBuild::insert_on_arrival`.
     void insertOnArrival(
         StoredBlocksList & new_block,

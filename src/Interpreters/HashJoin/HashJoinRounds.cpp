@@ -506,7 +506,7 @@ HashJoinArrival HashJoin::prepareWaitingBlock(
         const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
         return nullable && nullable->getNullMapColumnPtr().get() == waiting.null_map_holder.get();
     };
-    bool null_map_is_stored = !waiting.null_map_holder || std::ranges::any_of(stored.columns, shares_null_map);
+    bool null_map_is_stored = !waiting.null_map_holder || isStoredNullMap(stored, waiting.null_map_holder.get());
     if (!keys_built && std::ranges::any_of(key_columns, shares_null_map))
     {
         waiting.null_map_holder.reset();

@@ -17,6 +17,7 @@ right spills	1000000	1499998500000	499999500000
 full, right condition, spills	1500000	1499998500000	499999500000
 full, mixed condition, fits	1000001	1499998500000	499999500000
 full, mixed condition, spills	1000001	1499998500000	499999500000
+full, two Nullable keys, spills	1000984
 duplicate keys spill	1000000	499999500000
 repeated keys fit	1000	0
 repeated String keys fit	1000	0
@@ -56,6 +57,7 @@ right_spills	1	1
 full_right_cond_spills	1	1
 full_mixed_cond_fits	0	0
 full_mixed_cond_spills	1	1
+full_nullable_keys_spills	1	1
 duplicate_keys_spills	1	1
 repeated_keys_fits	0	0
 repeated_string_keys_fits	0	0
@@ -77,6 +79,7 @@ parallel1_spills	1
 right_spills	1
 full_right_cond_spills	1
 full_mixed_cond_spills	1
+full_nullable_keys_spills	1
 duplicate_keys_spills	1
 new_key_after_repeated_blocks	1
 serial_spills	1

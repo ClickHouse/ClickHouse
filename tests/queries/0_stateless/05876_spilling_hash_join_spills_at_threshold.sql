@@ -116,6 +116,15 @@ FROM (SELECT number AS k FROM numbers(1000000)) AS l
 FULL JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k AND l.k < r.v
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_full_mixed_cond_spills';
 
+-- Two `Nullable` keys: the join keeps their merged null map for the right rows with a NULL key, 1 MB of the 5 MB the right
+-- side needs. `max_rows_in_join` makes the join insert the blocks in early rounds, after which more blocks come.
+SELECT 'full, two Nullable keys, spills', count()
+FROM (SELECT toNullable(toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000)) AS l
+FULL JOIN (SELECT if(number % 1000 != 0, NULL, toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000000)) AS r
+USING (a, b)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 16384, max_rows_in_join = 100000,
+    max_bytes_before_external_join = 4500000, log_comment = 'spill_at_threshold_full_nullable_keys_spills';
+
 -- Ten right rows per key, so the join keeps a row list per key.
 SELECT 'duplicate keys spill', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(100000)) AS l
