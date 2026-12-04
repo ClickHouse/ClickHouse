@@ -268,6 +268,8 @@ StorageRabbitMQ::StorageRabbitMQ(
 
     rabbitmq_context = addSettings(getContext());
     rabbitmq_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    rabbitmq_context->forbidExpressionsInInputData();
 
     if (queue_base.empty())
     {
