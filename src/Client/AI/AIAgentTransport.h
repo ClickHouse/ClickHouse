@@ -32,6 +32,12 @@ struct AIAgentStep
     String error; /// non-empty when the step failed
     ai::Usage usage;
 
+    /// The turn of the model as the client of its provider returned it, when it has parts that
+    /// only the provider understands: the `reasoning` items of the OpenAI Responses API, which
+    /// the API wants back, in their places, with the results of the tool calls they led to.
+    /// Empty when the turn has no such parts: `text` and `tool_calls` say all of it then.
+    ai::MessageContent provider_turn;
+
     [[nodiscard]] bool ok() const { return error.empty(); }
 };
 

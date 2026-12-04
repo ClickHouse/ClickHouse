@@ -11,6 +11,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <variant>
 
 using namespace DB;
 
@@ -54,10 +55,15 @@ public:
 
     [[nodiscard]] String description() const override { return "mock"; }
 
+    [[nodiscard]] String getModel() const override { return model; }
+    void setModel(const String & model_) override { model = model_; }
+    [[nodiscard]] AIModelList listModels() override { return {}; }
+
 private:
     std::vector<AIAgentStep> steps;
     std::shared_ptr<MockTransportRecord> record;
     size_t next = 0;
+    String model;
 };
 
 AIAgentStep textStep(const String & text)
@@ -79,6 +85,42 @@ AIAgentStep toolCallStep(const String & tool_name, ai::JsonValue arguments = ai:
     AIAgentStep step;
     step.tool_calls.emplace_back("call_1", tool_name, std::move(arguments));
     return step;
+}
+
+/// A step as the client of the OpenAI Responses API returns it: the call comes with the items
+/// that only the provider understands - the reasoning that led to the call, and the identifier
+/// of the call as an item of the response.
+AIAgentStep providerToolCallStep(const String & tool_name, size_t reasoning_bytes = 16)
+{
+    AIAgentStep step = toolCallStep(tool_name);
+    step.text = "Let me look.";
+    step.provider_turn.emplace_back(
+        ai::ProviderContentPart(
+            "openai.responses", ai::JsonValue{{"type", "reasoning"}, {"id", "rs_1"}, {"encrypted_content", String(reasoning_bytes, 'r')}}));
+    step.provider_turn.emplace_back(ai::TextContentPart(step.text));
+    step.provider_turn.emplace_back(
+        ai::ProviderContentPart("openai.responses", ai::JsonValue{{"type", "function_call"}, {"id", "fc_1"}, {"call_id", "call_1"}}));
+    step.provider_turn.emplace_back(ai::ToolCallContentPart("call_1", tool_name, ai::JsonValue::object()));
+    return step;
+}
+
+/// The kinds of the parts of a message, in their order: `p` for a part of the provider, `t` for
+/// a text, `c` for a tool call, `r` for a tool result.
+String partKinds(const ai::Message & message)
+{
+    String kinds;
+    for (const auto & part : message.content)
+    {
+        if (std::holds_alternative<ai::ProviderContentPart>(part))
+            kinds += 'p';
+        else if (std::holds_alternative<ai::TextContentPart>(part))
+            kinds += 't';
+        else if (std::holds_alternative<ai::ToolCallContentPart>(part))
+            kinds += 'c';
+        else
+            kinds += 'r';
+    }
+    return kinds;
 }
 
 struct AgentWithMock
@@ -424,6 +466,71 @@ TEST(AIAgent, HistoryIsTrimmedWithinOneTurn)
     /// The newest result is the one the model is about to reason over: it survives.
     ASSERT_TRUE(last.back().has_tool_results());
     EXPECT_FALSE(last.back().get_tool_results().at(0).result.contains("elided"));
+}
+
+TEST(AIAgent, ProviderPartsOfAStepAreSentBackInTheirPlaces)
+{
+    /// The OpenAI Responses API wants the reasoning items of a step back with the results of the
+    /// tool calls they led to, each before its call. The step is kept the way the provider gave
+    /// it, not rebuilt from its text and its calls.
+    AgentWithMock harness({providerToolCallStep("list_databases"), textStep("done")});
+    harness.agent->chat("which databases are there?");
+
+    ASSERT_EQ(harness.transport->conversations.size(), 2u);
+    const auto & messages = harness.transport->conversations.back();
+    ASSERT_EQ(messages.size(), 3u);
+    EXPECT_EQ(partKinds(messages[1]), "ptpc");
+    EXPECT_EQ(messages[1].get_text(), "Let me look.");
+    EXPECT_EQ(partKinds(messages[2]), "r");
+
+    /// Another model did not make these parts: it gets the calls and the results without them.
+    harness.agent->setModel("another-model");
+    harness.agent->chat("and now?");
+
+    const auto & after = harness.transport->conversations.back();
+    ASSERT_GE(after.size(), 3u);
+    EXPECT_EQ(partKinds(after[1]), "tc");
+    EXPECT_EQ(partKinds(after[2]), "r");
+}
+
+TEST(AIAgent, ProviderPartsCountInTheByteBudgetAndAreGivenUpAsAWhole)
+{
+    /// The parts of the provider are a part of the prompt, and a reasoning item can be large. A
+    /// turn of many steps is kept within the budget by giving them up, all of the parts of a step
+    /// together: a call without any of them is valid, and one with a half of them is not.
+    AgentWithMock harness({providerToolCallStep("list_databases", /*reasoning_bytes=*/ 32 * 1024)}, {}, /*max_steps=*/ 20);
+    harness.agent->chat("look around");
+
+    ASSERT_EQ(harness.transport->conversations.size(), 20u);
+
+    size_t steps_without_provider_parts = 0;
+    for (const auto & messages : harness.transport->conversations)
+    {
+        size_t provider_bytes = 0;
+        for (const auto & message : messages)
+        {
+            if (message.role != ai::kMessageRoleAssistant)
+                continue;
+
+            const String kinds = partKinds(message);
+            if (kinds.find('p') == String::npos)
+                ++steps_without_provider_parts;
+            else
+                EXPECT_EQ(kinds, "ptpc");
+
+            for (const auto & part : message.content)
+                if (const auto * provider_part = std::get_if<ai::ProviderContentPart>(&part))
+                    provider_bytes += provider_part->data.dump().size();
+        }
+        /// Without the parts in the accounting, the last conversation carries 600 KiB of them.
+        EXPECT_LE(conversationBytes(messages) + provider_bytes, 256 * 1024);
+    }
+    EXPECT_GT(steps_without_provider_parts, 0u);
+
+    /// The newest step keeps its parts: its results are what the model is asked about next.
+    const auto & last = harness.transport->conversations.back();
+    ASSERT_GE(last.size(), 2u);
+    EXPECT_EQ(partKinds(last[last.size() - 2]), "ptpc");
 }
 
 TEST(AIAgent, MessageCountCapKeepsTheCurrentTurn)

@@ -13,7 +13,9 @@
 #   write its configuration.
 # - When the provider cannot list its models, `? model <name>` takes the name as it is.
 # - The `openai` provider speaks Chat Completions to a custom base URL, and the Responses API when
-#   `ai.api` says so.
+#   `ai.api` says so. Over the Responses API, the result of a tool call goes back with the items
+#   that the provider sent along with the call (its reasoning), and another model, which did not
+#   make these items, gets the call and its result without them.
 # - `? logout` forgets the saved provider also when another session has removed its file already.
 #
 # The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
@@ -49,6 +51,9 @@ WORK_DIR = os.path.join(os.environ["CLICKHOUSE_TMP"], NAME + ".work")
 # The reply of the mock provider, followed by the model that was asked: no tool calls, so the
 # agent finishes the turn right away.
 ANSWER = "MOCK-ANSWER-OF-"
+
+# The question that the mock answers with a tool call, over the Responses API.
+TOOL_QUESTION = "which databases are there"
 
 # What the client prints before it uses a credential that it found in the environment.
 CONFIRMATION = "Do you want to continue? [Y/n]"
@@ -102,6 +107,18 @@ def seen(marker, text):
     return marker.search(text) is not None if isinstance(marker, re.Pattern) else marker in text
 
 
+def describe_item(item):
+    """An item of the input of the Responses API: its type, and what identifies it."""
+    kind = item.get("type", "message")
+    if kind == "message":
+        return f"message({item.get('role')})"
+    if kind == "function_call":
+        return f"function_call({item.get('id', 'no id')}, {item.get('call_id')})"
+    if kind == "function_call_output":
+        return f"function_call_output({item.get('call_id')})"
+    return f"{kind}({item.get('id', 'no id')})"
+
+
 def lines_with(marker, output):
     return [line.strip() for line in screen(output).splitlines() if seen(marker, line + "\n")]
 
@@ -142,7 +159,16 @@ class Handler(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(length))
         model = request.get("model", "")
         anthropic = self.path.endswith("/messages")
-        requests.append({"method": "POST", "path": self.path, "model": model})
+
+        # The input of the Responses API, when it is more than the messages of a conversation.
+        items = request.get("input") if isinstance(request.get("input"), list) else []
+        described = [describe_item(item) for item in items]
+        if all(item.startswith("message(") for item in described):
+            described = None
+        requests.append({"method": "POST", "path": self.path, "model": model, "items": described})
+
+        # The question is the last item until the result of the tool call follows it.
+        call_tool = bool(items) and items[-1].get("role") == "user" and TOOL_QUESTION in json.dumps(items[-1])
 
         known = model in (ANTHROPIC_MODELS if anthropic else OPENAI_MODELS) or self.path.startswith(NO_LIST)
         if not known:
@@ -176,6 +202,30 @@ class Handler(BaseHTTPRequestHandler):
                     "content": [{"type": "text", "text": answer}],
                     "stop_reason": "end_turn",
                     "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            )
+        elif self.path.endswith("/responses") and call_tool:
+            # A reasoning model: the call comes after the reasoning that led to it.
+            self.reply(
+                200,
+                {
+                    "id": "resp_1",
+                    "object": "response",
+                    "created_at": 1,
+                    "status": "completed",
+                    "model": model,
+                    "output": [
+                        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "mock-reasoning"},
+                        {
+                            "type": "function_call",
+                            "id": "fc_1",
+                            "call_id": "call_1",
+                            "name": "list_databases",
+                            "arguments": "{}",
+                            "status": "completed",
+                        },
+                    ],
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
                 },
             )
         elif self.path.endswith("/responses"):
@@ -341,6 +391,8 @@ class Session:
         for request in requests:
             model = f" model={request['model']}" if request["model"] is not None else ""
             show(f"  request: {request['method']} {request['path']}{model}")
+            for item in request.get("items") or []:
+                show(f"    input: {item}")
         requests.clear()
 
     def close(self):
@@ -557,6 +609,35 @@ def api_of_openai(base, url):
         session.close()
 
 
+def tool_call_over_the_responses_api(base, url):
+    session = Session(
+        "tool_call_over_the_responses_api",
+        base,
+        configuration={
+            "provider": "openai",
+            "api_key": "configured-key",
+            "base_url": url,
+            "api": "responses",
+            "model": "sol-3",
+        },
+    )
+    try:
+        # The result of the call goes back with the reasoning of the call, each item in its place.
+        session.send("? " + TOOL_QUESTION)
+        text = session.expect(ANSWER_LINE)
+        show(f"  tool called: {'yes' if 'list_databases' in text else 'no'}")
+        show_answer(text)
+        session.show_requests()
+
+        # Another model did not make the reasoning: it gets the call and its result without it.
+        session.send("? model luna-1")
+        session.expect(SAVED, NOT_SAVED)
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
 def logout_after_the_saved_file_is_gone(base, url):
     session = Session(
         "logout_after_the_saved_file_is_gone",
@@ -601,6 +682,7 @@ def main():
         model_of_configured_provider(base, url)
         models_are_not_listed(base, url)
         api_of_openai(base, url)
+        tool_call_over_the_responses_api(base, url)
         logout_after_the_saved_file_is_gone(base, url)
     finally:
         server.shutdown()

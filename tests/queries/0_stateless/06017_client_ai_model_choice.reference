@@ -68,6 +68,23 @@ chat_completions_for_a_custom_base_url:
 responses_api:
   answered by: sol-3
   request: POST /v1/responses model=sol-3
+tool_call_over_the_responses_api:
+  tool called: yes
+  answered by: sol-3
+  request: POST /v1/responses model=sol-3
+  request: POST /v1/responses model=sol-3
+    input: message(user)
+    input: reasoning(rs_1)
+    input: function_call(fc_1, call_1)
+    input: function_call_output(call_1)
+  answered by: luna-1
+  request: GET /v1/models
+  request: POST /v1/responses model=luna-1
+    input: message(user)
+    input: function_call(no id, call_1)
+    input: function_call_output(call_1)
+    input: message(assistant)
+    input: message(user)
 logout_after_the_saved_file_is_gone:
   answered by: luna-2
   request: POST /v1/chat/completions model=luna-2

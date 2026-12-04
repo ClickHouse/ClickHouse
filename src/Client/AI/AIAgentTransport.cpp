@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <variant>
 #include <vector>
 
 namespace DB
@@ -194,6 +195,15 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     step.text = result.text;
     step.tool_calls = result.tool_calls;
     step.usage = result.usage;
+
+    /// One model call makes one turn of the assistant.
+    if (result.response_messages.size() == 1 && result.response_messages.front().role == ai::kMessageRoleAssistant)
+    {
+        auto & content = result.response_messages.front().content;
+        if (std::ranges::any_of(content, [](const ai::ContentPart & part) { return std::holds_alternative<ai::ProviderContentPart>(part); }))
+            step.provider_turn = std::move(content);
+    }
+
     return step;
 }
 

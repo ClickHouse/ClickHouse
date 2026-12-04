@@ -38,7 +38,7 @@ public:
 
     /// The model that answers (see `IAIAgentTransport`). Another one keeps the conversation.
     [[nodiscard]] String getModel() const { return transport->getModel(); }
-    void setModel(const String & model) { transport->setModel(model); }
+    void setModel(const String & model);
     [[nodiscard]] AIModelList listModels() { return transport->listModels(); }
 
     /// Forget the conversation.
@@ -135,6 +135,8 @@ private:
     /// `max_assistant_step_bytes` each, with a notice of what was left out.
     static String truncateOversizedAssistantText(String text);
     static ai::JsonValue truncateOversizedToolCallArguments(ai::JsonValue arguments);
+    /// The message that the conversation keeps for a step of the model that calls tools.
+    static ai::Message makeAssistantMessage(const AIAgentStep & step);
     ai::ToolResult executeToolCall(const ai::ToolCall & call);
 };
 
