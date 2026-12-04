@@ -359,7 +359,7 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
         plan.transient_bytes = static_cast<size_t>(
                                    static_cast<double>(keys) * (grown ? 1.0 : two_phase->repeated_share.load(std::memory_order_relaxed)))
             * row_ref_list_node_bytes;
-        /// Each `RowRefList::Batch::SLOTS` rows of a key after its first node take one more node.
+        /// A key of `n` rows takes at most `(n - 1) / RowRefList::Batch::SLOTS` nodes besides its first one.
         if (!grown)
         {
             const size_t new_keys = keys > table.keys() ? keys - table.keys() : 0;
@@ -1144,10 +1144,12 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         {
             LOG_DEBUG(
                 log,
-                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes, {} used of {}",
+                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes and {} of row-list nodes, {} used "
+                "of {}",
                 instance_log_id,
                 keys,
                 plan.bytes(),
+                plan.overflow_node_bytes,
                 spill_budget->getUsed(),
                 spill_budget->getLimit());
             result = RoundResult::Refused;
