@@ -41,7 +41,7 @@ struct ToValidUTF8Impl
 
         auto repair_rows = [&](size_t begin_row, size_t end_row)
         {
-            size_t prev_offset = offsets[begin_row - 1];
+            size_t prev_offset = offsets[static_cast<ssize_t>(begin_row) - 1];
             for (size_t i = begin_row; i < end_row; ++i)
             {
                 const char * haystack_data = reinterpret_cast<const char *>(&data[prev_offset]);
@@ -60,7 +60,7 @@ struct ToValidUTF8Impl
         for (size_t row = 0; row < input_rows_count;)
         {
             const size_t end_row = std::min(row + block_rows, input_rows_count);
-            const size_t begin_offset = offsets[row - 1];
+            const size_t begin_offset = offsets[static_cast<ssize_t>(row) - 1];
             const size_t block_size = offsets[end_row - 1] - begin_offset;
             if (block_size >= (end_row - row) * long_row_bytes)
             {
