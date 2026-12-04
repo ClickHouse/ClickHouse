@@ -90,8 +90,61 @@ bool isVariadic(const ASTPtr & arg)
         || arg->as<ASTColumnsListMatcher>() || arg->as<ASTQualifiedColumnsRegexpMatcher>() || arg->as<ASTQualifiedColumnsListMatcher>();
 }
 
+bool isLambda(const IAST & node)
+{
+    const auto * function = node.as<ASTFunction>();
+    return function && isASTLambdaFunction(*function);
+}
+
 using UniqueNames = UnorderedSetWithMemoryTracking<std::string>;
-using ParameterToArgument = UnorderedMapWithMemoryTracking<std::string, ASTPtr>;
+
+/// The arguments of the lambdas that a node of the body is inside of, by name.
+/// The value is the identifier that the argument is renamed to, or nullptr if the argument keeps its name.
+using LambdaArguments = UnorderedMapWithMemoryTracking<std::string, ASTPtr>;
+using LambdaArgumentsPtr = std::shared_ptr<const LambdaArguments>;
+
+/// The arguments of the lambdas around a place: the ones of `outer` and, closer to the place, the ones of `inner`.
+LambdaArgumentsPtr combineLambdaArguments(const LambdaArgumentsPtr & outer, const LambdaArgumentsPtr & inner)
+{
+    if (!outer)
+        return inner;
+    if (!inner)
+        return outer;
+
+    auto combined = std::make_shared<LambdaArguments>(*outer);
+    for (const auto & [name, renamed] : *inner)
+        combined->insert_or_assign(name, renamed);
+    return combined;
+}
+
+struct Substitution;
+
+/// An argument of a call of a SQL function.
+struct Argument
+{
+    explicit Argument(ASTPtr node_)
+        : node(std::move(node_))
+    {
+    }
+
+    ASTPtr node;
+
+    /// A lambda as an argument is not an expression of the place of the call. A query that calls the function
+    /// resolves the names of such a lambda where the parameter is used in the body: a name in it is an argument of
+    /// a lambda around that place, if there is one with this name, and only otherwise it is what it is at the place
+    /// where the lambda is written. So the lambda is kept as it is written, and its names are replaced where
+    /// the parameter is used. The rest is for such a lambda, and it tells what its names are at the place where
+    /// it is written, and on the way from there to the function, if the lambda is passed from a function to a function.
+
+    /// The arguments of the lambdas around the lambda, and around the calls that it is passed through.
+    LambdaArgumentsPtr lambda_arguments;
+    /// If the lambda is written in the body of a SQL function, the arguments of the call of that function.
+    const Substitution * substitution = nullptr;
+    /// If the lambda is written in the body of a SQL function, the functions whose bodies were being put at that place.
+    std::shared_ptr<const UniqueNames> functions_in_replace_process;
+};
+
+using ParameterToArgument = UnorderedMapWithMemoryTracking<std::string, Argument>;
 
 /// The names that are used in a tree.
 struct NamesInTree
@@ -231,34 +284,76 @@ struct Substitution
     const NamesInArgument & getNamesInArgument(const std::string & parameter) const
     {
         auto it = names_in_arguments.find(parameter);
-        if (it == names_in_arguments.end())
+        if (it != names_in_arguments.end())
+            return it->second;
+
+        const auto & argument = arguments.at(parameter);
+
+        NamesInArgument names;
+        collectNames(*argument.node, names.all);
+
+        if (isLambda(*argument.node))
         {
-            it = names_in_arguments.emplace(parameter, NamesInArgument{}).first;
-
-            const auto & argument = *arguments.at(parameter);
-            collectNames(argument, it->second.all);
-
-            /// A lambda as an argument is not an expression of the place of the call. A query that calls the function
-            /// resolves the names of such a lambda where the parameter is used in the body, so an argument of
-            /// a lambda around that place is what a name in it means, and the name is not protected.
-            const auto * function = argument.as<ASTFunction>();
-            if (!function || !isASTLambdaFunction(*function))
-            {
-                VectorWithMemoryTracking<std::string> lambda_arguments;
-                collectNamesToProtect(argument, lambda_arguments, it->second.to_protect);
-            }
+            /// A name in a lambda as an argument is an argument of a lambda around the place where the parameter
+            /// is used, if there is one with this name, so the names of the lambda itself are not protected.
+            /// What is put instead of these names is.
+            addNamesPutInsideLambda(argument, names);
         }
-        return it->second;
+        else
+        {
+            VectorWithMemoryTracking<std::string> lambda_arguments;
+            collectNamesToProtect(*argument.node, lambda_arguments, names.to_protect);
+        }
+
+        return names_in_arguments.emplace(parameter, std::move(names)).first->second;
     }
 
 private:
+    /// A lambda as an argument that is written in the body of another SQL function. Where the parameter is used,
+    /// the names in the lambda are replaced: a parameter of that function with the argument of its call, and
+    /// an argument of a lambda around the lambda with its new name. Adds the names that can be put this way.
+    static void addNamesPutInsideLambda(const Argument & lambda, NamesInArgument & names)
+    {
+        NamesInArgument put_inside;
+
+        if (lambda.lambda_arguments)
+        {
+            for (const auto & name_and_renamed : *lambda.lambda_arguments)
+            {
+                if (name_and_renamed.second)
+                    put_inside.all.identifiers.insert(getIdentifierName(name_and_renamed.second));
+            }
+        }
+
+        if (lambda.substitution)
+        {
+            /// A name in the body of a SQL function that is called inside the lambda can be a parameter as well.
+            NamesInTree names_in_called_functions;
+            collectNamesInBodiesOfSQLFunctions(names.all.functions, names_in_called_functions);
+
+            for (const auto & parameter_and_argument : lambda.substitution->arguments)
+            {
+                const auto & parameter = parameter_and_argument.first;
+                if (!names.all.identifiers.contains(parameter) && !names_in_called_functions.identifiers.contains(parameter))
+                    continue;
+
+                /// It is the substitution of a call around this one, and never this one.
+                const auto & names_in_argument = lambda.substitution->getNamesInArgument(parameter);
+                put_inside.all.identifiers.insert(names_in_argument.all.identifiers.begin(), names_in_argument.all.identifiers.end());
+                put_inside.all.aliases.insert(names_in_argument.all.aliases.begin(), names_in_argument.all.aliases.end());
+                put_inside.all.functions.insert(names_in_argument.all.functions.begin(), names_in_argument.all.functions.end());
+                put_inside.to_protect.insert(names_in_argument.to_protect.begin(), names_in_argument.to_protect.end());
+            }
+        }
+
+        names.all.identifiers.insert(put_inside.all.identifiers.begin(), put_inside.all.identifiers.end());
+        names.all.aliases.insert(put_inside.all.aliases.begin(), put_inside.all.aliases.end());
+        names.all.functions.insert(put_inside.all.functions.begin(), put_inside.all.functions.end());
+        names.to_protect.insert(put_inside.to_protect.begin(), put_inside.to_protect.end());
+    }
+
     mutable UnorderedMapWithMemoryTracking<std::string, NamesInArgument> names_in_arguments;
 };
-
-/// The arguments of the lambdas that a node of the body is inside of, by name.
-/// The value is the identifier that the argument is renamed to, or nullptr if the argument keeps its name.
-using LambdaArguments = UnorderedMapWithMemoryTracking<std::string, ASTPtr>;
-using LambdaArgumentsPtr = std::shared_ptr<const LambdaArguments>;
 
 /// A subquery inside a lambda does not see the arguments of the lambda: a name in the subquery is a column or
 /// a table of the subquery. So an argument of a lambda that is renamed keeps its name inside the subquery.
@@ -426,39 +521,69 @@ LambdaArgumentsPtr getLambdaArgumentsInside(const IAST & node, const LambdaArgum
     return outside;
 }
 
-/// Returns what to put instead of an identifier of the body, or nullptr if the identifier stays as it is.
-ASTPtr getReplacement(const ASTIdentifier & identifier, const LambdaArgumentsPtr & lambda_arguments, const Substitution & substitution)
+/// What to put instead of an identifier of the body.
+struct Replacement
+{
+    /// nullptr if the identifier stays as it is.
+    ASTPtr node;
+    /// The argument of the call, if the identifier is a parameter.
+    const Argument * argument = nullptr;
+};
+
+/// Returns the argument of a lambda that an identifier is, or is an element of: `x.y` is an element of the argument `x`.
+LambdaArguments::const_iterator findLambdaArgument(const ASTIdentifier & identifier, const LambdaArguments & lambda_arguments)
+{
+    auto it = lambda_arguments.find(identifier.name());
+    if (it == lambda_arguments.end() && identifier.compound() && !identifier.isParam())
+        it = lambda_arguments.find(identifier.name_parts.front());
+    return it;
+}
+
+Replacement getReplacement(const ASTIdentifier & identifier, const LambdaArgumentsPtr & lambda_arguments, const Substitution & substitution)
 {
     const auto & name = identifier.name();
 
     if (lambda_arguments)
     {
-        /// `x.y` is an element of the argument `x` of a lambda.
-        auto it = lambda_arguments->find(name);
-        const bool is_element = it == lambda_arguments->end() && identifier.compound() && !identifier.isParam();
-        if (is_element)
-            it = lambda_arguments->find(identifier.name_parts.front());
-
+        auto it = findLambdaArgument(identifier, *lambda_arguments);
         if (it != lambda_arguments->end())
         {
             /// The name of a table is not replaced with a new name: a table is not an argument of a lambda.
             const auto & renamed = it->second;
             if (!renamed || identifier.as<ASTTableIdentifier>())
-                return nullptr;
+                return {};
 
+            const bool is_element = it->first != name;
             if (!is_element)
-                return renamed->clone();
+                return {renamed->clone()};
 
             auto name_parts = identifier.name_parts;
             name_parts.front() = getIdentifierName(renamed);
-            return make_intrusive<ASTIdentifier>(std::move(name_parts));
+            return {make_intrusive<ASTIdentifier>(std::move(name_parts))};
         }
     }
 
     auto it = substitution.arguments.find(name);
     if (it == substitution.arguments.end())
+        return {};
+    return {it->second.node->clone(), &it->second};
+}
+
+/// An argument of a call in the body of a SQL function that is a parameter of this function, whose argument is a lambda:
+/// the lambda is passed on to the function that is called. Returns that lambda, or nullptr if `node` is something else.
+const Argument * tryGetLambdaPassedOn(const IAST & node, const LambdaArgumentsPtr & lambda_arguments, const Substitution & substitution)
+{
+    const auto * identifier = dynamic_cast<const ASTIdentifier *>(&node);
+    if (!identifier)
         return nullptr;
-    return it->second->clone();
+
+    if (lambda_arguments && findLambdaArgument(*identifier, *lambda_arguments) != lambda_arguments->end())
+        return nullptr;
+
+    auto it = substitution.arguments.find(identifier->name());
+    if (it == substitution.arguments.end() || !isLambda(*it->second.node))
+        return nullptr;
+    return &it->second;
 }
 
 /// Some classes have separate pointers to their children, and these pointers have to follow the replacement of a child.
@@ -521,6 +646,33 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
             identifiers_raw.size(),
             function_arguments.size());
 
+    /// The call can be in the body of another SQL function. Its arguments are a part of that body, so they are
+    /// visited before the body of this function is put instead of the call: a parameter of the other function in
+    /// an argument is replaced where it is written, and not inside the body of this function, where a lambda can
+    /// have an argument with the same name. A lambda as an argument is not an expression of the place of the call,
+    /// and it is left as it is written: its names are replaced where the parameter is used. Such a lambda is
+    /// written in the body of the other function, or it is an argument of the call of that function, passed on.
+    if (outer_scope)
+    {
+        auto arguments_of_place_of_call = make_intrusive<ASTExpressionList>();
+        VectorWithMemoryTracking<size_t> positions;
+
+        for (size_t i = 0; i < function_arguments.size(); ++i)
+        {
+            const auto & argument = *function_arguments[i];
+            if (isLambda(argument) || tryGetLambdaPassedOn(argument, outer_scope->lambda_arguments, outer_scope->substitution))
+                continue;
+
+            arguments_of_place_of_call->children.push_back(function_arguments[i]);
+            positions.push_back(i);
+        }
+
+        replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_);
+
+        for (size_t i = 0; i < positions.size(); ++i)
+            function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
+    }
+
     for (const auto & arg : function_arguments)
     {
         if (isVariadic(arg))
@@ -549,8 +701,15 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
         for (const auto & [outer_name, outer_argument] : outer_scope->substitution.arguments)
         {
-            if (!outer_lambda_arguments || !outer_lambda_arguments->contains(outer_name))
-                substitution.arguments.emplace(outer_name, outer_argument);
+            if (outer_lambda_arguments && outer_lambda_arguments->contains(outer_name))
+                continue;
+
+            auto [it, inserted] = substitution.arguments.emplace(outer_name, outer_argument);
+
+            /// A lambda as an argument of the other function, which the body of this function can use by the name of
+            /// its parameter: the lambdas around the call are around the place where it is used.
+            if (inserted && isLambda(*outer_argument.node))
+                it->second.lambda_arguments = combineLambdaArguments(outer_argument.lambda_arguments, outer_lambda_arguments);
         }
 
         if (outer_lambda_arguments)
@@ -558,10 +717,13 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
             for (const auto & [outer_name, renamed] : *outer_lambda_arguments)
             {
                 if (renamed)
-                    substitution.arguments.emplace(outer_name, renamed);
+                    substitution.arguments.emplace(outer_name, Argument{renamed});
             }
         }
     }
+
+    /// For the lambdas that are written in the body of the other function.
+    std::shared_ptr<const UniqueNames> functions_in_replace_process_at_place_of_call;
 
     for (size_t parameter_index = 0; parameter_index < identifiers_raw.size(); ++parameter_index)
     {
@@ -569,7 +731,34 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         const auto & function_argument = function_arguments[parameter_index];
         const auto & identifier_name = identifier->name();
 
-        substitution.arguments.insert_or_assign(identifier_name, function_argument);
+        Argument argument{function_argument};
+
+        if (outer_scope && isLambda(*function_argument))
+        {
+            if (!functions_in_replace_process_at_place_of_call)
+                functions_in_replace_process_at_place_of_call = std::make_shared<const UniqueNames>(udf_in_replace_process);
+
+            argument.lambda_arguments = outer_scope->lambda_arguments;
+            argument.substitution = &outer_scope->substitution;
+            argument.functions_in_replace_process = functions_in_replace_process_at_place_of_call;
+        }
+        else if (outer_scope)
+        {
+            if (const auto * passed_on = tryGetLambdaPassedOn(*function_argument, outer_scope->lambda_arguments, outer_scope->substitution))
+            {
+                /// The lambdas around this call are around the place where the lambda is used.
+                argument = *passed_on;
+                argument.lambda_arguments = combineLambdaArguments(passed_on->lambda_arguments, outer_scope->lambda_arguments);
+
+                if (auto alias = function_argument->tryGetAlias(); !alias.empty())
+                {
+                    argument.node = argument.node->clone();
+                    argument.node->setAlias(alias);
+                }
+            }
+        }
+
+        substitution.arguments.insert_or_assign(identifier_name, std::move(argument));
     }
 
     udf_in_replace_process.emplace(function.name);
@@ -640,24 +829,44 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
         {
             if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(child.get()))
             {
-                if (auto replacement = getReplacement(*identifier, lambda_arguments, scope.substitution))
+                auto [replacement, argument] = getReplacement(*identifier, lambda_arguments, scope.substitution);
+                if (!replacement)
+                    continue;
+
+                auto child_alias = child->tryGetAlias();
+                if (!child_alias.empty())
+                    replacement->setAlias(child_alias);
+
+                replaceChild(*ast_node_to_update, child, std::move(replacement));
+
+                if (!argument || !isLambda(*argument->node))
+                    continue;
+
+                /// A lambda as an argument. A query that calls the function resolves the names of such a lambda
+                /// here, where the parameter is used: a name in it is an argument of a lambda around this place,
+                /// if there is one with this name, and it follows the new name of that argument. Otherwise
+                /// the name is what it is at the place where the lambda is written: an argument of a lambda
+                /// around that place, or a parameter of the SQL function whose body the lambda is written in.
+                const auto & lambda = *argument;
+                auto lambda_arguments_around = combineLambdaArguments(lambda.lambda_arguments, lambda_arguments);
+
+                if (!lambda.substitution && !lambda_arguments_around)
+                    continue;
+
+                const Substitution no_parameters;
+                const auto & substitution_of_lambda = lambda.substitution ? *lambda.substitution : no_parameters;
+
+                Scope scope_of_lambda{
+                    substitution_of_lambda, getLambdaArgumentsInside(*child, lambda_arguments_around, substitution_of_lambda)};
+
+                if (lambda.functions_in_replace_process)
                 {
-                    auto child_alias = child->tryGetAlias();
-                    if (!child_alias.empty())
-                        replacement->setAlias(child_alias);
-
-                    replaceChild(*ast_node_to_update, child, std::move(replacement));
-
-                    /// A lambda as an argument. A query that calls the function resolves the names of such a lambda
-                    /// here, where the parameter is used, so a name in it can be an argument of a lambda around
-                    /// this place, and it follows the new name of that argument. Nothing else is replaced in it.
-                    if (const auto * lambda = child->as<ASTFunction>(); lambda && lambda_arguments && isASTLambdaFunction(*lambda))
-                    {
-                        const Substitution no_parameters;
-                        Scope scope_of_lambda{no_parameters, getLambdaArgumentsInside(*child, lambda_arguments, no_parameters)};
-                        replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_);
-                    }
+                    /// A call of a SQL function in the lambda is a call of the place where the lambda is written.
+                    auto functions_in_replace_process = *lambda.functions_in_replace_process;
+                    replaceInChildren(child, scope_of_lambda, functions_in_replace_process, context_);
                 }
+                else
+                    replaceInChildren(child, scope_of_lambda, udf_in_replace_process, context_);
 
                 continue;
             }
@@ -667,19 +876,19 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             if (const auto * inner_function = child->as<ASTFunction>();
                 inner_function && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
-                /// A call of another SQL function. Its arguments are a part of this body, so they are visited
-                /// before its body is put instead of the call: a parameter of this function in an argument of
-                /// the call is replaced where it is written, and not inside the body of the other function,
-                /// where a lambda can have an argument with the same name.
+                /// A call of another SQL function: its body is put instead of the call, with the arguments
+                /// of the call, which are a part of this body, replaced before that.
                 /// The body that is put is complete, so it is not visited again: an argument of this function
                 /// can contain a name of a parameter, which would be replaced once more.
-                Scope scope_of_call{scope.substitution, std::move(lambda_arguments_inside)};
-                replaceInChildren(child, scope_of_call, udf_in_replace_process, context_);
+                Scope scope_of_call{scope.substitution, lambda_arguments_inside};
 
                 if (auto replace_result = tryToReplaceFunction(*inner_function, udf_in_replace_process, context_, &scope_of_call))
+                {
                     replaceChild(*ast_node_to_update, child, std::move(replace_result));
+                    continue;
+                }
 
-                continue;
+                /// It is not a SQL function, so its arguments are the arguments of a usual function.
             }
 
             ast_nodes_to_update.push({child, std::move(lambda_arguments_inside)});
