@@ -250,7 +250,14 @@ Block InterpreterInsertQuery::getSampleBlock(
     if (!query.columns)
     {
         if (no_destination)
-            return metadata_snapshot->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        {
+            /// A physical column overrides a virtual column with the same name (possibly of another type),
+            /// so do not add such a virtual column: it would make the block ambiguous.
+            auto res = metadata_snapshot->getSampleBlock();
+            for (const auto & column : metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All))
+                res.insertUnique(column);
+            return res;
+        }
         return metadata_snapshot->getSampleBlockNonMaterialized();
     }
 

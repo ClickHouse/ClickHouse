@@ -1340,7 +1340,7 @@ When the last S3Queue or AzureQueue table of a database that keeps its metadata 
 
 Only the versions that have this setting recreate the node when it is removed while they create a table under it. Enable it only after every server that uses the same Keeper path is upgraded to such a version: an older server can fail to create a table if the node is removed during the creation, for example in a database created `ON CLUSTER`.
 )", 0) \
-    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS) into attached materialized views", 0) \
+    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS, Pulsar) into attached materialized views", 0) \
     DECLARE(UInt64, stream_kafka_locks_refresh_polls, 15, "Number of polls after which a Kafka consumer with offsets in Keeper re-checks which partitions it owns", 0) \
     DECLARE(UInt64, max_entries_for_hash_table_stats, 10'000, R"(How many entries hash table statistics collected during aggregation is allowed to have)", 0) \
     DECLARE(String, merge_workload, "default", R"(
@@ -2508,6 +2508,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "macros",
         "interserver_http_credentials",
         "replica_group_name",
+        "is_shadow_replica",
 
         /// Storage
         "storage_configuration",

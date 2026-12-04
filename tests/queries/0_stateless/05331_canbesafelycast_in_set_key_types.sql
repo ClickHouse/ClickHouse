@@ -48,6 +48,9 @@ CREATE TABLE t_arr_str_str (k Array(Tuple(String, String))) ENGINE = MergeTree O
 INSERT INTO t_arr_str_str VALUES ([('a', '1')]), ([('z', '9')]);
 
 -- A narrower integer or float widens into the key type, and anything renders into String.
+-- For a `String` key the primary key index is not asked about a set of another type, so the four
+-- `... -> String` statements of this file assert the rows through the row-level `IN` only. The answer
+-- of `canBeSafelyCast` for these pairs is covered by 05998_canbesafelycast_in_set_string_key_kv_storage.
 SELECT 'Int32 -> String', k FROM t_str WHERE k IN (SELECT CAST(42, 'Int32')) ORDER BY k;
 SELECT 'BFloat16 -> Float64', k FROM t_f64 WHERE k IN (SELECT CAST(1, 'BFloat16')) ORDER BY k;
 SELECT 'BFloat16 -> Int64', k FROM t_i64 WHERE k IN (SELECT CAST(arrayJoin([1, 7.5]), 'BFloat16')) ORDER BY k;

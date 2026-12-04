@@ -189,6 +189,31 @@ namespace FailPoints
 namespace
 {
 
+/// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
+void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
+{
+    switch (settings[DatabaseDataLakeSetting::catalog_type].value)
+    {
+        case DatabaseDataLakeCatalogType::NONE:
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unspecified catalog type");
+        case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
+            if (settings[DatabaseDataLakeSetting::google_adc_credentials_file].changed)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "reading google credentials from file is deprecated");
+            return;
+        case DatabaseDataLakeCatalogType::PAIMON_REST:
+            if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
+                return;
+            if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
+                && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
+                && !settings[DatabaseDataLakeSetting::region].value.empty())
+                return;
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
+        default:
+            return;
+    }
+}
+
 DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & timezone)
 {
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
@@ -310,7 +335,8 @@ DatabaseDataLake::DatabaseDataLake(
     UUID uuid,
     bool allow_server_credentials_in_user_queries_,
     bool is_loading_from_existing_metadata_,
-    bool is_existing_definition)
+    bool is_fresh_definition,
+    bool defer_catalog_initialization)
     : IDatabase(database_name_)
     , url(url_)
     , database_settings(std::make_unique<const DatabaseDataLakeSettings>(settings_))
@@ -321,19 +347,23 @@ DatabaseDataLake::DatabaseDataLake(
     , is_loading_from_existing_metadata(is_loading_from_existing_metadata_)
     , db_uuid(uuid)
 {
-    validateSettings(is_existing_definition);
-    /// On ATTACH (server startup / user `ATTACH DATABASE`) or `RESTORE DATABASE`, i.e. for an existing definition,
-    ///  defer catalog construction to first use: building it can perform network I/O or credential validation
-    ///  that must not block startup. On CREATE build eagerly so misconfiguration (including a restricted
-    ///  server-credential catalog) is reported immediately.
-    if (!is_existing_definition)
+    validateSettings(is_fresh_definition);
+    /// On ATTACH (server startup / user `ATTACH DATABASE`) or `RESTORE DATABASE` defer catalog construction to
+    ///  first use: building it can perform network I/O or credential validation that must not block startup.
+    ///  On CREATE build eagerly so misconfiguration (including a restricted server-credential catalog) is
+    ///  reported immediately.
+    if (!defer_catalog_initialization)
     {
-        std::lock_guard lock(catalog_mutex);
-        initializeOrLeaveUnavailable();
+        /// Nothing can use the database before it is constructed, so if the catalog is unavailable,
+        /// the reason is not needed: `getCatalog` tries to build the catalog again anyway.
+        const auto settings = database_settings.get();
+        String unavailable_reason;
+        if (auto catalog = createCatalogOrLeaveUnavailable(*settings, unavailable_reason))
+            catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{settings, std::move(catalog)}));
     }
 }
 
-void DatabaseDataLake::validateSettings(bool is_existing_definition)
+void DatabaseDataLake::validateSettings(bool is_fresh_definition)
 {
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
@@ -375,12 +405,10 @@ void DatabaseDataLake::validateSettings(bool is_existing_definition)
             || !settings[DatabaseDataLakeSetting::google_adc_client_id].value.empty()
             || !settings[DatabaseDataLakeSetting::google_adc_client_secret].value.empty()
             || !settings[DatabaseDataLakeSetting::google_adc_refresh_token].value.empty();
-        /// Only new definitions are refused: a database that already exists (replayed at server startup, re-attached
-        /// with `ATTACH DATABASE` after `DETACH`, or restored from a backup) must still load, so it keeps the previous
-        /// behavior (the data files are read with the credentials of the disk). This is a usability check, not a
-        /// credential check, so a user `ATTACH` is not fail-closed here: the credentials of the catalog are still
-        /// checked independently when it is built.
-        if (has_google_credentials && is_existing_definition)
+        /// Only fresh definitions are refused: a stored one (replayed at server startup or re-attached with a short
+        /// `ATTACH DATABASE` after `DETACH`) must still load, so it keeps the previous behavior (the data files are
+        /// read with the credentials of the disk).
+        if (has_google_credentials && !is_fresh_definition)
             LOG_WARNING(log, "The `disk` setting of a BigLake catalog is combined with Google credentials: the data files "
                 "are read with the credentials of the disk, not with the credentials of the catalog");
         else if (has_google_credentials)
@@ -391,17 +419,17 @@ void DatabaseDataLake::validateSettings(bool is_existing_definition)
                 "the data files of a table on a disk are read with the credentials of the disk, not with the "
                 "credentials of the catalog");
     }
+
+    /// A stored definition reports these when the catalog is first used.
+    if (is_fresh_definition)
+        throwIfCatalogDefinitionInvalid(settings);
 }
 
-void DatabaseDataLake::initialize() const
+std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const DatabaseDataLakeSettings & settings) const
 {
-    /// Caller holds `catalog_mutex`: this runs either from the constructor (CREATE, eager)
-    /// or from `getCatalog` on first access (ATTACH, lazy).
-    const auto settings_version = database_settings.get();
-    const DatabaseDataLakeSettings & settings = *settings_version;
-
-    if (settings[DatabaseDataLakeSetting::catalog_type].value == DatabaseDataLakeCatalogType::NONE)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unspecified catalog type");
+    /// This runs either from the constructor (CREATE, eager) or from `getCatalog` on first access (ATTACH, lazy),
+    /// possibly from several threads at once.
+    throwIfCatalogDefinitionInvalid(settings);
 
     auto catalog_parameters = DataLake::CatalogSettings{
         .storage_endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value,
@@ -415,11 +443,12 @@ void DatabaseDataLake::initialize() const
 
     const auto snapshot_loading_mode = settings[DatabaseDataLakeSetting::snapshot_loading_mode].value;
 
+    std::shared_ptr<DataLake::ICatalog> catalog;
     switch (settings[DatabaseDataLakeSetting::catalog_type].value)
     {
         case DB::DatabaseDataLakeCatalogType::ICEBERG_REST:
         {
-            catalog_impl = std::make_shared<DataLake::RestCatalog>(
+            catalog = std::make_shared<DataLake::RestCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::catalog_credential].value,
@@ -436,7 +465,7 @@ void DatabaseDataLake::initialize() const
         {
             /// Databricks Delta Sharing speaks plain Iceberg REST; it differs only in having flat
             /// (single-level) namespaces, which `DeltaSharingCatalog` reports via its catalog type.
-            catalog_impl = std::make_shared<DataLake::DeltaSharingCatalog>(
+            catalog = std::make_shared<DataLake::DeltaSharingCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::catalog_credential].value,
@@ -454,7 +483,7 @@ void DatabaseDataLake::initialize() const
             /// Snowflake Horizon embeds Polaris and speaks Iceberg REST, but authenticates with
             /// PAT/JWT as OAuth client_secret (optionally without client_id) and scope
             /// `session:role:<ROLE>`. `HorizonCatalog` accepts bare secrets as credentials.
-            catalog_impl = std::make_shared<DataLake::HorizonCatalog>(
+            catalog = std::make_shared<DataLake::HorizonCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::catalog_credential].value,
@@ -474,7 +503,7 @@ void DatabaseDataLake::initialize() const
             const std::string onelake_auth_scope = settings[DatabaseDataLakeSetting::auth_scope].changed
                 ? settings[DatabaseDataLakeSetting::auth_scope].value
                 : ONELAKE_STORAGE_AUTH_SCOPE;
-            catalog_impl = std::make_shared<DataLake::OneLakeCatalog>(
+            catalog = std::make_shared<DataLake::OneLakeCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::onelake_tenant_id].value,
@@ -501,14 +530,7 @@ void DatabaseDataLake::initialize() const
             std::string google_adc_quota_project_id = settings[DatabaseDataLakeSetting::google_adc_quota_project_id].value;
             std::string_view google_service_account_key = settings[DatabaseDataLakeSetting::google_service_account_key].value;
 
-            if (settings[DatabaseDataLakeSetting::google_adc_credentials_file].changed)
-            {
-                throw DB::Exception(
-                    DB::ErrorCodes::BAD_ARGUMENTS,
-                    "reading google credentials from file is deprecated");
-            }
-
-            catalog_impl = std::make_shared<DataLake::BigLakeCatalog>(
+            catalog = std::make_shared<DataLake::BigLakeCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 google_project_id,
@@ -528,7 +550,7 @@ void DatabaseDataLake::initialize() const
         {
             if (!settings[DatabaseDataLakeSetting::use_unity_catalog_v2])
             {
-                catalog_impl = std::make_shared<DataLake::UnityCatalog>(
+                catalog = std::make_shared<DataLake::UnityCatalog>(
                     settings[DatabaseDataLakeSetting::warehouse].value,
                     url,
                     settings[DatabaseDataLakeSetting::catalog_credential].value,
@@ -540,7 +562,7 @@ void DatabaseDataLake::initialize() const
             const std::string unity_auth_scope = settings[DatabaseDataLakeSetting::auth_scope].changed
                 ? settings[DatabaseDataLakeSetting::auth_scope].value
                 : "all-apis";
-            catalog_impl = std::make_shared<DataLake::UnityV2Catalog>(
+            catalog = std::make_shared<DataLake::UnityV2Catalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::catalog_credential].value,
@@ -555,7 +577,7 @@ void DatabaseDataLake::initialize() const
         case DB::DatabaseDataLakeCatalogType::GLUE:
         {
 #if USE_AWS_S3 && USE_AVRO
-            catalog_impl = std::make_shared<DataLake::GlueCatalog>(
+            catalog = std::make_shared<DataLake::GlueCatalog>(
                 url,
                 Context::getGlobalContextInstance(),
                 catalog_parameters,
@@ -569,7 +591,7 @@ void DatabaseDataLake::initialize() const
         case DB::DatabaseDataLakeCatalogType::ICEBERG_HIVE:
         {
 #if USE_HIVE
-            catalog_impl = std::make_shared<DataLake::HiveCatalog>(
+            catalog = std::make_shared<DataLake::HiveCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 Context::getGlobalContextInstance());
@@ -580,41 +602,35 @@ void DatabaseDataLake::initialize() const
         }
         case DB::DatabaseDataLakeCatalogType::NONE:
         {
-            catalog_impl = nullptr;
+            catalog = nullptr;
             break;
         }
         case DB::DatabaseDataLakeCatalogType::PAIMON_REST:
         {
             if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
             {
-                catalog_impl = std::make_shared<DataLake::PaimonRestCatalog>(
+                catalog = std::make_shared<DataLake::PaimonRestCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 DataLake::PaimonToken(settings[DatabaseDataLakeSetting::catalog_credential].value),
                 settings[DatabaseDataLakeSetting::region].value,
                 Context::getGlobalContextInstance());
             }
-            else if (!settings[DatabaseDataLakeSetting::dlf_access_key_id].value.empty()
-                && !settings[DatabaseDataLakeSetting::dlf_access_key_secret].value.empty()
-                && !settings[DatabaseDataLakeSetting::region].value.empty())
+            else
             {
-                catalog_impl = std::make_shared<DataLake::PaimonRestCatalog>(
+                catalog = std::make_shared<DataLake::PaimonRestCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 DataLake::PaimonToken(settings[DatabaseDataLakeSetting::dlf_access_key_id].value, settings[DatabaseDataLakeSetting::dlf_access_key_secret].value),
                 settings[DatabaseDataLakeSetting::region].value,
                 Context::getGlobalContextInstance());
             }
-            else
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Paimon catalog requires either catalog_credential or (dlf_access_key_id, dlf_access_key_secret and region)");
-            }
             break;
         }
         case DB::DatabaseDataLakeCatalogType::S3_TABLES:
         {
 #if USE_AWS_S3 && USE_SSL
-            catalog_impl = std::make_shared<DataLake::S3TablesCatalog>(
+            catalog = std::make_shared<DataLake::S3TablesCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
                 settings[DatabaseDataLakeSetting::region].value,
@@ -630,36 +646,45 @@ void DatabaseDataLake::initialize() const
 #endif
         }
     }
+    return catalog;
 }
 
 std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::getCatalog() const
 {
-    std::lock_guard lock(catalog_mutex);
-    /// Lazily build the catalog on first access for databases attached at startup (see ctor).
-    if (!catalog_impl)
+    const auto settings = database_settings.get();
+    if (const auto current = catalog_impl.get(); current && !current->isChanged(settings))
+        return current->catalog;
+
+    /// Lazily build the catalog on first access for databases attached at startup (see ctor), or after the settings
+    /// changed. It can take long: for example, a REST catalog reads its config over the network, with retries. Nothing
+    /// is locked meanwhile, so a slow catalog does not block other users of the database, such as `ALTER DATABASE`, and
+    /// each query waits only for its own attempt. If several queries build it at the same time, the last one is kept.
+    String unavailable_reason;
+    if (auto catalog = createCatalogOrLeaveUnavailable(*settings, unavailable_reason))
     {
-        initializeOrLeaveUnavailable();
-        if (!catalog_impl)
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "DataLakeCatalog database is inaccessible: its catalog uses server-managed credentials that are "
-                "restricted for user queries and could not be resolved when the database was loaded from metadata. "
-#if CLICKHOUSE_CLOUD
-                "Recreate the database with explicit catalog credentials (for a Glue catalog, an IAM role via "
-                "aws_role_arn = '...'; for a BigLake catalog, a Google ADC triple). Reason: {}",
-#else
-                "Provide explicit credentials, or enable `s3_allow_server_credentials_in_user_queries`. Reason: {}",
-#endif
-                catalog_unavailable_reason);
+        catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{settings, catalog}));
+        return catalog;
     }
-    return catalog_impl;
+
+    throw Exception(
+        ErrorCodes::ACCESS_DENIED,
+        "DataLakeCatalog database is inaccessible: its catalog uses server-managed credentials that are "
+        "restricted for user queries and could not be resolved when the database was loaded from metadata. "
+#if CLICKHOUSE_CLOUD
+        "Recreate the database with explicit catalog credentials (for a Glue catalog, an IAM role via "
+        "aws_role_arn = '...'; for a BigLake catalog, a Google ADC triple). Reason: {}",
+#else
+        "Provide explicit credentials, or enable `s3_allow_server_credentials_in_user_queries`. Reason: {}",
+#endif
+        unavailable_reason);
 }
 
-void DatabaseDataLake::initializeOrLeaveUnavailable() const
+std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavailable(
+    const DatabaseDataLakeSettings & settings, String & unavailable_reason) const
 {
     try
     {
-        initialize();
+        return createCatalog(settings);
     }
     catch (const Exception & e)
     {
@@ -676,17 +701,11 @@ void DatabaseDataLake::initializeOrLeaveUnavailable() const
                 "its credentials resolve to a permitted source. Set the server setting "
                 "s3_load_table_anonymously_if_credentials_restricted = 0 to fail loading instead. Reason: {}",
                 e.message());
-            resetCatalog(e.message());
+            unavailable_reason = e.message();
+            return nullptr;
         }
-        else
-            throw;
+        throw;
     }
-}
-
-void DatabaseDataLake::resetCatalog(String reason) const
-{
-    catalog_impl = nullptr;
-    catalog_unavailable_reason = std::move(reason);
 }
 
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
@@ -2082,12 +2101,11 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         [](const auto & change)
         { return change.name == DatabaseDataLakeSettings::getSettingName(DatabaseDataLakeSetting::use_unity_catalog_v2); });
 
+    /// Only a catalog built with the current settings is altered. Otherwise the next access builds it with the new settings.
     std::shared_ptr<DataLake::ICatalog> local_catalog_snapshot;
-    if (!implementation_changed)
-    {
-        std::lock_guard lock(catalog_mutex);
-        local_catalog_snapshot = catalog_impl;
-    }
+    if (const auto current_catalog = catalog_impl.get();
+        !implementation_changed && current_catalog && !current_catalog->isChanged(current_settings))
+        local_catalog_snapshot = current_catalog->catalog;
 
     /// Prepare the new catalog state without publishing it: validation, the eager token
     /// fetch and the config reload may throw, and then nothing has changed yet.
@@ -2116,15 +2134,10 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         std::lock_guard lock(mutex);
         database_engine_definition = std::move(new_engine_definition_text);
     }
-    if (!local_catalog_snapshot)
-    {
-        /// The catalog was not built when the ALTER started, or the implementation was switched.
-        /// If a concurrent query built it meanwhile, it used the old settings: drop it so the next
-        /// access rebuilds it with the new ones. Also clear a recorded construction failure
-        /// (e.g. credentials lost on RESTORE) for the same reason.
-        std::lock_guard lock(catalog_mutex);
-        resetCatalog(/* reason */ "");
-    }
+    /// The catalog now matches the new settings, so it is kept. Without it, the next access builds the catalog with the
+    /// new settings, also if a concurrent query has built one with the previous settings meanwhile.
+    if (local_catalog_snapshot)
+        catalog_impl.set(std::make_unique<CatalogWithSettings>(CatalogWithSettings{database_settings.get(), local_catalog_snapshot}));
 
     /// The cached tables with background compaction run with the previous table settings, and a query may not
     /// look them up again, for example once the compaction is disabled. `tryGetTableImpl` does not cache a table
@@ -2254,6 +2267,16 @@ void DatabaseDataLake::shutdownStatefulTables()
     stateful_tables_shut_down.wait(lock, [this]() TSA_REQUIRES(stateful_tables_mutex) { return stateful_tables_shutting_down == 0; });
 }
 
+/// Out of line to work around https://github.com/llvm/llvm-project/issues/224802: inlined into `registerDatabaseDataLake`,
+/// clang 23 sank a copy into the landing pad of `loadFromQuery`, corrupting the exception in flight. Remove with clang 24.
+static NO_INLINE DatabaseDataLakeSettings loadDatabaseDataLakeSettings(const ASTStorage & storage_def, bool is_existing_definition)
+{
+    DatabaseDataLakeSettings settings;
+    if (storage_def.settings)
+        settings.loadFromQuery(storage_def, is_existing_definition);
+    return settings;
+}
+
 void registerDatabaseDataLake(DatabaseFactory & factory);
 void registerDatabaseDataLake(DatabaseFactory & factory)
 {
@@ -2268,13 +2291,12 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// just as for `ATTACH`, and an unreachable or unauthorized catalog (for example, a deleted IAM role of an
         /// S3 Tables catalog) must not abort the whole replay and block startup.
         const bool is_recovery_from_stored_metadata = args.context->isRecoveryFromStoredMetadata();
-        const bool is_stored_definition = args.create_query.attach || is_recovery_from_stored_metadata;
+        const bool is_stored_definition = !isFreshDefinition(args.mode) || is_recovery_from_stored_metadata;
 
-        DatabaseDataLakeSettings database_settings;
         /// `RESTORE DATABASE` replays the definition from a backup as a `CREATE` query. Its settings were accepted when the
         /// database was created, maybe by an older version that accepted more of them, so they are not checked again.
-        if (database_engine_define->settings)
-            database_settings.loadFromQuery(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
+        const DatabaseDataLakeSettings database_settings
+            = loadDatabaseDataLakeSettings(*database_engine_define, is_stored_definition || args.is_restore_from_backup);
 
         std::string_view auth_header_str = database_settings[DatabaseDataLakeSetting::auth_header].value;
         /// Validate `auth_header` on a fresh CREATE only (matches the `allow_experimental_database_*`
@@ -2527,7 +2549,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// `PARALLEL WITH` run user statements as internal ones, and a user `ATTACH DATABASE` stays fail-closed.
         /// A replay of a stored definition as `CREATE` (see `is_recovery_from_stored_metadata` above) counts as well.
         const bool is_loading_from_existing_metadata
-            = (args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH) || is_recovery_from_stored_metadata;
+            = (args.is_metadata_replay && expectsExistingState(args.mode)) || is_recovery_from_stored_metadata;
 
         return std::make_shared<DatabaseDataLake>(
             args.database_name,
@@ -2538,11 +2560,12 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             args.uuid,
             allow_server_credentials_in_user_queries,
             is_loading_from_existing_metadata,
-            /// `ATTACH DATABASE` (server startup or a user re-attach) and `RESTORE DATABASE` replay an existing
-            /// definition. They shouldn't do network I/O: an unreachable or unauthorized catalog must not block them.
-            /// Keyed on the attach and restore flags, not `internal`: a user `CREATE` wrapped in `PARALLEL WITH` or
-            /// `EXECUTE AS` runs as an internal query and must still build the catalog eagerly.
-            /*is_existing_definition=*/is_stored_definition || args.is_restore_from_backup);
+            !is_stored_definition,
+            /// Keyed on the mode and the restore and recovery flags, not `internal`: a user `CREATE` wrapped in
+            /// `PARALLEL WITH` or `EXECUTE AS` runs as an internal query and must still build the catalog eagerly.
+            /// A replica replaying a restored definition runs as `SECONDARY_CREATE`, hence the restore flag.
+            /*defer_catalog_initialization=*/defersExternalConnections(args.mode) || args.is_restore_from_backup
+                || is_recovery_from_stored_metadata);
     };
     /// TODO: DataLakeCatalog is polymorphic — underlying source (S3, Azure, HDFS, etc.) depends
     /// on the catalog type chosen at runtime. Consider adding source_access_type once a mechanism
