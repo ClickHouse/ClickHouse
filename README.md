@@ -11,5 +11,9 @@ The numbers are in the description and in the comments of the pull request, whic
 - `minlz_cpp_x86_compression_speed_vs_ratio.png`, `minlz_cpp_x86_decompression_speed_vs_ratio.png`: the same on
   x86-64 (AWS c7i.16xlarge, Intel Xeon Platinum 8488C); the hollow points are all the levels of the Rust library,
   -1 and 1 to 7.
+- `minlz_cpp2_compression_speed_vs_ratio.png`, `minlz_cpp2_decompression_speed_vs_ratio.png` (AWS Graviton4) and
+  `minlz_cpp2_x86_compression_speed_vs_ratio.png`, `minlz_cpp2_x86_decompression_speed_vs_ratio.png` (the Xeon):
+  the codec in C++ after the change of its decoder, which made the decompression 2% to 4% faster on Graviton4
+  and 5% to 7% faster on the Xeon. These are the current ones.
 
 This branch holds only the images and is not meant to be merged.
