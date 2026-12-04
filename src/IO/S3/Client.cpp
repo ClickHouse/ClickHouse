@@ -547,10 +547,12 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     // maybe we detect a correct region
     if (!detect_region)
     {
-        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
         {
+            /// Also the explicit region: `getURIForRequest` takes the bucket's region from the request.
             request.overrideRegion(region);
-            insertRegionOverride(bucket, region);
+            if (region != explicit_region)
+                insertRegionOverride(bucket, region);
         }
     }
 
@@ -921,11 +923,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
         {
-            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
             {
-                LOG_INFO(log, "Detected new region: {}", region);
+                /// Also the explicit region: the endpoint below takes the bucket's region from the request.
                 request.overrideRegion(region);
-                insertRegionOverride(bucket, region);
+                if (region != explicit_region)
+                {
+                    LOG_INFO(log, "Detected new region: {}", region);
+                    insertRegionOverride(bucket, region);
+                }
             }
         }
 
