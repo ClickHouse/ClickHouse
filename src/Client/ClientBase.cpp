@@ -3946,6 +3946,13 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
     if (this_query_begin >= all_queries_end)
         return MultiQueryProcessingStage::QUERIES_END;
 
+    /// Whether a `/` is a comment of q depends on what precedes it on its line: a lone one at the beginning of a line
+    /// starts a block comment, and one after a space is a comment to the end of the line. The parser of q takes the
+    /// beginning of the text for the beginning of a line, so the indentation of the first line of a q query is kept.
+    if (client_context->getSettingsRef()[Setting::dialect] == Dialect::q)
+        while (this_query_begin > raw_query_begin && (this_query_begin[-1] == ' ' || this_query_begin[-1] == '\t' || this_query_begin[-1] == '\r'))
+            --this_query_begin;
+
     unsigned max_parser_depth = static_cast<unsigned>(client_context->getSettingsRef()[Setting::max_parser_depth]);
     unsigned max_parser_backtracks = static_cast<unsigned>(client_context->getSettingsRef()[Setting::max_parser_backtracks]);
 
@@ -4328,6 +4335,13 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 // beneficial so that we see proper trailing comments in "echo" and
                 // server log.
                 const char * parsed_query_end = this_query_end;
+                if (client_context->getSettingsRef()[Setting::dialect] == Dialect::q && parsed_query->as<ASTQQuery>())
+                {
+                    /// The lexer of ClickHouse does not know the comments of q: a trailing `/ comment` would be left for
+                    /// the next query, where it would look like a `/` at the beginning of a line, which starts a block comment.
+                    this_query_end = skipQTrailingComment(this_query_begin, this_query_end, all_queries_end);
+                }
+                else
                 {
                     unsigned max_parser_depth = static_cast<unsigned>(client_context->getSettingsRef()[Setting::max_parser_depth]);
                     unsigned max_parser_backtracks = static_cast<unsigned>(client_context->getSettingsRef()[Setting::max_parser_backtracks]);

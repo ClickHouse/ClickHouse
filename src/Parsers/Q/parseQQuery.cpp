@@ -10,6 +10,7 @@
 #include <Parsers/parseQuery.h>
 
 #include <Common/Exception.h>
+#include <base/find_symbols.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 
@@ -351,6 +352,19 @@ ASTPtr tryParseQSetQuery(
 bool isQQueryTextEmpty(const char * pos, const char * end)
 {
     return skipInsignificant(pos, pos, end) == end;
+}
+
+const char * skipQTrailingComment(const char * begin, const char * pos, const char * end)
+{
+    const char * at = pos;
+    while (at < end && (*at == ' ' || *at == '\t' || *at == '\r'))
+        ++at;
+    if (at == end || *at == '\n')
+        return at;
+    /// A comment that starts after the beginning of a line ends at the end of that line.
+    if (at > begin && skipQComment(begin, at, end) != at)
+        return find_first_symbols<'\n'>(at, end);
+    return pos;
 }
 
 const char * skipQQuery(const char * pos, const char * end)

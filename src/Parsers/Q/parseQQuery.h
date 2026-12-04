@@ -38,7 +38,13 @@ ASTPtr tryParseQSetQuery(
     size_t max_parser_backtracks);
 
 /// Whether only whitespace and comments (in the sense of the `q` dialect) are left from `pos` to `end`.
+/// `pos` is taken for the beginning of a line: whether a `/` is a comment depends on what precedes it.
 bool isQQueryTextEmpty(const char * pos, const char * end);
+
+/// The end of the line of a query of the `q` dialect that ended at `pos`, after its `;`, if the rest of the line is only
+/// whitespace and a comment, so that the comment (with a test hint) belongs to the query. Otherwise `pos`.
+/// `begin` is the beginning of the query, before `pos`.
+const char * skipQTrailingComment(const char * begin, const char * pos, const char * end);
 
 /// Where the next query of the `q` dialect starts, after the query at `pos` (used to skip a query that failed to parse).
 const char * skipQQuery(const char * pos, const char * end);
