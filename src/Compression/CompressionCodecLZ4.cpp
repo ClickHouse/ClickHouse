@@ -268,7 +268,9 @@ CompressionCodecLZ4HC::CompressionCodecLZ4HC(int level_)
 
 ASTPtr CompressionCodecLZ4HC::getCodecDescription() const
 {
-    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(level))});
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    const Field level_field = level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level));
+    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(level_field)});
 }
 
 

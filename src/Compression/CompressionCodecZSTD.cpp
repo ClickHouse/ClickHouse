@@ -219,7 +219,9 @@ CompressionCodecZSTD::CompressionCodecZSTD(int level_)
 
 ASTPtr CompressionCodecZSTD::getCodecDescription() const
 {
-    ASTs arguments{make_intrusive<ASTLiteral>(static_cast<UInt64>(level))};
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    const Field level_field = level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level));
+    ASTs arguments{make_intrusive<ASTLiteral>(level_field)};
     if (enable_long_range)
         arguments.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(window_log)));
     return makeCodecDescription("ZSTD", arguments);
