@@ -6,6 +6,7 @@
 #include <Formats/SchemaInferenceUtils.h>
 
 #include <Core/AccurateComparison.h>
+#include <Core/UUID.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <Common/digits10.h>
@@ -187,15 +188,87 @@ bool getBigInteger(const typename JSONParser::Element & element, bool & negative
         return false;
 }
 
-/// None of the date and time parsers below accepts the digits of an integer beyond 64 bits: reject it without writing them.
+/// The column with the stored value of the type `type_id` whose text is the string of the `JSON` input's `element`.
+template <typename ColumnType, typename JSONParser>
+const ColumnType * getStoredValue(const typename JSONParser::Element & element, TypeIndex type_id, size_t & row, const IDataType ** type = nullptr)
+{
+    if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
+    {
+        const IColumn * column = nullptr;
+        const IDataType * stored_type = nullptr;
+        if (element.getStoredValue(column, row, stored_type) && stored_type->getTypeId() == type_id)
+        {
+            if (type)
+                *type = stored_type;
+            return &assert_cast<const ColumnType &>(*column);
+        }
+    }
+    return nullptr;
+}
+
+/// The text of the date time `value` of a type with `type_time_zone`, read in `time_zone` as the parsers below read it.
+Int64 readDateTimeInTimeZone(time_t value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
+{
+    const auto & text_time_zone = type_time_zone.hasExplicitTimeZone() ? type_time_zone.getTimeZone() : DateLUT::instance();
+    auto components = text_time_zone.toDateTimeComponents(value);
+    return time_zone.makeDateTime(
+        static_cast<Int16>(components.date.year), components.date.month, components.date.day,
+        static_cast<UInt8>(components.time.hour), components.time.minute, components.time.second);
+}
+
+/// None of the date, time and IP address parsers below accepts the digits of an integer beyond 64 bits: reject it without writing
+/// them.
 template <typename JSONParser>
-bool rejectBigIntegerAsDateTime(const typename JSONParser::Element & element, std::string_view type_name, String & error)
+bool rejectBigInteger(const typename JSONParser::Element & element, std::string_view type_name, String & error)
 {
     bool negative = false;
     UInt256 magnitude = 0;
     if (!getBigInteger<JSONParser>(element, negative, magnitude))
         return false;
     error = fmt::format("cannot read {} value from an integer beyond 64 bits", type_name);
+    return true;
+}
+
+/// The digits of an integer are a `UUID` text only when there are 32 of them, which are its hexadecimal digits.
+bool bigIntegerToUUID(bool negative, const UInt256 & magnitude, UUID & uuid)
+{
+    static constexpr UInt64 ten_to_16 = 10'000'000'000'000'000ULL;
+    static const UInt256 ten_to_31 = UInt256(ten_to_16) * (ten_to_16 / 10);
+    static const UInt256 ten_to_32 = UInt256(ten_to_16) * ten_to_16;
+    if (negative || magnitude < ten_to_31 || magnitude >= ten_to_32)
+        return false;
+
+    auto to_hex_digits = [](UInt64 decimal)
+    {
+        UInt64 result = 0;
+        for (size_t i = 0; i < 16; ++i, decimal /= 10)
+            result |= (decimal % 10) << (4 * i);
+        return result;
+    };
+    auto value = static_cast<UInt128>(magnitude);
+    auto high = static_cast<UInt64>(value / ten_to_16);
+    UUIDHelpers::getHighBytes(uuid) = to_hex_digits(high);
+    UUIDHelpers::getLowBytes(uuid) = to_hex_digits(static_cast<UInt64>(value - UInt128(high) * ten_to_16));
+    return true;
+}
+
+/// The integer whose text, as an integer is written (no `+`, no leading zeros), is `text`.
+bool parseIntegerText(std::string_view text, bool & negative, UInt256 & magnitude)
+{
+    negative = text.starts_with('-');
+    if (negative)
+        text.remove_prefix(1);
+    if (text.empty() || (text.size() > 1 && text.front() == '0') || !std::all_of(text.begin(), text.end(), isNumericASCII))
+        return false;
+
+    magnitude = 0;
+    for (char c : text)
+    {
+        UInt256 digit = c - '0';
+        if (magnitude > (std::numeric_limits<UInt256>::max() - digit) / 10)
+            return false;
+        magnitude = magnitude * 10 + digit;
+    }
     return true;
 }
 
@@ -896,18 +969,41 @@ public:
             return false;
         }
 
-        auto data = element.getString();
         UUID uuid;
-        if (!tryParse(uuid, data))
-        {
-            error = fmt::format("cannot parse UUID value here: {}", data);
+        if (!tryRead(uuid, element, error))
             return false;
-        }
 
         assert_cast<ColumnUUID &>(column).insert(uuid);
         return true;
     }
 
+    static bool tryRead(UUID & uuid, const typename JSONParser::Element & element, String & error)
+    {
+        size_t row = 0;
+        if (const auto * stored = getStoredValue<ColumnUUID, JSONParser>(element, TypeIndex::UUID, row))
+        {
+            uuid = stored->getData()[row];
+            return true;
+        }
+
+        bool negative = false;
+        UInt256 magnitude = 0;
+        if (getBigInteger<JSONParser>(element, negative, magnitude))
+        {
+            if (bigIntegerToUUID(negative, magnitude, uuid))
+                return true;
+            error = "cannot read UUID value from an integer beyond 64 bits";
+            return false;
+        }
+
+        auto data = element.getString();
+        if (!tryParse(uuid, data))
+        {
+            error = fmt::format("cannot parse UUID value here: {}", data);
+            return false;
+        }
+        return true;
+    }
 
     static bool tryParse(UUID & uuid, std::string_view data)
     {
@@ -941,14 +1037,9 @@ public:
             return false;
         }
 
-        auto data = element.getString();
-        ReadBufferFromMemory buf(data);
         UUID uuid;
-        if (!tryReadUUIDText(uuid, buf) || !buf.eof())
-        {
-            error = fmt::format("cannot parse UUID value here: {}", data);
+        if (!UUIDNode<JSONParser>::tryRead(uuid, element, error))
             return false;
-        }
         assert_cast<ColumnLowCardinality &>(column).insertData(reinterpret_cast<const char *>(&uuid), sizeof(uuid));
         return true;
     }
@@ -980,8 +1071,16 @@ public:
             return false;
         }
 
-        if (rejectBigIntegerAsDateTime<JSONParser>(element, "Date", error))
+        if (rejectBigInteger<JSONParser>(element, "Date", error))
             return false;
+
+        size_t row = 0;
+        if (const auto * stored = getStoredValue<ColumnVector<ColumnNumericType>, JSONParser>(
+                element, std::is_same_v<DateType, DayNum> ? TypeIndex::Date : TypeIndex::Date32, row))
+        {
+            assert_cast<ColumnVector<ColumnNumericType> &>(column).insertValue(stored->getData()[row]);
+            return true;
+        }
 
         auto data = element.getString();
         DateType date;
@@ -1070,19 +1169,35 @@ public:
         time_t value = 0;
         if (element.isString())
         {
-            if (rejectBigIntegerAsDateTime<JSONParser>(element, "DateTime", error))
+            if (rejectBigInteger<JSONParser>(element, "DateTime", error))
                 return false;
 
-            auto data = element.getString();
-            /// With schema-inference parsing accept a string only if it would be inferred as a date time on
-            /// its own; the strict parser rejects numeric and fractional strings and out-of-range values.
-            const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                ? tryInferDateTimeFromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone)
-                : tryParse(value, data, format_settings);
-            if (!parsed)
+            size_t row = 0;
+            const IDataType * type = nullptr;
+            if (const auto * stored = getStoredValue<ColumnDateTime, JSONParser>(element, TypeIndex::DateTime, row, &type))
             {
-                error = fmt::format("cannot parse DateTime value here: {}", data);
-                return false;
+                value = readDateTimeInTimeZone(
+                    stored->getData()[row], assert_cast<const DataTypeDateTime &>(*type), getTimeZoneToParseIn(*this, format_settings));
+                /// The schema-inference parser rejects such a value even when saturating.
+                if ((!saturate || insert_settings.parse_date_time_strings_as_schema_inference) && (value < 0 || value > 0xFFFFFFFF))
+                {
+                    error = fmt::format("value {} is out of bounds of type DateTime", value);
+                    return false;
+                }
+            }
+            else
+            {
+                auto data = element.getString();
+                /// With schema-inference parsing accept a string only if it would be inferred as a date time on
+                /// its own; the strict parser rejects numeric and fractional strings and out-of-range values.
+                const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
+                    ? tryInferDateTimeFromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone)
+                    : tryParse(value, data, format_settings);
+                if (!parsed)
+                {
+                    error = fmt::format("cannot parse DateTime value here: {}", data);
+                    return false;
+                }
             }
         }
         else if (insert_settings.allow_type_conversion && (element.isInt64() || element.isUInt64()))
@@ -1208,10 +1323,13 @@ public:
         time_t value = 0;
         if (element.isString())
         {
-            if (rejectBigIntegerAsDateTime<JSONParser>(element, "Time", error))
+            if (rejectBigInteger<JSONParser>(element, "Time", error))
                 return false;
 
-            if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
+            size_t row = 0;
+            if (const auto * stored = getStoredValue<ColumnTime, JSONParser>(element, TypeIndex::Time, row))
+                value = stored->getData()[row];
+            else if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
                 error = fmt::format("cannot parse Time value here: {}", element.getString());
                 return false;
@@ -1385,19 +1503,45 @@ public:
         DateTime64 value;
         if (element.isString())
         {
-            if (rejectBigIntegerAsDateTime<JSONParser>(element, "DateTime64", error))
+            if (rejectBigInteger<JSONParser>(element, "DateTime64", error))
                 return false;
 
-            auto data = element.getString();
-            /// Accept a string only if it would be inferred as a date time on its own; the strict parser
-            /// rejects numeric and fractional strings and out-of-range values.
-            const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
-                ? tryInferDateTime64FromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone, scale)
-                : tryParse(value, data, format_settings);
-            if (!parsed)
+            size_t row = 0;
+            const IDataType * type = nullptr;
+            if (const auto * stored = getStoredValue<ColumnDateTime64, JSONParser>(element, TypeIndex::DateTime64, row, &type);
+                stored && assert_cast<const DataTypeDateTime64 &>(*type).getScale() == scale)
             {
-                error = fmt::format("cannot parse DateTime64 value here: {}", data);
-                return false;
+                /// The text has the whole seconds rounded down and a fraction that is not negative.
+                const auto multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(scale);
+                const auto stored_value = stored->getData()[row].value;
+                auto whole = stored_value / multiplier;
+                auto fraction = stored_value % multiplier;
+                if (fraction < 0)
+                {
+                    --whole;
+                    fraction += multiplier;
+                }
+                const auto & parse_time_zone = getTimeZoneToParseIn(*this, format_settings);
+                whole = readDateTimeInTimeZone(whole, assert_cast<const DataTypeDateTime64 &>(*type), parse_time_zone);
+                if (!DecimalUtils::tryGetDateTimeFromComponents(whole, fraction, scale, value))
+                {
+                    error = "the date time is out of bounds of type DateTime64";
+                    return false;
+                }
+            }
+            else
+            {
+                auto data = element.getString();
+                /// Accept a string only if it would be inferred as a date time on its own; the strict parser
+                /// rejects numeric and fractional strings and out-of-range values.
+                const bool parsed = insert_settings.parse_date_time_strings_as_schema_inference
+                    ? tryInferDateTime64FromString(data, value, format_settings, getTimeZoneToParseIn(*this, format_settings), utc_time_zone, scale)
+                    : tryParse(value, data, format_settings);
+                if (!parsed)
+                {
+                    error = fmt::format("cannot parse DateTime64 value here: {}", data);
+                    return false;
+                }
             }
         }
         else
@@ -1533,10 +1677,15 @@ public:
         Time64 value;
         if (element.isString())
         {
-            if (rejectBigIntegerAsDateTime<JSONParser>(element, "Time64", error))
+            if (rejectBigInteger<JSONParser>(element, "Time64", error))
                 return false;
 
-            if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
+            size_t row = 0;
+            const IDataType * type = nullptr;
+            if (const auto * stored = getStoredValue<ColumnTime64, JSONParser>(element, TypeIndex::Time64, row, &type);
+                stored && assert_cast<const DataTypeTime64 &>(*type).getScale() == scale)
+                value = stored->getData()[row];
+            else if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {
                 error = fmt::format("cannot parse Time64 value here: {}", element.getString());
                 return false;
@@ -1605,6 +1754,13 @@ public:
         {
             name_to_value_map.emplace(name_value_pair.first, name_value_pair.second);
             only_values.emplace(name_value_pair.second);
+
+            if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
+            {
+                IntegerName integer_name{.value = name_value_pair.second};
+                if (parseIntegerText(name_value_pair.first, integer_name.negative, integer_name.magnitude))
+                    integer_names.push_back(integer_name);
+            }
         }
     }
 
@@ -1655,6 +1811,22 @@ public:
 
         if (element.isString())
         {
+            bool negative = false;
+            UInt256 magnitude = 0;
+            if (getBigInteger<JSONParser>(element, negative, magnitude))
+            {
+                for (const auto & integer_name : integer_names)
+                {
+                    if (integer_name.negative == negative && integer_name.magnitude == magnitude)
+                    {
+                        col_vec.insertValue(integer_name.value);
+                        return true;
+                    }
+                }
+                error = "cannot convert the integer to enum: there is no such value in enum";
+                return false;
+            }
+
             auto value = name_to_value_map.find(element.getString());
             if (value == name_to_value_map.end())
             {
@@ -1670,9 +1842,18 @@ public:
     }
 
 private:
+    /// A name that is the text of an integer, which the `JSON` input reads without the text.
+    struct IntegerName
+    {
+        bool negative = false;
+        UInt256 magnitude = 0;
+        Type value;
+    };
+
     VectorWithMemoryTracking<std::pair<String, Type>> name_value_pairs;
     UnorderedMapWithMemoryTracking<std::string_view, Type> name_to_value_map;
     UnorderedSetWithMemoryTracking<Type> only_values;
+    VectorWithMemoryTracking<IntegerName> integer_names;
     Type default_value;
 };
 
@@ -1698,6 +1879,16 @@ public:
             error = fmt::format("cannot read IPv4 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
+
+        size_t row = 0;
+        if (const auto * stored = getStoredValue<ColumnIPv4, JSONParser>(element, TypeIndex::IPv4, row))
+        {
+            assert_cast<ColumnIPv4 &>(column).insertValue(stored->getData()[row]);
+            return true;
+        }
+
+        if (rejectBigInteger<JSONParser>(element, "IPv4", error))
+            return false;
 
         auto data = element.getString();
         IPv4 value;
@@ -1740,6 +1931,16 @@ public:
             error = fmt::format("cannot read IPv6 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
             return false;
         }
+
+        size_t row = 0;
+        if (const auto * stored = getStoredValue<ColumnIPv6, JSONParser>(element, TypeIndex::IPv6, row))
+        {
+            assert_cast<ColumnIPv6 &>(column).insertValue(stored->getData()[row]);
+            return true;
+        }
+
+        if (rejectBigInteger<JSONParser>(element, "IPv6", error))
+            return false;
 
         auto data = element.getString();
         IPv6 value;

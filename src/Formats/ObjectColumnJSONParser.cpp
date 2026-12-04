@@ -14,6 +14,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -710,6 +711,10 @@ std::string_view ObjectColumnJSONParser::writeText(const IColumn & column, size_
 std::string_view ObjectColumnJSONParser::toString(const Element & element)
 {
     const auto & [column, type, row] = element.value.column;
+    if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(type))
+        return enum8->getNameForValue(assert_cast<const ColumnInt8 &>(*column).getData()[row]);
+    if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(type))
+        return enum16->getNameForValue(assert_cast<const ColumnInt16 &>(*column).getData()[row]);
     return writeText(*column, row, *type, element.in_scratch);
 }
 
@@ -905,6 +910,18 @@ bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & m
         default:
             return false;
     }
+}
+
+bool ObjectColumnJSONParser::Element::getStoredValue(const IColumn *& column, size_t & row, const IDataType *& type) const
+{
+    if (kind == Kind::Encoded)
+        return resolve().getStoredValue(column, row, type);
+    if (kind != Kind::LazyString)
+        return false;
+    column = value.column.column;
+    row = value.column.row;
+    type = value.column.type;
+    return true;
 }
 
 void ObjectColumnJSONParser::Element::throwUnsupported() const

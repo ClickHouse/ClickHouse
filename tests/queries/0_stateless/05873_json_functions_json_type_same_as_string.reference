@@ -53,6 +53,11 @@ precise_float_parsing = 0	443880	0
 date_time_input_format = basic	258930	0
 date_time_input_format = best_effort	258930	0
 date_time_input_format = best_effort_us	258930	0
+as UUID, IP address and Enum: calls, UUIDs, Enum names, mismatches	184950	106	10	0
+-- stored values as their own type
+basic, saturate	33672	0
+best_effort, throw	33672	0
+best_effort_us, ignore	33672	0
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2
