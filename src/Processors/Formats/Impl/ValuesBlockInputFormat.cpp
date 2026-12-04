@@ -12,6 +12,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -36,6 +37,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int INCORRECT_DATA;
 }
 
 
@@ -451,6 +453,27 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             type.getName(),
             std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
     ++(*token_iterator);
+
+    /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
+      * this is how a streaming table engine consumes on its own and how a dictionary is loaded
+      * (see `Context::areExpressionsInInputDataAllowed`).
+      * An expression from such data, e.g. a subquery or `dictGet`, would run with unrestricted access on behalf of
+      * whoever wrote the data, so only literals are accepted there. A literal is not an expression: it is converted
+      * to the type of the column without running anything. The check stands before both ways an expression gets
+      * evaluated below (a template and a single evaluation), and neither `input_format_values_interpret_expressions`
+      * nor `input_format_values_deduce_templates_of_expressions` lifts it.
+      * The error code is one of `isParseError`: the value is broken data, and the engines skip it or report it
+      * the way they do with any other record that cannot be parsed.
+      */
+    if (!context->areExpressionsInInputDataAllowed() && !ast->as<ASTLiteral>())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Cannot parse the value of column {} of type {} here: {}. Only literals are accepted: SQL expressions "
+            "are not interpreted in the data read without a user (consumed by a streaming table engine "
+            "or loaded by a dictionary), because no access rights would apply to them",
+            backQuote(header.getByPosition(column_idx).name),
+            type.getName(),
+            std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
 
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
