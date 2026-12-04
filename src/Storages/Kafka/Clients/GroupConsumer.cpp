@@ -45,10 +45,8 @@ bool isFatalForMembership(Int16 code)
 /// Errors of a fetch after which the leader of the partition has to be looked up again.
 bool isLeaderStale(Int16 code)
 {
-    constexpr Int16 kafka_storage_error = 56;
-    constexpr Int16 offset_not_available = 78;
-    return BrokerError::isMetadataStale(code) || code == BrokerError::REPLICA_NOT_AVAILABLE || code == kafka_storage_error
-        || code == offset_not_available;
+    return BrokerError::isMetadataStale(code) || code == BrokerError::REPLICA_NOT_AVAILABLE
+        || code == BrokerError::OFFSET_NOT_AVAILABLE;
 }
 
 String formatPartitions(const std::vector<TopicPartition> & list)

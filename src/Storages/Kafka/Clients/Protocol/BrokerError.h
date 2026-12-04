@@ -53,6 +53,8 @@ inline constexpr Int16 INVALID_REPLICATION_FACTOR = 38;
 inline constexpr Int16 INVALID_REPLICA_ASSIGNMENT = 39;
 inline constexpr Int16 INVALID_CONFIG = 40;
 inline constexpr Int16 NOT_CONTROLLER = 41;
+/// The log directory of the partition has failed on its leader: another replica becomes the leader.
+inline constexpr Int16 KAFKA_STORAGE_ERROR = 56;
 inline constexpr Int16 SASL_AUTHENTICATION_FAILED = 58;
 inline constexpr Int16 GROUP_ID_NOT_FOUND = 69;
 inline constexpr Int16 FENCED_LEADER_EPOCH = 74;
@@ -81,12 +83,13 @@ constexpr bool isMembershipLost(Int16 code)
         || code == FENCED_INSTANCE_ID;
 }
 
-/// True for errors handled by refreshing cached metadata (leadership moved,
+/// True for errors handled by refreshing cached metadata (leadership moved or is about to move,
 /// topic id unknown to this broker, epoch fenced).
 constexpr bool isMetadataStale(Int16 code)
 {
     return code == NOT_LEADER_OR_FOLLOWER || code == LEADER_NOT_AVAILABLE || code == UNKNOWN_TOPIC_OR_PARTITION
-        || code == UNKNOWN_TOPIC_ID || code == FENCED_LEADER_EPOCH || code == UNKNOWN_LEADER_EPOCH;
+        || code == UNKNOWN_TOPIC_ID || code == FENCED_LEADER_EPOCH || code == UNKNOWN_LEADER_EPOCH
+        || code == KAFKA_STORAGE_ERROR;
 }
 
 }

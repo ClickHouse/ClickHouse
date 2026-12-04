@@ -306,6 +306,55 @@ TEST(KafkaClientProducer, ARetriableBrokerErrorSendsTheBatchAgain)
     }
 }
 
+/// The errors after which librdkafka sent a produce request again (`rd_kafka_handle_Produce_error`
+/// and the default actions of `rd_kafka_err_action`).
+TEST(KafkaClientProducer, TheBrokerErrorsThatDoNotLastSendTheBatchAgain)
+{
+    for (const Int16 code :
+         {BrokerError::CORRUPT_MESSAGE,
+          BrokerError::UNKNOWN_TOPIC_OR_PARTITION,
+          BrokerError::LEADER_NOT_AVAILABLE,
+          BrokerError::NOT_LEADER_OR_FOLLOWER,
+          BrokerError::REQUEST_TIMED_OUT,
+          BrokerError::BROKER_NOT_AVAILABLE,
+          BrokerError::REPLICA_NOT_AVAILABLE,
+          BrokerError::COORDINATOR_LOAD_IN_PROGRESS,
+          BrokerError::COORDINATOR_NOT_AVAILABLE,
+          BrokerError::NOT_COORDINATOR,
+          BrokerError::NOT_ENOUGH_REPLICAS,
+          BrokerError::NOT_ENOUGH_REPLICAS_AFTER_APPEND,
+          BrokerError::KAFKA_STORAGE_ERROR})
+    {
+        SCOPED_TRACE(brokerErrorName(code));
+        EXPECT_STRNE(brokerErrorName(code), "UNKNOWN");
+
+        Rig rig(
+            {
+                {apiVersionsFrame(), metadataFrame(2)},
+                /// The producer asks for the metadata again and sends the same batch once more.
+                {apiVersionsFrame(), produceAckFrame(2, -1, code), metadataFrame(3), produceAckFrame(4, 7)},
+            },
+            /*leader_readable=*/false);
+
+        PartitionProducer producer(rig.cluster, {"t", 0}, {.retry_backoff = no_backoff});
+        producer.send(makeRecords(5), short_timeout);
+        std::vector<PartitionProducer::Ack> acks;
+        try
+        {
+            acks = producer.flush(long_timeout);
+        }
+        catch (const Exception & e)
+        {
+            ADD_FAILURE() << e.message();
+            continue;
+        }
+        ASSERT_EQ(acks.size(), 1);
+        EXPECT_EQ(acks[0].base_offset, 7);
+        EXPECT_EQ(acks[0].record_count, 5);
+        EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 4); // APIVersions + produce + Metadata + produce
+    }
+}
+
 TEST(KafkaClientProducer, MaxRetriesLimitsTheAttempts)
 {
     Rig rig(

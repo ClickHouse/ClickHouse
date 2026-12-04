@@ -332,6 +332,29 @@ TEST(KafkaClientCluster, FetchRetriesThroughALeaderChange)
     EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
 }
 
+/// A leader whose log directory has failed answers with a storage error until another replica
+/// takes the leadership over.
+TEST(KafkaClientCluster, FetchRetriesAfterAStorageErrorOfTheLeader)
+{
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        {apiVersionsFrame(), fetchFrame(2, BrokerError::KAFKA_STORAGE_ERROR, 0, {})},
+        /// The metadata that is read again names the node 2 as the leader.
+        {apiVersionsFrame(),
+         frameResponse(2, true, [](Writer & w) { metadataResponse(2).encode(w, 12); }),
+         fetchFrame(3, 0, 0, {"x"})},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    const auto result = Ops::fetch(rig.cluster, spec, Net::Deadline::after(std::chrono::seconds{10}));
+    ASSERT_EQ(result.records.size(), 1);
+    EXPECT_EQ(result.records[0].value, Bytes{"x"});
+    EXPECT_EQ(rig.transports[2]->connected_host, "host-two");
+}
+
 TEST(KafkaClientCluster, MetadataIsCachedWithinMetadataMaxAge)
 {
     Rig rig({

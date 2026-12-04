@@ -63,6 +63,7 @@ const char * brokerErrorName(Int16 code) noexcept
         case INVALID_REPLICA_ASSIGNMENT: return "INVALID_REPLICA_ASSIGNMENT";
         case INVALID_CONFIG: return "INVALID_CONFIG";
         case NOT_CONTROLLER: return "NOT_CONTROLLER";
+        case KAFKA_STORAGE_ERROR: return "KAFKA_STORAGE_ERROR";
         case SASL_AUTHENTICATION_FAILED: return "SASL_AUTHENTICATION_FAILED";
         case GROUP_ID_NOT_FOUND: return "GROUP_ID_NOT_FOUND";
         case FENCED_LEADER_EPOCH: return "FENCED_LEADER_EPOCH";
@@ -78,7 +79,8 @@ const char * brokerErrorName(Int16 code) noexcept
     }
 }
 
-/// Mirrors Errors.java's RetriableException subtree (for the codes above).
+/// Mirrors Errors.java's RetriableException subtree (for the codes above). It has every error
+/// after which librdkafka sent a produce request again (`rd_kafka_handle_Produce_error`).
 bool isBrokerErrorRetriable(Int16 code) noexcept
 {
     using namespace BrokerError;
@@ -99,6 +101,7 @@ bool isBrokerErrorRetriable(Int16 code) noexcept
         case NOT_ENOUGH_REPLICAS_AFTER_APPEND:
         case REBALANCE_IN_PROGRESS:
         case NOT_CONTROLLER:
+        case KAFKA_STORAGE_ERROR:
         case FENCED_LEADER_EPOCH:
         case UNKNOWN_LEADER_EPOCH:
         case OFFSET_NOT_AVAILABLE:
