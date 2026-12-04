@@ -165,7 +165,7 @@ void StorageMySQL::readImpl(
         /// reject any outer filter under external_table_strict_query.
         rejectOuterFilterForQueryBackedExternalSourceIfStrict(
             query_info, storage_snapshot->metadata->getColumns().getAllPhysical(), context_, getStorageID(), local_only_columns);
-        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQL);
+        query = buildQueryForExternalDatabaseSubquery(remote_table_or_query.getQuery(), column_names, IdentifierQuotingStyle::BackticksMySQLRemote);
     }
     else
         /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote table
@@ -175,7 +175,7 @@ void StorageMySQL::readImpl(
             query_info,
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
-            IdentifierQuotingStyle::BackticksMySQL,
+            IdentifierQuotingStyle::BackticksMySQLRemote,
             LiteralEscapingStyle::Regular,
             remote_database_name,
             remote_table_or_query.getTableName(),
@@ -237,20 +237,13 @@ public:
     {
         auto block = getHeader().cloneWithColumns(chunk.getColumns());
         auto blocks = splitBlocks(block, max_batch_rows);
+        /// If something fails, the transaction is rolled back by its destructor. An error of the rollback itself
+        /// (if the connection is lost, the rollback cannot be sent, and the server has done it already)
+        /// does not replace the error which has caused it.
         mysqlxx::Transaction trans(entry);
-        try
-        {
-            for (const Block & batch_data : blocks)
-            {
-                writeBlockData(batch_data);
-            }
-            trans.commit();
-        }
-        catch (...)
-        {
-            trans.rollback();
-            throw;
-        }
+        for (const Block & batch_data : blocks)
+            writeBlockData(batch_data);
+        trans.commit();
     }
 
     void writeBlockData(const Block & block)
@@ -435,9 +428,12 @@ mysqlxx::SSLParams StorageMySQL::getSSLParams(const NamedCollection & named_coll
     ssl_params.cert_pem = named_collection.getOrDefault<String>("ssl_cert_pem", "");
     ssl_params.key_pem = named_collection.getOrDefault<String>("ssl_key_pem", "");
     ssl_params.key_passphrase = named_collection.getOrDefault<String>("ssl_key_passphrase", "");
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty())
+    /// The key can also come in one PEM together with the certificate.
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_path.empty() && ssl_params.key_pem.empty()
+        && ssl_params.cert_path.empty() && ssl_params.cert_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
+            ErrorCodes::BAD_ARGUMENTS,
+            "`ssl_key_passphrase` requires a client key: `ssl_key`, `ssl_key_pem`, or a combined PEM in `ssl_cert` / `ssl_cert_pem`");
     return ssl_params;
 }
 
@@ -500,9 +496,11 @@ mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments,
     ssl_params.cert_pem = get("ssl_cert_pem");
     ssl_params.key_pem = get("ssl_key_pem");
     ssl_params.key_passphrase = get("ssl_key_passphrase");
-    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty())
+    /// The key can also come in one PEM together with the certificate.
+    if (!ssl_params.key_passphrase.empty() && ssl_params.key_pem.empty() && ssl_params.cert_pem.empty())
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "`ssl_key_passphrase` requires `ssl_key` or `ssl_key_pem`");
+            ErrorCodes::BAD_ARGUMENTS,
+            "`ssl_key_passphrase` requires a client key: `ssl_key_pem`, or a combined PEM in `ssl_cert_pem`");
     return ssl_params;
 }
 
@@ -586,7 +584,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQL, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
@@ -723,7 +721,7 @@ The table structure can differ from the original MySQL table structure:
 
 **Engine Parameters**
 
-- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. Other host syntax of the MySQL client library, such as connection strings or comma-separated host lists, is rejected.
+- `host:port` — MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported.
 - `database` — Remote database name.
 - `table` — Remote table name, or a query passed to MySQL as is (see [Passing a query instead of a table name](#passing-a-query)).
 - `user` — MySQL user.
@@ -988,7 +986,7 @@ ColumnsDescription doQueryResultStructure(
     ColumnsDescription columns;
     for (size_t i = 0; i < num_fields; ++i)
     {
-        auto & field = query_result.getField(i);
+        const auto & field = query_result.getField(i);
         columns.add(ColumnDescription(
             query_result.getFieldName(i),
             convertMySQLDataType(
