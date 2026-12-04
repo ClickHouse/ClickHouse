@@ -2814,6 +2814,10 @@ void FileCache::assertCacheCorrectness()
     {
         for (const auto & [_, file_segment_metadata] : locked_key)
         {
+            /// The file of an evicting or removed file segment may be deleted already.
+            if (file_segment_metadata->isEvictingOrRemoved(locked_key))
+                continue;
+
             chassert(file_segment_metadata->file_segment->assertCorrectness());
         }
     }, getInternalOrigin().user_id);

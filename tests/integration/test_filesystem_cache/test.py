@@ -1236,6 +1236,113 @@ SETTINGS disk = disk(type = cache,
     )
 
 
+def test_evict_removes_files_without_key_lock(cluster):
+    # Shares the dedicated node: the failpoint pauses every eviction of the server.
+    node = cluster.instances["keep_up_push_fail"]
+    cache_name = "evict_without_key_lock"
+    failpoint = "file_cache_pause_eviction_after_removing_files"
+    node.query(
+        f"""
+DROP TABLE IF EXISTS test_evict_without_key_lock;
+
+CREATE TABLE test_evict_without_key_lock (a String)
+ENGINE = MergeTree() ORDER BY tuple()
+SETTINGS disk = disk(type = cache,
+            name = {cache_name},
+            max_size = '100Ki',
+            max_elements = 20,
+            max_file_segment_size = 10,
+            boundary_alignment = 10,
+            cache_policy = 'lru',
+            path = "test_evict_without_key_lock",
+            disk = hdd_blob),
+        min_bytes_for_wide_part = 10485760;
+    """
+    )
+
+    wait_for_cache_initialized(node, "test_evict_without_key_lock")
+
+    node.query("INSERT INTO test_evict_without_key_lock SELECT randomString(1000)")
+
+    select = "SELECT cityHash64(a) FROM test_evict_without_key_lock"
+    expected = node.query(f"{select} SETTINGS enable_filesystem_cache = 0")
+
+    # The data file has more file segments than `max_elements`, so every read of it has to evict.
+    assert node.query(select) == expected
+
+    def file_segments_without_file():
+        # `system.filesystem_cache` locks every key, so it returns only if the paused
+        # eviction holds no key lock. Only `DOWNLOADED` file segments: the file of
+        # a downloading one is renamed when the download completes.
+        file_segments = node.query(
+            f"""
+            SELECT key, file_segment_range_begin, cache_path FROM system.filesystem_cache
+            WHERE cache_name = '{cache_name}' AND state = 'DOWNLOADED'
+            ORDER BY key, file_segment_range_begin
+            """,
+            timeout=60,
+        ).splitlines()
+        if not file_segments:
+            return []
+        paths = " ".join(line.split("\t")[2] for line in file_segments)
+        missing = node.exec_in_container(
+            ["bash", "-c", f"for p in {paths}; do [ -e $p ] || echo $p; done"]
+        ).split()
+        return [line.split("\t") for line in file_segments if line.split("\t")[2] in missing]
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        evicting_read = executor.submit(node.query, select)
+
+        # Another cache of the node can pause at the failpoint as well, so wait for the state
+        # of this cache: a file segment which is still listed, with its file already deleted.
+        evicting = []
+        for _ in range(600):
+            evicting = file_segments_without_file()
+            if evicting:
+                break
+            time.sleep(0.1)
+        assert len(evicting) > 0
+
+        # An evicting file segment is left to its evictor.
+        for key, offset, _ in evicting:
+            node.query(
+                f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}' KEY {key} OFFSET {offset}",
+                timeout=60,
+            )
+        # A superset, not the same list: the first listing can precede the pause of the evictor.
+        still_listed = file_segments_without_file()
+        assert all(file_segment in still_listed for file_segment in evicting)
+
+        # An evicting file segment is a cache miss: the data comes from the source.
+        assert (
+            node.query(
+                f"{select} SETTINGS read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1",
+                timeout=60,
+            )
+            == expected
+        )
+    finally:
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        finally:
+            executor.shutdown(wait=True)
+
+    assert evicting_read.result(timeout=60) == expected
+    assert node.query(select) == expected
+    assert not node.contains_in_log("Expected path .*test_evict_without_key_lock")
+
+    node.query("DROP TABLE test_evict_without_key_lock SYNC")
+    node.query(f"SYSTEM DROP FILESYSTEM CACHE '{cache_name}'")
+    for _ in range(600):
+        if node.query(f"SELECT count() FROM system.filesystem_cache WHERE cache_name = '{cache_name}'") == "0\n":
+            break
+        time.sleep(0.1)
+    else:
+        assert False, "The cache is not empty after the table is dropped"
+
+
 def test_proactive_invalidated_entries_cleanup(cluster):
     node = cluster.instances["node"]
     cache_name = "proactive_invalidated_cleanup"
