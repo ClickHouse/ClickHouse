@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T16:18:50.858Z",
+          "updatedAt": "2026-12-04T16:33:00.838Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "es": {
-          "updatedAt": "2026-12-04T16:18:50.164Z",
+          "updatedAt": "2026-12-04T16:33:00.458Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "zh": {
-          "updatedAt": "2026-12-04T16:18:50.667Z",
+          "updatedAt": "2026-12-04T16:33:00.732Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T16:18:50.474Z",
+          "updatedAt": "2026-12-04T16:33:00.629Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ja": {
-          "updatedAt": "2026-12-04T16:18:50.279Z",
+          "updatedAt": "2026-12-04T16:33:00.519Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ru": {
-          "updatedAt": "2026-12-04T16:18:50.571Z",
+          "updatedAt": "2026-12-04T16:33:00.680Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ar": {
-          "updatedAt": "2026-12-04T16:18:50.763Z",
+          "updatedAt": "2026-12-04T16:33:00.784Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ko": {
-          "updatedAt": "2026-12-04T16:18:50.377Z",
+          "updatedAt": "2026-12-04T16:33:00.573Z",
           "fileName": "docs.json",
           "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         }
@@ -157955,47 +157955,47 @@
     },
     {
       "fileId": "d3624c4ae34026693bc4e9eb46925e7a6ea7a06bf28a9ee4f85ba2a80b6ff0ff",
-      "versionId": "efe9881066f21619b88470308714e14c617139625a003dec52dda9eb16aedf22",
+      "versionId": "58955464c2d4f8db21dc9c05143e239ec5ecda0d19017f1ebf3f25f0b4b5909a",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-03T10:08:45.751Z",
-          "fileName": "ja/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "20bb0858e0f7cee0a41a3889b1c71e6500666ad47010ae8a52c9022ace95b6b3"
+        "zh": {
+          "updatedAt": "2026-12-04T16:33:04.651Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
+          "postProcessHash": "fafdc14855e8cc7bf04b4f5265ec356a49ea459b16e094e3b71da270cdaa44b5"
         },
         "ru": {
-          "updatedAt": "2026-12-03T10:08:45.753Z",
+          "updatedAt": "2026-12-04T16:33:04.651Z",
           "fileName": "ru/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "80c402f9facab9f647dc15883aa79bc84c1839c1c25388e79a5bd71876abff22"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T10:08:45.788Z",
-          "fileName": "es/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "8abf37c6f7b2f4d47387faf76c39fb924de250977ca5989b86f1a7ab315902cb"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T10:08:45.792Z",
-          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "c2641225685b42f12b101276229bdeffdf30263a97692f09aaf34a9af93291a2"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T10:08:45.794Z",
-          "fileName": "fr/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "13902d127b58e5c1833a6372ac916fded54bb543fcbd0a494f1967158d655318"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T10:08:45.796Z",
-          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "575353e34f4f656c50114ebe1ea7c1aff52bd68381b146f1195c7d040b871cb6"
+          "postProcessHash": "5cc55efb0601fa56b883d01b87be1eb71f863fb833d6bf7ed84c12033cbce669"
         },
         "ar": {
-          "updatedAt": "2026-12-03T10:08:45.796Z",
+          "updatedAt": "2026-12-04T16:33:04.652Z",
           "fileName": "ar/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "1ba8c166a7a71b2d02755f41e70fe6ff2c13661d5cc534658d222f21d1e28440"
+          "postProcessHash": "e09b3fcfa950c515c57fb7d25c9a5e1f1640cf29b632a4f6aef3cc4d47a28fad"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T16:33:04.652Z",
+          "fileName": "fr/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
+          "postProcessHash": "a82ec96e700178c792d21eafee42c6c672291e1f856cd96d7c92707969c733d8"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T16:33:04.652Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
+          "postProcessHash": "73104c41c7da0a403566059bdeb7cb05095a773ee1e9057c45e09c34f91fcfa0"
         },
         "ko": {
-          "updatedAt": "2026-12-03T10:08:45.797Z",
+          "updatedAt": "2026-12-04T16:33:04.652Z",
           "fileName": "ko/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
-          "postProcessHash": "13803887f71d4cedda14f69988cf2d1a6c7c45383d2e73204bd4f1226a0e7161"
+          "postProcessHash": "7b79e5b72273261b3de268d857e96aaf4a6f9e06edc9cfcbabebad5e969f58c4"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T16:33:04.653Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
+          "postProcessHash": "71c02f2ad5ed11a2895df5e6eafa4a370ee36e726edf7b6c0ed34df55d650985"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T16:33:04.653Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx",
+          "postProcessHash": "c651fc38cc924d74436ea0e857d7ccc6c2e859dcd6de071c3e8b1b59b9f97196"
         }
       },
       "fileName": "resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic.mdx"
@@ -158143,47 +158143,47 @@
     },
     {
       "fileId": "49447c8e4c61bac70d18efea87cbb843ff71a01678059d02b583ba4b19f2befa",
-      "versionId": "89ccee56194b9f200b22888446053a989a15f8d8082b7b170fe5c09f85bcdb21",
+      "versionId": "90a993e1f123c15bdbe543e34decacfd3d76d72bca540294c8d2a0f4c0083828",
       "translations": {
+        "ko": {
+          "updatedAt": "2026-12-04T16:33:04.651Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
+          "postProcessHash": "21fea1e743a835bb4dfbf708a25376ce420eff94b6bd31433a6f4fc8609d8479"
+        },
         "ja": {
-          "updatedAt": "2026-12-03T10:08:45.760Z",
+          "updatedAt": "2026-12-04T16:33:04.652Z",
           "fileName": "ja/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "6b20b3e25e9563be086d51a906966c523f148e8f0b7b763ad9ce874d546e2a32"
+          "postProcessHash": "bc8e50b463dd156af60f04ee7d4ec3206fd186d207f99be461e7480ee3637f30"
         },
         "ar": {
-          "updatedAt": "2026-12-03T10:08:45.761Z",
+          "updatedAt": "2026-12-04T16:33:04.652Z",
           "fileName": "ar/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "c57da385e4f230affa4a97d8071fd037d1263e6373eae375bb2248dd16597f32"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T10:08:45.761Z",
-          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "4823a4a4e08c85f2abd9d474736b440a67e1d59017db71afacac21fcc07eeeac"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T10:08:45.789Z",
-          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "e3177efd22abf8c1dd6eecf4db2ee30cbfd1d57688500a3ce2ddc98a9c34c9bd"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T10:08:45.790Z",
-          "fileName": "ko/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "420172390092b07dabd9e2bbb6a840cf8ce220dd6595c6d4473538808c62d2b2"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T10:08:45.790Z",
-          "fileName": "ru/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "0c6f7eff140f8f7b1927f327c88f73916f080d39229f7cc25c18face53f09fe1"
+          "postProcessHash": "a2f71e52b9416af7130e5c9df8e19fab468d91d63a5cee09f3d4f3bd1a3103f9"
         },
         "es": {
-          "updatedAt": "2026-12-03T10:08:45.795Z",
+          "updatedAt": "2026-12-04T16:33:04.653Z",
           "fileName": "es/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "a77da8484bf482ef6dc6995ae81eb326cd3a4d99bf018d2e895e2884981167e4"
+          "postProcessHash": "45307de18c580e60c9cf7e0c9700ba518c439b8bf10e1ff8eb3cefba0ba2a319"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T16:33:04.653Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
+          "postProcessHash": "934c8af0eb59ec6c14659c82184a649e08807d76c8f25133514452918b7e547a"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T16:33:04.653Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
+          "postProcessHash": "afa4e214638325d9bc778051ac204fdf020d6e31c1f80420720d344c0d57ab1b"
         },
         "fr": {
-          "updatedAt": "2026-12-03T10:08:45.797Z",
+          "updatedAt": "2026-12-04T16:33:04.653Z",
           "fileName": "fr/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
-          "postProcessHash": "d6c4df3f425c1d969b10c7b70da9503856d11512bcac75172b9c9b8ae53b48af"
+          "postProcessHash": "e0870e674765e3914c396f39959c589c694d8555cc6a0b36764b8e28145f1e8d"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T16:33:04.653Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx",
+          "postProcessHash": "aced0dce16b29b30734fff7031c3ce2de1e38abc1f53401f0a4bc5c5a49fb6e1"
         }
       },
       "fileName": "resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials.mdx"

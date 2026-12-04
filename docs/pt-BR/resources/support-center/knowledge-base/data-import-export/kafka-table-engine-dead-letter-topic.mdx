@@ -41,7 +41,7 @@ SYSTEM STOP events_queue;
 
 Uma tabela `Kafka` começa a consumir assim que sua primeira visão materializada é criada. Sem esta etapa, a visão da etapa 3 consumiria sozinha as mensagens que aguardam no tópico ou que chegam durante a configuração: seu filtro descarta uma mensagem malformada, o deslocamento é confirmado e a visão de dead-letter da etapa 5 nunca recebe essa mensagem.
 
-3. Crie a tabela de destino e uma visão materializada que mantenha apenas as linhas interpretadas com sucesso:
+3. Crie a tabela de destino e uma visão materializada que mantenha apenas as linhas convertidas com sucesso:
 
 ```sql
 CREATE TABLE events
@@ -102,7 +102,7 @@ SYSTEM START events_queue;
 ```
 
 <Note>
-  `SYSTEM STOP` e `SYSTEM START` funcionam para tabelas `Kafka` a partir do ClickHouse 26.8. Consulte [Gerenciando a atividade em segundo plano](/pt-BR/reference/statements/system#managing-background-activity). O estado de parada não é preservado após um restart do servidor. Em versões anteriores, omita as etapas 2 e 6. Nesse caso, o consumo começa com a visão da etapa 3, e uma mensagem malformada consumida antes da criação da visão da etapa 5 não chega ao tópico de dead-letter. Por padrão, um grupo de consumidores sem offsets confirmados lê o tópico desde o início, o que inclui mensagens malformadas produzidas muito antes da configuração.
+  `SYSTEM STOP` e `SYSTEM START` funcionam para tabelas `Kafka` a partir do ClickHouse 26.7. Consulte [Gerenciando a atividade em segundo plano](/pt-BR/reference/statements/system#managing-background-activity). O estado de parada não é preservado após um restart do servidor. Em versões anteriores, omita as etapas 2 e 6. Nesse caso, o consumo começa com a visão da etapa 3, e uma mensagem malformada consumida antes da criação da visão da etapa 5 não chega ao tópico de dead-letter. Por padrão, um grupo de consumidores sem offsets confirmados lê o tópico desde o início, o que inclui mensagens malformadas produzidas muito antes da configuração.
 </Note>
 
 ## Resultado {#result}

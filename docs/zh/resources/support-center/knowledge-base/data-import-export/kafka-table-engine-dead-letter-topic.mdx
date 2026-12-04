@@ -102,7 +102,7 @@ SYSTEM START events_queue;
 ```
 
 <Note>
-  从 ClickHouse 26.8 起，`SYSTEM STOP` 和 `SYSTEM START` 可用于 `Kafka` 表。参见[管理后台活动](/zh/reference/statements/system#managing-background-activity)。停止状态在服务器重启后不会保留。如果使用更早的版本，请跳过第 2 步和第 6 步。这样一来，数据消费将从第 3 步创建视图时开始；在第 5 步的视图创建之前就被消费的格式错误消息不会进入 dead-letter topic。默认情况下，没有已提交偏移量的消费者组会从头开始读取该 topic，因此其中也包括早在本次设置之前就已生产的格式错误消息。
+  从 ClickHouse 26.7 起，`SYSTEM STOP` 和 `SYSTEM START` 可用于 `Kafka` 表。参见[管理后台活动](/zh/reference/statements/system#managing-background-activity)。停止状态在服务器重启后不会保留。如果使用更早的版本，请跳过第 2 步和第 6 步。这样一来，数据消费将从第 3 步创建视图时开始；在第 5 步的视图创建之前就被消费的格式错误消息不会进入 dead-letter topic。默认情况下，没有已提交偏移量的消费者组会从头开始读取该 topic，因此其中也包括早在本次设置之前就已生产的格式错误消息。
 </Note>
 
 ## 结果 {#result}

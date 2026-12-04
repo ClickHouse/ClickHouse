@@ -102,7 +102,7 @@ SYSTEM START events_queue;
 ```
 
 <Note>
-  `SYSTEM STOP` y `SYSTEM START` funcionan con las tables `Kafka` a partir de ClickHouse 26.8. Consulte [Gestión de la actividad en segundo plano](/es/reference/statements/system#managing-background-activity). El estado detenido no se conserva tras un reinicio del servidor. En versiones anteriores, omita los pasos 2 y 6. En ese caso, el consumo comienza con la vista del paso 3, y cualquier mensaje mal formado que se consuma antes de que exista la vista del paso 5 no llega al topic dead-letter. De forma predeterminada, un grupo de consumidores sin offsets confirmados lee el topic desde el principio, por lo que esto incluye mensajes mal formados que se produjeron mucho antes de la configuración.
+  `SYSTEM STOP` y `SYSTEM START` funcionan con las tables `Kafka` a partir de ClickHouse 26.7. Consulte [Gestión de la actividad en segundo plano](/es/reference/statements/system#managing-background-activity). El estado detenido no se conserva tras un reinicio del servidor. En versiones anteriores, omita los pasos 2 y 6. En ese caso, el consumo comienza con la vista del paso 3, y cualquier mensaje mal formado que se consuma antes de que exista la vista del paso 5 no llega al topic dead-letter. De forma predeterminada, un grupo de consumidores sin offsets confirmados lee el topic desde el principio, por lo que esto incluye mensajes mal formados que se produjeron mucho antes de la configuración.
 </Note>
 
 ## Resultado {#result}
