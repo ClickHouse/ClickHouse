@@ -65,6 +65,7 @@
                     {
                       "group": "November",
                       "pages": [
+                        "clickstack/observability/demo-days/2026/2026-11-20",
                         "clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
@@ -370,6 +371,7 @@
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "clickstack/managed-onboarding/tuning-clickstack-schema",
+            "clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "clickstack/observability/managed-onboarding/instrument-application",
             "clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "clickstack/observability/managed-onboarding/monitoring-kubernetes",
@@ -482,6 +484,7 @@
                     {
                       "group": "November",
                       "pages": [
+                        "clickstack/demo-days/2026/2026-11-20",
                         "clickstack/demo-days/2026/2026-11-12"
                       ]
                     },
