@@ -73,7 +73,6 @@ namespace DB
 {
 
 struct FormatSettings;
-struct CollectedStatistics;
 class ASTSelectQuery;
 
 class SystemLogs;
@@ -279,6 +278,7 @@ struct NamedSession;
 struct BackgroundTaskSchedulingSettings;
 
 #if USE_NLP
+    class SynonymsExtensions;
     class Lemmatizers;
 #endif
 
@@ -679,11 +679,6 @@ protected:
     bool skip_forced_projection_check = false;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
-
-    /// Whether a compound table identifier `a.b` may also be read as table `a.b` of the current database.
-    /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
-    /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
-    bool allow_compound_table_identifier_qualification = true;
     /// Set for the query of a `SQL SECURITY DEFINER` / `NONE` view or materialized view. It must not hand its reads to parallel
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
@@ -949,7 +944,6 @@ public:
         JEMALLOC_PERCPU_ARENA_DISABLED,
         OBSOLETE_MONGO_TABLE_DEFINITION,
         OBSOLETE_SETTINGS,
-        OBSOLETE_SETTINGS_USED,
         PROCESS_USER_MATCHES_DATA_OWNER,
         RABBITMQ_UNSUPPORTED_COLUMNS,
         REPLICATED_DB_WITH_ALL_GROUPS_CLUSTER_PREFIX,
@@ -990,8 +984,7 @@ public:
     void setUserScriptsPath(const String & path);
     void setDynamicUserDefinedExecutableFunctionsPath(const String & path);
 
-    /// Captures the plan of this query for `system.query_log`, collecting what `collected` asks for.
-    void enablePlanLogCapture(const CollectedStatistics & collected);
+    void enablePlanLogCapture();
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
     void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
@@ -1235,8 +1228,6 @@ public:
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
     std::shared_ptr<const ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector() const;
     std::shared_ptr<ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector();
-    /// Whether a function of the query took the collector: the functions over time series tags do so when they are built.
-    bool hasTimeSeriesTagsCollector() const;
 
     const QueryAccessInfo & getQueryAccessInfo() const { return *getQueryAccessInfoPtr(); }
     QueryAccessInfoPtr getQueryAccessInfoPtr() const { return query_access_info; }
@@ -1439,11 +1430,6 @@ public:
     /// Reset settings to the default in effect for them, which under an active `compatibility` is the value of that version.
     void resetSettingsToDefaultValue(const std::vector<String> & names);
 
-    /// Reports the obsolete settings among the ones a query reset to the default (e.g. `SET name = DEFAULT`),
-    /// as `applySettingChange` does for the changed ones. Not done by `resetSettingsToDefaultValue` itself,
-    /// because it is also used for internal resets, such as on scratch copies during constraint checks.
-    void reportObsoleteSettingsReset(const std::vector<String> & names) const;
-
     /// Returns the current constraints (can return null).
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfiles() const;
     void setSettingsConstraintsAndCurrentProfiles(std::shared_ptr<const SettingsConstraintsAndProfileIDs> constraints_and_profiles);
@@ -1479,6 +1465,7 @@ public:
     WasmModuleManager & getWasmModuleManager() const;
 
 #if USE_NLP
+    SynonymsExtensions & getSynonymsExtensions() const;
     Lemmatizers & getLemmatizers() const;
 #endif
 
@@ -2139,9 +2126,6 @@ public:
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
 
-    bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
-    void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
-
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }
 
@@ -2404,10 +2388,6 @@ private:
     void setSettingWithLock(std::string_view name, const Field & value, const std::lock_guard<ContextSharedMutex> & lock);
 
     void applySettingChangeWithLock(const SettingChange & change, const std::lock_guard<ContextSharedMutex> & lock);
-
-    /// Remembers an obsolete setting changed by a query or a settings profile for `system.warnings`, and logs a warning.
-    void reportObsoleteSettingChange(const SettingChange & change) const;
-    void reportObsoleteSettingUse(const String & name, const String & new_value) const;
 
     void applySettingsChangesWithLock(const SettingsChanges & changes, const std::lock_guard<ContextSharedMutex> & lock);
 

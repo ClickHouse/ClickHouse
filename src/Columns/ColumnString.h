@@ -235,13 +235,6 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    void insertFromEither(
-        const IColumn & src_true,
-        bool src_true_is_const,
-        const IColumn & src_false,
-        bool src_false_is_const,
-        const IColumn::Filter & condition) override;
-
     ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
 
     void filter(const Filter & filt) override;
@@ -318,7 +311,7 @@ public:
 
     bool structureEquals(const IColumn & rhs) const override
     {
-        return typeidEquals(typeid(rhs), typeid(ColumnString));
+        return typeid(rhs) == typeid(ColumnString);
     }
 
     Chars & getChars() { return chars; }

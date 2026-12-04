@@ -172,9 +172,6 @@ struct IdentifierResolveScope
     /// Valid only during table ALIAS columns resolve.
     AnalysisTableExpressionData * table_expression_data_for_alias_resolution = nullptr;
 
-    /// False inside stored SQL resolved in a scope of the reading query (`ALIAS` expressions): table names are read as written.
-    bool allow_compound_table_identifier_qualification = true;
-
     std::list<std::unordered_map<std::string, ColumnNodePtr> *> join_using_columns;
 
     /// CTE name to its definitions in declaration order (several only with `analyzer_compatibility_allow_cte_redefinition`)
@@ -206,10 +203,10 @@ struct IdentifierResolveScope
       * converted to Nullable (with ancestor types recomputed), and the key converted to Nullable itself.
       * This way the lookup uses exact comparison, including types.
       */
-    QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
+    QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
 
     /// With `group_by_use_nulls`, the columns that `if`/`multiIf` GROUP BY keys may collapse to; used only for correlated references.
-    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
+    QueryTreeNodePtrWithHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
 
     /** It's possible that after a JOIN, a column in the projection has a type different from the column in the source table.
       * (For example, after join_use_nulls or USING column cast to supertype)

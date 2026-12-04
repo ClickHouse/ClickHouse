@@ -10,6 +10,7 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
+#include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -564,12 +565,10 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     // maybe we detect a correct region
     if (!detect_region)
     {
-        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
+        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
         {
-            /// Also the explicit region: `getURIForRequest` takes the bucket's region from the request.
             request.overrideRegion(region);
-            if (region != explicit_region)
-                insertRegionOverride(bucket, region);
+            insertRegionOverride(bucket, region);
         }
     }
 
@@ -951,15 +950,11 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
         {
-            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
+            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
             {
-                /// Also the explicit region: the endpoint below takes the bucket's region from the request.
+                LOG_INFO(log, "Detected new region: {}", region);
                 request.overrideRegion(region);
-                if (region != explicit_region)
-                {
-                    LOG_INFO(log, "Detected new region: {}", region);
-                    insertRegionOverride(bucket, region);
-                }
+                insertRegionOverride(bucket, region);
             }
         }
 
@@ -1352,10 +1347,8 @@ void ClientCache::clearCache()
 
 ClientCacheRegistry & ClientCacheRegistry::instance()
 {
-    /// Never destroyed: an `S3::Client` owned by a static can outlive static destruction, and
-    /// `~Client` would then unregister from a destroyed registry. Reachable, so not a leak.
-    static ClientCacheRegistry * registry = new ClientCacheRegistry;
-    return *registry;
+    static ClientCacheRegistry registry;
+    return registry;
 }
 
 void ClientCacheRegistry::registerClient(const std::shared_ptr<ClientCache> & client_cache)
@@ -1582,10 +1575,6 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
     if (!credentials_configuration.forbid_implicit_credentials)
         credentials_configuration.use_environment_credentials =
             credentials_configuration.use_environment_credentials || (credentials.IsEmpty() && !credentials_configuration.role_arn.empty());
-
-    /// The web identity credentials provider calls STS in the region of this S3 client,
-    /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
-    credentials_configuration.s3_client_region = client_configuration.region;
 
     auto credentials_provider = getCredentialsProvider(client_configuration, credentials, credentials_configuration);
 

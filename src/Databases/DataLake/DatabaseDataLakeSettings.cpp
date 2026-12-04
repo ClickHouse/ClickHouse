@@ -9,11 +9,6 @@
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Common/Exception.h>
 
-#include <fmt/ranges.h>
-
-#include <algorithm>
-#include <array>
-
 namespace DB
 {
 
@@ -27,7 +22,7 @@ namespace ErrorCodes
 #define DATABASE_ICEBERG_RELATED_SETTINGS(DECLARE, ALIAS) \
     DECLARE(DatabaseDataLakeCatalogType, catalog_type, DatabaseDataLakeCatalogType::NONE, "Catalog type", 0) \
     DECLARE(SecretString, catalog_credential, "", "", 0) \
-    DECLARE(Bool, use_unity_catalog_v2, true, "Use the new Unity catalog implementation, which serves both Delta Lake and Iceberg tables. Only for catalog_type = 'unity'", 0) \
+    DECLARE(Bool, use_unity_catalog_v2, false, "Use the new Unity catalog implementation, which serves both Delta Lake and Iceberg tables. Only for catalog_type = 'unity'", 0) \
     DECLARE(Bool, vended_credentials, true, "Use vended credentials (storage credentials) from catalog", 0) \
     DECLARE(String, auth_scope, "PRINCIPAL_ROLE:ALL", "Authorization scope for client credentials or token exchange", 0) \
     DECLARE(String, oauth_server_uri, "", "OAuth server uri", 0) \
@@ -91,7 +86,7 @@ void DatabaseDataLakeSettings::applyChanges(const SettingsChanges & changes)
     impl->applyChanges(changes);
 }
 
-void DatabaseDataLakeSettings::loadFromQuery(const ASTStorage & storage_def, bool is_existing_definition)
+void DatabaseDataLakeSettings::loadFromQuery(const ASTStorage & storage_def, bool is_attach)
 {
     if (storage_def.settings)
     {
@@ -99,9 +94,8 @@ void DatabaseDataLakeSettings::loadFromQuery(const ASTStorage & storage_def, boo
         {
             for (const auto & change : storage_def.settings->changes)
             {
-                /// Only for a new definition, so that an existing one still loads.
-                if (!is_existing_definition)
-                    checkCanBeSetForDatabase(change.name);
+                if (!is_attach && change.name.starts_with("iceberg_") && change.name != "iceberg_timezone_for_timestamptz")
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting {} is used for storage. Please use the setting without `iceberg_` prefix", change.name);
                 if (change.name == "disk")
                     DiskFromAST::ensureDiskIsNotInline(change.value);
             }
@@ -127,42 +121,6 @@ SettingsChanges DatabaseDataLakeSettings::allChanged() const
 bool DatabaseDataLakeSettings::hasBuiltin(std::string_view name)
 {
     return DatabaseDataLakeSettingsImpl::hasBuiltin(name);
-}
-
-bool DatabaseDataLakeSettings::isDatabaseAndTableSetting(std::string_view name)
-{
-    const auto & accessor = DatabaseDataLakeSettingsTraits::Accessor::instance();
-    const size_t index = accessor.find(DatabaseDataLakeSettingsTraits::resolveName(name));
-    return index != static_cast<size_t>(-1) && accessor.isDatabaseAndTableSetting(index);
-}
-
-/// The settings of the data lake table engines that the database checks. The format settings, which it gives to all its
-/// tables too, and the obsolete settings, which do nothing, are not here.
-#define TABLE_ENGINE_SETTING_NAME(TYPE, NAME, ...) #NAME,
-static constexpr auto table_engine_settings
-    = std::to_array<std::string_view>({DATA_LAKE_STORAGE_RELATED_SETTINGS(TABLE_ENGINE_SETTING_NAME, TABLE_ENGINE_SETTING_NAME)});
-#undef TABLE_ENGINE_SETTING_NAME
-
-void DatabaseDataLakeSettings::checkCanBeSetForDatabase(std::string_view name)
-{
-    /// An unknown name is reported by `applyChanges`.
-    const std::string_view resolved_name = DatabaseDataLakeSettingsTraits::resolveName(name);
-    if (std::ranges::find(table_engine_settings, resolved_name) == table_engine_settings.end() || isDatabaseAndTableSetting(name))
-        return;
-
-    const auto & accessor = DatabaseDataLakeSettingsTraits::Accessor::instance();
-    Strings table_settings;
-    for (size_t i = 0; i < accessor.size(); ++i)
-    {
-        if (accessor.isDatabaseAndTableSetting(i))
-            table_settings.push_back(accessor.getName(i));
-    }
-    throw Exception(
-        ErrorCodes::BAD_ARGUMENTS,
-        "Table setting `{}` cannot be set for a `DataLakeCatalog` database. "
-        "The table settings that the database applies to all its tables are: {}",
-        name,
-        fmt::join(table_settings, ", "));
 }
 
 static const String & getSettingNameByOffset(size_t offset)

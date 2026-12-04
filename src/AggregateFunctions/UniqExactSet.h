@@ -11,7 +11,6 @@
 
 #include <base/getL2CacheSize.h>
 
-#include <array>
 #include <atomic>
 #include <memory>
 #include <utility>
@@ -122,39 +121,69 @@ public:
         }
     }
 
-    /// Prepares `places` for a parallel merge into the first one. If the sets have mixed levels or more than 6000 values on average
-    /// (#50748, #52973) and the merged set will be two-level, the destination is converted on the pool; the sources stay as they are.
-    /// A lone set with more than 6000 values is converted too: it can be a state kept for later merges.
+    /// In merge, if one of the lhs and rhs is twolevelset and the other is singlelevelset, then the singlelevelset will need to convertToTwoLevel().
+    /// It's not in parallel and will cost extra large time if the thread_num is large.
+    /// This method will convert all the SingleLevelSet to TwoLevelSet in parallel if the hashsets are not all singlelevel or not all twolevel.
+    /// Accepts a container of places and an accessor that returns `UniqExactSet *` for each element.
+    /// This avoids building an intermediate vector of pointers.
     template <typename Places, typename Accessor>
     static void parallelizeMergePrepare(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
     {
-        if (places.empty())
-            return;
+        UInt64 single_level_set_num = 0;
+        UInt64 all_single_hash_size = 0;
 
-        auto * first = accessor(places[0]);
-        if (!first->isSingleLevel())
-            return;
-
-        if (places.size() == 1)
-        {
-            if (first->size() > 6000 && !is_cancelled.load(std::memory_order_seq_cst))
-                first->convertToTwoLevel();
-            return;
-        }
-
-        size_t single_level_set_num = 0;
-        size_t total_size = 0;
         for (size_t i = 0; i < places.size(); ++i)
         {
-            const auto * set = accessor(places[i]);
-            if (set->isSingleLevel())
-                ++single_level_set_num;
-            total_size += set->size();
+            if (accessor(places[i])->isSingleLevel())
+                single_level_set_num ++;
         }
 
-        const bool mixed_levels = single_level_set_num < places.size();
-        if ((mixed_levels || total_size / places.size() > 6000) && worthConvertingToTwoLevel(total_size))
-            parallelizeMergeMultiScattered(std::array{first}, [](UniqExactSet * set) { return set; }, thread_pool, is_cancelled);
+        if (single_level_set_num == places.size())
+        {
+            for (size_t i = 0; i < places.size(); ++i)
+                all_single_hash_size += accessor(places[i])->size();
+        }
+
+        /// If all the hashtables are mixed by singleLevel and twoLevel, or all singleLevel (larger than 6000 for average value), they could be converted into
+        /// twoLevel hashtables in parallel and then merge together. please refer to the following PR for more details.
+        /// https://github.com/ClickHouse/ClickHouse/pull/50748
+        /// https://github.com/ClickHouse/ClickHouse/pull/52973
+        if ((single_level_set_num > 0 && single_level_set_num < places.size()) || ((all_single_hash_size/places.size()) > 6000))
+        {
+            /// The pool can be shared with concurrent callers (e.g. two-level buckets are merged in parallel),
+            /// so track and wait only for our own jobs: a bare `thread_pool.wait()` would also wait for
+            /// unrelated jobs and could steal their exceptions.
+            ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_CONVERT);
+            try
+            {
+                auto data_vec_atomic_index = std::make_shared<std::atomic_uint32_t>(0);
+                auto thread_func = [&places, &accessor, data_vec_atomic_index, &is_cancelled]()
+                {
+                    while (true)
+                    {
+                        if (is_cancelled.load(std::memory_order_seq_cst))
+                            return;
+
+                        const auto i = data_vec_atomic_index->fetch_add(1);
+                        if (i >= places.size())
+                            return;
+                        if (accessor(places[i])->isSingleLevel())
+                            accessor(places[i])->convertToTwoLevel();
+                    }
+                };
+                const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), single_level_set_num);
+                /// Reserve upfront, so `enqueueAndKeepTrack` cannot throw after a task is scheduled but before it is tracked.
+                runner.reserve(num_jobs);
+                for (size_t i = 0; i < num_jobs; ++i)
+                    runner.enqueueAndKeepTrack(thread_func, Priority{});
+            }
+            catch (...)
+            {
+                is_cancelled.store(true);
+                throw;
+            }
+            runner.waitForAllToFinishAndRethrowFirstError();
+        }
     }
 
     /// Batch merge multiple UniqExactSet into the first one in parallel.
@@ -168,13 +197,6 @@ public:
             return;
 
         auto * first = accessor(places[0]);
-
-        /// An empty destination adopts a large source by pointer in `merge`, without copying it.
-        if (places.size() == 2 && first->size() == 0)
-        {
-            first->merge(*accessor(places[1]), &thread_pool, &is_cancelled);
-            return;
-        }
 
         /// If not all are two-level, fall back to pairwise merge with thread pool.
         bool all_two_level = true;
@@ -195,10 +217,9 @@ public:
 
             /// The scattered merge costs an extra pass over the keys of the single-level sets, which only pays off
             /// if other threads of the pool help. When the pool is already busy (e.g. many groups of similar size
-            /// are merged concurrently, each one by its own thread), merge serially instead, unless the destination is two-level
-            /// (e.g. converted by `parallelizeMergePrepare`).
+            /// are merged concurrently, each one by its own thread), merge serially instead.
             /// `active` counts the running and the queued jobs; the check is racy, but it is only a heuristic.
-            if (worthConvertingToTwoLevel(total_size) && (first->isTwoLevel() || thread_pool.active() < thread_pool.getMaxThreads()))
+            if (worthConvertingToTwoLevel(total_size) && thread_pool.active() < thread_pool.getMaxThreads())
             {
                 parallelizeMergeMultiScattered(places, accessor, thread_pool, is_cancelled);
                 return;

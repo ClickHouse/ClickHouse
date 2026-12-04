@@ -717,14 +717,10 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     {
         table_structure = fetchTableStructure(*tx, table_name);
     }
-    catch (const Exception &)
-    {
-        throw;
-    }
     catch (...)
     {
-        throw Exception(ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
-                        "Cannot fetch structure of table {}: {}", table_name, getCurrentExceptionMessage(false));
+        tryLogCurrentException(log);
+        table_structure = std::make_unique<PostgreSQLTableStructure>();
     }
     if (!table_structure->physical_columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");

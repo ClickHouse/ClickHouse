@@ -29,7 +29,6 @@ namespace Setting
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
 extern const SettingsBool adaptive_aggregator_disable_thaw;
-extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
 extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
 extern const SettingsBool use_aggregation_memory_tracker;
 extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
@@ -299,7 +298,6 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*adaptive_aggregator_freeze_threshold_=*/settings[Setting::adaptive_aggregator_freeze_threshold],
             /*adaptive_aggregator_freeze_threshold_bytes_=*/settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
             /*adaptive_aggregator_disable_thaw_=*/settings[Setting::adaptive_aggregator_disable_thaw],
-            /*adaptive_aggregator_combine_arg_min_max_=*/settings[Setting::adaptive_aggregator_combine_arg_min_max],
             /*use_aggregation_memory_tracker_=*/settings[Setting::use_aggregation_memory_tracker]);
 
         auto merge_threads = settings[Setting::max_threads];
@@ -379,17 +377,16 @@ void LazyReadReplacingFinalSource::work()
     processors = Pipe::detachProcessors(std::move(pipe));
 }
 
-void LazyReadReplacingFinalSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyReadReplacingFinalSource::updatePipeline()
 {
-    update.to_add = std::move(processors);
-
     inputs.emplace_back(pipeline_output->getHeader(), this);
     connect(*pipeline_output, inputs.back());
     inputs.back().setNeeded();
 
     /// We need to retag the processors in order to track their execution time correctly in EXPLAIN ANALYZE
-    for (auto & processor : update.to_add)
+    for (auto & processor : processors)
         processor->inheritQueryPlanStepFromParent(*this, getQueryPlanStepGroup());
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 }

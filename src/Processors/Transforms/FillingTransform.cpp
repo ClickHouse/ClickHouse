@@ -199,7 +199,7 @@ template <typename T>
 static FillColumnDescription::StepFunction getStepFunction(
     IntervalKind::Kind kind, Int64 step, const DateLUTImpl & date_lut, UInt16 scale = DataTypeDateTime64::default_scale)
 {
-    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
     /// A day or week step over Date and Date32 is a plain addition of days, which the generic functions do in the
     /// storage type with wraparound (`INTERVAL 4294967297 DAY` over Date32 adds one day). Add the days exactly
@@ -224,7 +224,7 @@ static FillColumnDescription::StepFunction getStepFunction(
     {
 #define DECLARE_CASE(NAME) \
         case IntervalKind::Kind::NAME: \
-            return [step, scale, &date_lut, &utc_time_zone](Field & field, Int64 jumps_count) { \
+            return [step, scale, &date_lut](Field & field, Int64 jumps_count) { \
                 const auto value = static_cast<T>(field.safeGet<T>()); \
                 Int64 delta = 0; \
                 if (stepDeltaOverflows(IntervalKind::Kind::NAME, step, jumps_count, delta)) \
@@ -302,7 +302,7 @@ static FillColumnDescription::StepFunction getStepFunction(
         {
             const auto & step_dec = step.safeGet<DecimalField<Decimal64>>();
             Int64 converted_step = DecimalUtils::convertTo<Int64>(step_dec.getValue(), step_dec.getScale());
-            const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+            static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
             /// `FillingRow::doLongJump` multiplies the step by exponentially growing jump counts. The functions adding
             /// seconds and finer kinds to DateTime64 throw `DECIMAL_OVERFLOW` when the ticks do not fit Int64, and the
@@ -332,7 +332,7 @@ static FillColumnDescription::StepFunction getStepFunction(
             {
 #define DECLARE_CASE(NAME) \
                 case IntervalKind::Kind::NAME: \
-                    return [converted_step, &time_zone = date_time64->getTimeZone(), &utc_time_zone](Field & field, Int64 jumps_count) \
+                    return [converted_step, &time_zone = date_time64->getTimeZone()](Field & field, Int64 jumps_count) \
                     { \
                         auto field_decimal = field.safeGet<DecimalField<DateTime64>>(); \
                         const Int64 value = field_decimal.getValue().value; \
@@ -366,8 +366,7 @@ static FillColumnDescription::StepFunction getStepFunction(
         /// a value past `INT64_MAX` that the column can hold continues as a UInt64, so that the filling from an
         /// explicit FROM goes on like it does from a data value. Any other step wraps around in the carrier like
         /// for the other integer types, which `FillingRow` takes for passing the border of the filling.
-        /// Both the shift of a negative step and the step from a UInt64 cursor wrap around on purpose.
-        return [step_value = step.safeGet<Int64>()](Field & field, Int64 jumps_count) NO_SANITIZE_UNSIGNED_OVERFLOW
+        return [step_value = step.safeGet<Int64>()](Field & field, Int64 jumps_count)
         {
             const UInt64 shift = static_cast<UInt64>(step_value) * static_cast<UInt64>(jumps_count);
 
@@ -946,7 +945,7 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
                     if (last_row.size() > col_pos && !last_row[col_pos]->empty())
                         column->insertFrom(*last_row[col_pos], 0);
                     else
-                        name_type.type->insertDefaultInto(*column);
+                        column->insertDefault();
                 }
                 else /// take value from previous row of current chunk
                     column->insertFrom(*res_column, size - 1);
@@ -969,13 +968,6 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
 }
 
 using MutableColumnRawPtrs = VectorWithMemoryTracking<IColumn*>;
-
-static void insertTypeDefaults(const MutableColumnRawPtrs & dest, const VectorWithMemoryTracking<size_t> & positions, const Block & header)
-{
-    chassert(dest.size() == positions.size());
-    for (size_t i = 0, size = dest.size(); i < size; ++i)
-        header.getByPosition(positions[i]).type->insertDefaultInto(*dest[i]);
-}
 
 void FillingTransform::insertFromFillingRow(
     const MutableColumnRawPtrs & filling_columns,
@@ -1005,7 +997,8 @@ void FillingTransform::insertFromFillingRow(
             interpolate_column->insertDefault();
     }
 
-    insertTypeDefaults(other_columns, other_column_positions, input.getHeader());
+    for (auto * other_column : other_columns)
+        other_column->insertDefault();
 
     filling_row_inserted = true;
 }
@@ -1122,7 +1115,8 @@ bool FillingTransform::generateSuffixIfNeeded(
         if (!last_range_sort_prefix.empty())
             copyRowFromColumns(res_sort_prefix_columns, last_range_sort_prefix, 0);
         else
-            insertTypeDefaults(res_sort_prefix_columns, sort_prefix_positions, input.getHeader());
+            for (auto * sort_prefix_column : res_sort_prefix_columns)
+                sort_prefix_column->insertDefault();
     }
 
     bool filling_row_changed = false;
@@ -1145,7 +1139,8 @@ bool FillingTransform::generateSuffixIfNeeded(
         if (!last_range_sort_prefix.empty())
             copyRowFromColumns(res_sort_prefix_columns, last_range_sort_prefix, 0);
         else
-            insertTypeDefaults(res_sort_prefix_columns, sort_prefix_positions, input.getHeader());
+            for (auto * sort_prefix_column : res_sort_prefix_columns)
+                sort_prefix_column->insertDefault();
     }
     /// new valid filling row was generated but not inserted
     if (filling_row_changed)

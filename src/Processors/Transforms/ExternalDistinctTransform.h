@@ -17,7 +17,6 @@
 namespace DB
 {
 
-class AdaptiveDistinctKeyCounter;
 class BufferingFromFileSource;
 class BufferingToFileSink;
 class DistinctSortedTransform;
@@ -49,8 +48,6 @@ class ExternalDistinctTransform final : public IProcessor
 public:
     /// A non-null `shared_set_bytes_` reports memory snapshots to `DistinctLimitsCheckingTransform`, which
     /// enforces the limits across all streams. In that mode, `set_size_limits_` must be unlimited.
-    /// A non-null `estimated_keys_` sums the distinct keys of the transforms sharing it, which hold disjoint keys
-    /// (exact while hashing, estimated after a spill), and holds the row limit of `key_limits_` against that sum.
     ExternalDistinctTransform(
         SharedHeader header_,
         const SizeLimits & set_size_limits_,
@@ -62,9 +59,7 @@ public:
         size_t max_block_size_rows_,
         size_t preferred_block_bytes_,
         bool preserve_input_order_,
-        DistinctSetMemoryTracker::SharedCounter shared_set_bytes_ = nullptr,
-        const SizeLimits & key_limits_ = {},
-        DistinctSetMemoryTracker::SharedCounter estimated_keys_ = nullptr);
+        DistinctSetMemoryTracker::SharedCounter shared_set_bytes_ = nullptr);
 
     ~ExternalDistinctTransform() override;
 
@@ -72,7 +67,7 @@ public:
 
     Status prepare() override;
     void work() override;
-    void updatePipeline(PipelineUpdate & update) override;
+    PipelineUpdate updatePipeline() override;
 
     std::span<ISpillable * const> getSpillables() override { return {&spillable_ptr, 1}; }
     ProcessorMemoryStats getMemoryStats() const;
@@ -252,8 +247,6 @@ private:
     size_t estimateRunWriteMemory(size_t rows, size_t allocated_bytes) const;
     size_t selectTailSpillPrefix(const CollectingInput & collecting) const;
     void consumeMerged(Merging & merging);
-    void countKeys(const Chunk & chunk, const Block & header);
-    void checkEstimatedKeys(UInt64 own_keys);
 
     PreparedRun prepareRun(
         SharedHeader header, Chunks chunks, size_t bytes, const SortDescription & description, MergeSorter::Mode mode);
@@ -268,13 +261,9 @@ private:
 
     /// Outlives the state that owns the set and its suppression-key extractor.
     DistinctSetMemoryTracker set_memory;
-    DistinctSetMemoryTracker estimated_keys;
     State state;
     const UInt64 limit_hint;
     const SizeLimits set_size_limits;
-    const SizeLimits key_limits;
-    std::unique_ptr<AdaptiveDistinctKeyCounter> key_counter;
-    bool key_limit_reached = false;
     const size_t max_bytes_before_external_distinct;
     TemporaryDataOnDiskScopePtr tmp_data;
     const size_t min_free_disk_space;

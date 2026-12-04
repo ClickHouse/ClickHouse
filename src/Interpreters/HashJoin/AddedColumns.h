@@ -39,18 +39,26 @@ struct JoinOnKeyColumns
     JoinOnKeyColumns(
         const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
 
+    [[nodiscard]] bool isRowFiltered(size_t i) const
+    {
+        return join_mask_column.isRowFiltered(i);
+    }
+
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
     /// row instead of two checks. Returns the skip bytes (indexed by source-block row,
-    /// 1 = skip). Without an ON-section condition it returns the null map itself, with no
-    /// copy, or nullptr when the keys are not nullable either: then no row is skipped.
-    /// With a condition it fills `buffer` with the merged null-and-mask bytes of every
-    /// row of the block.
-    const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
+    /// 1 = skip), prepared once per call: without an ON-section condition the null map is
+    /// returned directly, no copy (nullptr when the keys are not nullable either = no row
+    /// is skipped); with one, `buffer` is filled with the merged null-and-mask bytes.
+    /// Only the positions the caller will probe are written (continuation chunks
+    /// visit a subset of the source block); the rest of `buffer` stays
+    /// uninitialized and must not be read.
+    const UInt8 * buildRowSkipData(IColumn::Filter & buffer, size_t range_begin, size_t range_size) const;
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
+const UInt8 * buildRowSkipData(
+    ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, size_t range_begin, size_t range_size);
 
 struct LazyOutput
 {
@@ -144,12 +152,14 @@ public:
         const Block & block_with_columns_to_add,
         const Block & saved_block_sample,
         const HashJoin & join,
-        const IColumn * left_asof_key_,
+        std::vector<JoinOnKeyColumns> && join_on_keys_,
         ExpressionActionsPtr additional_filter_expression_,
         const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos_,
+        bool is_asof_join,
         bool is_join_get_,
         bool record_refs_for_stats)
         : left_block(left_block_.getSourceBlock())
+        , join_on_keys(join_on_keys_)
         , additional_filter_expression(additional_filter_expression_)
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
         , rows_to_add(left_block_.rows())
@@ -157,7 +167,7 @@ public:
         , is_join_get(is_join_get_)
     {
         size_t num_columns_to_add = block_with_columns_to_add.columns();
-        if (left_asof_key_)
+        if (is_asof_join)
             ++num_columns_to_add;
 
         record_row_refs = num_columns_to_add > 0 || record_refs_for_stats;
@@ -182,11 +192,12 @@ public:
                 addColumn(src_column);
         }
 
-        if (left_asof_key_)
+        if (is_asof_join)
         {
+            chassert(join_on_keys.size() == 1);
             const ColumnWithTypeAndName & right_asof_column = join.rightAsofKeyColumn();
             addColumn(right_asof_column);
-            left_asof_key = left_asof_key_;
+            left_asof_key = join_on_keys[0].key_columns.back();
         }
 
         for (auto & tn : lazy_output.type_name)
@@ -222,21 +233,13 @@ public:
     ALWAYS_INLINE void appendFromBlock(UInt64 ref_word)
     {
 #ifndef NDEBUG
-        checkColumnsOfRef(ref_word);
+        /// `ref_word` may be an inline single ref or a list word (pointer + count); firstWord yields
+        /// the head ref of either, whose block is valid for the column-structure assertion.
+        checkColumns(*lazy_output.stored_columns[refWordBlockNo(RowRefList::fromWord(ref_word).firstWord())]);
 #endif
         if (record_row_refs)
             lazy_output.addRef(ref_word);
     }
-
-#ifndef NDEBUG
-    /// Checks that the columns of the stored block of `ref_word` fit the added columns.
-    void checkColumnsOfRef(UInt64 ref_word)
-    {
-        /// `ref_word` may be an inline single ref or a list word (pointer + count); firstWord yields
-        /// the head ref of either, whose block is valid for the column-structure assertion.
-        checkColumns(*lazy_output.stored_columns[refWordBlockNo(RowRefList::fromWord(ref_word).firstWord())]);
-    }
-#endif
 
     void appendDefaultRow()
     {
@@ -246,7 +249,11 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
+    /// `PreSelectedRows` returns false. It keeps one ref per right row for the additional filter.
+    static constexpr bool appendsWholeKey() { return true; }
+
     Block left_block;
+    std::vector<JoinOnKeyColumns> join_on_keys;
     ExpressionActionsPtr additional_filter_expression;
     const std::vector<std::pair<size_t, size_t>> & additional_filter_required_rhs_pos;
 
@@ -299,7 +306,7 @@ private:
               * and
               * ColumnLowCardinality(size = 0, UInt16(size = 0), ColumnUnique(size = 1, String(size = 1)))
               */
-            if (!typeidEquals(typeid(*dest_column), typeid(*column_from_block)))
+            if (typeid(*dest_column) != typeid(*column_from_block))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Columns {} and {} have different types {} and {}",
                                 dest_column->getName(), column_from_block->getName(),
                                 demangle(typeid(*dest_column).name()), demangle(typeid(*column_from_block).name()));
