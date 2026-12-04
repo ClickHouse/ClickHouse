@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
@@ -66,13 +67,13 @@ VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquiJoinKey
 }
 
 /// Keep in sync with what `optimizePrimaryKeyConditionAndLimit` walks up through, or the copy never prunes
-/// A stateful function would see fewer rows if the copy pruned the read below it
+/// A function sensitive to evaluation count would see fewer rows if the copy pruned the read below it
 bool isTransparentForPropagation(const IQueryPlanStep * step)
 {
     if (const auto * expr = typeid_cast<const ExpressionStep *>(step))
-        return !expr->getExpression().hasArrayJoin() && !hasRowDependentFunctions(expr->getExpression());
+        return !expr->getExpression().hasArrayJoin() && !isSensitiveToEvaluationCount(expr->getExpression());
     if (const auto * filter = typeid_cast<const FilterStep *>(step))
-        return !hasRowDependentFunctions(filter->getExpression());
+        return !isSensitiveToEvaluationCount(filter->getExpression());
     return false;
 }
 
@@ -114,9 +115,9 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
 
     const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
     /// The reader's own filters also run only on the rows the copy leaves
-    if (const auto prewhere_info = source.getPrewhereInfo(); prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions))
+    if (const auto prewhere_info = source.getPrewhereInfo(); prewhere_info && isSensitiveToEvaluationCount(prewhere_info->prewhere_actions))
         return {};
-    if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
+    if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && isSensitiveToEvaluationCount(row_level_filter->actions))
         return {};
 
     if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(read->step.get()))
@@ -272,7 +273,7 @@ size_t tryPropagateToSide(
     if (!source_filter)
         return 0;
     /// The join's own expressions also run on the rows the copy leaves
-    if (hasRowDependentFunctions(typeid_cast<const JoinStepLogical &>(*join_node->step).getActionsDAG()))
+    if (isSensitiveToEvaluationCount(typeid_cast<const JoinStepLogical &>(*join_node->step).getActionsDAG()))
         return 0;
     const auto prunable_columns = getTargetPrunableColumns(target_root, substitution);
     if (prunable_columns.empty())
@@ -341,8 +342,8 @@ size_t tryPropagateFromFilterAboveAsofJoin(QueryPlan::Node * filter_node, QueryP
     const auto * filter = typeid_cast<const FilterStep *>(filter_node->step.get());
     if (!filter || filter_node->children.size() != 1)
         return 0;
-    /// The filter's other conjuncts then see fewer rows, which a stateful function would notice
-    if (filter->getExpression().hasStatefulFunctions())
+    /// The filter's other conjuncts then see fewer rows
+    if (isSensitiveToEvaluationCount(filter->getExpression()))
         return 0;
     auto * join_node = filter_node->children.front();
     const auto * join = typeid_cast<const JoinStepLogical *>(join_node->step.get());

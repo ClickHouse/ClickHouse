@@ -789,6 +789,65 @@ WITH
 SELECT 'asof stateful row policy', with_pass = without_pass;
 DROP ROW POLICY prop_asof_sr_policy ON prop_asof_sr;
 
+-- `sleepEachRow` throws `TOO_SLOW` by the number of rows it sees: 1 = nothing is copied below the filter
+SELECT 'asof side effect filter not copied',
+       countIf(explain LIKE '%ilter column:%sym = %s7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_trades AS t
+    ASOF JOIN prop_asof_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+    WHERE sleepEachRow(0.3) = 0 AND q.sym = 's7'
+    SETTINGS join_algorithm = 'hash'
+);
+
+-- Only the side without it gets a copy
+SELECT 'asof side effect input rhs where',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT k, toUInt64(sleepEachRow(0.3)) AS ts FROM prop_asof_sr) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE q.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT k, z AS ts FROM prop_asof_sr) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE q.k = 7 SETTINGS join_algorithm = 'hash'));
+
+SELECT 'asof side effect input lhs where',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT k, toUInt64(sleepEachRow(0.3)) AS ts FROM prop_asof_sr) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT k, z AS ts FROM prop_asof_sr) AS q
+              ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'full_sorting_merge'));
+
+SELECT 'asof side effect read filters and join',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT * FROM prop_asof_sr PREWHERE sleepEachRow(0.3) = 0) AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE q.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN (SELECT * FROM prop_asof_sr WHERE sleepEachRow(0.3) = 0) AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE q.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q
+              ON t.k = q.k AND t.ts >= q.z + sleepEachRow(0.3) WHERE q.k = 7 SETTINGS join_algorithm = 'hash'));
+
+CREATE ROW POLICY prop_asof_sr_policy ON prop_asof_sr USING sleepEachRow(0.3) = 0 TO ALL;
+SELECT 'asof side effect row policy',
+       countIf(explain LIKE '%ilter column:%k = 7%')
+FROM (
+    EXPLAIN PLAN actions=1
+    SELECT count()
+    FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.z
+    WHERE t.k = 7
+    SETTINGS join_algorithm = 'full_sorting_merge'
+);
+DROP ROW POLICY prop_asof_sr_policy ON prop_asof_sr;
+
 -- And when the reader numbers the rows to fill a column the part does not have
 ALTER TABLE prop_asof_sr ADD COLUMN ts UInt64 DEFAULT rowNumberInAllBlocks();
 WITH
