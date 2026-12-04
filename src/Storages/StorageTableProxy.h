@@ -270,6 +270,9 @@ public:
             return;
         }
 
+        /// A storage that cannot be built is dropped by the database engine alone, so that a broken table can be
+        /// dropped. A storage that was built must clean up like a loaded one: an exception from its `drop`
+        /// propagates, so `DatabaseOnDisk::dropTable` rolls back and `DatabaseCatalog::dropTableFinally` retries.
         auto storage = tryGetNestedForDrop();
         if (!storage)
         {
@@ -277,15 +280,7 @@ public:
             return;
         }
 
-        try
-        {
-            storage->drop();
-        }
-        catch (...)
-        {
-            LOG_WARNING(log, "Failed to drop table: {}. Data cleanup will be handled by the database engine.",
-                        getCurrentExceptionMessage(false));
-        }
+        storage->drop();
     }
 
     void read(
