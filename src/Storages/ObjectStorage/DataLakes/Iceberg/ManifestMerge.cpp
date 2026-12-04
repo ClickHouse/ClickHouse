@@ -190,20 +190,24 @@ void ManifestCompactionSearcher::addManifest(const ManifestFileCacheKey & manife
         manifests.push_back({manifest, std::move(*partition)});
 }
 
-ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(
-    const Row & partition, const std::function<bool(const ManifestFileCacheKey &)> & can_merge) const
+ManifestsToMerge ManifestCompactionSearcher::getManifestsForMerge(const Row & partition, const ReadManifestIfMergeable & read_if_mergeable) const
 {
-    ManifestFileCacheKeys result;
+    const auto candidates_count = std::ranges::count_if(manifests, [&](const auto & candidate) { return isSamePartition(candidate.partition, partition); });
+    if (static_cast<size_t>(candidates_count) + 1 < settings.min_count_to_merge)
+        return {};
+
+    ManifestsToMerge result;
     size_t total_size = 0;
     for (auto it = manifests.rbegin(); it != manifests.rend(); ++it)
     {
         if (!isSamePartition(it->partition, partition))
             continue;
-        if (!can_merge(it->manifest))
+        auto files = read_if_mergeable(it->manifest);
+        if (!files)
             continue;
         if (total_size + it->manifest.manifest_file_byte_size > settings.target_size_bytes)
             break;
-        result.push_back(it->manifest);
+        result.push_back({it->manifest, std::move(*files)});
         total_size += it->manifest.manifest_file_byte_size;
     }
     if (result.size() + 1 < settings.min_count_to_merge)
@@ -211,7 +215,7 @@ ManifestFileCacheKeys ManifestCompactionSearcher::getManifestsForMerge(
     return result;
 }
 
-bool canMergeManifest(
+std::optional<ManifestFileIterator::ManifestFileEntriesHandle> readManifestIfMergeable(
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
@@ -223,10 +227,10 @@ bool canMergeManifest(
     auto log = getLogger("IcebergManifestMerge");
     auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
     if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
-        return false;
+        return std::nullopt;
     auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
     const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
-    return std::none_of(
+    const bool mergeable = std::none_of(
         files.begin(),
         files.end(),
         [&](const auto & file)
@@ -234,20 +238,16 @@ bool canMergeManifest(
             return file->resolved_schema_id != schema_id || Poco::icompare(file->parsed_entry->file_format, file_format) != 0
                 || !isSamePartition(file->normalized_partition_key_value, partition);
         });
+    if (!mergeable)
+        return std::nullopt;
+    return files_handle;
 }
 
-void mergeManifests(
-    Manifest & target,
-    const ManifestFileCacheKeys & manifests,
-    Int32 schema_id,
-    const PersistentTableComponents & persistent_table_components,
-    ObjectStoragePtr object_storage,
-    ContextPtr context)
+void mergeManifests(Manifest & target, const ManifestsToMerge & manifests)
 {
     auto log = getLogger("IcebergManifestMerge");
-    for (const auto & manifest : manifests)
+    for (const auto & [manifest, files_handle] : manifests)
     {
-        auto files_handle = getManifestFileEntriesHandle(object_storage, persistent_table_components, context, log, manifest, schema_id);
         const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
         for (const auto & file : files)
             target.addEntry(makeExistingManifestEntry(*file, manifest));

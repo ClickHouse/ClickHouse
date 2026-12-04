@@ -8,8 +8,10 @@
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -35,6 +37,16 @@ struct ManifestMergeSettings
 
 std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::Object::Ptr & metadata, const Settings & settings);
 
+struct ManifestToMerge
+{
+    ManifestFileCacheKey manifest;
+    ManifestFileIterator::ManifestFileEntriesHandle files;
+};
+
+using ManifestsToMerge = VectorWithMemoryTracking<ManifestToMerge>;
+using ReadManifestIfMergeable
+    = std::function<std::optional<ManifestFileIterator::ManifestFileEntriesHandle>(const ManifestFileCacheKey &)>;
+
 class ManifestCompactionSearcher
 {
 public:
@@ -42,7 +54,7 @@ public:
 
     void addManifest(const ManifestFileCacheKey & manifest);
 
-    ManifestFileCacheKeys getManifestsForMerge(const Row & partition, const std::function<bool(const ManifestFileCacheKey &)> & can_merge) const;
+    ManifestsToMerge getManifestsForMerge(const Row & partition, const ReadManifestIfMergeable & read_if_mergeable) const;
 
 private:
     struct SinglePartitionManifest
@@ -57,7 +69,7 @@ private:
     std::vector<SinglePartitionManifest> manifests;
 };
 
-bool canMergeManifest(
+std::optional<ManifestFileIterator::ManifestFileEntriesHandle> readManifestIfMergeable(
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
@@ -68,11 +80,7 @@ bool canMergeManifest(
 
 void mergeManifests(
     Manifest & target,
-    const ManifestFileCacheKeys & manifests,
-    Int32 schema_id,
-    const PersistentTableComponents & persistent_table_components,
-    ObjectStoragePtr object_storage,
-    ContextPtr context);
+    const ManifestsToMerge & manifests);
 
 }
 

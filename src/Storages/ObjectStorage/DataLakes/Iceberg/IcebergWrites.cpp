@@ -1093,12 +1093,12 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
-                                return Iceberg::canMergeManifest(
+                                return Iceberg::readManifestIfMergeable(
                                     candidate, partition_key, schema_id, write_format, persistent_table_components, object_storage, context);
                             });
-                        Iceberg::mergeManifests(manifest, manifests_to_merge, schema_id, persistent_table_components, object_storage, context);
+                        Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
-                            merged_manifests.insert(merged_manifest.manifest_file_path.serialize());
+                            merged_manifests.insert(merged_manifest.manifest.manifest_file_path.serialize());
                         manifests_merged_from_parent |= !manifests_to_merge.empty();
                     }
                     writeManifest(std::move(manifest), new_snapshot);
