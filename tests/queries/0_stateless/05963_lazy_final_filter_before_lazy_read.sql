@@ -66,5 +66,21 @@ SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL 
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1;
 
+-- The read applies `PREWHERE` before `WHERE`, so `WHERE` is not calculated for the old row with `x = 0`.
+-- Without short-circuit evaluation, one conjunction of the two predicates would calculate it and throw an exception.
+SELECT 'PREWHERE and WHERE that can throw';
+DROP TABLE IF EXISTS t_lazy_final_filter_stages;
+CREATE TABLE t_lazy_final_filter_stages (k UInt8, ver UInt8, keep UInt8, x UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+SYSTEM STOP MERGES t_lazy_final_filter_stages;
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 1, 0, 0);
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 2, 1, 1);
+SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
+SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable')
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+DROP TABLE t_lazy_final_filter_stages;
+
 DROP TABLE t_lazy_final_filter;
 DROP TABLE t_lazy_final_filter_no_version;

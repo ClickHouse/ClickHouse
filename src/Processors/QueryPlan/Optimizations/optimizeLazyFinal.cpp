@@ -418,6 +418,7 @@ static std::shared_ptr<const ActionsDAG> buildFilterForNewestRows(
     const FilterStep * filter_step,
     const NameSet & filter_derived_inputs,
     const std::function<bool(const String &)> & is_storage_column,
+    bool short_circuit_function_evaluation_disabled,
     const ContextPtr & context)
 {
     /// In the order in which the read applies them: a later predicate can use a column that an earlier one calculates.
@@ -463,6 +464,12 @@ static std::shared_ptr<const ActionsDAG> buildFilterForNewestRows(
         has_nullable |= isNullableOrLowCardinalityNullable(node->result_type);
         predicates.push_back(node);
     }
+
+    /// The read applies the predicates in stages: a later predicate is not calculated for a row that an earlier
+    /// one dropped, e.g. a row that the row policy hides, and so it cannot throw an exception for such a row.
+    /// The conjunction keeps this only with short-circuit evaluation of `and`.
+    if (predicates.size() > 1 && short_circuit_function_evaluation_disabled)
+        return nullptr;
 
     const auto * result = predicates.front();
     if (predicates.size() > 1)
@@ -894,7 +901,9 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
 
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
-    shared_state->filter_dag = buildFilterForNewestRows(*reading_step, filter_step, filter_derived_inputs, is_storage_column, context);
+    shared_state->filter_dag = buildFilterForNewestRows(
+        *reading_step, filter_step, filter_derived_inputs, is_storage_column,
+        optimization_settings.short_circuit_function_evaluation_disabled, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
     /// checks if enough marks were filtered, and signals.
