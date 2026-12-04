@@ -2,8 +2,15 @@
 
 #include <Common/Geometry/Interrupt.h>
 
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
+#include <iterator>
+#include <limits>
 
 namespace DB::Geo
 {
@@ -233,6 +240,146 @@ void writeCoordinate(Float64 value, int max_decimal_digits, String & out)
         appendFixed(decimal, max_decimal_digits, is_negative, out);
     else
         appendExponential(decimal, max_decimal_digits, is_negative, out);
+}
+
+namespace
+{
+
+/// `fmt` calculates at most 767 significant digits of a number in the fixed notation, which is the most that
+/// a `Float64` has, and writes nothing after them. So a number with digits before the decimal point comes out with
+/// fewer digits after the point than were asked for, and the digits of a small number are cut at the 767th place.
+/// A `Float64` has at most 309 digits before the point: up to this many digits after the point are all there.
+constexpr size_t MAX_FIXED_DIGITS_OF_FMT = 400;
+
+/// Appends the digits of the integer `mantissa * 5^power_of_five * 2^power_of_two`, the most significant one first.
+/// One of the powers is zero: the integer is a `Float64` without its decimal point.
+void appendDigitsOfProduct(UInt64 mantissa, size_t power_of_five, size_t power_of_two, String & out)
+{
+    /// The integer is groups of nine decimal digits, the least significant group first.
+    /// The longest one is 2^53 * 5^1074, of 767 digits.
+    constexpr UInt64 group = 1000000000;
+    std::array<UInt32, 96> groups{};
+    size_t size = 0;
+    for (UInt64 rest = mantissa; rest != 0; rest /= group)
+        groups[size++] = static_cast<UInt32>(rest % group);
+
+    /// A group times a factor of 31 bits, with the carry, is less than 2^64.
+    const auto multiply = [&](UInt64 factor)
+    {
+        UInt64 carry = 0;
+        for (size_t i = 0; i < size; ++i)
+        {
+            const UInt64 product = groups[i] * factor + carry;
+            groups[i] = static_cast<UInt32>(product % group);
+            carry = product / group;
+        }
+        for (; carry != 0; carry /= group)
+            groups[size++] = static_cast<UInt32>(carry % group);
+    };
+
+    constexpr size_t fives_at_once = 13;
+    constexpr UInt64 power_of_five_at_once = 1220703125;
+    for (; power_of_five >= fives_at_once; power_of_five -= fives_at_once)
+        multiply(power_of_five_at_once);
+    for (; power_of_five > 0; --power_of_five)
+        multiply(5);
+
+    constexpr size_t twos_at_once = 30;
+    for (; power_of_two >= twos_at_once; power_of_two -= twos_at_once)
+        multiply(1ULL << twos_at_once);
+    if (power_of_two > 0)
+        multiply(1ULL << power_of_two);
+
+    if (size == 0)
+    {
+        out += '0';
+        return;
+    }
+
+    fmt::format_to(std::back_inserter(out), "{}", groups[size - 1]);
+    for (size_t i = size - 1; i > 0; --i)
+        fmt::format_to(std::back_inserter(out), "{:09}", groups[i - 1]);
+}
+
+/// The fixed notation with any number of digits: the decimal digits of a binary number are the digits of an integer.
+NO_INLINE void writeLongFixedNotation(Float64 value, size_t digits_after_point, String & out)
+{
+    if (std::signbit(value))
+        out += '-';
+
+    /// The number is `mantissa * 2^exponent`, and the mantissa is odd or zero.
+    int exponent = 0;
+    constexpr int bits = std::numeric_limits<Float64>::digits;
+    UInt64 mantissa = static_cast<UInt64>(std::ldexp(std::frexp(std::abs(value), &exponent), bits));
+    exponent -= bits;
+    if (mantissa == 0)
+    {
+        exponent = 0;
+    }
+    else
+    {
+        const int zeros = std::countr_zero(mantissa);
+        mantissa >>= zeros;
+        exponent += zeros;
+    }
+
+    /// With a negative exponent it is `mantissa * 5^-exponent / 10^-exponent`:
+    /// the last `-exponent` digits of the integer are the ones after the decimal point.
+    const size_t fraction = exponent < 0 ? static_cast<size_t>(-exponent) : 0;
+    const size_t begin = out.size();
+    appendDigitsOfProduct(mantissa, fraction, exponent > 0 ? static_cast<size_t>(exponent) : 0, out);
+
+    /// A number below one has a zero before the point and zeros after it.
+    if (out.size() - begin <= fraction)
+        out.insert(begin, begin + fraction + 1 - out.size(), '0');
+    size_t point = out.size() - fraction;
+
+    if (digits_after_point >= fraction)
+    {
+        out.append(digits_after_point - fraction, '0');
+    }
+    else
+    {
+        /// The digits that are not written round the last one that is: a half to even, as `printf` does it.
+        const size_t end = point + digits_after_point;
+        bool is_rounded_up = out[end] > '5';
+        if (out[end] == '5')
+            is_rounded_up = out.find_first_not_of('0', end + 1) != String::npos || (out[end - 1] - '0') % 2 == 1;
+        out.resize(end);
+
+        if (is_rounded_up)
+        {
+            size_t pos = end;
+            while (pos > begin && out[pos - 1] == '9')
+                out[--pos] = '0';
+            if (pos > begin)
+            {
+                ++out[pos - 1];
+            }
+            else
+            {
+                out.insert(begin, 1, '1');
+                ++point;
+            }
+        }
+    }
+
+    if (digits_after_point > 0)
+        out.insert(point, 1, '.');
+}
+
+}
+
+void writeFixedNotation(Float64 value, size_t digits_after_point, String & out)
+{
+    if (digits_after_point <= MAX_FIXED_DIGITS_OF_FMT || !std::isfinite(value)) [[likely]]
+    {
+        fmt::format_to(
+            std::back_inserter(out), "{:.{}f}", value, static_cast<int>(std::min(digits_after_point, MAX_FIXED_DIGITS_OF_FMT)));
+        return;
+    }
+
+    writeLongFixedNotation(value, digits_after_point, out);
 }
 
 }

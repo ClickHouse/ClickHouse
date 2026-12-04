@@ -50,7 +50,8 @@ constexpr size_t GEOJSON_MAX_DEPTH = 32;
 ///   PostGIS writes for an identifier of the EPSG registry (it writes another authority, or raises an error,
 ///   for the other ones).
 /// - The numbers of `bbox` are written as `printf` does it with `%.*f`: always with `max_decimal_digits` digits
-///   after the decimal point (six if `max_decimal_digits` is negative, and at most 1000). As in PostGIS, the box
+///   after the decimal point (six if `max_decimal_digits` is negative, and at most 1074, which is the longest
+///   fraction of a `Float64`: PostGIS writes the zeros after it too). As in PostGIS, the box
 ///   of a polygon is the box of its exterior ring, and the box of an empty geometry is four zeros.
 void writeGeoJSON(
     const GeometryView & geometry,

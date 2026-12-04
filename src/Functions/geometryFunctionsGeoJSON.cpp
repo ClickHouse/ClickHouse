@@ -52,7 +52,7 @@ A coordinate is written with at most `max_decimal_digits` digits after the decim
 
 `options` is a sum of the following numbers, 8 by default:
 
-- 1: write the bounding box of the geometry, the member `bbox` with `[xmin,ymin,xmax,ymax]`. Its numbers have exactly `max_decimal_digits` digits after the decimal point.
+- 1: write the bounding box of the geometry, the member `bbox` with `[xmin,ymin,xmax,ymax]`. Its numbers have exactly `max_decimal_digits` digits after the decimal point, whatever their number is: they are the digits of the binary value of a `Float64`, of which there are at most 1074 after the point. More digits than that are not written (PostGIS writes the zeros after them).
 - 2: write the spatial reference identifier (SRID) of the geometry, the member `crs` with the name `EPSG:<srid>`.
 - 4: write the SRID in the member `crs` with the name `urn:ogc:def:crs:EPSG::<srid>`.
 - 8: write the SRID as 2 does, unless it is 4326, which is the coordinate reference system of GeoJSON.

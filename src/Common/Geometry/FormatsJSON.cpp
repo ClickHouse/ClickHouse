@@ -32,8 +32,8 @@ namespace
 
 /// The writer.
 
-/// The most digits after the decimal point, as in `writeCoordinate`.
-constexpr int MAX_DIGITS = 1000;
+/// The most digits after the decimal point: a `Float64` has no more of them, every digit after is a zero.
+constexpr int MAX_DIGITS = static_cast<int>(MAX_FRACTION_DIGITS);
 
 /// The digits of `printf` when the precision is not given, which is what a negative one means to it.
 constexpr int DEFAULT_DIGITS_OF_PRINTF = 6;
@@ -1320,10 +1320,17 @@ void writeGeoJSON(const GeometryView & geometry, String & out, int max_decimal_d
     if ((options & GEOJSON_BBOX) != 0)
     {
         const BoundingBox box = boundingBox(geometry);
-        const int digits = max_decimal_digits < 0 ? DEFAULT_DIGITS_OF_PRINTF : std::min(max_decimal_digits, MAX_DIGITS);
-        fmt::format_to(
-            std::back_inserter(out), R"(,"bbox":[{:.{}f},{:.{}f},{:.{}f},{:.{}f}])",
-            box.min_x, digits, box.min_y, digits, box.max_x, digits, box.max_y, digits);
+        const size_t digits
+            = static_cast<size_t>(max_decimal_digits < 0 ? DEFAULT_DIGITS_OF_PRINTF : std::min(max_decimal_digits, MAX_DIGITS));
+        out += R"(,"bbox":[)";
+        writeFixedNotation(box.min_x, digits, out);
+        out += ',';
+        writeFixedNotation(box.min_y, digits, out);
+        out += ',';
+        writeFixedNotation(box.max_x, digits, out);
+        out += ',';
+        writeFixedNotation(box.max_y, digits, out);
+        out += ']';
     }
 
     out += R"(,"coordinates":)";

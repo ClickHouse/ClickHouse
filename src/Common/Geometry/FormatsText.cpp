@@ -448,9 +448,6 @@ private:
 /// `D°M'S.SSS"C` with the sign of degrees of two bytes.
 constexpr std::string_view DEFAULT_LAT_LON_FORMAT = "D\xC2\xB0M'S.SSS\"C";
 
-/// The longest fraction of a `Float64` in decimal digits, of the smallest number above zero: 2^-1074.
-constexpr size_t MAX_FRACTION_DIGITS = 1074;
-
 /// What a format has a place for.
 constexpr size_t DEGREES = 0;
 constexpr size_t MINUTES = 1;
@@ -543,15 +540,12 @@ LatLonTokens parseLatLonFormat(std::string_view format)
 /// The number as `printf` writes it with `%*.*f`: all digits are exact, the last one is rounded (a half to even).
 void appendFixed(Float64 value, size_t width, size_t precision, String & out)
 {
-    /// The digits after the longest fraction of a `Float64` are zeros: they are not calculated.
-    const size_t zeros = precision > MAX_FRACTION_DIGITS ? precision - MAX_FRACTION_DIGITS : 0;
-    precision -= zeros;
-    width = width > zeros ? width - zeros : 0;
+    const size_t begin = out.size();
+    writeFixedNotation(value, precision, out);
 
-    constexpr size_t max_width = std::numeric_limits<int>::max();
-    fmt::format_to(
-        std::back_inserter(out), "{:{}.{}f}", value, static_cast<int>(std::min(width, max_width)), static_cast<int>(precision));
-    out.append(zeros, '0');
+    const size_t length = out.size() - begin;
+    if (length < width)
+        out.insert(begin, width - length, ' ');
 }
 
 /// The result of `while (value > limit) value -= 360;`, as PostGIS brings an angle to its range, but without the loop.

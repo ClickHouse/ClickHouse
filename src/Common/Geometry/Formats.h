@@ -43,6 +43,15 @@ namespace DB::Geo
 /// A negative `max_decimal_digits` is zero.
 void writeCoordinate(Float64 value, int max_decimal_digits, String & out);
 
+/// The longest fraction of a `Float64` in decimal digits, of the smallest number above zero: 2^-1074.
+/// Every digit after it is a zero, for every number.
+constexpr size_t MAX_FRACTION_DIGITS = 1074;
+
+/// Appends a number as `printf` writes it with `%.*f`: with `digits_after_point` digits after the decimal point,
+/// whatever their number is. They are the digits of the binary value, and the last one is rounded (a half to even).
+/// A number that is not finite is `inf`, `-inf` or `nan`.
+void writeFixedNotation(Float64 value, size_t digits_after_point, String & out);
+
 /// The spatial reference identifier as PostGIS keeps it: zero (unknown) for a non-positive one,
 /// and a number from 999000 to 999998 for one above 999999.
 Int32 normalizeSRID(Int32 srid);
