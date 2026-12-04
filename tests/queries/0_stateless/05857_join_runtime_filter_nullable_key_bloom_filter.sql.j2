@@ -1,5 +1,6 @@
 -- A `Nullable` or `LowCardinality(Nullable)` key whose exact set overflows gets a Bloom filter over its nested values.
 -- The result of every query does not depend on the filter, NULL probe rows never pass it, and NULL build rows add nothing.
+-- The corner cases are in `05857_join_runtime_filter_nullable_key_corner_cases`.
 
 -- `EXPLAIN ANALYZE` rejects distributed plans, and the profile events need the filter in the initial query.
 SET enable_parallel_replicas = 0;
@@ -36,24 +37,19 @@ INSERT INTO {{ table }} SELECT id{% for _, _, value in columns %}, {{ value }}{%
 {%- endmacro %}
 
 CREATE TABLE probe (id UInt64{% for name, type, _ in columns %}, {{ name }} {{ type }}{% endfor %}) ENGINE = MergeTree ORDER BY id;
-CREATE TABLE probe_no_nulls AS probe;
 CREATE TABLE probe_only_nulls AS probe;
 CREATE TABLE build AS probe;
-CREATE TABLE build_only_nulls AS probe;
-CREATE TABLE build_empty AS probe;
 CREATE TABLE results (batch String, query String, variant String, rows UInt64, checksum UInt64) ENGINE = Memory;
 CREATE TABLE events (log_comment String, ProfileEvents Map(String, UInt64)) ENGINE = Memory;
 
 -- The probe side has the keys 0 to 999, a NULL in every tenth row, and the float key -0 and NaN.
 {{ insert('probe', 'SELECT number + 1 AS id, if(number % 10 = 3, NULL, number) AS k, -0. AS zero FROM numbers(1000)') }}
-INSERT INTO probe_no_nulls SELECT * FROM probe WHERE int64 IS NOT NULL;
 INSERT INTO probe_only_nulls (id) SELECT number + 1 FROM numbers(1000);
 
 -- The build side has the keys 0, 31, 62, ... in two parts, a NULL in every fifth row, and the float key +0 and NaN.
 SYSTEM STOP MERGES build;
 {{ insert('build', 'SELECT number + 1 AS id, if(number % 5 = 2, NULL, number * 31) AS k, 0. AS zero FROM numbers(20)') }}
 {{ insert('build', 'SELECT number + 1 AS id, if(number % 5 = 2, NULL, number * 31) AS k, 0. AS zero FROM numbers(20, 20)') }}
-INSERT INTO build_only_nulls (id) SELECT number + 100 FROM numbers(3);
 
 {#- The joins that build a runtime filter, with the columns of their result that do not depend on the order of rows. #}
 {% set joins = {
@@ -67,21 +63,14 @@ INSERT INTO build_only_nulls (id) SELECT number + 100 FROM numbers(3);
 {#- The (probe column, build column) of a key: the key types, and the mixed types that need a cast. #}
 {% set keys = [('int64', 'int64'), ('decimal', 'decimal'), ('string', 'string'), ('lc_string', 'lc_string'),
     ('int32', 'int64'), ('lc_string', 'plain_string')] %}
-{% set edge_keys = [('int64', 'int64'), ('lc_string', 'lc_string')] %}
-{% set edge_joins = ['INNER JOIN', 'RIGHT JOIN', 'LEFT SEMI JOIN', 'LEFT ANTI JOIN', 'RIGHT ANTI JOIN'] %}
 {% set types = [('int8', 'int8'), ('uint16', 'uint16'), ('uint128', 'uint128'), ('float64', 'float64'),
     ('decimal76', 'decimal76'), ('fixed_string', 'fixed_string'), ('fixed_string', 'string'), ('date32', 'date32'),
     ('datetime64', 'datetime64'), ('uuid', 'uuid'), ('ipv6', 'ipv6'), ('enum8', 'enum8'), ('bool', 'bool'),
     ('lc_fixed_string', 'lc_fixed_string'), ('lc_int32', 'lc_int32')] %}
-{#- A batch is one query with a UNION ALL branch per case: (name, join_use_nulls, extra condition, cases). #}
+{#- A batch is one query with a UNION ALL branch per case: (name, cases). #}
 {% set batches = [
-    ('keys', 0, '', product(['probe'], joins, ['build'], keys) | list),
-    ('keys and <=>', 0, ' AND p.string <=> b.string', product(['probe'], ['INNER JOIN'], ['build'], keys) | list),
-    ('join_use_nulls', 1, '', product(['probe'], ['RIGHT JOIN'], ['build'], keys) | list),
-    ('no NULLs, only NULLs or no rows', 0, '',
-        (product(['probe_no_nulls'], edge_joins, ['build'], edge_keys) | list)
-        + (product(['probe'], edge_joins, ['build_only_nulls', 'build_empty'], edge_keys) | list)),
-    ('types', 0, '', product(['probe'], ['INNER JOIN'], ['build'], types) | list),
+    ('keys', product(joins, keys) | list),
+    ('types', product(['INNER JOIN'], types) | list),
 ] %}
 {% set variants = {
     'bloom filter': 'join_runtime_filter_exact_values_limit = 1',
@@ -90,37 +79,20 @@ INSERT INTO build_only_nulls (id) SELECT number + 100 FROM numbers(3);
 } %}
 
 {% for variant, variant_settings in variants.items() %}
-{% for batch, join_use_nulls, extra, cases in batches %}
+{% for batch, cases in batches %}
 INSERT INTO results
-{% for probe, join, build, (probe_key, build_key) in cases %}
-{{ 'UNION ALL ' if not loop.first }}SELECT '{{ batch }}', '{{ probe }} {{ join }} {{ build }} ON {{ probe_key }} = {{ build_key }}', '{{ variant }}',
+{% for join, (probe_key, build_key) in cases %}
+{{ 'UNION ALL ' if not loop.first }}SELECT '{{ batch }}', '{{ join }} ON p.{{ probe_key }} = b.{{ build_key }}', '{{ variant }}',
     count(), sum(cityHash64({{ joins[join] }}))
-FROM {{ probe }} AS p {{ join }} {{ build }} AS b ON p.{{ probe_key }} = b.{{ build_key }}{{ extra }}
+FROM probe AS p {{ join }} build AS b ON p.{{ probe_key }} = b.{{ build_key }}
 {% endfor %}
-SETTINGS {{ variant_settings }}, join_use_nulls = {{ join_use_nulls }}, log_comment = 'batch {{ batch }}, {{ variant }}';
+SETTINGS {{ variant_settings }}, log_comment = 'batch {{ batch }}, {{ variant }}';
 {% endfor %}
 {% endfor %}
 
 -- No result depends on the runtime filter.
 SELECT variant, count() AS cases, countIf(rows > 0) AS cases_with_rows FROM results GROUP BY variant ORDER BY variant;
 SELECT 'depends on the filter', batch, query FROM results GROUP BY batch, query HAVING uniqExact(rows, checksum) > 1 ORDER BY ALL;
-
--- `LEFT JOIN`, `FULL JOIN`, `<=>`, `IN` and `NOT IN` build no runtime filter.
-{% set no_filter_queries = [
-    'SELECT count() FROM probe AS p LEFT JOIN build AS b ON p.{0} = b.{1}',
-    'SELECT count() FROM probe AS p FULL JOIN build AS b ON p.{0} = b.{1}',
-    'SELECT count() FROM probe AS p INNER JOIN build AS b ON p.{0} <=> b.{1}',
-    'SELECT count() FROM probe WHERE {0} IN (SELECT {1} FROM build)',
-    'SELECT count() FROM probe WHERE {0} NOT IN (SELECT {1} FROM build)',
-] %}
-{% for nulls in [0, 1] %}
-{% for query, (probe_key, build_key) in product(no_filter_queries, keys) %}
-{{ 'UNION ALL ' if not loop.first }}{{ query.format(probe_key, build_key) }}
-{% endfor %}
-SETTINGS join_runtime_filter_exact_values_limit = 1, join_use_nulls = {{ nulls }}, transform_null_in = {{ nulls }},
-    log_comment = 'no filter, join_use_nulls = transform_null_in = {{ nulls }}'
-FORMAT Null;
-{% endfor %}
 
 -- Every key gets a Bloom filter once its exact set overflows.
 {% for probe_key, build_key in keys + types %}
@@ -157,9 +129,8 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish';
 
 -- A batch checks rows exactly when its runtime filters are enabled.
 SELECT log_comment, ProfileEvents['RuntimeFilterRowsChecked'] > 0 FROM events WHERE startsWith(log_comment, 'batch ') ORDER BY ALL;
-SELECT log_comment, ProfileEvents['RuntimeFiltersCreated'] FROM events WHERE startsWith(log_comment, 'no filter') ORDER BY ALL;
 -- The rows that pass a filter of a NULL probe or build side are the rows of the join.
 SELECT log_comment, ProfileEvents['RuntimeFilterRowsChecked'] > 0, ProfileEvents['RuntimeFilterRowsPassed']
 FROM events WHERE startsWith(log_comment, 'null ') ORDER BY ALL;
 
-DROP TABLE probe, probe_no_nulls, probe_only_nulls, build, build_only_nulls, build_empty, results, events;
+DROP TABLE probe, probe_only_nulls, build, results, events;
