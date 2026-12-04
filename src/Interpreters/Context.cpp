@@ -10774,6 +10774,12 @@ void Context::enableInsertTableAdmission()
     admitted_insert_tables = std::make_shared<AdmittedInsertTables>();
 }
 
+void Context::shareAdmittedInsertTables(const Context & from)
+{
+    if (from.admitted_insert_tables)
+        admitted_insert_tables = from.admitted_insert_tables;
+}
+
 bool Context::isInsertTableAdmitted(const StorageID & table_id) const
 {
     if (!admitted_insert_tables)

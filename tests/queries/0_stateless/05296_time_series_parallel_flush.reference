@@ -86,6 +86,8 @@ ok
 0
 4
 5
+6
+7
 --- four days in one series are written as blocks of two rows ---
 4
 --- the same insert with one thread ---
@@ -94,5 +96,7 @@ ok
 4
 4
 --- part-count admission is checked once per insert ---
+[0,1,2]
+[0,1,2]
 [0,1,2]
 [0,1,2]

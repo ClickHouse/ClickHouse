@@ -249,6 +249,7 @@ public:
         insert_context->makeQueryContext();
         /// A part of the outer query: plan it from the same snapshot.
         insert_context->shareQueryMaxThreadsSnapshot(*getContext());
+        insert_context->shareAdmittedInsertTables(*getContext());
         if (getContext()->hasQueryContext())
             insert_context->setQueryAccessInfo(getContext()->getQueryContext()->getQueryAccessInfoPtr());
         addInterpreterContext(insert_context);

@@ -2350,6 +2350,7 @@ public:
     void shareQueryMaxThreadsSnapshot(const Context & from);
 
     void enableInsertTableAdmission();
+    void shareAdmittedInsertTables(const Context & from);
     bool isInsertTableAdmitted(const StorageID & table_id) const;
     void recordAdmittedInsertTable(const StorageID & table_id) const;
 
