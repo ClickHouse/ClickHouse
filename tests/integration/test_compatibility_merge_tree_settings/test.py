@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, read_metadata, replace_text_in_metadata
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -252,17 +253,17 @@ def test_replicated_legacy_explicit_auto_minmax_index_attach(started_cluster):
         "SETTINGS add_minmax_index_for_numeric_columns = 0"
     )
     node.query(f"DETACH TABLE {table}")
-    node.exec_in_container(
-        [
-            "bash",
-            "-c",
-            f"sed -i 's/SETTINGS add_minmax_index_for_numeric_columns = 0, /SETTINGS /' "
-            f"/var/lib/clickhouse/metadata/default/{table}.sql",
-        ]
+    # The metadata may be on a remote database disk, so it is edited through `clickhouse disks`.
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = 'default' AND table = '{table}'"
+    ).strip()
+    replace_text_in_metadata(
+        node, metadata_path, "SETTINGS add_minmax_index_for_numeric_columns = 0, ", "SETTINGS "
     )
-    assert "add_minmax_index_for_numeric_columns" not in node.exec_in_container(
-        ["cat", f"/var/lib/clickhouse/metadata/default/{table}.sql"]
-    )
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    assert "add_minmax_index_for_numeric_columns" not in read_metadata(node, metadata_path)
     node.query(f"ATTACH TABLE {table}")
 
     assert (
