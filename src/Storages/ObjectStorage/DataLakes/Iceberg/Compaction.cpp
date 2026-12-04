@@ -223,8 +223,16 @@ static Plan getPlan(
         /* ignore_metadata_pointer_overrides */ true);
     plan.generator.setVersion(metadata_version + 1);
 
-    Poco::JSON::Object::Ptr initial_metadata_object
-        = deepCopy(getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+    /// The codec of the file being read is described by its name, and it is not necessarily the
+    /// codec this table object was opened with or the one new metadata is written with.
+    Poco::JSON::Object::Ptr initial_metadata_object = deepCopy(getMetadataJSONObject(
+        metadata_file_path,
+        object_storage,
+        persistent_table_components.metadata_cache,
+        context,
+        log,
+        getCompressionMethodFromMetadataFile(metadata_file_path),
+        persistent_table_components.table_uuid));
 
     /// Exactly version 2: v1 lacks the sequence-number machinery the rewrite relies on, and
     /// a v3 table must not be accepted either -- writeMetadataFiles rebuilds the metadata
@@ -1356,7 +1364,8 @@ void compactIcebergManifests(
             persistent_table_components.metadata_cache,
             context_,
             log,
-            persistent_table_components.metadata_compression_method,
+            /// As in `getPlan`: read the selected file with the codec that belongs to it.
+            getCompressionMethodFromMetadataFile(metadata_file_path),
             persistent_table_components.table_uuid));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
