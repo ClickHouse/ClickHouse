@@ -957,7 +957,7 @@ private:
         const auto src_inner = removeNullable(arg.type);
         const auto dst_inner = removeNullable(result_type);
         if (!isFixedString(src_inner) || !isString(dst_inner))
-            return castColumn(arg, result_type);
+            return castColumnToCommonType(arg, result_type);
 
         /// Unwrap `ColumnConst` and `ColumnNullable` to reach the underlying `ColumnFixedString`.
         ColumnPtr column = arg.column;
@@ -971,7 +971,7 @@ private:
 
         const ColumnFixedString * fs = checkAndGetColumn<ColumnFixedString>(column.get());
         if (!fs)
-            return castColumn(arg, result_type);
+            return castColumnToCommonType(arg, result_type);
 
         const size_t n = fs->getN();
         const size_t rows = fs->size();

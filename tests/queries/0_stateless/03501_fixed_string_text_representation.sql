@@ -608,3 +608,37 @@ INSERT INTO t_fs_shard_map VALUES (map('ABCD', 1), 1), (map('abcd', 1), 2);
 SELECT DISTINCT v FROM t_fs_shard_map_dist WHERE c IN (map(CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic), 1), map(CAST(CAST('6364' AS FixedString(2, 'Hex')) AS Dynamic), 1)) ORDER BY v SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 1;
 DROP TABLE t_fs_shard_map_dist;
 DROP TABLE t_fs_shard_map;
+
+SELECT '-- A bloom filter index on Map keys or values does not skip the rows matched by a decoded value';
+DROP TABLE IF EXISTS t_fs_bloom_map_values;
+DROP TABLE IF EXISTS t_fs_bloom_map_keys;
+CREATE TABLE t_fs_bloom_map_values (m Map(String, FixedString(2, 'Hex')), v UInt64, INDEX idx mapValues(m) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+CREATE TABLE t_fs_bloom_map_keys (m Map(String, UInt8), v UInt64, INDEX idx mapKeys(m) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_bloom_map_values VALUES (map('k', CAST('abcd' AS FixedString(2, 'Hex'))), 1), (map('k', CAST('6364' AS FixedString(2, 'Hex'))), 2);
+INSERT INTO t_fs_bloom_map_keys VALUES (map('abcd', 1), 1), (map('ABCD', 1), 2), (map('ef01', 1), 3);
+SELECT v FROM t_fs_bloom_map_values WHERE m['k'] = 'ABCD' ORDER BY v;
+SELECT v FROM t_fs_bloom_map_values WHERE m['k'] = 'abcd' ORDER BY v SETTINGS use_skip_indexes = 0;
+SELECT v FROM t_fs_bloom_map_keys WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 1 ORDER BY v;
+SELECT v FROM t_fs_bloom_map_keys WHERE m[CAST('abcd' AS FixedString(2, 'Hex'))] = 1 ORDER BY v SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_bloom_map_values;
+DROP TABLE t_fs_bloom_map_keys;
+
+SELECT '-- A bloom filter index of a represented column does not decode the bytes of a Dynamic constant';
+DROP TABLE IF EXISTS t_fs_bloom_dynamic;
+CREATE TABLE t_fs_bloom_dynamic (id FixedString(1, 'Base58'), v UInt64, INDEX idx id TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_bloom_dynamic VALUES (CAST('A' AS FixedString(1, 'Base58')), 1), (CAST('B' AS FixedString(1, 'Base58')), 2);
+SELECT v FROM t_fs_bloom_dynamic WHERE id = CAST(CAST('A' AS FixedString(1, 'Base58')) AS Dynamic) ORDER BY v;
+SELECT v FROM t_fs_bloom_dynamic WHERE id = CAST(CAST('A' AS FixedString(1, 'Base58')) AS Dynamic) ORDER BY v SETTINGS use_skip_indexes = 0;
+DROP TABLE t_fs_bloom_dynamic;
+
+SELECT '-- has of a Map key is the same as mapContains, also for the NULL rows of a String';
+WITH map('ABCD', 7) AS m, CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT has(m, x), mapContains(m, x);
+WITH map(CAST('abcd' AS FixedString(2, 'Hex')), 7) AS m SELECT s, has(m, s), mapContains(m, s) FROM (SELECT arrayJoin(['ABCD', NULL, 'abcd'])::Nullable(String) AS s) ORDER BY s;
+
+SELECT '-- if with a constant condition fails on an invalid text like if with a column condition';
+SELECT if(1, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM VALUES('s Nullable(String)', ('zz')); -- { serverError INCORRECT_DATA }
+SELECT if(materialize(1), s, CAST('6162' AS FixedString(2, 'Hex'))) FROM VALUES('s Nullable(String)', ('zz')); -- { serverError INCORRECT_DATA }
+
+SELECT '-- A parameter of an aggregate function is the text of a represented value held by a Dynamic that stores it in the shared variant';
+SELECT groupArrayInsertAt(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic(max_types = 0)), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+SELECT groupArrayInsertAt(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);

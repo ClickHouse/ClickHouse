@@ -3,6 +3,7 @@
 
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
 
 #include <Core/Settings.h>
@@ -105,7 +106,7 @@ extractWindowDescriptions(const QueryTreeNodes & window_function_nodes, const Pl
         for (const auto & parameter_node : parameters_nodes)
         {
             /// Function parameters constness validated during analysis stage
-            window_function.function_parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+            window_function.function_parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
         }
 
         const auto & arguments_nodes = window_function_node_typed.getArguments().getNodes();

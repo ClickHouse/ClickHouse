@@ -121,7 +121,7 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
         QueryTreeNodePtr node = std::make_shared<ColumnNode>(columns[i], table_expression);
         NameAndTypePair projection_column = columns[i];
 
-        const DataTypePtr target = adaptStringTypeToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
+        const DataTypePtr target = adaptStringToRepresentedFixedString(removeLowCardinality(columns[i].type), removeLowCardinality(lhs_types[i]));
         if (!target->equals(*removeLowCardinality(columns[i].type)))
         {
             auto type_name_node = std::make_shared<ConstantNode>(target->getName(), std::make_shared<DataTypeString>());

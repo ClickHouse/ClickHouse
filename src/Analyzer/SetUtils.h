@@ -52,10 +52,6 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(const DataTypePtr & expres
 /// bytes. `key_types` are the types of the left side, one for each key column. The planner looks the set up with these types.
 DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypePtr & rhs_type);
 
-/// `type` with each `String` that faces a `FixedString(N, 'representation')` of `member_type` replaced by that `FixedString`, also nested
-/// in an `Array`, a `Tuple` or a `Map`. Returns `type` itself if there is none.
-DataTypePtr adaptStringTypeToRepresentedFixedString(const DataTypePtr & type, const DataTypePtr & member_type);
-
 /// The set elements of `x IN (v1, v2, ...)` for a scalar key from a tuple of `UInt64`, `Int64` or `String` `Field`s,
 /// equal to those of `getSetElementsForConstantValue`. Returns nullopt for any other key or value types.
 std::optional<ColumnsWithTypeAndName> tryGetSetElementsForTupleOfPlainValues(

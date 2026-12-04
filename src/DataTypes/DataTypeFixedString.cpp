@@ -261,16 +261,16 @@ Where `representation` is one of (case-insensitive):
 
 - `'Raw'` — the default, the same as `FixedString(N)`.
 - `'Hex'` — hexadecimal digits, `2 * N` characters. On input, an optional `0x` prefix and uppercase digits are accepted. On output, lowercase digits are used.
-- `'Base64'` — Base64 with padding, like the [base64Encode](/reference/functions/regular-functions/encoding-functions#base64Encode) function.
-- `'Base64URL'` — URL-safe Base64 without padding, like the [base64URLEncode](/reference/functions/regular-functions/encoding-functions#base64URLEncode) function. Padding is optional on input.
-- `'Base58'` — Base58 with the Bitcoin alphabet, like the [base58Encode](/reference/functions/regular-functions/encoding-functions#base58Encode) function. Encoding of 32 and 64 bytes values is specialized. The size `N` is at most 1024, because the conversion time grows with the square of the size.
+- `'Base64'` — Base64 with padding, like the [base64Encode](/reference/functions/regular-functions/string-functions#base64Encode) function.
+- `'Base64URL'` — URL-safe Base64 without padding, like the [base64URLEncode](/reference/functions/regular-functions/string-functions#base64URLEncode) function. Padding is optional on input.
+- `'Base58'` — Base58 with the Bitcoin alphabet, like the [base58Encode](/reference/functions/regular-functions/string-functions#base58Encode) function. The size `N` is at most 1024, because the conversion time grows with the square of the size.
 
 The value is always stored as exactly `N` raw bytes: the storage, the binary formats (`Native`, `RowBinary`, `Parquet`, ...) and the comparison of values
 are the same as for `FixedString(N)`. The representation only changes the conversion from and to text:
 
 - Text input (`INSERT`, text formats, `CAST` from `String`) is decoded, and the decoded value must be exactly `N` bytes, otherwise an exception is thrown. `CAST` to `Nullable` and `accurateCastOrNull` return `NULL` instead.
 - Text output (text formats, `toString`, `CAST` to `String`) is encoded in the declared representation.
-- A string constant compared with the column (`=`, `!=`, `<`, `IN`, `has`, ...) is decoded once, and the values are compared as bytes. The primary key and skipping indexes are used as for `FixedString(N)`.
+- A `String` compared with the column (`=`, `!=`, `<`, `IN`, `has`, ...) is decoded, and the values are compared as bytes. This applies to a constant, to a `String` column, and to a `String` nested in an `Array`, `Tuple` or `Map`. A `String` that is not a valid representation throws an exception. The primary key and skipping indexes of the `FixedString` column are used as for `FixedString(N)`, but the indexes of a `String` column are not.
 - The common type of `FixedString(N, 'representation')` and `String` or `FixedString(N)` is `FixedString(N, 'representation')`. Values with different sizes or different representations cannot be compared or combined without an explicit `CAST`.
 - `FixedString(N)` values are converted without decoding, so `toFixedString(base58Decode(s), 32)` can be compared with `FixedString(32, 'Base58')`, and a column can be changed from `FixedString(N)` with `ALTER TABLE ... MODIFY COLUMN` without changing the stored data.
 - Functions that accept `FixedString` (`length`, `hex`, `base58Encode`, `LIKE`, `startsWith`, ...) operate on the stored bytes.

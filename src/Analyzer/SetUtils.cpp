@@ -712,11 +712,6 @@ bool nullableTupleKeyCanHoldAllNullTuple(const DataTypeTuple & key_tuple_type, s
         && std::ranges::all_of(elements, [](const auto & element) { return canContainNull(*element); });
 }
 
-DataTypePtr adaptStringTypeToRepresentedFixedString(const DataTypePtr & type, const DataTypePtr & member_type)
-{
-    return adaptStringToRepresentedFixedString(type, member_type);
-}
-
 DataTypes adaptSetKeyTypesToConstantMembers(DataTypes key_types, const DataTypePtr & rhs_type)
 {
     /// The members of a literal collection are matched by the bytes of a `FixedString(N, 'representation')` that a `String` faces,

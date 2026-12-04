@@ -1235,6 +1235,10 @@ private:
             argument.type = recursiveRemoveLowCardinality(argument.type);
         }
 
+        /// The keys are compared as the elements of an array, so the same text representation rule applies.
+        if (needsCommonTypeForTextRepresentation(arguments_copy))
+            return executeInCommonType(arguments_copy, result_type);
+
         return executeArrayImpl(arguments_copy, result_type);
     }
 

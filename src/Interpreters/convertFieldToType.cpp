@@ -626,11 +626,7 @@ bool isCarrierOfUnknownType(const IDataType & type)
     if (WhichDataType(type).isDynamic())
         return true;
     if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
-        return std::ranges::any_of(variant->getVariants(), [](const auto & alternative)
-        {
-            const DataTypePtr nested = removeLowCardinalityAndNullable(alternative);
-            return hasFixedStringWithTextRepresentation(*nested) || isCarrierOfUnknownType(*nested);
-        });
+        return std::ranges::any_of(variant->getVariants(), [](const auto & alternative) { return hasFixedStringWithTextRepresentation(*alternative); });
     return false;
 }
 
@@ -741,6 +737,11 @@ DataTypePtr resolveActiveType(const IColumn & column_or_const, size_t row, const
     return type;
 }
 
+}
+
+bool hasFixedStringWithTextRepresentationInValue(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+{
+    return hasFixedStringWithTextRepresentation(*resolveActiveType(column_or_const, row, type));
 }
 
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
