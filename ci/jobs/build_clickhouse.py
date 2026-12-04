@@ -458,8 +458,8 @@ def main():
     # Only for a build without ThinLTO: with it, `clickhouse-examples` costs a second ThinLTO
     # backend run over the same modules as `clickhouse`.
     assert (
-        not args.build_examples or build_type == BuildTypes.ARM_BINARY
-    ), "--build-examples is only supported for the arm_binary build"
+        not args.build_examples or build_type == BuildTypes.ARM_DEBUG
+    ), "--build-examples is only supported for the arm_debug build"
 
     shard = parse_shard(args.shard) if args.shard else None
     assert not shard or build_type in (
