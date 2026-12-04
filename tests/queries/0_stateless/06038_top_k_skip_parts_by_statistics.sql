@@ -32,13 +32,13 @@ INSERT INTO t_top_k_stats SELECT number, number, toString(number) FROM numbers(7
 SELECT 'warm-up', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5) SETTINGS max_threads = 1;
 
 SELECT 'desc', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5)
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = '06038_desc_on';
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = 'top_k_stats_desc_on';
 SELECT 'desc', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5)
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = '06038_desc_off';
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = 'top_k_stats_desc_off';
 SELECT 'asc', arraySort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts LIMIT 5)
-SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = '06038_asc_on';
+SETTINGS max_threads = 1, use_statistics_for_top_k = 1, log_comment = 'top_k_stats_asc_on';
 SELECT 'asc', arraySort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts LIMIT 5)
-SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = '06038_asc_off';
+SETTINGS max_threads = 1, use_statistics_for_top_k = 0, log_comment = 'top_k_stats_asc_off';
 
 -- Several threads start with the best parts.
 SELECT 'desc, 4 threads', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5)
@@ -51,7 +51,7 @@ SYSTEM FLUSH LOGS query_log;
 -- With the statistics, the parts beyond the threshold are not read; without them, all 8000 rows are.
 SELECT log_comment, read_rows < 8000, ProfileEvents['TopKGranulesSkippedByStatistics'] > 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06038\_%' AND event_date >= yesterday()
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('top_k_stats_desc_on', 'top_k_stats_desc_off', 'top_k_stats_asc_on', 'top_k_stats_asc_off') AND event_date >= yesterday()
 ORDER BY log_comment;
 
 SYSTEM START MERGES t_top_k_stats;
