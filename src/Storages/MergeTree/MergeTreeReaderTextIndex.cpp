@@ -111,6 +111,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
         .index = *index_read_task.index.index,
         .readable_ranges = nullptr,
         .text_index_read_postings = true,
+        .index_read_task = &index_read_task,
         .reader_settings = settings,
     };
 
@@ -281,10 +282,9 @@ void MergeTreeReaderTextIndex::readGranule()
     LOG_TRACE(getLogger("MergeTreeReaderTextIndex"), "Reading text index granule for data part '{}'", data_part->getDataPartStorage().getFullPath());
 
     auto sparse_index_stream = makeTextIndexInputStream(*data_part_info_for_read, index_read_task.index.index->getFileName(), substreams[0], settings, /*expected_buffer_size=*/ std::nullopt);
-    sparse_index_stream->seekToStart();
     resetCursors();
 
-    /// The analysis opens the dictionary and postings streams itself.
+    /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself.
     MergeTreeIndexInputStreams streams;
     streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
 
@@ -446,6 +446,7 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index_read_task.index.index->index.name);
 
     /// use_page_cache_lookahead: positions are read in token order, not in file order.
+    /// The file is opened by the first read, so a reader without a phrase search does not open it.
     positions_stream = makeTextIndexInputStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
@@ -453,8 +454,6 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         settings,
         /*expected_buffer_size=*/ std::nullopt,
         /*use_page_cache_lookahead=*/ false);
-
-    positions_stream->seekToStart();
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
@@ -1046,7 +1045,7 @@ struct PhraseSearchStats
         ProfileEvents::increment(ProfileEvents::TextIndexPhraseCandidatesMicroseconds, candidates_us);
         ProfileEvents::increment(ProfileEvents::TextIndexPositionsDecodeMicroseconds, directory_us + decode_us);
         ProfileEvents::increment(ProfileEvents::TextIndexPhraseMatchMicroseconds, match_us);
-        ProfileEvents::increment(ProfileEvents::TextIndexPositionsBlocksRead, blocks_read);
+        ProfileEvents::increment(ProfileEvents::TextIndexPositionsBlocksRead, ranges_read);
         ProfileEvents::increment(ProfileEvents::TextIndexPositionsBlocksTotal, blocks_total);
         ProfileEvents::increment(ProfileEvents::TextIndexPositionsBytesRead, bytes_read);
     }
@@ -1056,7 +1055,7 @@ struct PhraseSearchStats
     UInt64 directory_us = 0;
     UInt64 decode_us = 0;
     UInt64 match_us = 0;
-    size_t blocks_read = 0;
+    size_t ranges_read = 0;
     size_t blocks_total = 0;
     UInt64 bytes_read = 0;
 };
@@ -1118,7 +1117,7 @@ private:
         size_t previous_read = std::numeric_limits<size_t>::max();
         for (size_t idx = 0; idx < ranks.size();)
         {
-            const size_t block_idx = ranks[idx] / TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+            const size_t block_idx = ranks[idx] / TextIndexBlockedPositionsCodec::BLOCK_SIZE;
             if (block_idx >= dir.numBlocks())
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupt text index positions: rank {} is outside the token's {} blocks", ranks[idx], dir.numBlocks());
@@ -1140,7 +1139,7 @@ private:
                     stats.bytes_read += block_bytes;
                 }
                 parsed_blocks[u] = block_idx;
-                ++stats.blocks_read;
+                ++stats.ranges_read;
             }
 
             const auto & doc_offsets = scratches[u].doc_offsets;
@@ -1149,17 +1148,17 @@ private:
             size_t needed = 0;
             do
             {
-                const size_t local_rank = ranks[group_end] % TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+                const size_t local_rank = ranks[group_end] % TextIndexBlockedPositionsCodec::BLOCK_SIZE;
                 needed += doc_offsets[local_rank + 1] - doc_offsets[local_rank];
                 ++group_end;
-            } while (group_end < ranks.size() && ranks[group_end] / TextIndexBlockedPositionsCodec::BLOCK_DOCS == block_idx);
+            } while (group_end < ranks.size() && ranks[group_end] / TextIndexBlockedPositionsCodec::BLOCK_SIZE == block_idx);
 
             /// Copy the whole block for many candidates and only their positions for few, so the lane stays within 4x of what the chunk needs.
             if (4 * needed < doc_offsets.back())
             {
                 for (; idx < group_end; ++idx)
                 {
-                    const size_t local_rank = ranks[idx] % TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+                    const size_t local_rank = ranks[idx] % TextIndexBlockedPositionsCodec::BLOCK_SIZE;
                     token_bounds.push_back(lane.size());
                     lane.insert(values.begin() + doc_offsets[local_rank], values.begin() + doc_offsets[local_rank + 1]);
                     token_bounds.push_back(lane.size());
@@ -1171,7 +1170,7 @@ private:
             lane.insert(values.begin(), values.begin() + doc_offsets.back());
             for (; idx < group_end; ++idx)
             {
-                const size_t local_rank = ranks[idx] % TextIndexBlockedPositionsCodec::BLOCK_DOCS;
+                const size_t local_rank = ranks[idx] % TextIndexBlockedPositionsCodec::BLOCK_SIZE;
                 token_bounds.push_back(lane_begin + doc_offsets[local_rank]);
                 token_bounds.push_back(lane_begin + doc_offsets[local_rank + 1]);
             }
