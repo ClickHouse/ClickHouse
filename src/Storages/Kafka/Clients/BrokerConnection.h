@@ -20,6 +20,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace DB::Kafka
 {
@@ -64,7 +65,7 @@ public:
         if (poisoned)
             throw Exception(ErrorKind::Connection, "Connection is poisoned by an earlier failure");
         const Int16 version = negotiateVersion(Req::api_key, Req::min_version, Req::max_version);
-        const Int32 correlation_id = next_correlation_id++;
+        const Int32 correlation_id = takeCorrelationId();
         const String frame = Protocol::buildFrame([&](Protocol::Writer & w)
         {
             Protocol::RequestHeader header;
@@ -100,7 +101,7 @@ public:
         if (poisoned)
             throw Exception(ErrorKind::Connection, "Connection is poisoned by an earlier failure");
         const Int16 version = negotiateVersion(Req::api_key, Req::min_version, Req::max_version);
-        const Int32 correlation_id = next_correlation_id++;
+        const Int32 correlation_id = takeCorrelationId();
         const String frame = Protocol::buildFrame([&](Protocol::Writer & w)
         {
             Protocol::RequestHeader header;
@@ -188,10 +189,12 @@ public:
     }
 
 private:
+    Int32 takeCorrelationId() { return std::exchange(next_correlation_id, Protocol::nextCorrelationId(next_correlation_id)); }
+
     template <typename FillBody>
     std::string_view roundTrip(Int16 api_key, Int16 api_version, bool flexible, FillBody && fill, const Net::Deadline & deadline)
     {
-        const Int32 correlation_id = next_correlation_id++;
+        const Int32 correlation_id = takeCorrelationId();
         const String frame = Protocol::buildFrame([&](Protocol::Writer & w)
         {
             Protocol::RequestHeader header;

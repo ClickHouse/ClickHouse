@@ -3,7 +3,10 @@
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <algorithm>
+#include <limits>
 #include <unordered_set>
 
 namespace DB::Kafka::Protocol
@@ -256,6 +259,15 @@ RecordBatch RecordBatch::decode(Reader & r)
     Reader fields(crc_region);
     batch.attributes = fields.readInt16();
     batch.last_offset_delta = fields.readInt32();
+    /// The offset after the batch is a sum of what the batch says about itself. No log has an
+    /// offset near the end of the range of the type, so a sum outside of it is a corrupted batch.
+    Int64 next_offset = 0;
+    if (common::addOverflow(batch.base_offset, Int64{batch.last_offset_delta}, next_offset)
+        || common::addOverflow(next_offset, Int64{1}, next_offset))
+        throw Exception(
+            ErrorKind::Protocol,
+            "Record batch with the base offset {} and the last offset delta {} is outside the range of offsets",
+            batch.base_offset, batch.last_offset_delta);
     batch.first_timestamp = fields.readInt64();
     batch.max_timestamp = fields.readInt64();
     batch.producer_id = fields.readInt64();
@@ -389,13 +401,23 @@ AssembledRecords assembleFetchedRecords(
         const bool log_append_time = batch.usesLogAppendTime();
         for (auto & record : batch.records)
         {
-            const Int64 offset = batch.base_offset + record.offset_delta;
+            /// The same for the offset of a record. The position after a record is its offset
+            /// plus one, so the largest value of the type is not an offset either.
+            Int64 offset = 0;
+            if (common::addOverflow(batch.base_offset, Int64{record.offset_delta}, offset) || offset == std::numeric_limits<Int64>::max())
+                throw Exception(
+                    ErrorKind::Protocol,
+                    "Record with the offset delta {} in a batch with the base offset {} is outside the range of offsets",
+                    record.offset_delta, batch.base_offset);
             /// Batches can start before the requested offset (compaction).
             if (offset < min_offset)
                 continue;
             Record out;
             out.offset = offset;
-            out.timestamp_ms = log_append_time ? batch.max_timestamp : batch.first_timestamp + record.timestamp_delta;
+            /// The producer chooses the timestamps, and nothing checks them. A sum outside the range
+            /// of the type wraps around: the record stays readable, with a timestamp that means nothing.
+            out.timestamp_ms
+                = log_append_time ? batch.max_timestamp : common::addIgnoreOverflow(batch.first_timestamp, record.timestamp_delta);
             out.key = std::move(record.key);
             out.value = std::move(record.value);
             out.headers = std::move(record.headers);

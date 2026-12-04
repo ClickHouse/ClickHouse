@@ -12,10 +12,22 @@
 
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 
+#include <limits>
 #include <optional>
 
 namespace DB::Kafka::Protocol
 {
+
+/// The correlation id of the request after the one with `id`. A connection that lives long enough
+/// sends more requests than there are values of the identifier. Only the requests that wait for
+/// a response have to differ, and they are few, so the identifiers start again after the largest one.
+[[nodiscard]] constexpr Int32 nextCorrelationId(Int32 id)
+{
+    return id == std::numeric_limits<Int32>::max() ? 0 : id + 1;
+}
+
+/// An overflow in a constant expression does not compile.
+static_assert(nextCorrelationId(std::numeric_limits<Int32>::max()) == 0);
 
 struct RequestHeader
 {

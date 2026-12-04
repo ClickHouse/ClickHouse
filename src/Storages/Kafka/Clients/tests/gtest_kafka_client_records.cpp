@@ -385,3 +385,62 @@ TEST(KafkaClientRecords, TruncatedTrailingBatchIsToleratedAndFlaggedEmptyBlobDec
     EXPECT_FALSE(got.truncated);
     EXPECT_TRUE(got.batches.empty());
 }
+
+TEST(KafkaClientRecords, ABatchWhoseOffsetsAreOutsideTheRangeIsRejected)
+{
+    /// The offset after the batch would be one more than the largest value.
+    const String blob = encodeBatches({RecordBatch::make(std::numeric_limits<Int64>::max(), {BatchRecord{}})});
+    try
+    {
+        assembleFetchedRecords(blob, 0, false, {});
+        FAIL() << "expected an exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+        EXPECT_TRUE(String(e.message()).contains("is outside the range of offsets")) << e.message();
+    }
+}
+
+TEST(KafkaClientRecords, ARecordWhoseOffsetIsOutsideTheRangeIsRejected)
+{
+    /// The batch itself is inside the range, and the delta of its record is not what the batch says:
+    /// first it is past the largest value, then it is the largest value, which has no position after it.
+    for (const Int32 offset_delta : {10, 5})
+    {
+        BatchRecord record;
+        record.offset_delta = offset_delta;
+        const String blob = encodeBatches({RecordBatch::make(std::numeric_limits<Int64>::max() - 5, {record})});
+        try
+        {
+            assembleFetchedRecords(blob, 0, false, {});
+            FAIL() << "expected an exception for the delta " << offset_delta;
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+            EXPECT_TRUE(String(e.message()).contains("is outside the range of offsets")) << e.message();
+        }
+    }
+
+    /// The last offset that has a position after it.
+    BatchRecord record;
+    record.offset_delta = 4;
+    const String blob = encodeBatches({RecordBatch::make(std::numeric_limits<Int64>::max() - 5, {record})});
+    const auto assembled = assembleFetchedRecords(blob, 0, false, {});
+    EXPECT_EQ(offsetsOf(assembled), (std::vector<Int64>{std::numeric_limits<Int64>::max() - 1}));
+}
+
+TEST(KafkaClientRecords, ATimestampOutsideTheRangeWrapsAround)
+{
+    /// A producer writes any timestamp of the batch and any delta of a record.
+    BatchRecord record;
+    record.timestamp_delta = 1;
+    RecordBatch batch = RecordBatch::make(0, {record});
+    batch.first_timestamp = std::numeric_limits<Int64>::max();
+    const String blob = encodeBatches({batch});
+
+    const auto assembled = assembleFetchedRecords(blob, 0, false, {});
+    ASSERT_EQ(assembled.records.size(), 1);
+    EXPECT_EQ(assembled.records[0].timestamp_ms, std::numeric_limits<Int64>::min());
+}
