@@ -314,10 +314,8 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
-/// Whether the first rows of the batch come sorted by the equality keys and then by the ASOF column, in either direction,
-/// as from a table ordered by them. Then the ASOF match of a row is near the previous match of its key, and a lookup that
-/// starts there is cheaper. Other batches use the plain lookup, so that the hint costs them nothing.
-/// Not inlined: it runs once per batch, and inlining it would copy it into every ASOF probe function.
+/// Whether the first rows of the batch look sorted by the equality keys and then by the ASOF column, in either direction.
+/// Not inlined: it would be copied into every ASOF probe instantiation.
 NO_INLINE inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
 {
     static constexpr size_t checked_rows = 65;
@@ -340,7 +338,6 @@ NO_INLINE inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
         ascending += order >= 0;
         descending += order <= 0;
     }
-    /// In sorted rows, two neighbours have different keys only where a key ends.
     return pairs != 0 && 8 * std::max(ascending, descending) >= 7 * pairs;
 }
 
@@ -515,9 +512,7 @@ private:
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
     const IColumn * asof_key = nullptr;
-    /// Whether the rows of the block look sorted (`asofRowsLookSorted`).
     bool use_asof_hint = false;
-    /// With `use_asof_hint`, where the previous lookup ended: the next lookup starts there.
     AsofLookupHint asof_lookup_hint;
     size_t matched_count = 0;
     size_t kept = 0;

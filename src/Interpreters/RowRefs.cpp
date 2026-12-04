@@ -136,7 +136,7 @@ public:
         return skips(value, entries[pos].value);
     }
 
-    /// Unrolled version of upper_bound and lower_bound, for a boundary known to be in [low, low + size].
+    /// Unrolled version of upper_bound and lower_bound
     /// Loosely based on https://web.archive.org/web/20190917063426/https://academy.realm.io/posts/how-we-beat-cpp-stl-binary-search/
     /// In the future it'd interesting to replace it with a B+Tree Layout as described
     /// at https://en.algorithmica.org/hpc/data-structures/s-tree/
@@ -169,17 +169,12 @@ public:
         return low;
     }
 
-    /// A hinted lookup gallops this far from the hint before it searches the rest of the vector.
     static constexpr size_t max_gallop_step = 16;
-    /// A boundary this close to the previous one makes the next lookup start at the hint: about the distance that galloping
-    /// covers with `max_gallop_step`, and at most 1/64 of the vector. A hinted lookup whose boundary is far from the hint
-    /// costs more than the binary search; with this limit, left rows in random order start from the hint in only about one
-    /// of 32 lookups.
+    /// The distance that galloping covers: 1 + 2 + ... + `max_gallop_step`.
     static constexpr size_t max_near_distance = 2 * max_gallop_step - 1;
     static constexpr size_t near_distance_fraction = 64;
 
-    /// The boundary of `value`, searched from `hint`, which is a boundary in this vector. Exponential search in the
-    /// direction of the boundary, then a binary search between the last two probes.
+    /// The same boundary as `boundSearch(value, 0, size)`: gallops from `hint` towards it, then binary-searches the remaining range.
     size_t boundSearchFrom(TKey value, size_t hint) const
     {
         const size_t size = entries.size();
@@ -187,7 +182,6 @@ public:
 
         if (hint < size && skipsEntry(value, hint))
         {
-            /// The boundary is after the hint.
             size_t low = hint + 1;
             for (size_t step = 1; step <= max_gallop_step; step *= 2)
             {
@@ -203,7 +197,6 @@ public:
 
         if (hint > 0 && !skipsEntry(value, hint - 1))
         {
-            /// The boundary is before the hint.
             size_t high = hint - 1;
             for (size_t step = 1; step <= max_gallop_step; step *= 2)
             {
@@ -240,8 +233,7 @@ public:
         size_t pos = 0;
         if constexpr (is_floating_point<KeyNative>)
         {
-            /// With NaN among the entries the skipped entries need not be a prefix, and a search from the hint could find
-            /// another boundary than the binary search.
+            /// NaN entries break the prefix property, so a search from the hint could find another boundary.
             pos = boundSearch(k, 0, entries.size());
         }
         else
@@ -262,7 +254,6 @@ public:
         return rowRefAt(pos);
     }
 
-    /// The row of the boundary `pos`, or nullptr if there is none.
     ALWAYS_INLINE const RowRef * rowRefAt(size_t pos) const
     {
         if constexpr (take_last)
@@ -293,7 +284,6 @@ private:
     // The first thread that calls one of the lookup methods sorts the data
     // After calling the first lookup method it is no longer allowed to insert any data
     // the array becomes immutable
-    /// Both lookups call it for every row: the check stays inline, the sort itself runs once.
     ALWAYS_INLINE void sort()
     {
         if (sorted.load(std::memory_order_acquire))
