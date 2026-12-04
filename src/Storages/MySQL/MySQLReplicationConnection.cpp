@@ -92,7 +92,6 @@ String quoteMySQLString(std::string_view value)
 
 Connection::Connection(const ConnectionParameters & parameters_, UInt64 read_write_timeout)
     : parameters(parameters_)
-    , ssl_paths(parameters.ssl_params)
     , connection(std::make_unique<mysqlxx::Connection>())
 {
     connection->setInterruptible();
@@ -103,17 +102,13 @@ Connection::Connection(const ConnectionParameters & parameters_, UInt64 read_wri
         parameters.password.c_str(),
         parameters.port,
         "",
-        ssl_paths.getCA().c_str(),
-        ssl_paths.getCert().c_str(),
-        ssl_paths.getKey().c_str(),
+        parameters.ssl_params,
         static_cast<unsigned>(parameters.connect_timeout),
         static_cast<unsigned>(read_write_timeout ? read_write_timeout : parameters.read_write_timeout),
-        /*enable_local_infile=*/ false,
         /// A connection which is made again in the middle of a session has lost the state of the session:
         /// the transaction with the snapshot, the variables, the stream of the binary log.
         /*opt_reconnect=*/ false,
-        parameters.enable_compression,
-        parameters.ssl_params.key_passphrase.c_str());
+        parameters.enable_compression);
 
     /// The values of `TIMESTAMP` are returned in the time zone of the session.
     execute("SET time_zone = '+00:00'");

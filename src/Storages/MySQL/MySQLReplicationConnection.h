@@ -136,7 +136,6 @@ public:
 
 private:
     ConnectionParameters parameters;
-    mysqlxx::ResolvedSSLPaths ssl_paths;
     std::unique_ptr<mysqlxx::Connection> connection;
 };
 
