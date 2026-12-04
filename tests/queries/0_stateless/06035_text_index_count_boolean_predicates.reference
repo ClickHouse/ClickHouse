@@ -1,0 +1,100 @@
+-- the counts without the index
+81133	76966	79850	2390	90689	8841	120	137924	79250	159100	159100
+-- the count is read from the index
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+-- lazy cursors: optimization on, then off
+81133
+81133
+76966
+76966
+79850
+79850
+2390
+2390
+90689
+90689
+8841
+8841
+120
+120
+137924
+137924
+79250
+79250
+159100
+159100
+159100
+159100
+-- lazy cursors, leapfrog intersection
+81133
+76966
+79850
+2390
+90689
+8841
+120
+137924
+79250
+159100
+159100
+-- lazy cursors, bruteforce intersection
+81133
+76966
+79850
+2390
+90689
+8841
+120
+137924
+79250
+159100
+159100
+-- materialized postings
+81133
+76966
+79850
+2390
+90689
+8841
+120
+137924
+79250
+159100
+159100
+-- not counted: predicates of two indexes, or a non-text predicate
+0
+79250
+0
+79260
+Nullable column: `or` and `and` are counted, `not` is not, since a text search function is not true on NULL
+1
+1600
+1600
+1
+1200
+1200
+0
+0
+Partially materialized index: the parts without it are read
+1
+250
+250
+1
+1500
+1500
+1
+1250
+1250
+Lightweight delete: the deleted rows are not counted
+450
+450

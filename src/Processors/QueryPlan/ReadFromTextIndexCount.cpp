@@ -42,6 +42,11 @@ namespace ErrorCodes
 namespace
 {
 
+using Predicate = ReadFromTextIndexCount::Predicate;
+
+/// Rows per window of the byte filter that the cursors are applied to.
+constexpr size_t count_window_size = 65536;
+
 /// Reads a token's posting blocks from the postings stream, unioning the blocks that overlap a row range.
 template <typename CheckCancelledCallback>
 class PostingBlockReader
@@ -110,8 +115,6 @@ UInt64 countWithCursors(
     const RowsRange & range,
     const CheckCancelledCallback & check_cancelled)
 {
-    static constexpr size_t window_size = 65536;
-
     std::vector<PostingListCursor *> sorted_cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
     sorted_cursors.reserve(cursors.size());
 
@@ -133,11 +136,11 @@ UInt64 countWithCursors(
     auto & filter_data = filter->getData();
     UInt64 count = 0;
 
-    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += window_size)
+    for (size_t row_offset = range.begin; row_offset <= range.end; row_offset += count_window_size)
     {
         check_cancelled();
 
-        const size_t num_rows = std::min(window_size, range.end - row_offset + 1);
+        const size_t num_rows = std::min(count_window_size, range.end - row_offset + 1);
         filter_data.clear();
         filter_data.resize_fill(num_rows, 0);
 
@@ -152,6 +155,133 @@ UInt64 countWithCursors(
     return count;
 }
 
+/// A predicate whose queries are bound to the posting-list cursors of one part.
+struct PredicateCursors
+{
+    Predicate::Type type = Predicate::Type::Query;
+    /// The cursors whose union (`Any`) or intersection (`All`) are the rows of a query; none if the query matches no row.
+    std::vector<PostingListCursor *> cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
+    TextSearchMode search_mode = TextSearchMode::Any;
+    TextIndexPostingsIntersectionAlgorithm intersection_algorithm = TextIndexPostingsIntersectionAlgorithm::Auto;
+    VectorWithMemoryTracking<PredicateCursors> children;
+    /// The filter of the next operand of `and` and `or`.
+    ColumnUInt8::MutablePtr operand_filter = ColumnUInt8::create();
+};
+
+template <typename BindQuery>
+void bindPredicate(const Predicate & predicate, PredicateCursors & bound, const BindQuery & bind_query)
+{
+    bound.type = predicate.type;
+
+    if (predicate.type == Predicate::Type::Query)
+    {
+        bind_query(*predicate.query, bound);
+        return;
+    }
+
+    bound.children.resize(predicate.children.size());
+    for (size_t i = 0; i < predicate.children.size(); ++i)
+        bindPredicate(predicate.children[i], bound.children[i], bind_query);
+}
+
+/// Sets to 1 the rows of the window where `predicate` is true. `filter` must hold `num_rows` zeros.
+void fillPredicateFilter(PredicateCursors & predicate, ColumnUInt8 & filter, size_t row_offset, size_t num_rows, LazyPostingsStats & stats)
+{
+    auto & data = filter.getData();
+
+    switch (predicate.type)
+    {
+        case Predicate::Type::Query:
+        {
+            if (predicate.cursors.empty())
+                return;
+
+            if (predicate.search_mode == TextSearchMode::Any)
+                lazyUnionPostingLists(filter, predicate.cursors, 0, row_offset, num_rows);
+            else
+                lazyIntersectPostingLists(filter, predicate.cursors, 0, row_offset, num_rows, predicate.intersection_algorithm, stats);
+            return;
+        }
+        case Predicate::Type::Not:
+        {
+            fillPredicateFilter(predicate.children.front(), filter, row_offset, num_rows, stats);
+            for (size_t i = 0; i < num_rows; ++i)
+                data[i] = !data[i];
+            return;
+        }
+        case Predicate::Type::And:
+        case Predicate::Type::Or:
+        {
+            const bool is_and = predicate.type == Predicate::Type::And;
+            auto & operand_data = predicate.operand_filter->getData();
+
+            fillPredicateFilter(predicate.children.front(), filter, row_offset, num_rows, stats);
+
+            for (size_t child = 1; child < predicate.children.size(); ++child)
+            {
+                /// The other operands cannot change a window of all zeros for `and` or all ones for `or`.
+                if (!memchr(data.data(), is_and ? 1 : 0, num_rows))
+                    return;
+
+                operand_data.clear();
+                operand_data.resize_fill(num_rows, 0);
+                fillPredicateFilter(predicate.children[child], *predicate.operand_filter, row_offset, num_rows, stats);
+
+                if (is_and)
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        data[i] &= operand_data[i];
+                }
+                else
+                {
+                    for (size_t i = 0; i < num_rows; ++i)
+                        data[i] |= operand_data[i];
+                }
+            }
+            return;
+        }
+    }
+}
+
+/// Counts the rows of the part where `predicate` is true. `not` is true outside the postings, so every row of the part is evaluated.
+template <typename CheckCancelledCallback>
+UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled)
+{
+    LazyPostingsStats stats;
+    auto filter = ColumnUInt8::create();
+    auto & filter_data = filter->getData();
+    UInt64 count = 0;
+
+    for (size_t row_offset = 0; row_offset < part_rows; row_offset += count_window_size)
+    {
+        check_cancelled();
+
+        const size_t num_rows = std::min(count_window_size, part_rows - row_offset);
+        filter_data.clear();
+        filter_data.resize_fill(num_rows, 0);
+
+        fillPredicateFilter(predicate, *filter, row_offset, num_rows, stats);
+        count += countBytesInFilter(filter_data);
+    }
+
+    return count;
+}
+
+/// `analyzePostings` already folded the small (single-block) postings into `query_builder.postings` by search mode.
+VectorWithMemoryTracking<const TokenPostingsInfo *> getTokensToRead(const TextIndexAnalyzer & analyzer, const TextIndexAnalyzer::QueryBuilder & query_builder)
+{
+    VectorWithMemoryTracking<const TokenPostingsInfo *> tokens_to_read;
+    tokens_to_read.reserve(query_builder.tokens.size());
+
+    for (const auto & [token, token_info] : query_builder.tokens)
+    {
+        if (!analyzer.hasReadPostings(token))
+            tokens_to_read.push_back(token_info.get());
+    }
+
+    return tokens_to_read;
+}
+
 /// Counts matching rows in one part from the text-index posting metadata, without reading rows.
 /// `check_cancelled` is polled between posting blocks and tokens so a large part stays interruptible.
 template <typename CheckCancelledCallback>
@@ -163,6 +293,7 @@ UInt64 computeCountForPart(
 {
     const auto & data_part = part_with_ranges.data_part;
     const auto & index = resolved.index;
+    const auto & predicate = resolved.predicate;
 
     if (data_part->rows_count == 0)
         return 0;
@@ -175,7 +306,7 @@ UInt64 computeCountForPart(
             index.index->index.name, data_part->name);
 
     /// A single-token count is answered directly from the dictionary cardinality, so posting list is never read.
-    const bool single_token = resolved.query->getTokens().size() == 1;
+    const bool single_token = predicate.type == Predicate::Type::Query && predicate.query->getTokens().size() == 1;
 
     LoadedMergeTreeDataPartInfoForReader part_info(data_part, std::make_shared<AlterConversions>());
 
@@ -213,83 +344,123 @@ UInt64 computeCountForPart(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index->index.name);
 
     const auto & analyzer = granule->getAnalyzer();
-    const auto & tokens = resolved.query->getTokens();
 
     /// One granule per part (GRANULARITY ignored), so the dictionary cardinality is the exact part-wide count; no posting I/O.
     if (single_token)
     {
         const auto & token_infos = analyzer.getAllTokenInfos();
-        auto it = token_infos.find(tokens.front());
+        auto it = token_infos.find(predicate.query->getTokens().front());
         return it == token_infos.end() ? 0 : static_cast<UInt64>(it->second->cardinality);
     }
 
-    const auto & query_builder = analyzer.getQueryBuilder(*resolved.query);
-    if (query_builder.is_failed)
-        return 0;
-
-    /// `analyzePostings` already folded the small (single-block) postings into `query_builder.postings` by search mode.
-    VectorWithMemoryTracking<const TokenPostingsInfo *> tokens_to_read;
-    tokens_to_read.reserve(query_builder.tokens.size());
-
-    for (const auto & [token, token_info] : query_builder.tokens)
-    {
-        if (!analyzer.hasReadPostings(token))
-            tokens_to_read.push_back(token_info.get());
-    }
-
-    if (tokens_to_read.empty())
-        return query_builder.postings ? query_builder.postings->cardinality() : 0;
-
     const auto & settings = resolved.condition->getContext()->getSettingsRef();
-    const auto search_mode = resolved.query->getSearchMode();
+    const TextIndexPostingsIntersectionAlgorithm intersection_algorithm = settings[Setting::text_index_postings_intersection_algorithm];
 
     /// Same conditions as the lazy mode of `MergeTreeReaderTextIndex`: cursors need the per-segment block index of compressed postings.
     const bool use_lazy_mode = settings[Setting::text_index_posting_list_apply_mode] == TextIndexPostingListApplyMode::Lazy
         && granule->getPostingsCodecType() != IPostingListCodec::Type::None
         && granule->getSerializationVersion() >= MergeTreeTextIndexSerializationVersion::V1_WithCodec;
 
-    if (use_lazy_mode)
-    {
-        /// Each cursor seeks its own stream, so the cursors do not invalidate each other's buffered reads.
-        VectorWithMemoryTracking<std::unique_ptr<MergeTreeReaderStream>> cursor_streams;
-        VectorWithMemoryTracking<PostingListCursorPtr> cursors;
-        cursor_streams.reserve(tokens_to_read.size());
-        cursors.reserve(tokens_to_read.size() + 1);
+    auto postings_serialization = PostingsSerialization(
+        PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
+        granule->getSerializationVersion());
 
+    const RowsRange full_range(0, data_part->rows_count - 1);
+
+    /// Each cursor seeks its own stream, so the cursors do not invalidate each other's buffered reads.
+    VectorWithMemoryTracking<std::unique_ptr<MergeTreeReaderStream>> cursor_streams;
+    VectorWithMemoryTracking<PostingListCursorPtr> cursors;
+
+    /// Adds the cursors whose union (`Any`) or intersection (`All`) are the rows of a query that has not failed.
+    /// Without lazy mode, the unread lists are read whole and the cursors go over their row ids.
+    auto add_query_cursors = [&](const TextIndexAnalyzer::QueryBuilder & query_builder, const VectorWithMemoryTracking<const TokenPostingsInfo *> & tokens_to_read)
+    {
         for (const auto * token_info : tokens_to_read)
         {
-            if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
-
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            cursor_streams.push_back(makeTextIndexInputStream(
+            /// use_page_cache_lookahead: the cursor can skip segments forward, and the block reader seeks to each block.
+            auto stream = makeTextIndexInputStream(
                 part_info,
                 index.index->getFileName(),
                 substreams[2],
                 reader_settings,
                 estimatePostingListBufferSize(*token_info),
-                /*use_page_cache_lookahead=*/ false));
+                /*use_page_cache_lookahead=*/ false);
 
-            cursors.push_back(std::make_shared<PostingListCursor>(
-                *cursor_streams.back(),
-                *token_info,
-                resolved.condition->postingsCache().get(),
-                granule->getIndexIdForCaches()));
+            if (use_lazy_mode)
+            {
+                if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
+
+                cursors.push_back(std::make_shared<PostingListCursor>(
+                    *stream,
+                    *token_info,
+                    resolved.condition->postingsCache().get(),
+                    granule->getIndexIdForCaches()));
+                cursor_streams.push_back(std::move(stream));
+            }
+            else
+            {
+                const PostingBlockReader<CheckCancelledCallback> posting_reader(
+                    *stream, state, postings_serialization, granule->getIndexIdForCaches(), check_cancelled);
+                auto postings = posting_reader.read(*token_info, full_range, nullptr);
+                auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings.cardinality());
+                postings.toUint32Array(row_ids->data());
+                cursors.push_back(std::make_shared<PostingListCursor>(std::move(row_ids)));
+            }
         }
 
         /// The folded small postings join the intersection or union as one more cursor over a flat array.
         if (query_builder.postings && !query_builder.postings->isEmpty())
             cursors.push_back(std::make_shared<PostingListCursor>(query_builder.getFlatPostings()));
+    };
+
+    if (predicate.type != Predicate::Type::Query)
+    {
+        PredicateCursors predicate_cursors;
+        bindPredicate(predicate, predicate_cursors, [&](const TextSearchQuery & query, PredicateCursors & query_cursors)
+        {
+            const auto & query_builder = analyzer.getQueryBuilder(query);
+            if (query_builder.is_failed)
+                return;
+
+            const size_t first_cursor = cursors.size();
+            add_query_cursors(query_builder, getTokensToRead(analyzer, query_builder));
+            for (size_t i = first_cursor; i < cursors.size(); ++i)
+                query_cursors.cursors.push_back(cursors[i].get());
+
+            query_cursors.search_mode = query.getSearchMode();
+            if (query_cursors.search_mode == TextSearchMode::Any)
+            {
+                sortCursorsForUnion(query_cursors.cursors);
+            }
+            else
+            {
+                sortCursorsForIntersection(query_cursors.cursors);
+                query_cursors.intersection_algorithm = chooseIntersectionAlgorithm(query_cursors.cursors, intersection_algorithm);
+            }
+        });
+
+        return countPredicateWithCursors(predicate_cursors, data_part->rows_count, check_cancelled);
+    }
+
+    const auto & query_builder = analyzer.getQueryBuilder(*predicate.query);
+    if (query_builder.is_failed)
+        return 0;
+
+    auto tokens_to_read = getTokensToRead(analyzer, query_builder);
+    if (tokens_to_read.empty())
+        return query_builder.postings ? query_builder.postings->cardinality() : 0;
+
+    const auto search_mode = predicate.query->getSearchMode();
+
+    if (use_lazy_mode)
+    {
+        add_query_cursors(query_builder, tokens_to_read);
 
         /// `rows_range` is the hull of the tokens' rows for `Any` and their overlap for `All`; an empty overlap fails the query.
         chassert(query_builder.rows_range);
-        auto intersection_algorithm = settings[Setting::text_index_postings_intersection_algorithm];
         return countWithCursors(cursors, search_mode, intersection_algorithm, *query_builder.rows_range, check_cancelled);
     }
-
-    auto postings_serialization = PostingsSerialization(
-        PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
-        granule->getSerializationVersion());
 
     /// The blocks of a list are read one by one after a seek each, so the buffer fits the largest segment among the lists.
     size_t largest_segment_bytes = 0;
@@ -311,8 +482,6 @@ UInt64 computeCountForPart(
         postings_serialization,
         granule->getIndexIdForCaches(),
         check_cancelled);
-
-    const RowsRange full_range(0, data_part->rows_count - 1);
 
     if (search_mode != TextSearchMode::All)
     {

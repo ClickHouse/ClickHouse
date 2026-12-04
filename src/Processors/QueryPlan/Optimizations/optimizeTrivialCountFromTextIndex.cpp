@@ -12,6 +12,8 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -79,18 +81,28 @@ std::optional<String> matchBareCount(const AggregatingStep & aggregating)
     return desc.column_name;
 }
 
-/// Collects the text-index virtual columns a predicate DAG reduces to. Fails if any branch is not index-answerable.
-bool collectTextIndexPredicateColumns(const ActionsDAG::Node * node, NameSet & out_columns)
+using Predicate = ReadFromTextIndexCount::Predicate;
+
+/// A predicate over text-index virtual columns, before the columns are resolved to their search queries.
+struct ColumnPredicate
+{
+    Predicate::Type type = Predicate::Type::Query;
+    String column;
+    VectorWithMemoryTracking<ColumnPredicate> children;
+};
+
+/// Builds the predicate over text-index virtual columns that a DAG node computes. Fails if any branch is not index-answerable.
+bool collectTextIndexPredicate(const ActionsDAG::Node * node, ColumnPredicate & out)
 {
     switch (node->type)
     {
         case ActionsDAG::ActionType::ALIAS:
-            return collectTextIndexPredicateColumns(node->children.front(), out_columns);
+            return collectTextIndexPredicate(node->children.front(), out);
 
         case ActionsDAG::ActionType::INPUT:
             if (isTextIndexVirtualColumn(node->result_name))
             {
-                out_columns.insert(node->result_name);
+                out.column = node->result_name;
                 return true;
             }
             return false;
@@ -102,19 +114,20 @@ bool collectTextIndexPredicateColumns(const ActionsDAG::Node * node, NameSet & o
 
             const auto & name = node->function_base->getName();
 
-            if (name == "and")
+            if (name == "and" || name == "or" || name == "not")
             {
-                for (const auto * child : node->children)
-                    if (!collectTextIndexPredicateColumns(child, out_columns))
+                out.type = name == "and" ? Predicate::Type::And : (name == "or" ? Predicate::Type::Or : Predicate::Type::Not);
+                out.children.resize(node->children.size());
+                for (size_t i = 0; i < node->children.size(); ++i)
+                    if (!collectTextIndexPredicate(node->children[i], out.children[i]))
                         return false;
                 return true;
             }
 
             /// Transparent wrappers that do not change which rows pass.
             if ((name == "_CAST" || name == "CAST") && !node->children.empty())
-                return collectTextIndexPredicateColumns(node->children.front(), out_columns);
+                return collectTextIndexPredicate(node->children.front(), out);
 
-            /// TODO: OR of text-index predicates (needs posting-list union cardinality).
             return false;
         }
 
@@ -127,8 +140,8 @@ struct MatchedSubtree
 {
     ReadFromMergeTree * reading = nullptr;
     QueryPlan::Node * read_node = nullptr;
-    /// Text-index virtual columns gating the read (from FilterSteps and PREWHERE).
-    NameSet predicate_columns;
+    /// Conjunction of the text-index predicates gating the read (from FilterSteps and PREWHERE).
+    ColumnPredicate predicate{.type = Predicate::Type::And, .column = {}, .children = {}};
 };
 
 /// Matches Aggregating -> (Expression|Filter)* -> ReadFromMergeTree and collects its text-predicate columns.
@@ -156,7 +169,7 @@ std::optional<MatchedSubtree> matchSubtree(QueryPlan::Node & aggregating_node)
         {
             const ActionsDAG & dag = filter->getExpression();
             const auto * filter_node = &dag.findInOutputs(filter->getFilterColumnName());
-            if (!collectTextIndexPredicateColumns(filter_node, matched.predicate_columns))
+            if (!collectTextIndexPredicate(filter_node, matched.predicate.children.emplace_back()))
                 return {};
         }
         else if (!typeid_cast<ExpressionStep *>(step))
@@ -169,13 +182,19 @@ std::optional<MatchedSubtree> matchSubtree(QueryPlan::Node & aggregating_node)
     if (const auto & prewhere = matched.reading->getPrewhereInfo())
     {
         const auto * prewhere_node = &prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name);
-        if (!collectTextIndexPredicateColumns(prewhere_node, matched.predicate_columns))
+        if (!collectTextIndexPredicate(prewhere_node, matched.predicate.children.emplace_back()))
             return {};
     }
 
     /// Without a text-index predicate this is a plain count already handled by trivial/minmax count.
-    if (matched.predicate_columns.empty())
+    if (matched.predicate.children.empty())
         return {};
+
+    if (matched.predicate.children.size() == 1)
+    {
+        ColumnPredicate single = std::move(matched.predicate.children.front());
+        matched.predicate = std::move(single);
+    }
 
     return matched;
 }
@@ -266,64 +285,132 @@ bool guardsHold(const ReadFromMergeTree & reading)
 
 using ResolvedQuery = ReadFromTextIndexCount::ResolvedQuery;
 
-/// Recovers the exact-mode text search query for the predicate column from the index read tasks.
-std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & reading, const NameSet & predicate_columns)
+/// Recovers the exact-mode text search queries of the predicate columns from the index read tasks; all of them must belong to one index.
+bool resolvePredicate(const ReadFromMergeTree & reading, const ColumnPredicate & column_predicate, ResolvedQuery & resolved, Predicate & predicate)
 {
-    if (predicate_columns.size() != 1)
-        return {};
+    predicate.type = column_predicate.type;
 
-    const String & column_name = *predicate_columns.begin();
+    if (column_predicate.type != Predicate::Type::Query)
+    {
+        predicate.children.resize(column_predicate.children.size());
+        for (size_t i = 0; i < column_predicate.children.size(); ++i)
+            if (!resolvePredicate(reading, column_predicate.children[i], resolved, predicate.children[i]))
+                return false;
+        return true;
+    }
 
     for (const auto & [index_name, task] : reading.getIndexReadTasks())
     {
         /// Only the task that produced this virtual column can resolve it.
-        auto task_column_it = std::ranges::find(task.columns, column_name, &IndexReadTask::Column::name);
+        auto task_column_it = std::ranges::find(task.columns, column_predicate.column, &IndexReadTask::Column::name);
         if (task_column_it == task.columns.end() || !task.index.condition_template)
             continue;
 
-        auto condition = std::dynamic_pointer_cast<MergeTreeIndexConditionText>(task.index.condition_template->generateUnsubstituted());
-        if (!condition)
-            continue;
+        if (resolved.condition)
+        {
+            /// The queries are counted together from the posting lists of one index.
+            if (resolved.index.index != task.index.index)
+                return false;
+        }
+        else
+        {
+            auto condition = std::dynamic_pointer_cast<MergeTreeIndexConditionText>(task.index.condition_template->generateUnsubstituted());
+            if (!condition)
+                continue;
+
+            resolved.index = task.index;
+            resolved.condition = std::move(condition);
+        }
 
         auto query = task_column_it->search_query;
 
         /// Hint mode keeps the original predicate, so only Exact is answerable from the index alone.
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
-            return {};
+            return false;
 
         /// Phrase needs positions; pattern/LIKE needs a posting scan.
         if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
-            return {};
+            return false;
 
         if (query->getTokens().empty())
-            return {};
+            return false;
 
-        return ResolvedQuery{.index = task.index, .condition = std::move(condition), .query = std::move(query)};
+        predicate.query = std::move(query);
+        return true;
     }
 
-    return {};
+    return false;
+}
+
+bool hasPredicateType(const Predicate & predicate, Predicate::Type type)
+{
+    return predicate.type == type
+        || std::ranges::any_of(predicate.children, [&](const Predicate & child) { return hasPredicateType(child, type); });
+}
+
+std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & reading, const ColumnPredicate & column_predicate)
+{
+    ResolvedQuery resolved;
+    if (!resolvePredicate(reading, column_predicate, resolved, resolved.predicate))
+        return {};
+
+    /// `not` counts the rows outside the postings, but a text search function is not true on a NULL value.
+    const bool has_not = hasPredicateType(resolved.predicate, Predicate::Type::Not);
+    if (has_not && std::ranges::any_of(resolved.index.index->index.data_types, [](const DataTypePtr & type) { return canContainNull(*type); }))
+        return {};
+
+    /// In the `All` global mode, the analysis of a part fails all queries once one fails, which is right only for a conjunction.
+    if ((has_not || hasPredicateType(resolved.predicate, Predicate::Type::Or)) && resolved.condition->getGlobalSearchMode() != TextSearchMode::Any)
+        return {};
+
+    return resolved;
+}
+
+/// E.g. `token = "alpha"`, `tokens = ["alpha", "zeta"]` or `token = "alpha" AND NOT (token = "beta" OR token = "zeta")`.
+void formatPredicate(WriteBuffer & out, const Predicate & predicate, const ITokenizer & tokenizer)
+{
+    if (predicate.type == Predicate::Type::Query)
+    {
+        const auto & query_tokens = predicate.query->getTokens();
+
+        if (query_tokens.size() == 1)
+        {
+            out << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
+        }
+        else
+        {
+            out << "tokens = [";
+            for (size_t i = 0; i < query_tokens.size(); ++i)
+                out << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
+            out << "]";
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < predicate.children.size(); ++i)
+    {
+        if (predicate.type == Predicate::Type::Not)
+            out << "NOT ";
+        else if (i > 0)
+            out << (predicate.type == Predicate::Type::And ? " AND " : " OR ");
+
+        const auto & child = predicate.children[i];
+        const bool parenthesize = child.type == Predicate::Type::And || child.type == Predicate::Type::Or;
+
+        if (parenthesize)
+            out << "(";
+        formatPredicate(out, child, tokenizer);
+        if (parenthesize)
+            out << ")";
+    }
 }
 
 /// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
-    const auto & query_tokens = resolved.query->getTokens();
-    const auto & tokenizer = *resolved.condition->getTokenizer();
-
     WriteBufferFromOwnString description;
     description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
-
-    if (query_tokens.size() == 1)
-    {
-        description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
-    }
-    else
-    {
-        description << "tokens = [";
-        for (size_t i = 0; i < query_tokens.size(); ++i)
-            description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
-        description << "]";
-    }
+    formatPredicate(description, resolved.predicate, *resolved.condition->getTokenizer());
     description << ")";
 
     return description.str();
@@ -370,7 +457,7 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
         return false;
     }
 
-    auto search_query = recoverSearchQuery(*matched->reading, matched->predicate_columns);
+    auto search_query = recoverSearchQuery(*matched->reading, matched->predicate);
     if (!search_query)
     {
         LOG_DEBUG(logger, "Cannot apply the optimization: cannot recover the text search query");
