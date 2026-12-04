@@ -5530,9 +5530,13 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
+        if ((group.atoms.empty() || multiple_key_columns_per_condition)
             && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
-            extractBareColumnAtoms(node, info, group);
+        {
+            const auto expr_name = node.tryGetColumnName(info.max_key_name_size);
+            if (expr_name && info.key_subexpr_names.contains(*expr_name))
+                extractBareColumnAtoms(node, info, group);
+        }
     }
     else
     {

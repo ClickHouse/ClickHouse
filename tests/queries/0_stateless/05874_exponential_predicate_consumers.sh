@@ -66,6 +66,11 @@ join_two_columns='(SELECT l.val AS val, r.y AS y FROM (SELECT number - 1 AS k, n
 run "SELECT count() FROM $(chain 5 8 val ', y' "$join_two_columns") WHERE a5_8 <= 0 OR y = 1"
 run "SELECT count() FROM $(chain 5 8 'materialize(1)' ', val, y' "$join_two_columns") WHERE a5_8 <= 0 OR val + y = 7"
 
+# A string grows without checking the memory limit, so a query can finish above it: check each query's peak too.
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.query_log WHERE current_database = currentDatabase() AND event_date >= yesterday()
+    AND type = 'QueryFinish' AND query LIKE '%max_memory_usage = 200000000%' AND memory_usage > 200000000"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_pad"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_marks"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_final"
