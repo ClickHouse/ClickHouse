@@ -546,7 +546,7 @@ String nextMetadataLocation(
     const auto version = getMetadataFileAndVersion(current_metadata_location).version;
     return fmt::format(
         "{}/metadata/v{}-{}{}.metadata.json",
-        getString(metadata, f_location),
+        stripTrailingSlashes(getString(metadata, f_location)),
         version + 1,
         toString(UUIDHelpers::generateV4()),
         compression_suffix);
