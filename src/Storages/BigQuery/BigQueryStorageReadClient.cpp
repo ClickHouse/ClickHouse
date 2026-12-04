@@ -3,18 +3,28 @@
 #if USE_BIGQUERY_STORAGE_API
 
 #include <IO/HTTPHeaderEntries.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
+#include <Server/CertificateReloader.h>
+#include <Common/Crypto/X509Certificate.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/config_version.h>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
+#include <Poco/Net/EmbeddedCertificates.h>
+#include <Poco/Net/SSLManager.h>
 #include <Poco/URI.h>
+
+#include <boost/algorithm/string/classification.hpp>
+#include <boost/algorithm/string/split.hpp>
+
+#include <openssl/bio.h>
+#include <openssl/pem.h>
 
 #include <google/cloud/bigquery/storage/v1/storage.grpc.pb.h>
 #include <grpcpp/channel.h>
@@ -49,6 +59,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int NETWORK_ERROR;
+    extern const int OPENSSL_ERROR;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
@@ -56,6 +67,103 @@ namespace bigquery_storage = google::cloud::bigquery::storage::v1;
 
 namespace
 {
+
+/// The entries of a directory of CA certificates that OpenSSL looks up: the hash of the subject and a number.
+bool isHashedCertificateName(const String & name)
+{
+    if (name.size() != 10 || name[8] != '.' || !isNumericASCII(name[9]))
+        return false;
+    for (size_t i = 0; i < 8; ++i)
+        if (!isHexDigit(name[i]))
+            return false;
+    return true;
+}
+
+/// The CA certificates that the HTTPS clients of the server trust (`openSSL.client`), in the PEM format: the ones
+/// of `caConfig`, the default ones of the system unless `loadDefaultCAFile` is disabled, or the ones embedded into
+/// the binary when the system has none. These are the certificates that `system.certificates` lists.
+///
+/// gRPC verifies a server with the CA certificates that it finds in the system by itself, unless it is given
+/// certificates of its own, which then replace those. So it is given these: the endpoint of the Storage Read API
+/// is trusted by exactly the certificates the endpoint of the REST API is trusted by.
+String trustedCACertificates()
+{
+    /// The certificates may have been reloaded since the context was created.
+    const auto reloaded_paths = CertificateReloader::instance().getCAPaths(Poco::Net::SSLManager::CFG_CLIENT_PREFIX);
+    const auto paths = reloaded_paths ? *reloaded_paths : Poco::Net::SSLManager::instance().defaultClientContext()->getCAPaths();
+
+    /// The certificates are parsed and written again instead of copying the files: gRPC stops at the first
+    /// thing it cannot parse, and would silently ignore what follows it.
+    std::unique_ptr<BIO, decltype(&BIO_free)> bundle(BIO_new(BIO_s_mem()), BIO_free);
+    if (!bundle)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "BIO_new failed: {}", getOpenSSLErrors());
+    size_t count = 0;
+    const auto add = [&](const X509Certificate::List & certificates)
+    {
+        for (const auto & certificate : certificates)
+        {
+            if (!PEM_write_bio_X509(bundle.get(), static_cast<X509 *>(certificate)))
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "PEM_write_bio_X509 failed: {}", getOpenSSLErrors());
+            ++count;
+        }
+    };
+    const auto add_directories = [&](const String & directories)
+    {
+        /// A list of directories separated by colons, as in `SSL_CERT_DIR`.
+        Strings names;
+        boost::split(names, directories, boost::is_any_of(":"), boost::token_compress_on);
+        for (const auto & name : names)
+        {
+            if (name.empty() || !std::filesystem::is_directory(name))
+                continue;
+            for (const auto & entry : std::filesystem::directory_iterator(name))
+            {
+                if (!entry.is_regular_file() || !isHashedCertificateName(entry.path().filename().string()))
+                    continue;
+                /// OpenSSL reads an entry when it looks for the issuer with that hash, so an entry that is not a
+                /// certificate (a placeholder of zero bytes) breaks nothing there, and must not break anything here.
+                try
+                {
+                    add(X509Certificate::fromFile(entry.path().string()));
+                }
+                catch (...)
+                {
+                    LOG_WARNING(
+                        getLogger("BigQueryStorageReadClient"),
+                        "Cannot read the CA certificate {}: {}", entry.path().string(), getCurrentExceptionMessage(false));
+                }
+            }
+        }
+    };
+
+    if (!paths.caLocation.empty())
+    {
+        if (std::filesystem::is_directory(paths.caLocation))
+            add_directories(paths.caLocation);
+        else
+            add(X509Certificate::fromFile(paths.caLocation));
+    }
+    if (!paths.caDefaultFile.empty())
+        add(X509Certificate::fromFile(paths.caDefaultFile));
+    if (!paths.caDefaultDir.empty())
+        add_directories(paths.caDefaultDir);
+    if (paths.caEmbedded)
+        add(X509Certificate::fromBuffer(String(Poco::Net::embeddedCACertificates())));
+
+    /// Without certificates of its own, gRPC would use the ones it finds in the system, which is more than the
+    /// server is configured to trust.
+    if (!count)
+        throw Exception(
+            ErrorCodes::INVALID_CONFIG_PARAMETER,
+            "The HTTPS clients of the server trust no CA certificates (`openSSL.client.caConfig` is not set and "
+            "`openSSL.client.loadDefaultCAFile` is disabled), so the endpoint of the BigQuery Storage Read API cannot be verified");
+
+    char * data = nullptr;
+    const auto size = BIO_get_mem_data(bundle.get(), &data);
+    if (size <= 0 || !data)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "BIO_get_mem_data failed: {}", getOpenSSLErrors());
+    return String(data, static_cast<size_t>(size));
+}
 
 /// The server may take long to plan a session over a large table; this is the timeout of the Google clients.
 constexpr auto CREATE_READ_SESSION_TIMEOUT = std::chrono::seconds(600);
@@ -178,23 +286,7 @@ BigQueryStorageReadClient::BigQueryStorageReadClient(
     use_tls = uri.getScheme() == "https";
     if (use_tls)
     {
-        /// gRPC verifies the server with the CA certificates of the system, unless it is given certificates of
-        /// its own, which then replace those of the system. The HTTPS clients of the server trust the
-        /// certificates of the system as well, with the certificates of `openSSL.client.caConfig` added to them,
-        /// and that addition cannot be expressed here. But when the server is configured to trust nothing but
-        /// `caConfig` (`loadDefaultCAFile` is disabled), this client must not trust more than that.
-        const auto & config = context->getConfigRef();
-        if (!config.getBool("openSSL.client.loadDefaultCAFile", true))
-        {
-            const String ca_config = config.getString("openSSL.client.caConfig", "");
-            if (ca_config.empty() || !std::filesystem::is_regular_file(ca_config))
-                throw Exception(
-                    ErrorCodes::INVALID_CONFIG_PARAMETER,
-                    "The BigQuery Storage Read API needs the CA certificates as a file in the PEM format in "
-                    "`openSSL.client.caConfig` when `openSSL.client.loadDefaultCAFile` is disabled");
-            ReadBufferFromFile in(ca_config);
-            readStringUntilEOF(root_certificates, in);
-        }
+        root_certificates = trustedCACertificates();
     }
     const auto & host = uri.getHost();
     /// An IPv6 address is enclosed in brackets in a gRPC target.

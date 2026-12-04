@@ -16,7 +16,11 @@ import bigquery_storage_mock
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
-    main_configs=["configs/named_collections.xml"],
+    main_configs=[
+        "configs/named_collections.xml",
+        "configs/ssl_client.xml",
+        "configs/storage_mock_ca.pem",
+    ],
     user_configs=["configs/users.xml"],
 )
 # A node with the server-wide `disable_insertion_and_mutation` setting enabled, used to check that
@@ -74,11 +78,15 @@ Fi+vmHCH4O3yRMexoG4CYA==
 # test, and the server reaches it by the address of this host.
 storage_mock = None
 storage_api_url = None
+# The same mock with TLS, by the name its certificate is issued for. The certificate is signed by a CA
+# that the system does not know, and that `openSSL.client.caConfig` of the node names.
+storage_api_tls_url = None
+STORAGE_MOCK_TLS_HOST = "bigquery-storage-mock"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def started_cluster():
-    global storage_mock, storage_api_url
+    global storage_mock, storage_api_url, storage_api_tls_url
     storage_server = None
     try:
         cluster.start()
@@ -87,10 +95,18 @@ def started_cluster():
             os.path.dirname(__file__),
             [("bigquery_mock_server.py", "node", MOCK_PORT)],
         )
-        storage_server, storage_mock, storage_port = bigquery_storage_mock.start_server()
-        storage_api_url = (
-            f"http://{socket.gethostbyname(socket.gethostname())}:{storage_port}"
-        )
+        configs = os.path.join(os.path.dirname(__file__), "configs")
+        with open(os.path.join(configs, "storage_mock_server.key"), "rb") as key:
+            with open(os.path.join(configs, "storage_mock_server.pem"), "rb") as certificate:
+                storage_server, storage_mock, storage_port, storage_tls_port = (
+                    bigquery_storage_mock.start_server(
+                        tls_key=key.read(), tls_certificate=certificate.read()
+                    )
+                )
+        host_address = socket.gethostbyname(socket.gethostname())
+        storage_api_url = f"http://{host_address}:{storage_port}"
+        node.append_hosts(STORAGE_MOCK_TLS_HOST, host_address)
+        storage_api_tls_url = f"https://{STORAGE_MOCK_TLS_HOST}:{storage_tls_port}"
         yield cluster
     finally:
         if storage_server:
@@ -1717,8 +1733,91 @@ STORAGE_READ = {
 }
 
 
-def bq_storage(table, creds=f"access_token = '{ACCESS_TOKEN}'", extra=""):
-    return bq(table, creds=f"{creds}, storage_api_url = '{storage_api_url}'{extra}")
+def bq_storage(table, creds=f"access_token = '{ACCESS_TOKEN}'", extra="", url=None):
+    return bq(
+        table, creds=f"{creds}, storage_api_url = '{url or storage_api_url}'{extra}"
+    )
+
+
+# Conditions that are sent to BigQuery, at least in part, over the table `test_filters`.
+PUSHDOWN_CONDITIONS = [
+    # INT64
+    "ni = 5",
+    "ni != 5",
+    "ni < -3",
+    "ni >= 10",
+    "5 < ni",
+    "ni IN (1, 2, 3)",
+    "ni NOT IN (1, 2, 3)",
+    "ni IS NULL",
+    "ni IS NOT NULL",
+    "NOT (ni = 5)",
+    "NOT (ni NOT IN (1, 2))",
+    "ni BETWEEN -10 AND 10",
+    "ni NOT BETWEEN -10 AND 10",
+    # FLOAT64, with NaN, the infinities and both zeros among the values
+    "fl = 0",
+    "fl != 0",
+    "fl < 0",
+    "fl >= 0.125",
+    "fl IN (0, 1.5)",
+    "NOT (fl > 1)",
+    "NOT (fl < 0 OR fl >= 0)",
+    "fl > -1e300",
+    # BOOL
+    "flag",
+    "NOT flag",
+    "flag = 0",
+    "flag IN (1)",
+    "flag NOT IN (1)",
+    "flag OR ni > 40",
+    # STRING
+    "s = 'abc'",
+    "s != 'abc'",
+    "s < 'b'",
+    "s >= 'value5'",
+    "s = ''",
+    "s != ''",
+    "s IN ('it''s', 'a\\\\b')",
+    "s NOT IN ('abc', 'Abc')",
+    "s > 'привет'",
+    "s = 'line\\nbreak'",
+    "NOT (s = 'abc')",
+    # DATE
+    "d = '2024-01-02'",
+    "d < '2024-01-01'",
+    "d IN ('2024-01-02', '2024-01-03')",
+    "NOT (d > '2024-01-01')",
+    # DATETIME
+    "dt >= '2024-01-01 00:00:00'",
+    "dt = '2024-01-01 05:00:00.000065'",
+    "dt > toDateTime64('2024-01-01 03:00:00.5', 3, 'UTC')",
+    "NOT (dt >= '2024-01-01 00:00:00')",
+    # TIMESTAMP
+    "ts >= '2024-01-01 00:00:00'",
+    "ts < toDateTime('2024-01-01 03:04:05', 'Europe/Amsterdam')",
+    "ts IN ('2024-01-01 05:00:00.000065')",
+    "NOT (ts < '2024-01-01 00:00:00')",
+    # NUMERIC and BIGNUMERIC
+    "num = toDecimal64('0.125', 3)",
+    "num > 1",
+    "num IN (1, 2.5)",
+    "num NOT IN (0.125, 1)",
+    "NOT (num > 0)",
+    "bignum >= 3",
+    "bignum < toDecimal128('0.0625', 4)",
+    "NOT (bignum <= 0)",
+    # Reserved words as column names
+    "`From` = 'v1'",
+    "`To` IN (1, 2)",
+    "NOT (`To` = 0 OR `From` = 'v1')",
+    # Combinations
+    "(ni > 0 AND s < 'm') OR flag",
+    "NOT (ni > 0 OR s IS NULL)",
+    "ni > 0 AND length(s) > 3",
+    "(ni = 1 OR fl > 2) AND NOT (d < '2024-01-01' OR num IS NULL)",
+    "NOT ((ni < 0 OR ni IS NULL) AND (fl > 0 OR fl IS NULL))",
+]
 
 
 def test_storage_read_api_same_result():
@@ -1775,11 +1874,13 @@ def test_storage_read_api_pushdown():
     restriction = r"(`i` >= 7) AND (`s` != 'value8') AND (`s` IS NULL OR `s` NOT IN ('it\'s a\\b'))"
 
     # Only the columns of the query are read, and the conditions that BigQuery evaluates the same way are
-    # sent to it. The mock does not apply them, and the result shows that ClickHouse still does.
+    # sent to it. The mock applies them as BigQuery does: of the ten rows it returns the two that they are
+    # true for.
     assert node.query(query, settings=STORAGE_READ) == "value7\nvalue9\n"
     request = storage_mock.create_requests[-1]
     assert sorted(request["selected_fields"]) == ["i", "s"]
     assert request["row_restriction"] == restriction
+    assert request["matched_rows"] == 2
 
     plan = node.query(f"EXPLAIN actions = 1 {query} FORMAT TSVRaw", settings=STORAGE_READ)
     assert f"Row restriction: {restriction}\n" in plan, plan
@@ -1787,6 +1888,7 @@ def test_storage_read_api_pushdown():
     settings = dict(STORAGE_READ, bigquery_storage_read_api_filter_push_down=0)
     assert node.query(query, settings=settings) == "value7\nvalue9\n"
     assert storage_mock.create_requests[-1]["row_restriction"] == ""
+    assert storage_mock.create_requests[-1]["matched_rows"] == 10
 
     # The conditions on the other types.
     plan = node.query(
@@ -1825,6 +1927,64 @@ def test_storage_read_api_pushdown():
         "Row restriction: `ts` >= TIMESTAMP '2024-01-01 00:00:00.000000+00'\n" in plan
     ), plan
     node.query("DROP TABLE bq_storage_time_zone")
+
+    # What is sent means the same in BigQuery as the condition means in ClickHouse. The mock returns only
+    # the rows that a row restriction is true for, in the three-valued logic of BigQuery, so a restriction
+    # that rejects a row of the result would lose it. Every condition gives the same rows with the
+    # restriction sent and without it, when ClickHouse filters all the rows of the table by itself.
+    def filtered(push_down):
+        storage_mock.reset()
+        union = " UNION ALL ".join(
+            f"SELECT {number} AS n, count() AS c, sum(i) AS total, groupBitXor(cityHash64(i)) AS hash "
+            f"FROM {bq_storage('test_filters')} WHERE {condition}"
+            for number, condition in enumerate(PUSHDOWN_CONDITIONS)
+        )
+        result = node.query(
+            f"SELECT * FROM ({union}) ORDER BY n",
+            settings=dict(
+                STORAGE_READ, bigquery_storage_read_api_filter_push_down=push_down
+            ),
+        )
+        return result, list(storage_mock.create_requests)
+
+    table_rows = len(bigquery_storage_mock.rest_mock.FILTERS_ROWS)
+    with_push_down, requests = filtered(1)
+    assert len(requests) == len(PUSHDOWN_CONDITIONS)
+    assert all(request["row_restriction"] for request in requests)
+    assert all(request["matched_rows"] < table_rows for request in requests)
+    without_push_down, requests = filtered(0)
+    assert not any(request["row_restriction"] for request in requests)
+    assert all(request["matched_rows"] == table_rows for request in requests)
+    assert with_push_down == without_push_down
+
+    # A STRING with a collation is compared by the collation in BigQuery (`ci` holds 'Abc' and 'abc', which
+    # are equal there), so a condition on it is not sent.
+    storage_mock.reset()
+    assert (
+        node.query(
+            f"SELECT count() FROM {bq_storage('test_filters')} WHERE ci = 'abc'",
+            settings=STORAGE_READ,
+        )
+        == "60\n"
+    )
+    assert storage_mock.create_requests[-1]["row_restriction"] == ""
+
+    # What is sent is decided by the schema of the table as it is now, not by the snapshot that a
+    # persistent table keeps: a collation that a column has got since then changes what its comparisons
+    # mean in BigQuery, while the type of the column and its Arrow type stay the same.
+    engine = bq_storage("test_paging").replace("bigquery(", "BigQuery(", 1)
+    node.query("DROP TABLE IF EXISTS bq_storage_collation")
+    node.query(f"CREATE TABLE bq_storage_collation ENGINE = {engine}")
+    query = "SELECT count() FROM bq_storage_collation WHERE s != 'VALUE3'"
+    assert node.query(query, settings=STORAGE_READ) == "10\n"
+    assert storage_mock.create_requests[-1]["row_restriction"] == "`s` != 'VALUE3'"
+    mock_ctl("/__collate_schema__?table=test_paging&column=s&collation=und:ci")
+    storage_mock.set_collation("test_paging", "s", "und:ci")
+    assert node.query(query, settings=STORAGE_READ) == "10\n"
+    assert storage_mock.create_requests[-1]["row_restriction"] == ""
+    node.query("DROP TABLE bq_storage_collation")
+    mock_reset()
+    storage_mock.reset()
 
 
 def test_storage_read_api_streams():
@@ -1888,6 +2048,19 @@ def test_storage_read_api_project():
     assert "bigquery.readsessions.create" in error
     assert "roles/bigquery.readSessionUser" in error
     assert f"in the project '{denied_project}'" in error
+
+
+def test_storage_read_api_tls():
+    # An `https` endpoint is verified with the CA certificates that the HTTPS clients of the server trust:
+    # the ones of the system and the ones of `openSSL.client.caConfig`. The certificate of the mock is
+    # signed by a CA that only the latter names.
+    storage_mock.reset()
+    over_tls = bq_storage("test_paging", url=storage_api_tls_url)
+    assert (
+        node.query(f"SELECT count(), sum(i) FROM {over_tls}", settings=STORAGE_READ)
+        == "10\t45\n"
+    )
+    assert len(storage_mock.create_requests) == 1
 
 
 def test_storage_read_api_errors():

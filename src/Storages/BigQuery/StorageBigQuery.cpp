@@ -467,21 +467,38 @@ void StorageBigQuery::read(
     storage_snapshot->check(column_names);
 
     bool snapshot_is_live = false;
-    const auto & all_fields = getFields(context, snapshot_is_live);
+    const auto & analyzed_fields = getFields(context, snapshot_is_live);
     const auto & columns = storage_snapshot->metadata->getColumns();
 
     /// The record batches of the Storage Read API name their columns, so the columns are requested and
     /// returned in the order of the query, and the positional pitfalls of `tabledata.list` (see the other
     /// `read`) do not exist here. That the table still has the types the columns were analyzed with is
     /// checked against the schema of the read session, when it is created.
+    ///
+    /// But the schema of the session does not tell everything the conditions sent to BigQuery depend on:
+    /// a `STRING` column is the same Arrow type with a collation and without one, while BigQuery compares
+    /// its values by the collation. The snapshot can be arbitrarily older than this query (it is kept for
+    /// the lifetime of the storage), so the fields are taken from the schema as it is now, as the other
+    /// `read` does for its check. When this very call established the snapshot, it is the current schema.
+    /// What remains is the time between this request and the creation of the session: a collation that
+    /// changes within it is not noticed, because nothing in the session tells it.
+    const auto current_fields = snapshot_is_live ? analyzed_fields : fetchTableSchema(configuration, context, token_provider);
+
     BigQueryFields selected;
     selected.reserve(column_names.size());
     for (const auto & name : column_names)
     {
-        checkColumnMatchesSchema(columns.getPhysical(name), all_fields);
-        const auto & field = *findBigQueryField(all_fields, name);
-        checkBigQueryFieldIsReadableAsArrow(field);
-        selected.push_back(field);
+        checkColumnMatchesSchema(columns.getPhysical(name), analyzed_fields);
+        const auto & analyzed_field = *findBigQueryField(analyzed_fields, name);
+        const auto * field = findBigQueryField(current_fields, name);
+        if (!field || !bigQueryFieldsIdentical(*field, analyzed_field))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "The schema of the BigQuery table `{}.{}` changed between query analysis and execution: "
+                "the column '{}' no longer matches the analyzed schema; re-create the table or re-run the query",
+                configuration.dataset, configuration.table, name);
+        checkBigQueryFieldIsReadableAsArrow(*field);
+        selected.push_back(*field);
     }
 
     /// A stream is a connection of its own with a thread that reads it, so the server is asked for as many

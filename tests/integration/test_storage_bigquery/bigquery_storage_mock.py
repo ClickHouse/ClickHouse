@@ -10,13 +10,17 @@ It serves the tables of `bigquery_mock_server.py`: their rows, which are stored 
 (https://cloud.google.com/bigquery/docs/reference/storage#arrow_schema_details), so a table has the same
 content through both APIs.
 
-The row restriction is recorded and not applied: ClickHouse evaluates the whole filter anyway.
+The row restriction is parsed and applied, as BigQuery does: only the rows it is true for are returned, and
+a restriction that is not valid is refused. ClickHouse evaluates the whole filter anyway, so a restriction that
+means something else than the filter of the query shows as rows that are missing from the result.
 """
 
 import base64
 import datetime
 import decimal
+import operator
 import os
+import re
 import sys
 import threading
 from concurrent import futures
@@ -123,6 +127,263 @@ def arrow_value(field, value):
     return arrow_scalar(field, value)
 
 
+class RestrictionError(Exception):
+    """What BigQuery refuses a row restriction for."""
+
+
+RESTRICTION_TOKEN = re.compile(
+    r"""\s*(?:
+        (?P<identifier>`[^`]+`)
+      | (?P<string>'(?:[^'\\]|\\.)*')
+      | (?P<number>-?\d+)
+      | (?P<symbol><=|>=|!=|=|<|>|\(|\)|,)
+      | (?P<word>[A-Za-z_][A-Za-z_0-9]*)
+    )""",
+    re.VERBOSE,
+)
+
+RESTRICTION_COMPARISONS = {
+    "=": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+
+# The types whose values are compared, by the names of both dialects.
+RESTRICTION_TYPES = {
+    "INTEGER": "INT64",
+    "INT64": "INT64",
+    "FLOAT": "FLOAT64",
+    "FLOAT64": "FLOAT64",
+    "BOOLEAN": "BOOL",
+    "BOOL": "BOOL",
+    "STRING": "STRING",
+    "DATE": "DATE",
+    "DATETIME": "DATETIME",
+    "TIMESTAMP": "TIMESTAMP",
+    "NUMERIC": "NUMERIC",
+    "BIGNUMERIC": "BIGNUMERIC",
+}
+
+
+def unescape_string_literal(literal):
+    body = literal[1:-1]
+    result = []
+    position = 0
+    while position < len(body):
+        if body[position] != "\\":
+            result.append(body[position])
+            position += 1
+        elif body[position + 1] in "\\'":
+            result.append(body[position + 1])
+            position += 2
+        elif body[position + 1] == "x":
+            result.append(chr(int(body[position + 2:position + 4], 16)))
+            position += 4
+        else:
+            raise RestrictionError(f"Illegal escape sequence: \\{body[position + 1]}")
+    return "".join(result)
+
+
+class RowRestriction:
+    """A row restriction of the Storage Read API: the subset of GoogleSQL that ClickHouse sends (comparisons of
+    a column with a literal, IN, IS NULL, a BOOL column, AND, OR, NOT), with its three-valued logic. `matches`
+    tells whether a row is returned, which is when the restriction is true for it, and not when it is NULL."""
+
+    def __init__(self, text, fields):
+        self.text = text
+        self.fields = {field["name"]: field for field in fields}
+        # The names of the columns it reads.
+        self.columns = set()
+        self.tokens = []
+        position = 0
+        text = text.rstrip()
+        while position < len(text):
+            match = RESTRICTION_TOKEN.match(text, position)
+            if not match:
+                raise RestrictionError(f"Syntax error: Unexpected {text[position:position + 20]!r}")
+            self.tokens.append((match.lastgroup, match.group(match.lastgroup)))
+            position = match.end()
+        self.position = 0
+        self.condition = self.parse_or()
+        if self.position != len(self.tokens):
+            raise RestrictionError(f"Syntax error: Unexpected {self.tokens[self.position][1]!r}")
+
+    def matches(self, row):
+        return self.condition(row) is True
+
+    def peek(self):
+        return self.tokens[self.position] if self.position < len(self.tokens) else (None, None)
+
+    def accept(self, kind, value):
+        token_kind, token_value = self.peek()
+        if token_kind == kind and token_value.upper() == value:
+            self.position += 1
+            return True
+        return False
+
+    def expect(self, kind, value):
+        if not self.accept(kind, value):
+            raise RestrictionError(f"Syntax error: Expected {value!r} but got {self.peek()[1]!r}")
+
+    def parse_or(self):
+        operands = [self.parse_and()]
+        while self.accept("word", "OR"):
+            operands.append(self.parse_and())
+        if len(operands) == 1:
+            return operands[0]
+
+        def evaluate(row):
+            result = False
+            for operand in operands:
+                value = operand(row)
+                if value is True:
+                    return True
+                if value is None:
+                    result = None
+            return result
+
+        return evaluate
+
+    def parse_and(self):
+        operands = [self.parse_not()]
+        while self.accept("word", "AND"):
+            operands.append(self.parse_not())
+        if len(operands) == 1:
+            return operands[0]
+
+        def evaluate(row):
+            result = True
+            for operand in operands:
+                value = operand(row)
+                if value is False:
+                    return False
+                if value is None:
+                    result = None
+            return result
+
+        return evaluate
+
+    def parse_not(self):
+        if not self.accept("word", "NOT"):
+            return self.parse_predicate()
+        operand = self.parse_not()
+
+        def evaluate(row):
+            value = operand(row)
+            return None if value is None else not value
+
+        return evaluate
+
+    def parse_predicate(self):
+        if self.accept("symbol", "("):
+            result = self.parse_or()
+            self.expect("symbol", ")")
+            return result
+
+        kind, token = self.peek()
+        if kind != "identifier":
+            raise RestrictionError(f"Syntax error: Unexpected {token!r}")
+        self.position += 1
+        name = token[1:-1]
+        field = self.fields.get(name)
+        if field is None:
+            raise RestrictionError(f"Unrecognized name: {name}")
+        self.columns.add(name)
+        repeated = field.get("mode", "NULLABLE") == "REPEATED"
+        type_ = None if repeated else RESTRICTION_TYPES.get(field["type"])
+        # A collation such as `und:ci` compares without regard to case.
+        key = str.casefold if field.get("collation") else (lambda value: value)
+
+        if self.accept("word", "IS"):
+            negated = self.accept("word", "NOT")
+            self.expect("word", "NULL")
+            return lambda row: (row[name] is None) != negated
+
+        negated = self.accept("word", "NOT")
+        if self.accept("word", "IN"):
+            self.expect("symbol", "(")
+            values = [key(self.parse_literal(name, type_))]
+            while self.accept("symbol", ","):
+                values.append(key(self.parse_literal(name, type_)))
+            self.expect("symbol", ")")
+
+            def evaluate_in(row):
+                value = row[name]
+                if value is None:
+                    return None
+                return any(key(value) == element for element in values) != negated
+
+            return evaluate_in
+        if negated:
+            raise RestrictionError(f"Syntax error: Expected 'IN' but got {self.peek()[1]!r}")
+
+        kind, token = self.peek()
+        if kind == "symbol" and token in RESTRICTION_COMPARISONS:
+            self.position += 1
+            compare = RESTRICTION_COMPARISONS[token]
+            literal = key(self.parse_literal(name, type_))
+            return lambda row: None if row[name] is None else compare(key(row[name]), literal)
+
+        if type_ != "BOOL":
+            raise RestrictionError(f"The column {name} of the type {field['type']} is not a condition")
+        return lambda row: row[name]
+
+    def parse_literal(self, name, column_type):
+        """The value of a literal, as `arrow_scalar` represents a value of the column."""
+        kind, token = self.peek()
+        self.position += 1
+        if kind == "number":
+            type_, value = "INT64", int(token)
+        elif kind == "string":
+            type_, value = "STRING", unescape_string_literal(token)
+        elif kind == "word" and token.upper() in ("TRUE", "FALSE"):
+            type_, value = "BOOL", token.upper() == "TRUE"
+        elif kind == "word" and token.upper() == "CAST":
+            self.expect("symbol", "(")
+            text = self.parse_string()
+            self.expect("word", "AS")
+            self.expect("word", "FLOAT64")
+            self.expect("symbol", ")")
+            type_, value = "FLOAT64", float(text)
+        elif kind == "word" and token.upper() in ("DATE", "DATETIME", "TIMESTAMP", "NUMERIC", "BIGNUMERIC"):
+            type_ = token.upper()
+            text = self.parse_string()
+            try:
+                if type_ == "DATE":
+                    value = datetime.date.fromisoformat(text)
+                elif type_ == "DATETIME":
+                    value = datetime.datetime.fromisoformat(text)
+                elif type_ == "TIMESTAMP":
+                    # ClickHouse writes a time in UTC. The value of the column is in microseconds since the epoch.
+                    if not text.endswith("+00"):
+                        raise ValueError("the mock takes a timestamp in UTC only")
+                    since_epoch = datetime.datetime.fromisoformat(text[:-3]) - datetime.datetime(1970, 1, 1)
+                    value = since_epoch // datetime.timedelta(microseconds=1)
+                else:
+                    value = decimal.Decimal(text)
+            except (ValueError, decimal.InvalidOperation) as error:
+                raise RestrictionError(f"Invalid {type_} literal {text!r}: {error}")
+        else:
+            raise RestrictionError(f"Syntax error: Unexpected {token!r}")
+
+        if type_ != column_type:
+            raise RestrictionError(
+                f"No matching signature for a comparison of the column {name} "
+                f"({self.fields[name]['type']}) with a literal of the type {type_}"
+            )
+        return value
+
+    def parse_string(self):
+        kind, token = self.peek()
+        if kind != "string":
+            raise RestrictionError(f"Syntax error: Expected a string literal but got {token!r}")
+        self.position += 1
+        return unescape_string_literal(token)
+
+
 class Session:
     def __init__(self, name, schema, streams):
         self.name = name
@@ -169,6 +430,16 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
         with self.lock:
             self.tables[name]["schema"] = schema
 
+    def set_collation(self, name, column, collation):
+        """Gives a STRING column a collation: its comparisons in a row restriction disregard the case then."""
+        with self.lock:
+            # A copy: the schemas of the tables are shared with the definitions of the REST mock.
+            schema = [dict(field) for field in self.tables[name]["schema"]]
+            for field in schema:
+                if field["name"] == column:
+                    field["collation"] = collation
+            self.tables[name]["schema"] = schema
+
     def check_token(self, context):
         metadata = dict(context.invocation_metadata())
         authorization = metadata.get("authorization", "")
@@ -179,19 +450,20 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
     def CreateReadSession(self, request, context):
         metadata = self.check_token(context)
 
+        record = {
+            "parent": request.parent,
+            "table": request.read_session.table,
+            "data_format": request.read_session.data_format,
+            "selected_fields": list(request.read_session.read_options.selected_fields),
+            "row_restriction": request.read_session.read_options.row_restriction,
+            "max_stream_count": request.max_stream_count,
+            "request_params": metadata.get("x-goog-request-params"),
+            "user_project": metadata.get("x-goog-user-project"),
+            # The number of rows that the row restriction is true for; set when the session is created.
+            "matched_rows": None,
+        }
         with self.lock:
-            self.create_requests.append(
-                {
-                    "parent": request.parent,
-                    "table": request.read_session.table,
-                    "data_format": request.read_session.data_format,
-                    "selected_fields": list(request.read_session.read_options.selected_fields),
-                    "row_restriction": request.read_session.read_options.row_restriction,
-                    "max_stream_count": request.max_stream_count,
-                    "request_params": metadata.get("x-goog-request-params"),
-                    "user_project": metadata.get("x-goog-user-project"),
-                }
-            )
+            self.create_requests.append(record)
 
         if request.parent == f"projects/{DENIED_PROJECT}":
             context.abort(
@@ -232,16 +504,37 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             if name not in positions:
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"The field {name} is not in the table")
 
+        # The row restriction may read any column of the table, not only the selected ones.
+        table_rows = table["rows"]
+        if request.read_session.read_options.row_restriction:
+            try:
+                restriction = RowRestriction(request.read_session.read_options.row_restriction, fields)
+            except RestrictionError as error:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, f"request failed: Query error: {error}")
+            table_rows = [
+                row
+                for row in table_rows
+                if restriction.matches(
+                    {
+                        name: arrow_value(fields[positions[name]], row["f"][positions[name]]["v"])
+                        for name in restriction.columns
+                    }
+                )
+            ]
+
         schema = pa.schema([arrow_field(fields[positions[name]]) for name in selected])
         rows = [
             [arrow_value(fields[positions[name]], row["f"][positions[name]]["v"]) for name in selected]
-            for row in table["rows"]
+            for row in table_rows
         ]
+        with self.lock:
+            record["matched_rows"] = len(rows)
 
-        # An empty table has no streams. Otherwise the rows are dealt to the streams in turn.
+        # An empty table has no streams. Otherwise the rows are dealt to the streams in turn; when the row
+        # restriction is true for no row, there is still a stream, which returns nothing.
         stream_count = 0
-        if rows:
-            stream_count = min(len(rows), self.max_streams, request.max_stream_count or self.max_streams)
+        if table["rows"]:
+            stream_count = max(1, min(len(rows), self.max_streams, request.max_stream_count or self.max_streams))
         streams = []
         for stream in range(stream_count):
             stream_rows = rows[stream::stream_count]
@@ -265,8 +558,9 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             arrow_schema=protos.ArrowSchema(serialized_schema=schema.serialize().to_pybytes()),
             table=request.read_session.table,
             streams=[protos.ReadStream(name=f"{session_name}/streams/{stream}") for stream in range(stream_count)],
-            estimated_total_bytes_scanned=1000 * len(rows),
-            estimated_row_count=len(rows),
+            # The estimates are of what is scanned, not of what the row restriction lets through.
+            estimated_total_bytes_scanned=1000 * len(table["rows"]),
+            estimated_row_count=len(table["rows"]),
         )
 
     def ReadRows(self, request, context):
@@ -325,17 +619,32 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             sent += 1
 
 
-def start_server(address="0.0.0.0:0"):
-    """Starts the mock on a free port. Returns the server, the mock and the port."""
+def start_server(address="0.0.0.0:0", tls_key=None, tls_certificate=None):
+    """Starts the mock on a free port, and on another one with TLS if a key and a certificate (in the PEM
+    format, as bytes) are given. Returns the server, the mock, the port, and the port with TLS or None."""
     mock = BigQueryStorageMock()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=32))
     services.add_BigQueryReadServicer_to_server(mock, server)
     port = server.add_insecure_port(address)
+    tls_port = None
+    if tls_key and tls_certificate:
+        tls_port = server.add_secure_port(
+            address.rpartition(":")[0] + ":0", grpc.ssl_server_credentials([(tls_key, tls_certificate)])
+        )
     server.start()
-    return server, mock, port
+    return server, mock, port, tls_port
 
 
 if __name__ == "__main__":
-    server, mock, port = start_server(f"0.0.0.0:{sys.argv[1] if len(sys.argv) > 1 else 0}")
+    # The arguments: the port, and the files of a key and a certificate for a second port with TLS.
+    key = certificate = None
+    if len(sys.argv) > 3:
+        with open(sys.argv[2], "rb") as key_file, open(sys.argv[3], "rb") as certificate_file:
+            key, certificate = key_file.read(), certificate_file.read()
+    server, mock, port, tls_port = start_server(
+        f"0.0.0.0:{sys.argv[1] if len(sys.argv) > 1 else 0}", key, certificate
+    )
     print(f"Listening on the port {port}", flush=True)
+    if tls_port:
+        print(f"Listening with TLS on the port {tls_port}", flush=True)
     server.wait_for_termination()

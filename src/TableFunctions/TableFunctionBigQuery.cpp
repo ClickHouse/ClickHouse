@@ -141,7 +141,7 @@ The following arguments can be specified in the `key = value` form (or as keys o
 | `refresh_token`       | OAuth 2.0 refresh token.                                                                |
 | `billing_project`     | Optional project to attribute quota and billing to (sent as the `X-Goog-User-Project` header). It is also the project the read sessions of the [Storage Read API](#storage-read-api) are created in. |
 | `base_url`            | The API endpoint, `https://bigquery.googleapis.com` by default. Can be changed for tests and emulators. |
-| `storage_api_url`     | The endpoint of the [Storage Read API](#storage-read-api), `https://bigquerystorage.googleapis.com` by default. It has no default when `base_url` is changed. An `http://` endpoint is connected to without TLS. |
+| `storage_api_url`     | The endpoint of the [Storage Read API](#storage-read-api), `https://bigquerystorage.googleapis.com` by default. It has no default when `base_url` is changed. An `http://` endpoint is connected to without TLS. An `https://` endpoint is verified with the CA certificates that the HTTPS clients of the server trust: the ones of `openSSL.client.caConfig` and the default ones of the system. |
 | `token_url`           | The OAuth token endpoint override for tests and emulators. By default, the `token_uri` of the service account key or `https://oauth2.googleapis.com/token`. |
 
 ## Authentication {#authentication}

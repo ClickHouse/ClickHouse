@@ -86,7 +86,7 @@ private:
     /// "host:port" and whether the connection is encrypted, from `storage_api_url`.
     String target;
     bool use_tls = true;
-    /// The only CA certificates to verify the server with, in the PEM format. Empty for the certificates of the system.
+    /// The CA certificates to verify the server with, in the PEM format: the ones the HTTPS clients of the server trust.
     String root_certificates;
     LoggerPtr log;
 };
