@@ -1343,20 +1343,25 @@ inline bool discInterval(const Point & p, Float64 wx, Float64 wy, const Point & 
 {
     const Float64 qx = p.x - center.x;
     const Float64 qy = p.y - center.y;
-    const Float64 a = wx * wx + wy * wy;
-    const Float64 b = qx * wx + qy * wy;
 
-    /// The discriminant of `|q + t * w|^2 = distance^2` is `b^2 - a * (|q|^2 - distance^2)`: the difference of two
-    /// numbers of the size of `|q|^2 * |w|^2`, in which nothing is left of the distance when the segment is
-    /// a hundred million times longer than it. The same number is `a * distance^2 - (q x w)^2`, where the cross
-    /// product is the distance of the centre from the line of the segment times the length of the segment.
-    const Float64 cross = qx * wy - qy * wx;
-    const Float64 discriminant = a * distance * distance - cross * cross;
-    if (!(discriminant >= 0) || a == 0)
+    /// `|q + t * w|^2 = distance^2` is solved along the unit vector `u = w / |w|`: with `h = q x u` (the distance of the
+    /// centre from the line of the segment) and `along = q . u`, the roots are `t = (-along +- sqrt(distance^2 - h^2)) / |w|`.
+    /// Nothing here is a product of more than two coordinate differences, and the products of two are only taken as
+    /// `(distance - h) * (distance + h)`: the discriminant in the form `a * distance^2 - (q x w)^2` multiplies four of them,
+    /// which overflows for the differences of `1e60` and more and underflows for `1e-80` and less, and the form
+    /// `b^2 - a * (|q|^2 - distance^2)` loses the distance entirely when the segment is much longer than it.
+    const Float64 length = std::hypot(wx, wy);
+    if (!(length > 0) || !std::isfinite(length))
         return false;
-    const Float64 root = std::sqrt(discriminant);
-    res.begin = (-b - root) / a;
-    res.end = (-b + root) / a;
+    const Float64 ux = wx / length;
+    const Float64 uy = wy / length;
+    const Float64 h = std::abs(qx * uy - qy * ux);
+    if (!(h <= distance))
+        return false;
+    const Float64 along = qx * ux + qy * uy;
+    const Float64 half = std::sqrt((distance - h) * (distance + h));
+    res.begin = (-along - half) / length;
+    res.end = (-along + half) / length;
     return true;
 }
 
