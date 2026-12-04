@@ -91,7 +91,7 @@ private:
         /// The output columns of the current chunk, at `output_positions`.
         ColumnRawPtrs output_columns;
         /// The bytes of the output columns of the current chunk divided by its rows, rounded up; 0 for an
-        /// input of seen rows.
+        /// input of seen rows, and without a byte target, which alone reads it.
         size_t average_row_bytes = 0;
     };
 
