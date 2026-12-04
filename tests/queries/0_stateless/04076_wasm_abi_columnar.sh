@@ -20,7 +20,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 CREATE OR REPLACE FUNCTION str_byte_sum
     LANGUAGE WASM ABI COLUMNAR_V1 FROM 'columnar_abi' :: 'str_byte_sum_col'

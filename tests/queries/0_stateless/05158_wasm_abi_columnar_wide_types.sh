@@ -32,7 +32,7 @@ cat "${CUR_DIR}/wasm/columnar_wide_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_wide_abi', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 CREATE OR REPLACE FUNCTION wide_fs8
     LANGUAGE WASM ABI COLUMNAR_V1 FROM 'columnar_wide_abi' :: 'hex_fixed_col'
@@ -125,12 +125,12 @@ EOF
 
 # Rejections: the two LowCardinality shapes COLUMNAR_V1 cannot represent, refused at CREATE
 # (separate calls: a failing statement must not abort the round-trip block above).
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 --query "
+${CLICKHOUSE_CLIENT} --query "
 CREATE OR REPLACE FUNCTION wide_lc_nullable
     LANGUAGE WASM ABI COLUMNAR_V1 FROM 'columnar_wide_abi' :: 'hex_lc_col'
     ARGUMENTS (s LowCardinality(Nullable(String))) RETURNS String DETERMINISTIC;" 2>&1 \
     | grep -o -m1 'does not support LowCardinality(Nullable(T)) arguments' | head -1
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 --query "
+${CLICKHOUSE_CLIENT} --query "
 CREATE OR REPLACE FUNCTION wide_lc_result
     LANGUAGE WASM ABI COLUMNAR_V1 FROM 'columnar_wide_abi' :: 'hex_lc_col'
     ARGUMENTS (s LowCardinality(String)) RETURNS LowCardinality(String) DETERMINISTIC;" 2>&1 \

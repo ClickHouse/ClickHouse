@@ -14,7 +14,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi_const_result', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 -- const_answer_col always returns COL_IS_CONST regardless of num_rows. The host
 -- must accept a legitimately const result column instead of rejecting it with

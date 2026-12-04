@@ -15,7 +15,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi_nullable_arg', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 -- A declared Nullable(String) parameter turns the framework's NULL handling off, so the
 -- module receives the null map. array_of_len_col returns [] for a NULL row and

@@ -19,7 +19,7 @@ cat "${CUR_DIR}/wasm/columnar_abi.wasm" \
   | ${CLICKHOUSE_CLIENT} --query \
     "INSERT INTO system.webassembly_modules (name, code) SELECT 'columnar_abi_cast_split', code FROM input('code String') FORMAT RawBlob"
 
-${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << 'EOF'
+${CLICKHOUSE_CLIENT} << 'EOF'
 
 -- add_offset_col(s String, n UInt64) reads n as a raw 8-byte UInt64 from the wire.
 -- Without casting the actual UInt8 argument to the declared UInt64 before serialization,
