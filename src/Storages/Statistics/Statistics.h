@@ -254,7 +254,7 @@ public:
 private:
     /// The non-NULL rows, capped using `Basic`: in a column that is not `Nullable`, rows equal to the type default count as
     /// one value, and `min == max` means one value.
-    UInt64 estimateAssumedDistinctCardinality() const;
+    [[nodiscard]] UInt64 estimateAssumedDistinctCardinality() const;
 
     friend class MergeTreeStatisticsFactory;
     ColumnStatisticsDescription stats_desc;
