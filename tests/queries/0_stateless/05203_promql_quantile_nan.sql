@@ -62,8 +62,8 @@ SELECT '-- quantile(0.5, neg_inf)';
 SELECT tags, value FROM prometheusQuery('prometheus', 'quantile(0.5, neg_inf)', 60) ORDER BY tags;
 
 SELECT '-- quantile(0.5, series), range';
-SELECT * FROM prometheusQueryRange('prometheus', 'quantile(0.5, series)', 100, 120, 10) ORDER BY tags;
+SELECT tags, samples FROM prometheusQueryRange('prometheus', 'quantile(0.5, series)', 100, 120, 10) ORDER BY tags;
 SELECT '-- quantile by (point) (0.5, series), range';
-SELECT * FROM prometheusQueryRange('prometheus', 'quantile by (point) (0.5, series)', 100, 120, 10) ORDER BY tags;
+SELECT tags, samples FROM prometheusQueryRange('prometheus', 'quantile by (point) (0.5, series)', 100, 120, 10) ORDER BY tags;
 
 DROP TABLE prometheus;
