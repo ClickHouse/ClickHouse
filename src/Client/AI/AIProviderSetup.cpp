@@ -38,6 +38,7 @@
 
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -52,6 +53,7 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int CANNOT_CREATE_CHILD_PROCESS;
+extern const int CANNOT_OPEN_FILE;
 extern const int CANNOT_WAITPID;
 extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
 }
@@ -276,6 +278,91 @@ VectorWithMemoryTracking<UInt64> getVersionOfModel(std::string_view name)
     return version;
 }
 
+/// The file of the saved provider is shared by the sessions of the client, and a session may
+/// read it, decide by what it has read, and write it: `? model` saves its model only into the
+/// provider that the session uses. So a session holds this lock while it writes, replaces or
+/// removes the file, and another session waits for it. It is a lock of a file beside the saved
+/// one, which stays there. The saved file itself cannot be the one that is locked: every save
+/// puts a new file in its place, and the lock would stay with the old one.
+class SavedProviderLock
+{
+public:
+    explicit SavedProviderLock(const fs::path & saved_path)
+    {
+        auto path = saved_path;
+        path += ".lock";
+
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (fd < 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path.string(), "Cannot open file {}", path.string());
+
+        while (0 != flock(fd, LOCK_EX))
+        {
+            if (errno == EINTR)
+                continue;
+
+            const int error = errno;
+            [[maybe_unused]] int closed = ::close(fd);
+            ErrnoException::throwWithErrno(ErrorCodes::CANNOT_OPEN_FILE, error, "Cannot lock file {}", path.string());
+        }
+    }
+
+    /// Closing the file lets the lock go.
+    ~SavedProviderLock() { [[maybe_unused]] int closed = ::close(fd); }
+
+    SavedProviderLock(const SavedProviderLock &) = delete;
+    SavedProviderLock & operator=(const SavedProviderLock &) = delete;
+
+private:
+    int fd = -1;
+};
+
+/// Write `provider` to the file at `path`, under the lock of it.
+void writeSavedProvider(const fs::path & path, const AIConfiguration & provider)
+{
+    /// The file is written beside the final one and moved over it: the saved provider is either
+    /// the old one or the new one, and the file is created with its final permissions, so its
+    /// contents are never readable by other users. The name of the temporary file is of this
+    /// save alone, so that a file which a save has left behind - the client was killed in the
+    /// middle of it - is not in the way of the next one.
+    auto temporary_path = path;
+    temporary_path += ".tmp." + getRandomASCIIString(16);
+
+    WriteBufferFromFile file(temporary_path.string(), 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
+    try
+    {
+        writeString(
+            "<!-- The AI provider of the `?` command of clickhouse-client, set up with `? login`.\n"
+            "     `? logout` removes this file. The settings are those of the `ai` section of the\n"
+            "     client configuration, which takes precedence when it has `provider`. -->\n"
+            "<clickhouse>\n"
+            "    <ai>\n",
+            file);
+        writeXMLElement(file, "provider", provider.provider);
+        writeXMLElement(file, "api_key", provider.api_key);
+        writeXMLElement(file, "auth_token", provider.auth_token);
+        writeXMLElement(file, "api_key_command", provider.api_key_command);
+        writeXMLElement(file, "auth_token_command", provider.auth_token_command);
+        writeXMLElement(file, "base_url", provider.base_url);
+        writeXMLElement(file, "model", provider.model);
+        writeString(
+            "    </ai>\n"
+            "</clickhouse>\n",
+            file);
+        file.finalize();
+
+        fs::rename(temporary_path, path);
+    }
+    catch (...)
+    {
+        /// The file that this save has created is not left behind: it may hold a key.
+        file.cancel();
+        std::error_code error;
+        fs::remove(temporary_path, error);
+        throw;
+    }
+}
+
 }
 
 fs::path AISavedProvider::getPath()
@@ -322,51 +409,23 @@ void AISavedProvider::save(const AIConfiguration & provider)
 
     fs::create_directories(path.parent_path());
 
-    /// The file is written beside the final one and moved over it: the saved provider is either
-    /// the old one or the new one, and the file is created with its final permissions, so its
-    /// contents are never readable by other users. The name of the temporary file is of this
-    /// save alone: another session of the client may save at the same time, and neither of the
-    /// two touches the file of the other. The one that moves its file last is the one saved.
-    auto temporary_path = path;
-    temporary_path += ".tmp." + getRandomASCIIString(16);
-
-    WriteBufferFromFile file(temporary_path.string(), 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
-    try
-    {
-        writeString(
-            "<!-- The AI provider of the `?` command of clickhouse-client, set up with `? login`.\n"
-            "     `? logout` removes this file. The settings are those of the `ai` section of the\n"
-            "     client configuration, which takes precedence when it has `provider`. -->\n"
-            "<clickhouse>\n"
-            "    <ai>\n",
-            file);
-        writeXMLElement(file, "provider", provider.provider);
-        writeXMLElement(file, "api_key", provider.api_key);
-        writeXMLElement(file, "auth_token", provider.auth_token);
-        writeXMLElement(file, "api_key_command", provider.api_key_command);
-        writeXMLElement(file, "auth_token_command", provider.auth_token_command);
-        writeXMLElement(file, "base_url", provider.base_url);
-        writeXMLElement(file, "model", provider.model);
-        writeString(
-            "    </ai>\n"
-            "</clickhouse>\n",
-            file);
-        file.finalize();
-
-        fs::rename(temporary_path, path);
-    }
-    catch (...)
-    {
-        /// The file that this save has created is not left behind: it may hold a key.
-        file.cancel();
-        std::error_code error;
-        fs::remove(temporary_path, error);
-        throw;
-    }
+    /// Another session of the client may save at the same time: the one that saves last is the
+    /// one saved.
+    SavedProviderLock lock(path);
+    writeSavedProvider(path, provider);
 }
 
 bool AISavedProvider::saveModel(const AIConfiguration & provider, const String & model)
 {
+    /// Without the file there is no saved provider, and nothing to lock.
+    const auto path = getPath();
+    if (path.empty() || !fs::exists(path))
+        return false;
+
+    /// What is read here, compared and written is one step for the other sessions: none of them
+    /// saves or removes the provider in between.
+    SavedProviderLock lock(path);
+
     auto saved = load();
     if (!saved)
         return false;
@@ -385,14 +444,19 @@ bool AISavedProvider::saveModel(const AIConfiguration & provider, const String &
     }
 
     saved->model = model;
-    save(*saved);
+    writeSavedProvider(path, *saved);
     return true;
 }
 
 bool AISavedProvider::remove()
 {
     const auto path = getPath();
-    return !path.empty() && fs::remove(path);
+    if (path.empty() || !fs::exists(path))
+        return false;
+
+    /// Not in the middle of what another session does with the file: see `saveModel`.
+    SavedProviderLock lock(path);
+    return fs::remove(path);
 }
 
 AIProviderSetup::AIProviderSetup(int terminal_fd_, ReadBuffer & in_, WriteBuffer & out_)

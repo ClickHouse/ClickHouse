@@ -18,6 +18,10 @@ class WriteBuffer;
 /// of its own: the client does not write to its configuration file. The file has an `ai` section
 /// with the settings of the client configuration that select a provider (`provider`, a credential,
 /// `base_url`, `model`), and it is used when the client configuration does not select one itself.
+///
+/// The sessions of the client share the file. What changes it - `save`, `saveModel`, `remove` -
+/// holds the lock of `ai.xml.lock` beside it meanwhile, a file that stays there, so that one
+/// session does not change the file between the reading and the writing of another.
 class AISavedProvider
 {
 public:
@@ -35,8 +39,9 @@ public:
     /// provider, at the same address, with the same credential - whatever its model is. Another
     /// session of the client may have removed the file since this one has read or written it, or
     /// may have saved another provider there: what `? logout` has forgotten does not come back
-    /// from here, and a provider does not get a model of another one. Returns whether the model
-    /// was saved.
+    /// from here, and a provider does not get a model of another one. The file is read, compared
+    /// and written under its lock, so nothing of this happens in between. Returns whether the
+    /// model was saved.
     static bool saveModel(const AIConfiguration & provider, const String & model);
 
     /// Returns whether there was a file to remove.

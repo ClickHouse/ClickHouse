@@ -603,6 +603,9 @@ TEST(AIClientTransport, PresentableModelNames)
     EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xc2\x9b" "31m"));
     EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xc2\x85" "extra"));
     EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\x9b" "31m"));
+    /// An overlong form of the same control, and a sequence that is cut short.
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xe0\x82\x9b" "31m"));
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xe2\x82"));
     /// The other characters outside of ASCII are a part of a name.
     EXPECT_TRUE(AIClientTransport::isPresentableModelName("mod\xc3\xa8le-1"));
     /// `? model <name>` takes one word.

@@ -1028,9 +1028,29 @@ TEST(AIAgent, DisplaySanitizesC1ControlCharacters)
     /// `C2` lead byte (`§` is `C2 A7`), and 4-byte sequences.
     EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("é € § 語 🙂"), "é € § 語 🙂");
 
-    /// A truncated sequence at the end of the text does not read out of bounds.
-    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xC2"), "a\xC2");
-    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xE2\x82"), "a\xE2\x82");
+    /// A truncated sequence at the end of the text does not read out of bounds, and it is not
+    /// a character: what the terminal gets next would complete it.
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xC2"), "a");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xE2\x82"), "a");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xF0\x9F\x99"), "a");
+
+    /// Only well-formed UTF-8 is a character. The overlong forms of U+009B in two, three and
+    /// four bytes carry a C1 control for a decoder that accepts them, and a lead byte followed
+    /// by too few continuation bytes leaves the rest to be read on its own.
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xC1\x9B""31mb"), "a31mb");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xE0\x82\x9B""31mb"), "a31mb");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xF0\x80\x82\x9B""31mb"), "a31mb");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xE2\x9B""31mb"), "a31mb");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xE2\xC2\x9B""31mb"), "a31mb");
+
+    /// Neither is a surrogate, a value above U+10FFFF, or a byte that starts no sequence.
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xED\xA0\x80""b"), "ab");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xF4\x90\x80\x80""b"), "ab");
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal("a\xF8\x88\x80\x80\x80""b\xFF""c"), "abc");
+
+    /// The first and the last code points of every length stay.
+    const std::string edges = "\xC2\xA0 \xDF\xBF \xE0\xA0\x80 \xEF\xBF\xBD \xF0\x90\x80\x80 \xF4\x8F\xBF\xBF";
+    EXPECT_EQ(AIAgentDisplay::sanitizeForTerminal(edges), edges);
 }
 
 #endif

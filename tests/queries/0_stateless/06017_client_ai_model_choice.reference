@@ -139,6 +139,11 @@ model_after_another_session_changed_the_saved_provider:
   uses: The AI agent uses openai (luna-1) at http://MOCK.
   said saved: no
   saved: no file
+model_while_another_session_saves:
+  answered by: luna-2
+  uses: The AI agent uses openai (sol-3) at http://MOCK.
+  said saved: no
+  saved: mode 600: provider=anthropic api_key=another-key base_url=http://MOCK/another
 provider_error_with_terminal_controls:
   said why: yes
   text of the provider: yes

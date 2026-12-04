@@ -21,10 +21,11 @@
 #   model, which did not make these items, gets the conversation without them.
 # - `? logout` forgets the saved provider also when another session has removed its file already.
 # - A model is not saved into a provider that another session has saved since, and it does not
-#   bring back a file that another session has removed.
+#   bring back a file that another session has removed. The file is read and written under a
+#   lock, so `? model` waits for a session that is saving, and then sees what that one saved.
 # - What a provider answers is not trusted with the terminal: the text of its error to the request
-#   for the models is printed without control characters, and a model with one in its name is not
-#   offered.
+#   for the models is printed without control characters and without bytes that are not UTF-8, and
+#   a model with one in its name is not offered.
 #
 # The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
 # names that no real provider uses, so that the default model of the client is never among them.
@@ -129,6 +130,14 @@ CSI = chr(0x9B)
 HOSTILE_ERROR = "/hostile-error"
 HOSTILE_ERROR_TEXT = "red: " + ESC + "[31mRED" + ESC + "[0m and " + CSI + "32mGREEN"
 
+# The same control in three bytes, an overlong form: it is not UTF-8, and a decoder that takes it
+# anyway gets the control.
+OVERLONG_CSI = bytes([0xE0, 0x82, 0x9B])
+HOSTILE_ERROR_BODY = HOSTILE_ERROR_TEXT.encode() + b" and " + OVERLONG_CSI + b"33mYELLOW"
+
+# What is left of it for the terminal.
+HOSTILE_ERROR_SHOWN = "red: [31mRED[0m and 32mGREEN and 33mYELLOW"
+
 # Under this prefix it lists models with such controls in the names of some.
 HOSTILE_NAMES = "/hostile-names"
 HOSTILE_MODELS = ["good-1", "bad" + ESC + "[31m-esc", "bad" + CSI + "32m-c1", "good-2"]
@@ -186,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path.startswith(HOSTILE_ERROR):
             # Not JSON: the client has nothing to take out of it, and says all of it.
-            body = HOSTILE_ERROR_TEXT.encode()
+            body = HOSTILE_ERROR_BODY
             self.send_response(400)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -943,6 +952,47 @@ def model_after_another_session_changed_the_saved_provider(base, url):
         session.close()
 
 
+def model_while_another_session_saves(base, url):
+    session = Session(
+        "model_while_another_session_saves",
+        base,
+        saved={"provider": "openai", "api_key": "saved-key", "base_url": url + "/v1", "model": "luna-2"},
+    )
+    try:
+        show_answer(session.ask())
+        requests.clear()
+
+        # As if another session were in the middle of a save: it holds the lock of the saved
+        # provider. `? model` of this session asks the provider for its models, and then it has a
+        # model to save and waits for the lock.
+        lock = os.open(session.saved_path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            session.send("? model sol-3")
+
+            deadline = time.time() + TIMEOUT_SECONDS
+            while not any(request["method"] == "GET" for request in requests) and time.time() < deadline:
+                time.sleep(0.01)
+
+            # What the other session saves is another provider. This session reads the file once
+            # it has the lock, so it sees that provider there and leaves it as it is.
+            write_file(
+                session.saved_path,
+                ai_section({"provider": "anthropic", "api_key": "another-key", "base_url": url + "/another"}),
+                0o600,
+            )
+        finally:
+            # Closing the file lets the lock go.
+            os.close(lock)
+
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show(f"  said saved: {'yes' if seen(SAVED, text) else 'no'}")
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+
 def show_controls_of_provider(raw, sequence):
     """Whether the controls that the mock has put into its answer reached the terminal: the
     sequence that it has started with an `ESC`, and the C1 control. The client writes sequences of
@@ -964,7 +1014,7 @@ def provider_answers_with_terminal_controls(base, url):
         session.expect(re.compile(r"Type `\? model <name>`[^\n]*\n"))
         raw = session.last_read
         show(f"  said why: {'yes' if 'The models to choose from are not known' in raw else 'no'}")
-        show(f"  text of the provider: {'yes' if 'red: [31mRED[0m and 32mGREEN' in raw else 'no'}")
+        show(f"  text of the provider: {'yes' if HOSTILE_ERROR_SHOWN in raw else 'no'}")
         show_controls_of_provider(raw, ESC + "[31mRED")
 
         # With a name, the same reason is why the name is not checked.
@@ -972,7 +1022,7 @@ def provider_answers_with_terminal_controls(base, url):
         session.expect(SAVED, NOT_SAVED)
         raw = session.last_read
         show(f"  said the name is not checked: {'yes' if 'The name is not checked' in raw else 'no'}")
-        show(f"  text of the provider: {'yes' if 'red: [31mRED[0m and 32mGREEN' in raw else 'no'}")
+        show(f"  text of the provider: {'yes' if HOSTILE_ERROR_SHOWN in raw else 'no'}")
         show_controls_of_provider(raw, ESC + "[31mRED")
     finally:
         session.close()
@@ -1014,6 +1064,7 @@ def main():
         tool_call_over_the_responses_api(base, url)
         logout_after_the_saved_file_is_gone(base, url)
         model_after_another_session_changed_the_saved_provider(base, url)
+        model_while_another_session_saves(base, url)
         provider_answers_with_terminal_controls(base, url)
     finally:
         server.shutdown()
