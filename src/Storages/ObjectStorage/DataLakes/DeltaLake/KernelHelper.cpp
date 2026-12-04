@@ -23,7 +23,8 @@
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+
+#include <Poco/URI.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -96,8 +97,10 @@ private:
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
-    boost::replace_all(path, "#", "%23");
-    return path;
+    /// It also decodes `%XX`, drops tabs and newlines and, in a `file` URL, splits at `\`.
+    std::string escaped;
+    Poco::URI::encode(path, "?#", escaped);
+    return escaped;
 }
 
 }
