@@ -2,8 +2,6 @@
 
 #include <base/types.h>
 
-#include <mutex>
-
 #include <Common/ProxyConfigurationResolver.h>
 #include <Common/Silk/FiberMutex.h>
 #include <Poco/URI.h>

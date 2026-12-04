@@ -19,7 +19,7 @@
 /// The FlatBuffers runtime stays at global scope (`::flatbuffers`): it is included first so the
 /// re-includes inside the generated headers below are guarded no-ops, and the generated headers
 /// reference it as `::flatbuffers` regardless.
-#include <flatbuffers/flatbuffers.h>
+#include <flatbuffers/flatbuffers.h> // IWYU pragma: export
 
 #include <cstdint>
 
@@ -33,9 +33,9 @@
 /// own functions, so nothing is shared across the boundary).
 namespace DB::ArrowIPC::arrow_fb
 {
-#include <generated/Message_generated.h>
-#include <generated/Schema_generated.h>
-#include <generated/File_generated.h>
+#include <generated/Message_generated.h> // IWYU pragma: export
+#include <generated/Schema_generated.h> // IWYU pragma: export
+#include <generated/File_generated.h> // IWYU pragma: export
 }
 
 namespace DB::ArrowIPC

@@ -2,7 +2,6 @@
 #include "config.h"
 
 #if USE_MYSQL
-#include <Interpreters/Context_fwd.h>
 #include <Storages/StorageMySQL.h>
 
 namespace mysqlxx { class PoolWithFailover; struct SSLParams; }

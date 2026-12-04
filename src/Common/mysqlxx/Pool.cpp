@@ -1,7 +1,6 @@
 #include <mysqlxx/Pool.h>
 #include <mysqlxx/Protocol.h>
 #include <base/sleep.h>
-#include <Poco/Util/LayeredConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/Types.h>
+#include <memory>
 
 #include <optional>
 #include <vector>

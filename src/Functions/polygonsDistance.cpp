@@ -3,11 +3,6 @@
 
 #include <Common/Geometry/Distance.h>
 
-
-#include <Common/logger_useful.h>
-
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 

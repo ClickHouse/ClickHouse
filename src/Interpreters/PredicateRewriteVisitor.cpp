@@ -1,7 +1,6 @@
 #include <Interpreters/PredicateRewriteVisitor.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Core/Block.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTSubquery.h>

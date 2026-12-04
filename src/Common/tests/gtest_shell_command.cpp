@@ -1,13 +1,9 @@
-#include <iostream>
+
 #include <base/types.h>
 #include <Common/ShellCommand.h>
 #include <IO/copyData.h>
-#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-
-#include <chrono>
-#include <thread>
 
 #include <gtest/gtest.h>
 

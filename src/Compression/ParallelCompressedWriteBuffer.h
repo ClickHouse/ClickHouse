@@ -1,7 +1,5 @@
 #pragma once
 
-#include <memory>
-
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/PODArray.h>
 

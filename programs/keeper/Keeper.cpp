@@ -1,11 +1,13 @@
 #include <Keeper.h>
+#include <Core/ServerSettings.h>
+#include <string>
+
 
 #include <Common/ClickHouseRevision.h>
 #include <Common/ZooKeeper/ZooKeeperNodeCache.h>
 #include <Common/formatReadable.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/DNSResolver.h>
-#include <Interpreters/DNSCacheUpdater.h>
 #include <Coordination/Defines.h>
 #include <Common/Config/ConfigReloader.h>
 #include <filesystem>
@@ -20,28 +22,22 @@
 #include <IO/SharedThreadPools.h>
 #include <Server/waitServersToFinish.h>
 #include <Server/CloudPlacementInfo.h>
-#include <base/getMemoryAmount.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <base/safeExit.h>
 #include <base/Numa.h>
-#include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Environment.h>
-#include <sys/stat.h>
-#include <pwd.h>
 
 #include <Common/Jemalloc.h>
 
 #include <Interpreters/Context.h>
 
-#include <Coordination/KeeperContext.h>
 #include <Coordination/FourLetterCommand.h>
 #include <Coordination/KeeperAsynchronousMetrics.h>
 
 #include <Server/HTTP/HTTPServer.h>
-#include <Server/HTTPHandlerFactory.h>
 #include <Server/KeeperHTTPHandlerFactory.h>
 #include <Server/PrometheusRequestHandlerFactory.h>
 #include <Server/TCPServer.h>
@@ -53,7 +49,6 @@
 
 
 #if USE_SSL
-#    include <Poco/Net/Context.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
 #endif

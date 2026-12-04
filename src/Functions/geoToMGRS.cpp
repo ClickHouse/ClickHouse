@@ -4,7 +4,6 @@
 
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
 
 #include <Common/NaNUtils.h>
 

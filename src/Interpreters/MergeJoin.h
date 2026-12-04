@@ -1,6 +1,7 @@
 #pragma once
 
 #include <limits>
+#include <Core/Joins.h>
 #include <optional>
 
 #include <Core/Block.h>

@@ -3,8 +3,6 @@
 #include <Common/ReplicasReconnector.h>
 #include <algorithm>
 #include <ctime>
-#include <random>
-#include <thread>
 #include <pcg_random.hpp>
 #include <mysqlxx/PoolWithFailover.h>
 #include <Common/randomSeed.h>

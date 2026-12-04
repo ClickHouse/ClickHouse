@@ -3,9 +3,16 @@
 #include <Core/Block_fwd.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
-#include <Processors/Chunk.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class Chunk;
+
+}
+
 
 namespace DB
 {

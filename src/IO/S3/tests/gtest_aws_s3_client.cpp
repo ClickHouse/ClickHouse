@@ -1,10 +1,14 @@
 #include <gtest/gtest.h>
 
+
+#include <IO/ConnectionTimeouts.h>
+
 #include <IO/S3/Credentials.h>
 #include "config.h"
 
 
 #if USE_AWS_S3
+#include <aws/core/client/DefaultRetryStrategy.h>
 
 #include <algorithm>
 #include <array>
@@ -41,11 +45,8 @@
 #include <Poco/URI.h>
 
 #include <aws/core/auth/AWSCredentialsProvider.h>
-#include <aws/core/client/AWSError.h>
 #include <aws/core/client/CoreErrors.h>
-#include <aws/core/client/RetryStrategy.h>
 #include <aws/core/config/ConfigAndCredentialsCacheManager.h>
-#include <aws/core/http/URI.h>
 #include <aws/core/internal/AWSHttpResourceClient.h>
 #include <aws/core/utils/HashingUtils.h>
 
@@ -66,7 +67,6 @@
 #include <Common/Exception.h>
 #include <IO/S3/PocoHTTPClient.h>
 #include <IO/HTTPHeaderEntries.h>
-#include <IO/S3Settings.h>
 #include <IO/S3RequestSettings.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/DOMParser.h>

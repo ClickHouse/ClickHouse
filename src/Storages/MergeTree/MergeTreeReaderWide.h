@@ -1,13 +1,19 @@
 #pragma once
 
-#include <cstdint>
 #include <functional>
 #include <optional>
 
-#include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
-#include <Storages/MergeTree/StreamWithSizeHint.h>
+
+namespace DB
+{
+
+struct NameAndTypePair;
+class NamesAndTypesList;
+struct StreamWithSizeHint;
+
+}
 
 
 namespace DB

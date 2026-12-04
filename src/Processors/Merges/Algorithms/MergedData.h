@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
+
+namespace DB
+{
+
+class Chunk;
+
+}
+
 
 namespace DB
 {

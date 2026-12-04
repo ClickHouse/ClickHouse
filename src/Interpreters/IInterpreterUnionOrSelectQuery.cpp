@@ -1,10 +1,9 @@
 #include <Interpreters/IInterpreterUnionOrSelectQuery.h>
+#include <Core/Block.h>
 
 #include <Columns/ColumnConst.h>
-#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Interpreters/QueryLog.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -16,10 +15,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Common/Logger.h>
 
 
 namespace DB

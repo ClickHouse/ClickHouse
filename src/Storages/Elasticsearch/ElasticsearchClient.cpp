@@ -1,4 +1,5 @@
 #include <IO/HTTPCommon.h>
+#include <Storages/Elasticsearch/ElasticsearchSearchResponse.h>
 #include <Storages/Elasticsearch/ElasticsearchClient.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Formats/FormatFactory.h>

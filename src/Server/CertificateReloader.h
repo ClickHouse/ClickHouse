@@ -10,13 +10,9 @@
 #include <Common/Crypto/KeyPair.h>
 #include <Common/Crypto/X509Certificate.h>
 
-#include <Poco/Logger.h>
 #include <Poco/Net/Context.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <openssl/x509v3.h>
-#include <openssl/ssl.h>
 
-#include <chrono>
 #include <string>
 #include <filesystem>
 #include <list>

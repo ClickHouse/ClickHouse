@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/types.h>
 

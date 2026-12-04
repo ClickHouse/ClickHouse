@@ -1,19 +1,15 @@
 #include <Disks/DiskEncrypted.h>
+#include <string>
+
 
 #if USE_SSL
 #include <Disks/DiskFactory.h>
 #include <Disks/loadLocalDiskConfig.h>
 #include <IO/ReadPipeline.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/Cache/EncryptionHeaderCache.h>
-#include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <IO/FileEncryptionCommon.h>
 #include <IO/FileEncryptionKeys.h>
-#include <IO/ReadBufferFromEncryptedFile.h>
-#include <IO/ReadBufferFromFileDecorator.h>
-#include <IO/ReadBufferFromString.h>
-#include <IO/S3/Credentials.h>
 #include <IO/S3Common.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>

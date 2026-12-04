@@ -2,7 +2,6 @@
 #include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -12,7 +11,6 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/defines.h>
-#include <set>
 
 namespace DB
 {

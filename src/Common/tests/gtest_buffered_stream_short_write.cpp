@@ -2,8 +2,6 @@
 
 #include <Poco/BufferedStreamBuf.h>
 #include <ostream>
-#include <sstream>
-#include <vector>
 
 
 /// Mock BufferedStreamBuf that simulates short writes from the device.

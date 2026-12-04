@@ -6,15 +6,21 @@
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
 #include <base/types.h>
-#include <boost/circular_buffer.hpp>
+#include <boost/circular_buffer.hpp> // IWYU pragma: keep
 #include <cppkafka/configuration.h>
-#include <cppkafka/cppkafka.h>
 #include <cppkafka/topic_partition.h>
 #include <fmt/ostream.h>
 #include <librdkafka/rdkafka.h>
-#include <Common/SettingsChanges.h>
+
+namespace DB
+{
+
+struct StorageID;
+class SettingsChanges;
+
+}
+
 
 namespace Poco
 {

@@ -1,8 +1,14 @@
 #pragma once
-#include <Core/SettingsEnums.h>
 #include <Storages/MergeTree/EphemeralLockInZooKeeper.h>
-#include <Storages/MergeTree/MergeTreeCommittingBlock.h>
-#include <Storages/MutationCommands.h>
+
+namespace DB
+{
+
+struct PlainCommittingBlockHolder;
+class MutationCommands;
+
+}
+
 
 namespace DB
 {

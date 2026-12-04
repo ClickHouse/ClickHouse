@@ -9,7 +9,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <IO/PeekableReadBuffer.h>
 #include <msgpack.hpp>
-#include <stack>
 
 namespace DB
 {

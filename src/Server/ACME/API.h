@@ -4,12 +4,11 @@
 
 #if USE_SSL
 #include <Common/Crypto/KeyPair.h>
-#include <Common/Crypto/X509Certificate.h>
 #include <Common/ProxyConfiguration.h>
-#include <Common/logger_useful.h>
+#include <Common/AtomicLogger.h> // IWYU pragma: keep
 #include <IO/ConnectionTimeouts.h>
 
-#include <Poco/JSON/Parser.h>
+#include <Poco/JSON/Parser.h> // IWYU pragma: keep
 
 #include <boost/core/noncopyable.hpp>
 

@@ -2,6 +2,7 @@
 
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <mutex>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/prepareReadingFromFormat.h>
 

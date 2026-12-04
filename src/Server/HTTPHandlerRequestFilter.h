@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Server/HTTP/HTTPServerRequest.h>
-
 #include <Core/Names.h>
 #include <base/types.h>
 
@@ -12,6 +10,13 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+namespace DB
+{
+
+class HTTPServerRequest;
+
+}
 
 
 namespace re2 { class RE2; }

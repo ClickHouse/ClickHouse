@@ -1,4 +1,6 @@
 #include <Core/QueryProcessingStage.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
@@ -11,9 +13,6 @@
 #include <Interpreters/ActionsDAG.h>
 
 #include <Analyzer/TableNode.h>
-
-#include <base/scope_guard.h>
-#include <Common/Exception.h>
 
 namespace DB
 {

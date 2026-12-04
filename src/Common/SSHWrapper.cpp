@@ -1,4 +1,5 @@
 #include <Common/SSHWrapper.h>
+#include <Common/Exception.h>
 
 # if USE_SSH
 #    include <Common/Crypto/OpenSSLInitializer.h>

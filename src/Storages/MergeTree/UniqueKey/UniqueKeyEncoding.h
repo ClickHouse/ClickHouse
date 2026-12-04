@@ -1,10 +1,16 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Core/Names.h>
-#include <Core/Types.h>
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB::UniqueKeyEncoding
 {

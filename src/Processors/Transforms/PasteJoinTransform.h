@@ -2,13 +2,7 @@
 #include <cstddef>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <memory>
-#include <mutex>
-#include <utility>
 
-#include <boost/core/noncopyable.hpp>
-
-#include <IO/ReadBuffer.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>

@@ -1,5 +1,7 @@
 #pragma once
 #include <chrono>
+#include <Storages/ObjectStorage/StorageObjectStorage.h> // IWYU pragma: keep
+
 #include <functional>
 #include <mutex>
 #include <IO/CompressionMethod.h>
@@ -9,13 +11,10 @@
 #if USE_AVRO
 
 #include <Common/CacheBase.h>
-#include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/logger_useful.h>
 #include <Poco/JSON/Object.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 namespace ProfileEvents
 {

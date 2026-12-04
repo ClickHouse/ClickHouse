@@ -1,6 +1,5 @@
 #include <Processors/Transforms/ShuffleTransform.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>

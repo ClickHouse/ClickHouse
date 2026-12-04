@@ -5,8 +5,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <AggregateFunctions/FactoryHelpers.h>
-#include <Core/ServerSettings.h>
 #include <Common/ArenaAllocator.h>
 #include <DataTypes/IDataType.h>
 #include <Common/VectorWithMemoryTracking.h>

@@ -2,13 +2,11 @@
 #include <Processors/QueryPlan/JoinEstimation.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
-#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Core/Joins.h>
-#include <Common/typeid_cast.h>
 #include <algorithm>
 #include <array>
 #include <iterator>

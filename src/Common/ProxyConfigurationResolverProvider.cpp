@@ -1,4 +1,6 @@
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <string>
+
 
 #include <Common/Config/ConfigurationWithUsageTracking.h>
 #include <Common/EnvironmentProxyConfigurationResolver.h>

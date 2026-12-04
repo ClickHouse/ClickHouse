@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/DagNameTranslation.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/SortDescription.h>
 
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>

@@ -1,14 +1,13 @@
 #include <Functions/h3Common.h>
 
 #if USE_H3
+#include <h3api.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Common/typeid_cast.h>
-#include <base/range.h>
 
 
 namespace DB

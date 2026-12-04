@@ -1,4 +1,5 @@
 #include <base/getFQDNOrHostName.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/config_version.h>
 #include <Interpreters/TextLog.h>
 
@@ -11,9 +12,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Common/logger_useful.h>
-
-#include <array>
 
 namespace DB
 {

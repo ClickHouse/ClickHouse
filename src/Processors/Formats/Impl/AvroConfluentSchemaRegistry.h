@@ -8,7 +8,6 @@
 #include <string>
 
 #include <Common/CacheBase.h>
-#include <Common/CurrentMetrics.h>
 
 #include <Formats/FormatSettings.h>
 

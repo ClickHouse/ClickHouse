@@ -1,8 +1,9 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
+#include <Common/Exception.h>
 #include <Common/assert_cast.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/IDataType.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 

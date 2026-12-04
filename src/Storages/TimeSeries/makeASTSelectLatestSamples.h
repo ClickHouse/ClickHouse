@@ -1,10 +1,16 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Core/Types.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/Decimal.h>
+
+
+namespace DB
+{
+
+struct StorageID;
+
+}
 
 
 namespace DB

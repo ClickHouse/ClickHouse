@@ -1,5 +1,8 @@
 #include <Coordination/KeeperCommon.h>
 
+
+#include <IO/ReadSettings.h>
+
 #include <limits>
 #include <string>
 #include <filesystem>
@@ -185,7 +188,7 @@ void moveFileBetweenDisks(
             "creating temporary file"))
         return;
 
-    if (!run_with_retries([&] { disk_from->copyFile(from_path, *disk_to, path_to, {}); }, "copying file"))
+    if (!run_with_retries([&] { disk_from->copyFile(from_path, *disk_to, path_to, ReadSettings{}); }, "copying file"))
         return;
 
     if (!run_with_retries([&] { disk_to->removeFileIfExists(tmp_file_name); }, "removing temporary file"))

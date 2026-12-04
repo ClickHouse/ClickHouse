@@ -1,4 +1,4 @@
-#include <Core/Names.h>
+
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>

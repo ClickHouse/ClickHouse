@@ -1,6 +1,5 @@
 #include <Storages/System/StorageSystemAsynchronousInserts.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>

@@ -1,7 +1,7 @@
 #pragma once
 
+#include <Parsers/IAST.h>
 #include <Parsers/IASTHash.h>
-#include <Parsers/IAST_fwd.h>
 
 #include <set>
 #include <tuple>
@@ -11,7 +11,7 @@ namespace DB
 class ASTFormatting;
 
 /// State. For example, a set of nodes can be remembered, which we already walk through.
-struct IASTFormatState
+struct IAST::FormatState
 {
     ASTFormatting * formatting = nullptr;
 

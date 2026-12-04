@@ -8,7 +8,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeType.h>
 
-#include <Common/logger_useful.h>
 #include <Core/MergeSelectorAlgorithm.h>
 
 #include <limits>

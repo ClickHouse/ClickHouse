@@ -1,6 +1,5 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -14,8 +13,6 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
-
-#include <unistd.h>
 
 namespace ProfileEvents
 {

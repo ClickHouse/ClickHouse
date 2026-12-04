@@ -1,8 +1,6 @@
 #pragma once
 
-#include <Interpreters/DDLWorker.h>
 #include <Storages/System/IStorageSystemOneBlock.h>
-#include <future>
 
 namespace DB
 {

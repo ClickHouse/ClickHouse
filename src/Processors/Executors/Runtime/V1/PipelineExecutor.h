@@ -1,13 +1,11 @@
 #pragma once
 
-#include <Common/QueueWithMemoryTracking.h>
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <Processors/Executors/Runtime/V1/ExecutorTasks.h>
 #include <Common/Logger.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ISlotControl.h>
 
-#include <queue>
 #include <memory>
 #include <mutex>
 

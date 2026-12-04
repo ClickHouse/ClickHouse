@@ -3,7 +3,6 @@
 #include <Interpreters/FileCache/LRUFileCachePriority.h>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>

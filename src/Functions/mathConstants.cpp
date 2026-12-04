@@ -1,4 +1,6 @@
 #include <Functions/FunctionConstantBase.h>
+#include <Functions/FunctionFactory.h>
+#include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <numbers>

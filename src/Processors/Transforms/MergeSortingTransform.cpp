@@ -1,6 +1,5 @@
 #include <Processors/Transforms/MergeSortingTransform.h>
 
-#include <algorithm>
 #include <iterator>
 #include <utility>
 

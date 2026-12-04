@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Interpreters/IInterpreter.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Core/Block_fwd.h>
@@ -8,6 +9,10 @@
 
 namespace DB
 {
+
+class QueryPipeline;
+class QueryPipelineBuilder;
+class QueryPlan;
 
 class ASTSelectQuery;
 

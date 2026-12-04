@@ -1,4 +1,6 @@
 #include <filesystem>
+#include <Common/quoteString.h>
+#include <base/scope_guard.h>
 #include <thread>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -10,7 +12,6 @@
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -20,7 +21,6 @@
 #include <Common/atomicRename.h>
 #include <Common/logger_useful.h>
 #include <Common/AsyncLoader.h>
-#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Interpreters/ProcessList.h>
 

@@ -1,4 +1,5 @@
 #include <Server/PrometheusRequestHandler.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 
 #include <IO/CompressionMethod.h>
 #include <IO/HTTPCommon.h>
@@ -22,8 +23,6 @@
 #include <Common/setThreadName.h>
 #include "config.h"
 
-#include <Access/Credentials.h>
-#include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/QueryScope.h>
 #include <IO/SnappyBasicReadBuffer.h>
@@ -49,6 +48,14 @@
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
 #endif
+
+
+namespace DB
+{
+
+class Credentials;
+
+}
 
 
 namespace DB

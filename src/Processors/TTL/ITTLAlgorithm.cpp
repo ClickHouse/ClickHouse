@@ -1,4 +1,5 @@
 #include <Processors/TTL/ITTLAlgorithm.h>
+#include <Common/intExp.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>

@@ -1,6 +1,9 @@
 #include <IO/ParallelReadBuffer.h>
-#include <IO/SharedThreadPools.h>
-#include <Poco/Logger.h>
+
+
+#include <IO/BufferWithOwnMemory.h>
+
+
 #include <Common/logger_useful.h>
 
 namespace DB

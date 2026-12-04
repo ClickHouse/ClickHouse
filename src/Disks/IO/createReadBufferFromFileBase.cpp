@@ -3,13 +3,9 @@
 #include <IO/ReadBufferFromFile.h>
 #include <IO/MMapReadBufferFromFileWithCache.h>
 #include <IO/AsynchronousReadBufferFromFile.h>
-#include <Disks/IO/IOUringReader.h>
 #include <Disks/IO/getIOUringReader.h>
-#include <Disks/IO/ThreadPoolReader.h>
 #include <Disks/IO/getThreadPoolReader.h>
-#include <IO/AsynchronousReader.h>
 #include <Common/ProfileEvents.h>
-#include <Common/logger_useful.h>
 #include <Common/ErrnoException.h>
 #include <Interpreters/Context.h>
 #include "config.h"

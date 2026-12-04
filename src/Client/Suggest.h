@@ -3,14 +3,20 @@
 #include <Client/ConnectionParameters.h>
 
 #include <Client/Connection.h>
-#include <Client/IServerConnection.h>
-#include <Client/LocalConnection.h>
 #include <Client/LineReader.h>
-#include <Common/ThreadWithStackSize.h>
+#include <Common/ThreadWithStackSize.h> // IWYU pragma: keep
 #include <Core/ProtocolDefines.h>
-#include <IO/ConnectionTimeouts.h>
 #include <atomic>
 #include <thread>
+
+
+namespace DB
+{
+
+class IServerConnection;
+struct ConnectionTimeouts;
+
+}
 
 
 namespace DB

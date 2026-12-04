@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Common/SettingsChanges.h>
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
+
+
+namespace DB
+{
+
+class SettingsChanges;
+
+}
 
 
 namespace DB

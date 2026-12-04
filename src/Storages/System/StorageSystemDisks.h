@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Storages/StorageWithCommonVirtualColumns.h>
-#include <Storages/MergeTree/MergeTreeData.h>
 
 
 namespace DB

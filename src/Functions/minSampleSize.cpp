@@ -4,7 +4,6 @@
 
 #include <boost/math/distributions/normal.hpp>
 
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>

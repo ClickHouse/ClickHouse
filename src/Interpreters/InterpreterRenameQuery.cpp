@@ -1,4 +1,6 @@
 #include <Parsers/ASTRenameQuery.h>
+#include <Interpreters/QueryFlags.h>
+#include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -7,13 +9,11 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/QueryLog.h>
+#include <Interpreters/QueryLogElement.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
-#include <Databases/DatabaseReplicated.h>
 
 
 namespace DB

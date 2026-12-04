@@ -1,12 +1,9 @@
 #pragma once
 
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <utility>
-#include <vector>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/PODArray_fwd.h>
@@ -19,7 +16,7 @@
 #include "config.h"
 
 #if USE_VECTORSCAN
-#    include <hs.h>
+#    include <hs.h> // IWYU pragma: keep
 #endif
 
 namespace ProfileEvents

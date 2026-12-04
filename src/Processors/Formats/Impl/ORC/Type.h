@@ -1,11 +1,19 @@
 #pragma once
 
-#include <Processors/Formats/Impl/ORC/Proto.h>
+#include <base/types.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <string>
+
+namespace DB::ORC::Proto
+{
+
+struct Type;
+
+}
+
 
 namespace DB::ORC
 {

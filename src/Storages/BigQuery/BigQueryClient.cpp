@@ -1,4 +1,6 @@
 #include <Storages/BigQuery/BigQueryClient.h>
+#include <Common/logger_useful.h>
+
 
 #include <IO/ConnectionTimeouts.h>
 #include <IO/GCPOAuth.h>

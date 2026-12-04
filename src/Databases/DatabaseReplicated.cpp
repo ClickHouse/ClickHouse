@@ -1,6 +1,13 @@
 #include <Core/UUID.h>
+
+#include <fmt/ranges.h>
+
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Core/Types.h>
+#include <base/sort.h>
+#include <Common/quoteString.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/CurrentThread.h>
-#include <DataTypes/DataTypeString.h>
 
 #include <algorithm>
 #include <atomic>
@@ -19,8 +26,6 @@
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Databases/enableAllExperimentalSettings.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>
 #include <IO/SharedThreadPools.h>
@@ -52,7 +57,6 @@
 #include <Storages/StorageProxy.h>
 #include <base/chrono_io.h>
 #include <base/defines.h>
-#include <base/getFQDNOrHostName.h>
 #include <base/scope_guard.h>
 #include <Common/AsyncLoader.h>
 #include <Common/QueryScope.h>

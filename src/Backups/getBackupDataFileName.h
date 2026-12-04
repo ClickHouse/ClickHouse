@@ -1,7 +1,14 @@
 #pragma once
 
 #include <Backups/BackupDataFileNameGeneratorType.h>
-#include <Backups/BackupFileInfo.h>
+
+namespace DB
+{
+
+struct BackupFileInfo;
+
+}
+
 
 namespace DB
 {

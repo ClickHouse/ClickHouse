@@ -1,7 +1,14 @@
 #include <Functions/FunctionFactory.h>
-#include <Functions/DateTimeTransforms.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionCustomWeekToSomething.h>
+
+namespace DB
+{
+
+struct ToDayOfWeekImpl;
+
+}
+
 
 namespace DB
 {

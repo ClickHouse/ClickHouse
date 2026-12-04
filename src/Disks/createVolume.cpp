@@ -3,8 +3,6 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/VolumeJBOD.h>
 
-#include <boost/algorithm/string.hpp>
-
 namespace DB
 {
 

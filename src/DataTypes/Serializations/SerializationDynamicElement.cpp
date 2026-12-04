@@ -11,7 +11,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Formats/FormatSettings.h>
-#include <IO/ReadHelpers.h>
+#include <IO/ReadBufferFromMemory.h>
 
 namespace DB
 {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <sstream>
-#include <type_traits>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -23,7 +22,6 @@
 #include <Functions/JSONPath/Parsers/ParserJSONPath.h>
 #include <Common/JSONParsers/SimdJSONParser.h>
 #include <Interpreters/Context.h>
-#include <base/range.h>
 
 #include "config.h"
 

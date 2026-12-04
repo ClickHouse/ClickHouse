@@ -3,8 +3,8 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
-#include <Processors/ISource.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <IO/WriteHelpers.h>

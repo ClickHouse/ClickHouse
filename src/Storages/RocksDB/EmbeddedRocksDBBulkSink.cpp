@@ -18,14 +18,11 @@
 #include <rocksdb/options.h>
 #include <rocksdb/slice.h>
 #include <rocksdb/status.h>
-#include <rocksdb/system_clock.h>
 #include <rocksdb/utilities/db_ttl.h>
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
-#include <Common/scope_guard_safe.h>
-#include <Common/setThreadName.h>
 
 namespace fs = std::filesystem;
 

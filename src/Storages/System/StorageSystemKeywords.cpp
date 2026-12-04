@@ -1,8 +1,6 @@
 #include <Columns/IColumn.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
-#include <Core/NamesAndTypes.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Storages/System/StorageSystemKeywords.h>

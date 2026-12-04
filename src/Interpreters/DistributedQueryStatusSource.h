@@ -6,7 +6,14 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLTask.h>
 #include <Processors/ISource.h>
-#include <Common/ZooKeeper/ZooKeeperRetries.h>
+
+namespace DB
+{
+
+struct ZooKeeperRetriesInfo;
+
+}
+
 
 namespace fs = std::filesystem;
 

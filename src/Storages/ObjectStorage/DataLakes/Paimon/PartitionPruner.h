@@ -1,11 +1,12 @@
 #pragma once
 #include <config.h>
+#include <Storages/ObjectStorage/IObjectIterator.h> // IWYU pragma: keep
+
 
 #if USE_AVRO
 
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/KeyDescription.h>
 

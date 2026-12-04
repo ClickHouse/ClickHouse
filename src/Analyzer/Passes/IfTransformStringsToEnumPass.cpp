@@ -9,7 +9,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 
 #include <Functions/FunctionFactory.h>

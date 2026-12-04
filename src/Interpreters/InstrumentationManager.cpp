@@ -1,4 +1,8 @@
 #include <Interpreters/InstrumentationManager.h>
+#include <base/demangle.h>
+
+
+#include <Interpreters/Context_fwd.h>
 
 #if USE_XRAY
 
@@ -8,15 +12,12 @@
 #include <Common/CurrentThread.h>
 #include <Common/CPUID.h>
 #include <Common/Exception.h>
-#include <Common/ErrorCodes.h>
 #include <Common/logger_useful.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/randomSeed.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
 #include <Common/SymbolIndex.h>
-#include <Common/ThreadStatus.h>
-#include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
 #include <Poco/String.h>
 #include <pcg_random.hpp>
@@ -28,9 +29,7 @@
 #include <limits>
 #include <thread>
 #include <random>
-#include <ranges>
 #include <stack>
-#include <unistd.h>
 #include <variant>
 
 namespace DB

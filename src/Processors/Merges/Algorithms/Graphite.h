@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <Interpreters/Context_fwd.h>
-#include <Common/OptimizedRegularExpression.h>
 
 /** Intended for implementation of "rollup" - aggregation (rounding) of older data
   *  for a table with Graphite data (Graphite is the system for time series monitoring).

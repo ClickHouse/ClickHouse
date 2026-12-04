@@ -6,7 +6,14 @@
 #include <Access/Common/AuthenticationType.h>
 #include <Core/NamesAndAliases.h>
 #include <Columns/IColumn_fwd.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
+
 
 namespace DB
 {

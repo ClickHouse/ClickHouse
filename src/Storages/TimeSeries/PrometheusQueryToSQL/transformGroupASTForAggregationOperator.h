@@ -1,6 +1,7 @@
 #pragma once
 
-#include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
+#include <Parsers/IAST_fwd.h>
+#include <Parsers/Prometheus/PrometheusQueryTree.h>
 
 
 namespace DB::PrometheusQueryToSQL

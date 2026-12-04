@@ -5,13 +5,13 @@
 #if USE_GOOGLE_CLOUD
 
 #include <memory>
+#include <Common/Logger.h>
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/MultiVersion.h>
 #include <Common/ObjectStorageKeyGenerator.h>
-#include <Common/logger_useful.h>
 
 #include <google/cloud/storage/client.h>
 

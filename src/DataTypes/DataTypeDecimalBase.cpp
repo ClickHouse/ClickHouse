@@ -1,4 +1,4 @@
-#include <type_traits>
+
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDecimalBase.h>

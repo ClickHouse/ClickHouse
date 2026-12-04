@@ -1,4 +1,6 @@
 #include <Parsers/ParserRefreshStrategy.h>
+#include <Parsers/ASTTimeInterval.h>
+#include <Parsers/ASTSetQuery.h>
 
 #include <Parsers/ASTRefreshStrategy.h>
 

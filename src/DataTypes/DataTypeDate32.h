@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Core/Field.h>
 #include <DataTypes/DataTypeNumberBase.h>
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace DB
 {

@@ -1,9 +1,8 @@
 #pragma once
 
 #include <array>
-#include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypeInterval.h>
-#include <Common/IntervalKind.h>
+#include <DataTypes/IDataType_fwd.h>
+#include <Core/Types_fwd.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB

@@ -7,7 +7,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <type_traits>
-#include <unordered_map>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB

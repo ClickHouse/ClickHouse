@@ -1,8 +1,12 @@
 #include <functional>
+#include <Common/SipHash.h>
+
+#include <base/find_symbols.h>
+#include <IO/WriteBufferFromString.h>
+
 #include <iostream>
 #include <string_view>
 #include <Client/ClientBaseHelpers.h>
-#include <boost/program_options.hpp>
 
 #include <Core/Settings.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
@@ -11,13 +15,11 @@
 #include <IO/WriteBufferFromOStream.h>
 #include <IO/copyData.h>
 #include <Interpreters/registerInterpreters.h>
-#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/obfuscateQueries.h>
 #include <Parsers/parseQuery.h>
-#include <Common/ErrorCodes.h>
 #include <Common/StringUtils.h>
 #include <Common/TerminalSize.h>
 

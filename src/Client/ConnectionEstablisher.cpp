@@ -1,4 +1,5 @@
 #include <Client/ConnectionEstablisher.h>
+#include <Interpreters/TablesStatus.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/ProfileEvents.h>

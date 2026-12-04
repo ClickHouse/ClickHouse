@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Parsers/IAST_fwd.h>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
 #include <Core/Field.h>
 #include <Core/UUID.h>
 #include <Common/SettingConstraintWritability.h>

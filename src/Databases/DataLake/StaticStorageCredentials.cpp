@@ -1,4 +1,6 @@
 #include <Databases/DataLake/StaticStorageCredentials.h>
+#include <Databases/DataLake/StorageCredentials.h>
+#include <Databases/DataLake/DatabaseDataLakeSettings.h>
 
 namespace DB::DatabaseDataLakeSetting
 {

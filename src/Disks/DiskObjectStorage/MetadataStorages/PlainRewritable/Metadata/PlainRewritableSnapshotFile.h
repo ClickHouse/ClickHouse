@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/types.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 
 #include <string>

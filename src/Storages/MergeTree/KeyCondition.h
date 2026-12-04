@@ -14,7 +14,14 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/MergeTree/KeyOrder.h>
-#include <Storages/MergeTree/RPNBuilder.h>
+
+namespace DB
+{
+
+class RPNBuilderFunctionTreeNode;
+class RPNBuilderTreeNode;
+
+}
 
 
 namespace DB

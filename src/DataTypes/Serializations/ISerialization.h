@@ -1,12 +1,9 @@
 #pragma once
 
-#include <base/defines.h>
 #include <Columns/IColumn_fwd.h>
 #include <DataTypes/Serializations/SerializationSubstream.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Types.h>
-#include <Core/Types_fwd.h>
-#include <base/demangle.h>
 #include <Common/typeid_cast.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -14,14 +11,11 @@
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 
 #include <absl/functional/function_ref.h>
-#include <boost/noncopyable.hpp>
 #include <map>
 #include <unordered_map>
-#include <unordered_set>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 
 namespace DB
 {

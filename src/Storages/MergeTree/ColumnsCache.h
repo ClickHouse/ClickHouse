@@ -14,7 +14,6 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/IMemoryReleasableCache.h>
 #include <Columns/IColumn.h>
-#include <Core/Defines.h>
 #include <Core/UUID.h>
 
 namespace DB

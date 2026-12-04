@@ -1,9 +1,8 @@
 #include <Common/Exception.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Functions/FunctionTokens.h>
+#include <Columns/ColumnString.h>
 #include <Functions/sparseGramsImpl.h>
 #include <base/types.h>
 

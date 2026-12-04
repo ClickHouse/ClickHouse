@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/mergedPlanDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>

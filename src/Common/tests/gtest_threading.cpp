@@ -1,12 +1,10 @@
 #include <gtest/gtest.h>
 
 #include <thread>
-#include <condition_variable>
 #include <shared_mutex>
 #include <barrier>
 #include <atomic>
 
-#include <Common/Exception.h>
 #include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
 

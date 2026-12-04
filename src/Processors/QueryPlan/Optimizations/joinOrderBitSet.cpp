@@ -3,7 +3,6 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace DB
 {

@@ -1,13 +1,19 @@
 #pragma once
 
-#include <Columns/IColumn.h>
-#include <Core/TypeId.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/RowRefs.h>
 
 #include <optional>
 #include <span>
+
+namespace DB
+{
+
+class IColumn;
+
+}
+
 
 namespace DB
 {

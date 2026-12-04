@@ -3,7 +3,6 @@
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypesDecimal.h>
 #include <Columns/ColumnDecimal.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
@@ -14,7 +13,6 @@
   * Enabled by default.
   */
 #if USE_FASTOPS
-#    include <fastops/fastops.h>
 #endif
 
 

@@ -1,4 +1,5 @@
 #include <charconv>
+#include <unordered_set>
 #include <string_view>
 
 #include <Client/TestHint.h>
@@ -6,8 +7,6 @@
 #include <Parsers/Lexer.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
-
-#include <fmt/ranges.h>
 
 namespace DB::ErrorCodes
 {

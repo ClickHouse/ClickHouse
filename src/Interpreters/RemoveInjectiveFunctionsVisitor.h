@@ -1,9 +1,17 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
 #include <Interpreters/Context_fwd.h>
+#include <Core/NamesAndTypes.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Parsers/IAST_fwd.h>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

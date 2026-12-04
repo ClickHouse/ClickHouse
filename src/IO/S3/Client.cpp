@@ -1,5 +1,9 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
+#include <base/scope_guard.h>
+
+
+#include <IO/ConnectionTimeouts.h>
 
 #if USE_AWS_S3
 
@@ -9,7 +13,6 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
-#include <aws/core/utils/crypto/Hash.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>

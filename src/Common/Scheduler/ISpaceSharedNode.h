@@ -2,7 +2,6 @@
 
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/ISchedulerNode.h>
-#include <Common/Scheduler/EventQueue.h>
 #include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/IncreaseRequest.h>
 #include <Common/Scheduler/DecreaseRequest.h>
@@ -10,6 +9,14 @@
 #include <boost/intrusive/list.hpp>
 #include <boost/intrusive/set.hpp>
 #include <boost/intrusive/options.hpp>
+
+
+namespace DB
+{
+
+class EventQueue;
+
+}
 
 
 namespace DB

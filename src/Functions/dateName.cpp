@@ -1,4 +1,4 @@
-#include <Common/DateLUTImpl.h>
+class DateLUTImpl;
 
 #include <Core/DecimalFunctions.h>
 #include <IO/WriteHelpers.h>

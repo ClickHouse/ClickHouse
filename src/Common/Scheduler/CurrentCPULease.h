@@ -1,6 +1,12 @@
 #pragma once
 
-#include <Common/ISlotControl.h>
+namespace DB
+{
+
+class ISlotLease;
+
+}
+
 
 namespace DB
 {

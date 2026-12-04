@@ -5,10 +5,9 @@
 #if USE_LIBPQXX
 
 #include <pqxx/pqxx>
-#include <Core/Types.h>
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <memory>
 

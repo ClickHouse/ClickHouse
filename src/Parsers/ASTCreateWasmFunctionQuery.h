@@ -2,7 +2,6 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <DataTypes/IDataType.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Common/SettingsChanges.h>
 

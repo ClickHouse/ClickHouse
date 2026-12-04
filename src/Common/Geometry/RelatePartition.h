@@ -2,12 +2,12 @@
 
 #include <Common/Exception.h>
 #include <Common/Geometry/BoxPredicates.h>
-#include <Common/Geometry/Envelope.h>
-#include <Common/Geometry/Math.h>
+#include <Common/Geometry/Envelope.h> // IWYU pragma: keep
+#include <Common/Geometry/Math.h> // IWYU pragma: keep
 #include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/SphericalSegmentEnvelope.h>
 #include <Common/Geometry/SphericalTraverseStrategies.h>
-#include <Common/Geometry/TraverseStrategies.h>
+#include <Common/Geometry/TraverseStrategies.h> // IWYU pragma: keep
 #include <Common/Geometry/Types.h>
 
 #include <base/defines.h>

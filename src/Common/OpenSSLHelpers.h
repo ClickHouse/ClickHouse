@@ -2,15 +2,15 @@
 
 #include "config.h"
 
-#include <Common/Exception.h>
 #include <Common/NoDumpAllocator.h>
+#include <memory>
+#include <vector>
 
 #if USE_SSL
 
 #include <base/types.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
-#include <openssl/stack.h>
 #include <openssl/x509.h>
 #include <span>
 

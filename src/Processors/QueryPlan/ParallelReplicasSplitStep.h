@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {

@@ -4,12 +4,10 @@
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCellIndex.h>
 #include <Interpreters/AggregationMethod.h>
-#include <Common/PODArray.h>
 
 #include <atomic>
 #include <memory>
 #include <optional>
-#include <boost/noncopyable.hpp>
 
 
 class MemoryTracker;

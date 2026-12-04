@@ -1,9 +1,7 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Core/LogsLevel.h>
 #include <Interpreters/Context_fwd.h>
-#include <base/defines.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/IThrottler.h>
 #include <Common/FiberLocal.h>
@@ -11,6 +9,13 @@
 
 #include <memory>
 #include <string_view>
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace ProfileEvents

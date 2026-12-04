@@ -4,7 +4,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/TargetSpecific.h>
-#include <Core/ColumnsWithTypeAndName.h>
+#include <Core/ColumnWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypesDecimal.h>

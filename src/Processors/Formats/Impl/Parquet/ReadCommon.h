@@ -2,8 +2,13 @@
 
 #include <Access/Common/AccessType.h>
 #include <Core/UUID.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Formats/FormatSettings.h>
+
+#include <atomic>
+
+#ifndef OS_LINUX
+#include <future>
+#endif
 
 namespace DB
 {

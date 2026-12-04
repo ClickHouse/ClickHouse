@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/TypeName.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 #include <Columns/ColumnDecimal.h>
 

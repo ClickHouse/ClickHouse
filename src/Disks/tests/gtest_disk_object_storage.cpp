@@ -1,7 +1,10 @@
 #include <Disks/DiskFactory.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <IO/ReadBufferFromFileBase.h>
+
+#include <Poco/ConsoleChannel.h>
 #include <Disks/DiskEncrypted.h>
 #include <Disks/registerDisks.h>
-#include <Disks/IDiskTransaction.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 
 #include <IO/FileEncryptionCommon.h>

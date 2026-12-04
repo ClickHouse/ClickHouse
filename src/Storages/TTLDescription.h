@@ -2,10 +2,17 @@
 
 #include <Parsers/IAST_fwd.h>
 #include <Storages/DataDestinationType.h>
-#include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Storages/TTLMode.h>
+
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
 
 
 namespace DB

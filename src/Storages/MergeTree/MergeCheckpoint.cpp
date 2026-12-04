@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/MergeCheckpoint.h>
+#include <IO/WriteSettings.h>
 
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -189,7 +190,7 @@ void MergeCheckpoint::save(IDataPartStorage & part, const MergeCheckpointState &
 
     /// Before the rename, which precommits a blob-list part.
     {
-        auto out = part.writeFile(STATE_FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, {});
+        auto out = part.writeFile(STATE_FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, WriteSettings{});
         CompressedWriteBuffer compressed(*out);
         state.write(compressed);
         compressed.finalize();

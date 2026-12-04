@@ -1,8 +1,14 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/IdentifierNode.h>
-#include <Analyzer/ListNode.h>
+
+namespace DB
+{
+
+class IdentifierNode;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Core/Names.h>
+#include <Core/Block.h>
 #include <Core/NamesAndAliases.h>
 #include <Core/NamesAndTypes.h>
 #include <Interpreters/Context_fwd.h>

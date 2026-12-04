@@ -1,6 +1,5 @@
 #include <unordered_set>
 
-#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/IdentifierSemantic.h>

@@ -11,7 +11,6 @@
 #include <Common/tests/gtest_ephemeral_certificate.h>
 
 #include <openssl/ssl.h>
-#include <openssl/err.h>
 
 #include <fcntl.h>
 #endif

@@ -1,7 +1,7 @@
 #include <Parsers/MySQL/ASTDeclareOption.h>
+#include <Parsers/CommonParsers.h>
 
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadHelpers.h>
+
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionElementParsers.h>

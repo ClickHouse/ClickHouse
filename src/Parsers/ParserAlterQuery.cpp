@@ -13,7 +13,6 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB

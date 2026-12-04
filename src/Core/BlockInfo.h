@@ -3,8 +3,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
-#include <vector>
-
 namespace DB
 {
 

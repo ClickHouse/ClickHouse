@@ -2,14 +2,20 @@
 
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/Types.h>
-#include <IO/ConnectionTimeouts.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <memory>
 #include <string_view>
+
+namespace DB
+{
+
+struct ConnectionTimeouts;
+
+}
+
 
 namespace DB
 {

@@ -1,9 +1,14 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <IO/SeekableReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <vector>
+
+namespace DB
+{
+
+class SeekableReadBuffer;
+
+}
 
 
 namespace DB

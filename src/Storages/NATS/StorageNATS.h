@@ -10,7 +10,6 @@
 #include <Storages/NATS/NATS_fwd.h>
 #include <Poco/Semaphore.h>
 #include <Storages/IStreamingStorage.h>
-#include <Common/thread_local_rng.h>
 
 namespace DB
 {

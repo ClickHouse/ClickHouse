@@ -1,7 +1,7 @@
 #pragma once
 
 #include <IO/WriteBuffer.h>
-#include <libnuraft/nuraft.hxx>
+#include <libnuraft/nuraft.hxx> // IWYU pragma: keep
 
 namespace DB
 {

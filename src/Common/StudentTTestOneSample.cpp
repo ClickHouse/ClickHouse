@@ -2,9 +2,6 @@
 #include <Common/StudentTTable.h>
 
 #include <cmath>
-#include <iomanip>
-#include <sstream>
-#include <stdexcept>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>

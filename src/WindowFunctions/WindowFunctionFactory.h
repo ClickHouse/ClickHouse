@@ -9,8 +9,6 @@
 #include <Common/FunctionDocumentation.h>
 #include <Common/IFactoryWithAliases.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <functional>
 #include <unordered_map>
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Access/Common/QuotaDefs.h>
+#include <Core/Types_fwd.h>
 #include <Common/ProfileEvents.h>
 #include <chrono>
 #include <optional>

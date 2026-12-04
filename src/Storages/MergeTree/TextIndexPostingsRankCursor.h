@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListCursor.h>
 
 #include <limits>
+
+namespace DB
+{
+
+struct TokenPostingsInfo;
+
+}
+
 
 namespace DB
 {

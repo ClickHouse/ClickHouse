@@ -1,8 +1,10 @@
 #include <Core/ProtocolDefines.h>
+#include <Common/logger_useful.h>
+
+
 #include <Client/LocalConnection.h>
 #include <memory>
 #include <Client/ClientBase.h>
-#include <Client/ClientApplicationBase.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -30,7 +32,6 @@
 #include <Storages/IStorage.h>
 #include <base/getThreadId.h>
 #include <Common/config_version.h>
-#include <Common/ConcurrentBoundedQueue.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/ProfileEvents.h>

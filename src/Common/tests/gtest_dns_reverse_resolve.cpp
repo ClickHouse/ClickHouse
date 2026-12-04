@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include <thread>
 #include <cmath>
-#include <Common/DNSPTRResolverProvider.h>
 #include <Common/DNSResolver.h>
 #include <base/scope_guard.h>
 #include <Poco/Net/IPAddress.h>

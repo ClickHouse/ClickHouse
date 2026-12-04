@@ -2,8 +2,6 @@
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 
-#include <functional>
-
 namespace DB
 {
 

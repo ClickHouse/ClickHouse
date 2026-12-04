@@ -10,8 +10,7 @@
 #include <Common/Logger_fwd.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
-#include <Interpreters/Context_fwd.h>
-#include <Storages/IStorage_fwd.h>
+#include <Interpreters/Context_fwd.h> // IWYU pragma: keep
 #include <Common/ThreadPool_fwd.h>
 
 

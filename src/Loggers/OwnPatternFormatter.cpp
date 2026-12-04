@@ -1,4 +1,5 @@
 #include <Loggers/OwnPatternFormatter.h>
+#include <Loggers/ExtendedLogMessage.h>
 
 #include <functional>
 #include <IO/WriteBufferFromString.h>

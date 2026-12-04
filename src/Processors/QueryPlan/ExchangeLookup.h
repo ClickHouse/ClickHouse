@@ -2,7 +2,7 @@
 
 #include <Core/Block_fwd.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <memory>
 
 namespace DB

@@ -9,7 +9,7 @@
 
 /// Supported only on Linux (needs sched_getcpu)
 #if defined(OS_LINUX)
-#include <unistd.h>
+#include <unistd.h> // IWYU pragma: keep
 
 #include <Common/CacheLine.h>
 

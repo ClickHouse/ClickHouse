@@ -1,9 +1,9 @@
 #include <Processors/Transforms/CountingTransform.h>
+#include <Access/EnabledQuota.h>
 
 #include <IO/Progress.h>
 #include <Interpreters/ProcessList.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadStatus.h>
 
 
 namespace ProfileEvents

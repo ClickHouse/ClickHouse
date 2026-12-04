@@ -1,7 +1,7 @@
 #pragma once
 
-#include <base/types.h>
 // Contains types declarations and wrappers for the compiler vector extension.
+#include <base/types.h> // IWYU pragma: keep
 
 namespace DB::VectorExtension
 {

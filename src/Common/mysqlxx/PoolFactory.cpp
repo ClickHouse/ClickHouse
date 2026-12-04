@@ -3,7 +3,6 @@
 #include <mysqlxx/PoolFactory.h>
 #include <Common/SipHash.h>
 #include <Poco/Util/Application.h>
-#include <Poco/Util/LayeredConfiguration.h>
 
 namespace mysqlxx
 {

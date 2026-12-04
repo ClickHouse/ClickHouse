@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <limits>
-#include <vector>
 #include <base/types.h>
 #include <base/arithmeticOverflow.h>
 

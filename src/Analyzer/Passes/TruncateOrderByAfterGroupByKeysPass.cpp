@@ -1,7 +1,5 @@
 #include <Analyzer/Passes/TruncateOrderByAfterGroupByKeysPass.h>
 
-#include <Functions/IFunction.h>
-
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>

@@ -1,12 +1,18 @@
 #pragma once
 
 #include <Access/Common/AccessRightsElement.h>
-#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 #include <functional>
+
+namespace DB
+{
+
+struct BlockIO;
+
+}
 
 
 namespace zkutil

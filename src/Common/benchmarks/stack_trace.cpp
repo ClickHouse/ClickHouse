@@ -18,7 +18,6 @@
 
 #include <atomic>
 #include <csignal>
-#include <pthread.h>
 #include <thread>
 
 namespace DB::ErrorCodes

@@ -8,17 +8,12 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageSnapshot.h>
 
-#include <Parsers/IAST.h>
-
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Streaming/Utils.h>
 
-#include <IO/WriteBufferFromString.h>
-
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <QueryPipeline/printPipeline.h>
 
 #include <Processors/QueryPlan/Streaming/CalculateWatermarksStep.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -30,12 +25,10 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Streaming/Markers.h>
 
-#include <Core/Block.h>
 #include <Core/SortDescription.h>
 
 #include <algorithm>
 #include <memory>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {

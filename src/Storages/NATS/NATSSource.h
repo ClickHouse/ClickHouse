@@ -2,9 +2,8 @@
 
 #include <Core/StreamingHandleErrorMode.h>
 #include <Processors/ISource.h>
-#include <Storages/NATS/INATSConsumer.h>
+#include <Storages/NATS/INATSConsumer.h> // IWYU pragma: keep
 #include <Storages/NATS/StorageNATS.h>
-#include <Common/Logger.h>
 
 #include <optional>
 

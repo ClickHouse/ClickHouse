@@ -15,8 +15,6 @@
 #include <IO/S3/URI.h>
 #endif
 
-#include <fmt/format.h>
-
 #include <ranges>
 
 namespace DB

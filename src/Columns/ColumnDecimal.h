@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/TypeName.h>
 #include <Core/Field.h>
 #include <Core/TypeId.h>
 #include <Common/typeid_cast.h>

@@ -1,9 +1,7 @@
 #include <Dictionaries/Embedded/GeodataProviders/HierarchiesProvider.h>
 
 #include <IO/ReadBufferFromFile.h>
-#include <Poco/DirectoryIterator.h>
 #include <Poco/Exception.h>
-#include <Poco/Util/Application.h>
 #include <Dictionaries/Embedded/GeodataProviders/HierarchyFormatReader.h>
 #include <filesystem>
 

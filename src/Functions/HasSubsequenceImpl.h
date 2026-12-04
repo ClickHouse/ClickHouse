@@ -1,10 +1,10 @@
 #pragma once
 
+#include <Functions/IFunction.h>
+#include <Interpreters/Context_fwd.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/GatherUtils/Sources.h>
-#include <Functions/GatherUtils/Sinks.h>
 
 namespace DB
 {

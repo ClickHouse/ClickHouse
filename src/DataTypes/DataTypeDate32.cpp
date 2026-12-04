@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeDate32.h>
+#include <Core/Field.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationDate32.h>
 #include <Common/DateLUT.h>

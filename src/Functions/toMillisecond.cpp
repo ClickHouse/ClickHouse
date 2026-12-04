@@ -1,7 +1,14 @@
 #include <Common/FunctionDocumentation.h>
-#include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionDateOrDateTimeToSomething.h>
 #include <Functions/FunctionFactory.h>
+
+namespace DB
+{
+
+struct ToMillisecondImpl;
+
+}
+
 
 namespace DB
 {

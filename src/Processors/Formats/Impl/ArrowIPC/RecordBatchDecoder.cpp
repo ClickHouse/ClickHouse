@@ -36,7 +36,6 @@
 #include <Common/FloatUtils.h>
 #include <Common/DateLUTImpl.h>
 #include <Functions/DateTimeTransforms.h>
-#include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>

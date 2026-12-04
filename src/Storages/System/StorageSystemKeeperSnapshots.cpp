@@ -11,7 +11,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

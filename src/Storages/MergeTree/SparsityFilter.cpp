@@ -5,9 +5,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Storages/StorageSnapshot.h>
-#include <Columns/ColumnNullable.h>
 #include <Core/Field.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/convertFieldToType.h>

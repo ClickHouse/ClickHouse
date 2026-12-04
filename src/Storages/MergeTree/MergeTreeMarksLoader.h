@@ -1,6 +1,7 @@
 #pragma once
 
 #include <IO/ReadSettings.h>
+#include <Core/Names.h>
 #include <Storages/MarkCache.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Common/ThreadPool_fwd.h>

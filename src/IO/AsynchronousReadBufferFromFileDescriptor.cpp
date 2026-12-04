@@ -6,7 +6,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/Throttler.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/getRandomASCIIString.h>

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST_fwd.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Compression/CompressionInfo.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>

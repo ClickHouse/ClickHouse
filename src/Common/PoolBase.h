@@ -9,7 +9,6 @@
 #include <condition_variable>
 #include <vector>
 #include <Poco/Timespan.h>
-#include <boost/noncopyable.hpp>
 
 #include <Common/logger_useful.h>
 #include <Common/CurrentThread.h>
@@ -17,7 +16,6 @@
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/saturatedDuration.h>
 
 namespace ProfileEvents

@@ -1,4 +1,7 @@
 #include "config.h"
+#include <Columns/IColumn.h>
+#include <IO/ReadSettings.h>
+
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/ReadHelpers.h>

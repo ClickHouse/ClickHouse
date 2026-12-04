@@ -1,7 +1,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionUnaryArithmetic.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/NumberTraits.h>
 
 namespace DB
 {

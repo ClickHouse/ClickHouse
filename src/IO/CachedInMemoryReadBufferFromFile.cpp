@@ -1,4 +1,5 @@
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Field.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
 #include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>

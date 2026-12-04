@@ -1,4 +1,4 @@
-#include <Common/typeid_cast.h>
+
 #include <Common/checkStackSize.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>

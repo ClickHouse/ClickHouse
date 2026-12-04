@@ -1,3 +1,6 @@
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/quoteString.h>
+#include <Interpreters/Context_fwd.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskSelector.h>
@@ -6,8 +9,6 @@
 #include <IO/WriteHelpers.h>
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/escapeForFileName.h>
-#include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 

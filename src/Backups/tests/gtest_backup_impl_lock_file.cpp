@@ -1,4 +1,5 @@
 #include <Backups/BackupImpl.h>
+#include <Backups/BackupSettings.h>
 
 #include <Backups/BackupCoordinationLocal.h>
 #include <Backups/BackupEntryFromMemory.h>

@@ -1,4 +1,5 @@
 #include <Core/BaseSettings.h>
+#include <Formats/FormatSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -7,8 +8,6 @@
 #include <Storages/NATS/NATSSettings.h>
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
-
-#include <boost/range/adaptor/map.hpp>
 
 namespace DB
 {

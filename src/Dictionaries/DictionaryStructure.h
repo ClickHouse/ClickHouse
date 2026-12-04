@@ -10,10 +10,16 @@
 #include <Core/Field.h>
 #include <Core/TypeId.h>
 #include <DataTypes/IDataType.h>
-#include <IO/ReadBufferFromString.h>
-#include <Interpreters/IExternalLoadable.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+
+namespace DB
+{
+
+struct ExternalLoadableLifetime;
+
+}
 
 
 namespace DB

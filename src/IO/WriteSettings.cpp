@@ -1,4 +1,4 @@
-#include <Core/Settings.h>
+
 #include <IO/WriteSettings.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>

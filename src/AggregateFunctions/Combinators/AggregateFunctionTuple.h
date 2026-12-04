@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Columns/ColumnTuple.h>
+#include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 

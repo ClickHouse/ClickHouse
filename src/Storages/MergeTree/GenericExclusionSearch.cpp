@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/GenericExclusionSearch.h>
+#include <Storages/MergeTree/BoolMask.h>
 
 #include <base/defines.h>
 

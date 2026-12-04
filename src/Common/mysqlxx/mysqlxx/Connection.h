@@ -5,12 +5,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <boost/core/noncopyable.hpp>
 
-#include <boost/noncopyable.hpp>
 
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <mysqlxx/Exception.h>
 #include <mysqlxx/Query.h>
 #include <mysqlxx/SSLParams.h>
 #include <mysqlxx/Types.h>

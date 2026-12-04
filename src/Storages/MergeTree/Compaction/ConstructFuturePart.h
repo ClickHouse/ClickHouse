@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Storages/MergeTree/Compaction/MergeSelectorApplier.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
-#include <Common/LoggingFormatStringHelpers.h>
+namespace DB
+{
+
+struct MergeSelectorChoice;
+
+}
+
+
+struct PreformattedMessage;
 
 #include <expected>
 

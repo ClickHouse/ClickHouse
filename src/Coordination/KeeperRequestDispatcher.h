@@ -1,13 +1,13 @@
 #pragma once
 
 #include "config.h"
+#include <Common/ZooKeeper/KeeperSpans.h>
 
 #if USE_NURAFT
 
 #include <Common/CacheLine.h>
 #include <Common/NonblockingBoundedQueue.h>
 #include <Coordination/KeeperServer.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 
 extern template class NonblockingBoundedQueue<DB::KeeperRequestForSession>;
 extern template class NonblockingBoundedQueue<DB::KeeperResponseForSession>;

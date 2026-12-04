@@ -3,11 +3,9 @@
 
 #if USE_DELTA_KERNEL_RS
 #include <Columns/IColumn.h>
-#include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
 #include <absl/container/flat_hash_map.h>
 #include <Processors/Sinks/SinkToStorage.h>
-#include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
 #include <Storages/IPartitionStrategy.h>
 

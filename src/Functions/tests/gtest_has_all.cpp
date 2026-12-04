@@ -1,6 +1,10 @@
 #include <random>
 #include <gtest/gtest.h>
-#include <Functions/GatherUtils/Algorithms.h>
+
+#include <Functions/GatherUtils/Slices.h>
+#include <Functions/GatherUtils/GatherUtils.h>
+#include <Functions/GatherUtils/sliceEqualElements.h>
+#include <Functions/GatherUtils/sliceHasImplAnyAll.h>
 
 using namespace DB::GatherUtils;
 

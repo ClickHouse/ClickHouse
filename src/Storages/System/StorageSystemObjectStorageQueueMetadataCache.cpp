@@ -6,13 +6,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeMap.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProfileEventsExt.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/StreamingStorageRegistry.h>
-#include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
-#include <Disks/IDisk.h>
 
 
 namespace DB

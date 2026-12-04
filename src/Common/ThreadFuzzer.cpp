@@ -15,14 +15,11 @@
 #include <IO/ReadHelpers.h>
 
 #include <Common/CurrentMemoryTracker.h>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/MemoryTracker.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadFuzzer.h>
-#include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
-
 #include "config.h" // USE_JEMALLOC
 
 

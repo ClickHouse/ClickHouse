@@ -3,7 +3,6 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/RowPolicy.h>
 #include <base/types.h>
-#include <Core/UUID.h>
 #include <Parsers/IAST_fwd.h>
 
 #include <boost/container/flat_set.hpp>

@@ -1,9 +1,7 @@
 #include <utility>
-#include <IO/MMappedFileCache.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/UncompressedCache.h>
 #include <base/cgroupsv2.h>
 #include <base/find_symbols.h>
 #include <base/EnumReflection.h>
@@ -25,8 +23,6 @@
 #include <Common/UntrackedMemoryRegistry.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
-
-#include <boost/locale/date_time_facet.hpp>
 
 #include <charconv>
 #include <cstdlib>

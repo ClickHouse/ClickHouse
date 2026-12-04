@@ -10,14 +10,12 @@
 #include <Common/ErrnoException.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
-#include <Common/Throttler.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 #include <IO/preadNoWait.h>
 #include <Common/filesystemHelpers.h>
 #include <poll.h>
 #include <sys/stat.h>
-#include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
 
 

@@ -1,18 +1,9 @@
 #include <gtest/gtest.h>
 
-#include <Analyzer/ColumnNode.h>
-#include <Analyzer/FunctionNode.h>
-#include <Analyzer/IdentifierNode.h>
-#include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Passes/LikePerfectAffixRewritePass.h>
 #include <Analyzer/Passes/tests/gtest_analyzer_utils.h>
-#include <Analyzer/Utils.h>
-#include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <Parsers/parseQuery.h>
-#include <Parsers/ExpressionListParsers.h>
 
 using namespace DB;
 

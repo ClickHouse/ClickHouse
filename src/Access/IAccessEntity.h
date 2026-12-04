@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Access/Common/AccessEntityType.h>
+#include <vector>
+#include <Core/Types_fwd.h>
 #include <Common/typeid_cast.h>
 #include <base/types.h>
 #include <memory>

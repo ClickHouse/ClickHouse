@@ -8,20 +8,15 @@
 #include <Common/CacheBase.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/logger_useful.h>
-#include <boost/noncopyable.hpp>
-#include <IO/WithFileName.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
-#include <generated/parquet_types.h>
+#include <boost/core/noncopyable.hpp>
+
 
 #include <mutex>
 
 #if USE_AWS_S3
-#include <IO/ReadBufferFromS3.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #endif
 
 namespace ProfileEvents

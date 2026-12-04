@@ -1,4 +1,9 @@
 #include <algorithm>
+#include <IO/ReadHelpers.h>
+#include <string>
+#include <IO/WriteHelpers.h>
+#include <Core/Block.h>
+#include <IO/PackedFilesWriter.h>
 #include <Columns/ColumnSparse.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressionFactory.h>
@@ -6,7 +11,6 @@
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Interpreters/Context.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/MarkCache.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -14,14 +18,10 @@
 #include <Storages/MergeTree/ParallelSyncFiles.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/CurrentThread.h>
-#include <Common/Logger.h>
-#include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
-#include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/MemoryTracker.h>
 #include <Common/FailPoint.h>
-#include <IO/NullWriteBuffer.h>
 
 namespace DB
 {

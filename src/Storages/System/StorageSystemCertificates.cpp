@@ -10,7 +10,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <base/scope_guard.h>
 
 #if USE_SSL
     #include <Poco/Net/EmbeddedCertificates.h>
@@ -24,7 +23,6 @@
 #include <boost/algorithm/string/constants.hpp>
 #include <boost/algorithm/string/split.hpp>
 
-#include <Poco/DateTimeFormatter.h>
 #include <Poco/File.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>

@@ -1,25 +1,25 @@
 #pragma once
 
-#include <config.h>
-
 #include <optional>
-#include <Disks/DiskSelector.h>
-#include <Disks/IDisk.h>
 
 #include <boost/any/bad_any_cast.hpp>
-#include <boost/program_options.hpp>
 
-#include <Poco/Util/Application.h>
 #include <Common/Exception.h>
-#include <Common/Config/ConfigProcessor.h>
+#include <Common/Logger.h>
 
 #include <boost/program_options/positional_options.hpp>
-
-#include <DisksApp.h>
 
 #include <DisksClient.h>
 
 #include <ICommand_fwd.h>
+
+namespace DB
+{
+
+class DisksApp;
+
+}
+
 
 namespace DB
 {

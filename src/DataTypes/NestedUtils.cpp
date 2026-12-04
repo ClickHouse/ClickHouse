@@ -4,7 +4,6 @@
 #include <memory>
 
 #include <Columns/IColumn.h>
-#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 

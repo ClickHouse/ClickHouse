@@ -4,7 +4,6 @@
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <fmt/format.h>
 
 namespace DB
 {

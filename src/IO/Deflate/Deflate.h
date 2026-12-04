@@ -1,6 +1,6 @@
 #pragma once
 
-#include <IO/Deflate/Checksums.h>
+#include <IO/Deflate/Checksums.h> // IWYU pragma: export
 #include <IO/Deflate/Compressor.h>
 #include <IO/Deflate/Decompressor.h>
 

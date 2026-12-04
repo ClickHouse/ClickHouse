@@ -4,9 +4,7 @@
 #include <unordered_set>
 #include <mutex>
 #include <memory>
-#include <base/defines.h>
 #include <Common/SecretString.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/Common.h>
 
 namespace zkutil

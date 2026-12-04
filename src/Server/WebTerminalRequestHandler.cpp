@@ -1,8 +1,9 @@
 #include <Server/WebTerminalRequestHandler.h>
+#include <Server/ClientEmbedded/ClientEmbedded.h>
+
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTPHandler.h>
-#include <Server/HTTPResponseHeaderWriter.h>
 #include <Server/IServer.h>
 #include <Server/ClientEmbedded/ClientEmbeddedRunner.h>
 #include <Server/ClientEmbedded/PtyClientDescriptorSet.h>

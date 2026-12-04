@@ -1,10 +1,18 @@
 #pragma once
 
+#include <base/types.h>
 #include <functional>
 
 #include <Columns/IColumn_fwd.h>
-#include <Core/Block.h>
-#include <Formats/FormatSettings.h>
+
+namespace DB
+{
+
+class Block;
+struct FormatSettings;
+
+}
+
 
 namespace DB
 {

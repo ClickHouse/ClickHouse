@@ -1,13 +1,12 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/PackedFilesIO.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
-
-#include <boost/noncopyable.hpp>
 
 #include <functional>
 

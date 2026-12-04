@@ -1,13 +1,20 @@
-#include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Columns/IColumn.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Processors/Formats/Impl/BinaryRowOutputFormat.h>
 #include <Processors/Port.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerWithNamesAndTypes.h>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+class IColumn;
+
+}
 
 
 namespace DB

@@ -12,7 +12,6 @@
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/config/ConfigAndCredentialsCacheManager.h>
 #include <cppkafka/configuration.h>
-#include <cppkafka/kafka_handle_base.h>
 #include <chrono>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
+#include <QueryPipeline/BlockIO.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>

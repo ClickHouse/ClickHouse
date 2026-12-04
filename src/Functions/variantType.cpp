@@ -7,7 +7,6 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
-#include <Common/assert_cast.h>
 
 
 namespace DB

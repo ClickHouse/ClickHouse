@@ -1,6 +1,5 @@
 #include <Functions/reverse.h>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeString.h>

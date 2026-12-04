@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Storages/IStorage.h>
+#include <Core/Block.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Access/Common/AccessType.h>

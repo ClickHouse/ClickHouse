@@ -3,12 +3,6 @@
 
 #include <Common/Geometry/Overlay.h>
 
-
-#include <Common/logger_useful.h>
-
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnConst.h>
-
 #include <memory>
 
 

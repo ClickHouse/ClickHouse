@@ -1,11 +1,8 @@
 #pragma once
 
-#include <unordered_set>
-
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Core/SettingsEnums.h>
 
 

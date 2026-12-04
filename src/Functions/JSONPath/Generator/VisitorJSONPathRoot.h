@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Functions/JSONPath/ASTs/ASTJSONPathRoot.h>
+#include <Parsers/IAST_fwd.h>
 #include <Functions/JSONPath/Generator/IVisitor.h>
 #include <Functions/JSONPath/Generator/VisitorStatus.h>
 

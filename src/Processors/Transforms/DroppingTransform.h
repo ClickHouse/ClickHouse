@@ -2,9 +2,15 @@
 
 #include <Processors/IProcessor.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/Port.h>
 
-#include <vector>
+namespace DB
+{
+
+class InputPort;
+class OutputPort;
+
+}
+
 
 namespace DB
 {

@@ -2,8 +2,15 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Access/Common/AccessEntityType.h>
+
+
+namespace DB
+{
+
+class ASTUserNamesWithHost;
+
+}
 
 
 namespace DB

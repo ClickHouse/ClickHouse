@@ -1,4 +1,5 @@
 #include <Databases/TablesLoader.h>
+#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Databases/IDatabase.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
@@ -8,8 +9,6 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/logger_useful.h>
-#include <Common/CurrentMetrics.h>
-#include <numeric>
 
 
 namespace DB

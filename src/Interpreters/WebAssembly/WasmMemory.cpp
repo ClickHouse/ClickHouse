@@ -1,9 +1,7 @@
 
-#include <Interpreters/WebAssembly/HostApi.h>
-#include <Interpreters/WebAssembly/WasmEngine.h>
+
 #include <Interpreters/WebAssembly/WasmMemory.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 
 namespace DB::ErrorCodes
 {

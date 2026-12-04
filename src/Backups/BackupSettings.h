@@ -6,8 +6,15 @@
 #include <optional>
 #include <Backups/BackupDataFileNameGeneratorType.h>
 #include <Backups/BackupInfo.h>
-#include <Backups/resolveDefaultedSettings.h>
 #include <Common/SettingsChanges.h>
+
+
+namespace DB
+{
+
+struct CoreSettingsFromQuery;
+
+}
 
 
 namespace DB

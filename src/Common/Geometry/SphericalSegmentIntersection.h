@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/SegmentIntersection.h>
-#include <Common/Geometry/SphericalTrig.h>
+#include <Common/Geometry/SphericalTrig.h> // IWYU pragma: keep
 
 #include <cmath>
 

@@ -2,8 +2,8 @@
 #include <Common/FieldVisitorToString.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTCreateWorkloadQuery.h>
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTIdentifier.h>
+
+#include <Parsers/ASTIdentifier_fwd.h>
 
 namespace DB
 {

@@ -1,4 +1,9 @@
 #include <Storages/Freeze.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
+
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <IO/ReadBufferFromString.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Storages/PartitionCommands.h>

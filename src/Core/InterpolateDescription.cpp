@@ -1,12 +1,9 @@
 #include <Core/Block.h>
-#include <IO/Operators.h>
-#include <Common/JSONBuilder.h>
 #include <Core/InterpolateDescription.h>
-#include <Interpreters/convertFieldToType.h>
-#include <Core/SettingsEnums.h>
-#include <Common/IntervalKind.h>
-#include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTInterpolateElement.h>
+
+
+#include <Parsers/IAST.h>
+
 #include <Interpreters/Aliases.h>
 #include <Interpreters/ActionsDAG.h>
 

@@ -9,8 +9,6 @@
 #include <Columns/ColumnVector.h>
 
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <Columns/ColumnTuple.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -35,14 +33,12 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/IOutputFormat.h>
-#include <Common/formatReadable.h>
 
 #include <Common/NamePrompter.h>
 #include <Common/PoolBase.h>
 #include <fmt/ranges.h>
 #include <Poco/String.h>
 #include <Common/transformEndianness.h>
-#include <base/extended_types.h>
 #include <base/arithmeticOverflow.h>
 
 

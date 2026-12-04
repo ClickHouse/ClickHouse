@@ -1,17 +1,18 @@
 #include <memory>
+#include <string>
+
+
+#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <ranges>
 #include <vector>
 
 #include <Core/Block.h>
-#include <Core/Joins.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsUtils.h>
 #include <fmt/ranges.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>

@@ -5,7 +5,6 @@
 #include <Columns/validateColumnType.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypesDecimal.h>
 
 using namespace DB;
 

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <functional>
-
 #include <Common/Arena.h>
 #include <Common/CacheLine.h>
 #include <Common/Concepts.h>

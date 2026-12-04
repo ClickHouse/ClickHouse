@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Access/Common/AccessFlags.h>
-#include <IO/WriteBuffer.h>
 #include <tuple>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

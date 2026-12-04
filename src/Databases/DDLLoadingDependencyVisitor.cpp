@@ -1,4 +1,8 @@
 #include <Poco/Util/AbstractConfiguration.h>
+
+
+#include <Parsers/ASTFunctionWithKeyValueArguments.h>
+
 #include <Databases/DDLLoadingDependencyVisitor.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
@@ -14,8 +18,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTTTLElement.h>
-#include <Poco/String.h>
 
 
 namespace DB

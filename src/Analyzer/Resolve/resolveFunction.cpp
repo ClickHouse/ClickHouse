@@ -1,4 +1,6 @@
 #include <Analyzer/IQueryTreeNode.h>
+#include <DataTypes/hasNullable.h>
+#include <Common/quoteString.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <DataTypes/DataTypeString.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
@@ -15,7 +17,6 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
-#include <Analyzer/WindowNode.h>
 
 #include <Analyzer/FunctionSecretArgumentsFinderTreeNode.h>
 #include <Analyzer/Utils.h>
@@ -32,13 +33,10 @@
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Core/Settings.h>
-#include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNothing.h>
-#include <DataTypes/hasNullable.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeSet.h>

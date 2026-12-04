@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
+#include <Core/Block.h>
 
-#include <Columns/ColumnNullable.h>
+#include <Common/PODArray.h>
 #include <Common/Exception.h>
 
 namespace DB

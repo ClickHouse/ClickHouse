@@ -1,4 +1,7 @@
 #include <Common/OpenTelemetryTracingContext.h>
+#include <base/demangle.h>
+#include <Interpreters/ZooKeeperLog.h>
+#include <Interpreters/Context_fwd.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
@@ -24,8 +27,6 @@
 #include <Interpreters/StorageID.h>
 #include <base/sort.h>
 
-#include <Poco/Net/NetException.h>
-#include <Poco/Net/DNS.h>
 #include <Poco/Util/LayeredConfiguration.h>
 
 #include <functional>

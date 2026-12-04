@@ -11,8 +11,8 @@
 
 #include <Core/Streaming/Settings.h>
 
-#include <QueryPipeline/Pipe.h>
-#include <QueryPipeline/QueryPlanResourceHolder.h>
+#include <QueryPipeline/Pipe.h> // IWYU pragma: keep
+#include <QueryPipeline/QueryPlanResourceHolder.h> // IWYU pragma: keep
 
 #include <Processors/IProcessor.h>
 

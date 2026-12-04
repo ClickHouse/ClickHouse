@@ -8,7 +8,6 @@
 #include <filesystem>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/Config/ConfigProcessor.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <NodesSetup.h>

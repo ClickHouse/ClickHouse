@@ -4,8 +4,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/castTypeToEither.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnTuple.h>
 #include <Functions/FunctionSpaceFillingCurve.h>
 
 /// Same as in `mortonDecode.cpp`: the morton-nd codecs are chains of small `constexpr` templates meant to

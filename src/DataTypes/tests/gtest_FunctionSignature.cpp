@@ -1,4 +1,5 @@
 #include <DataTypes/FunctionSignature.h>
+#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Columns/ColumnConst.h>
 #include <Common/Exception.h>

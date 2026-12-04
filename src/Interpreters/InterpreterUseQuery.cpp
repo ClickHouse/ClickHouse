@@ -1,11 +1,11 @@
 #include <Parsers/ASTUseQuery.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterUseQuery.h>
 #include <Access/Common/AccessFlags.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SettingSource.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB

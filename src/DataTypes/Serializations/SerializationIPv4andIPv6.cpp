@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <IO/ReadHelpers.h>
 #include <Columns/ColumnVector.h>
 #include <DataTypes/Serializations/SerializationIPv4andIPv6.h>
 #include <IO/WriteHelpers.h>

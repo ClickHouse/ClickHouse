@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
 namespace DB

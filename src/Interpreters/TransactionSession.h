@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -11,7 +10,6 @@
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeperNodeVersion.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Interpreters/StorageID.h>
 #include <Interpreters/Context_fwd.h>
+
+namespace DB
+{
+
+struct StorageID;
+
+}
+
 
 namespace DB
 {

@@ -7,7 +7,6 @@
 #include <Formats/PrettyFormatHelpers.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/registerWithNamesAndTypes.h>
-#include <Common/UTF8Helpers.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>

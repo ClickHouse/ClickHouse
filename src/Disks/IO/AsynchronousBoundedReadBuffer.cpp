@@ -11,7 +11,6 @@
 #include <Common/ThreadStatus.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
 #include <Interpreters/FilesystemReadPrefetchesLog.h>

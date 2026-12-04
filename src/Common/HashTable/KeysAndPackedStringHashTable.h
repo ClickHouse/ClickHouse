@@ -7,8 +7,6 @@
 #include <Common/HashTable/StringHashTable.h>
 #include <Common/HashTable/TwoLevelHashTable.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <tuple>
 #include <type_traits>
 

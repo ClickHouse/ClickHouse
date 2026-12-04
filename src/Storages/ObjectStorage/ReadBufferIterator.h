@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 

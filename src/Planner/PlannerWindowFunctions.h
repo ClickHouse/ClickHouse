@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Analyzer/QueryNode.h>
-#include <Core/SortDescription.h>
-#include <Interpreters/WindowDescription.h>
-#include <Planner/PlannerContext.h>
+#include <vector>
+#include <Analyzer/IQueryTreeNode.h>
+
+namespace DB
+{
+
+struct WindowDescription;
+class PlannerContext;
+
+}
+
 
 namespace DB
 {

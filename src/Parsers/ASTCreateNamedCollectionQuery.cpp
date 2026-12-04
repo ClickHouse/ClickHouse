@@ -2,7 +2,6 @@
 #include <IO/Operators.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/formatSettingName.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 

@@ -2,8 +2,6 @@
 
 #include <future>
 #include <vector>
-#include <base/types.h>
-#include <Poco/Event.h>
 #include <Common/ZooKeeper/IKeeper.h>
 
 

@@ -1,5 +1,6 @@
 #include <memory>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Planner/PlannerQueryProcessingInfo.h>
 #include <optional>
 #include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>

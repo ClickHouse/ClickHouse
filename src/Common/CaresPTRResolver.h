@@ -2,8 +2,6 @@
 
 #include <Common/DNSPTRResolver.h>
 
-#include <span>
-#include <mutex>
 #include <ares.h>
 #include <poll.h>
 

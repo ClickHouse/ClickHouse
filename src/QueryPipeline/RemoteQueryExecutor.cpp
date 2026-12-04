@@ -1,5 +1,7 @@
 #include <Core/ProtocolDefines.h>
-#include <Common/ConcurrentBoundedQueue.h>
+#include <Access/Role.h>
+#include <Common/Throttler.h>
+
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
 #include <QueryPipeline/UnavailableShardTracker.h>
@@ -15,7 +17,6 @@
 #include <Core/Settings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Transforms/LimitsCheckingTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -46,7 +47,6 @@
 #include <Access/ContextAccess.h>
 #include <Common/quoteString.h>
 #include <Access/User.h>
-#include <Access/Role.h>
 
 namespace ProfileEvents
 {

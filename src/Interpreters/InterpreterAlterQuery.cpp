@@ -1,4 +1,7 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/QueryFlags.h>
+#include <Parsers/ASTDataType.h>
+#include <Common/quoteString.h>
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 
@@ -23,12 +26,11 @@
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/replaceLegacyToTime.h>
-#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
-#include <Interpreters/QueryLog.h>
+#include <Interpreters/QueryLogElement.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>

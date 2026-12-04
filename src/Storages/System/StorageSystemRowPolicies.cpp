@@ -20,7 +20,6 @@
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/IAST.h>
 #include <base/range.h>
-#include <base/insertAtEnd.h>
 
 
 namespace DB

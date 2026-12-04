@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Disks/DiskCommitTransactionOptions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataOperation.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
 

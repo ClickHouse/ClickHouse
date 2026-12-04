@@ -10,7 +10,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeMap.h>
 
 #include <Functions/IFunctionAdaptors.h>
@@ -19,22 +18,13 @@
 #include <Functions/isNull.h>
 
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/SetSerialization.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
-#include <Processors/Chunk.h>
 
-#include <Common/DateLUTImpl.h>
-#include <Common/LocalDate.h>
 #include <Common/logger_useful.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTExpressionList.h>
-
-#include <fmt/ranges.h>
 #include <unordered_set>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include "delta_kernel_ffi.hpp"

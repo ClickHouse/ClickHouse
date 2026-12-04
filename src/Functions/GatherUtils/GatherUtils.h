@@ -1,14 +1,9 @@
 #pragma once
 
-#include <type_traits>
-
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <Functions/GatherUtils/IValueSource.h>
 #include <Functions/GatherUtils/IArraySource.h>
-#include <Functions/GatherUtils/IArraySink.h>
 
 /** These methods are intended for implementation of functions, that
   *  copy ranges from one or more columns to another column.
@@ -27,6 +22,22 @@
   * Slice - a reference to elements to copy.
   * Sink - allows to build result column by copying Slices into it.
   */
+
+namespace DB
+{
+
+class ColumnArray;
+
+}
+
+namespace DB::GatherUtils
+{
+
+struct IValueSource;
+struct IArraySink;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,5 @@
 #pragma once
 #include <Functions/IFunction.h>
-#include <Core/Settings.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context_fwd.h>
 
 #if USE_EMBEDDED_COMPILER

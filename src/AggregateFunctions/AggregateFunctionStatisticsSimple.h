@@ -3,8 +3,6 @@
 #include <cmath>
 #include <memory>
 
-#include <base/arithmeticOverflow.h>
-
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/Moments.h>

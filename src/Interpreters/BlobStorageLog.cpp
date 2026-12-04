@@ -14,7 +14,6 @@
 
 #include <Interpreters/Context.h>
 
-#include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 

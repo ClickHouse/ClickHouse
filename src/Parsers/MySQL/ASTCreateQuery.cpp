@@ -4,7 +4,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/MySQL/ASTCreateDefines.h>
 #include <Parsers/MySQL/ASTDeclarePartitionOptions.h>
 #include <Parsers/MySQL/ASTDeclareTableOptions.h>

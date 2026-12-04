@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -171,3 +175,5 @@ const std::vector<CHTableFunction> CHTableFuncs = {
 /// CHTableFunction(SQLTableFunc::TFloop, 1, 2),
 
 }
+
+#endif

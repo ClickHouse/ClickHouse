@@ -6,7 +6,6 @@
 #include <base/types.h>
 
 #include <optional>
-#include <unordered_map>
 
 namespace DB
 {

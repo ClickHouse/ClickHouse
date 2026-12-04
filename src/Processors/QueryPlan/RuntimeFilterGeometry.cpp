@@ -1,4 +1,5 @@
 #include <IO/ReadHelpers.h>
+#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>

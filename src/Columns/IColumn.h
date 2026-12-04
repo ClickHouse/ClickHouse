@@ -4,7 +4,6 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/TypeId.h>
 #include <base/types.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/typeid_cast.h>

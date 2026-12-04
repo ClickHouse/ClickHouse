@@ -1,20 +1,13 @@
 #include <Server/HTTP/HTMLForm.h>
 
 #include <Core/Settings.h>
-#include <IO/EmptyReadBuffer.h>
 #include <IO/ReadBufferFromString.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/CountingStream.h>
 #include <Poco/Net/MultipartReader.h>
 #include <Poco/Net/MultipartWriter.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Net/NullPartHandler.h>
-#include <Poco/NullStream.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/UTF8String.h>
-
-#include <sstream>
 
 
 namespace DB

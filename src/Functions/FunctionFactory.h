@@ -9,11 +9,8 @@
 #include <Functions/IFunction.h>
 
 #include <functional>
-#include <memory>
 #include <string>
 #include <unordered_map>
-
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

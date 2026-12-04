@@ -1,8 +1,16 @@
 #pragma once
 
+#include <base/types.h>
 #include <Core/Names.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/SortDescription.h>
+
+namespace DB
+{
+
+class SortDescription;
+
+}
+
 
 namespace DB
 {

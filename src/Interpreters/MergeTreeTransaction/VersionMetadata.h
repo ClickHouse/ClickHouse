@@ -1,11 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <boost/core/noncopyable.hpp>
+#include <Common/Exception.h>
+#include <mutex>
 #include <expected>
-#include <memory>
 #include <Interpreters/MergeTreeTransaction/VersionInfo.h>
 #include <Interpreters/StorageID.h>
 #include <base/types.h>
-#include <Common/SharedMutex.h>
 #include <Common/TransactionID.h>
 
 namespace Poco

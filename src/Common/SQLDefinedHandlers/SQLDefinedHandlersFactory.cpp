@@ -1,4 +1,9 @@
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
+#include <string>
+
+
+#include <Common/logger_useful.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlersMetadataStorage.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlerFromAST.h>
 
 #include <Access/DefinerDependencies.h>

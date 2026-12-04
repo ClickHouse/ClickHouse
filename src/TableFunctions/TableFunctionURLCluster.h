@@ -3,9 +3,6 @@
 #include <TableFunctions/ITableFunctionFileLike.h>
 #include <TableFunctions/TableFunctionURL.h>
 #include <TableFunctions/ITableFunctionCluster.h>
-#include <Storages/StorageURL.h>
-#include <Storages/StorageURLCluster.h>
-#include <IO/ReadWriteBufferFromHTTP.h>
 
 
 namespace DB

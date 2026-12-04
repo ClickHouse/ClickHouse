@@ -1,6 +1,5 @@
 #pragma once
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/ZooKeeper/KeeperException.h>
 #include <memory>
 #include <string>
 

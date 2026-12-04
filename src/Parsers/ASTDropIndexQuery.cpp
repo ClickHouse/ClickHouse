@@ -1,4 +1,4 @@
-#include <Common/quoteString.h>
+
 #include <IO/Operators.h>
 #include <Parsers/ASTDropIndexQuery.h>
 #include <Parsers/ASTIdentifier.h>

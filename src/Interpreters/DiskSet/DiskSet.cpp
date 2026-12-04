@@ -1,7 +1,8 @@
 #include <Interpreters/DiskSet/Impl.h>
 
-#include <Columns/ColumnsNumber.h>
 #include <Interpreters/DiskSet/BlockReader.h>
+
+#include <Columns/ColumnVector.h>
 #include <base/sort.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>

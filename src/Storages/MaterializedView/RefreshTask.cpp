@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <Parsers/ASTInsertQuery.h>
 #include <limits>
 #include <thread>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -22,7 +23,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterSystemQuery.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>

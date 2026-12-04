@@ -7,7 +7,6 @@
 #    include <Formats/CapnProtoSerializer.h>
 #    include <Formats/FormatSchemaInfo.h>
 #    include <Processors/Formats/IRowOutputFormat.h>
-#    include <capnp/dynamic.h>
 #    include <capnp/schema.h>
 #    include <kj/io.h>
 

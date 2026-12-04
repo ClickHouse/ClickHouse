@@ -2,11 +2,9 @@
 
 #include <Common/logger_useful.h>
 #include <Server/MySQLHandler.h>
-#include <base/scope_guard.h>
 
 #if USE_SSL
 #    include <Poco/Net/SSLManager.h>
-#    include <Common/OpenSSLHelpers.h>
 #endif
 
 #include <Poco/Util/Application.h>

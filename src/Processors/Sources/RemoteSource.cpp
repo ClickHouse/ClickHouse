@@ -1,4 +1,5 @@
 #include <Columns/ColumnBLOB.h>
+#include <QueryPipeline/Pipe.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Sources/RemoteSource.h>

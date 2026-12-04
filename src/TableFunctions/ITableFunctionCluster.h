@@ -1,11 +1,9 @@
 #pragma once
 
-#include <Interpreters/Context.h>
+#include <Interpreters/Context.h> // IWYU pragma: keep
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <TableFunctions/ITableFunction.h>
-#include <TableFunctions/TableFunctionObjectStorage.h>
 
 
 namespace DB

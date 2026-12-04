@@ -1,8 +1,15 @@
 #pragma once
 
+#include <base/types.h>
 #include <Core/Block_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/QueryPlan/ExchangeLookup.h>
+
+namespace DB
+{
+
+struct ExchangeStreamId;
+
+}
 
 
 namespace DB

@@ -15,7 +15,6 @@
 #include <Common/PageCache.h>
 #include <Common/IMemoryReleasableCache.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/TraceSender.h>
 #include <Common/UntrackedMemoryRegistry.h>
 #include <Common/VariableContext.h>
@@ -29,7 +28,6 @@
 #include "config.h"
 
 #if USE_JEMALLOC
-#    include <jemalloc/jemalloc.h>
 
 #endif
 

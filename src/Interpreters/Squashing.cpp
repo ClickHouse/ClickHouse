@@ -2,9 +2,7 @@
 #include <vector>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/InsertDeduplication.h>
-#include <Core/Block.h>
 #include <Columns/ColumnSparse.h>
-#include <Common/CurrentThread.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <base/defines.h>

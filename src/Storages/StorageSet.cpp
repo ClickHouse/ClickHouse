@@ -9,8 +9,8 @@
 #include <Disks/IDisk.h>
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
-#include <IO/ReadBufferFromFileBase.h>
-#include <IO/WriteBufferFromFile.h>
+
+#include <IO/WriteBufferFromFileBase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTCreateQuery.h>

@@ -1,14 +1,11 @@
 #pragma once
 
 #include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 
-#include <Core/Range.h>
+
+#include <Core/Field.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Functions/IFunction.h>
 
 namespace DB

@@ -1,6 +1,9 @@
 #include <Common/Crypto/KeyPair.h>
+#include <Common/Exception.h>
+#include <Common/OpenSSLHelpers.h>
 
 #if USE_SSL
+#include <openssl/pem.h>
 
 #include <base/scope_guard.h>
 #include <openssl/core_names.h>

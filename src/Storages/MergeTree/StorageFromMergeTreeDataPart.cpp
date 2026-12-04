@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 

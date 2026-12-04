@@ -2,7 +2,6 @@
 
 #include <Parsers/ASTViewTargets.h>
 #include <TableFunctions/ITableFunction.h>
-#include <Storages/StorageTimeSeries.h>
 
 
 namespace DB

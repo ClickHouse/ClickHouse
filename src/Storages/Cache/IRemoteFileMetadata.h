@@ -1,9 +1,6 @@
 #pragma once
-#include <functional>
 #include <memory>
-#include <unordered_map>
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

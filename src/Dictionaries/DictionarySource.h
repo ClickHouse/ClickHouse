@@ -6,7 +6,6 @@
 #include <Core/Types.h>
 #include <Dictionaries/IDictionary.h>
 #include <Processors/Chunk.h>
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/Geometry/Math.h>
-#include <Common/Geometry/Side.h>
+#include <Common/Geometry/Side.h> // IWYU pragma: keep
 #include <Common/Geometry/Types.h>
 
 #include <algorithm>

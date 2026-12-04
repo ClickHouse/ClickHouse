@@ -3,7 +3,6 @@
 #include <base/extended_types.h>
 #include <base/Decimal_fwd.h>
 #include <base/types.h>
-#include <base/defines.h>
 
 
 namespace DB

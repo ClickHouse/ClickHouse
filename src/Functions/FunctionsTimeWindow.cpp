@@ -1,15 +1,14 @@
-#include <numeric>
+
+#include <DataTypes/DataTypeInterval.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
-#include <Core/Types.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>

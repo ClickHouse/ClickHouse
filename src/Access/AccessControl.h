@@ -6,7 +6,6 @@
 #include <Access/AccessChangesNotifier.h>
 #include <Access/MultipleAccessStorage.h>
 #include <Access/Common/AuthenticationType.h>
-#include <Common/SettingsChanges.h>
 #include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
 

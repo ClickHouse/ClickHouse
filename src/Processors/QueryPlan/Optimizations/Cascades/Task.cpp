@@ -1,11 +1,8 @@
-#include <cmath>
 #include <Common/VectorWithMemoryTracking.h>
-#include <limits>
 #include <memory>
 #include <Processors/QueryPlan/Optimizations/Cascades/Task.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
-#include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Common/logger_useful.h>
 
 

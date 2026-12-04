@@ -1,14 +1,22 @@
 #pragma once
 
 #include <Disks/DiskLocal.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 
 #include <filesystem>
 #include <memory>
 #include <string>
+
+namespace DB
+{
+
+class DeleteBitmap;
+
+}
+
 
 namespace DB
 {

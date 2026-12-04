@@ -1,13 +1,9 @@
 #pragma once
 
 #include <base/types.h>
-#include <Core/Types.h>
+#include <base/Decimal_fwd.h>
 #include <boost/core/noncopyable.hpp>
-#include <Poco/Logger.h>
-#include <chrono>
 #include <condition_variable>
-#include <mutex>
-#include <unordered_map>
 #include <Common/SharedMutex.h>
 
 // This struct is used for the comparison of query memory usage.

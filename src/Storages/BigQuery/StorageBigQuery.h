@@ -3,13 +3,19 @@
 #include <Storages/BigQuery/BigQueryClient.h>
 #include <Storages/BigQuery/BigQueryConfiguration.h>
 #include <Storages/BigQuery/BigQuerySchema.h>
-#include <Interpreters/SecretArgumentsSpec.h>
 #include <Storages/IStorage.h>
-#include <Common/logger_useful.h>
 
 #include <memory>
 #include <mutex>
 #include <optional>
+
+namespace DB
+{
+
+struct SecretArgumentsSpec;
+
+}
+
 
 namespace DB
 {

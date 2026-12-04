@@ -1,4 +1,5 @@
 #include <Storages/Hive/HiveSettings.h>
+#include <Formats/FormatSettings.h>
 
 #if USE_HIVE
 

@@ -2,9 +2,7 @@
 
 #include <cstdint>
 #include <vector>
-#include <unordered_set>
 #include <base/strong_typedef.h>
-#include <base/defines.h>
 #include <base/types.h>
 #include <base/Decimal_fwd.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>

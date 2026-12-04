@@ -1,10 +1,10 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Common/typeid_cast.h>
-#include <Common/assert_cast.h>
 
 
 namespace DB

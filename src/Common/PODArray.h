@@ -1,10 +1,10 @@
 #pragma once
 
 #include <base/getPageSize.h>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Common/Allocator.h>
 #include <Common/BitHelpers.h>
-#include <Common/PODArray_fwd.h>
+#include <Common/PODArray_fwd.h> // IWYU pragma: export
 #include <Common/memcpySmall.h>
 
 #include <algorithm>

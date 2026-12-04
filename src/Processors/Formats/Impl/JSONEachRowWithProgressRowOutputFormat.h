@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/Formats/Impl/JSONEachRowRowOutputFormat.h>
-#include <mutex>
 
 namespace DB
 {

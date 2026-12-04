@@ -1,11 +1,18 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Storages/ColumnsDescription.h>
 #include <Interpreters/SystemLog.h>
 #include <Core/NamesAndAliases.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <Processors/IProcessor_fwd.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+struct ProcessorsProfileLogInfo;
+
+}
+
 
 namespace DB
 {

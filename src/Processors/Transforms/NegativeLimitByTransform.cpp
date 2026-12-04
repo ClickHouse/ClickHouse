@@ -2,7 +2,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
 #include <Columns/replaceNegativeZeros.h>
-#include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/Port.h>

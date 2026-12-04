@@ -1,4 +1,5 @@
 #include <Server/HTTPHandlerRequestFilter.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>

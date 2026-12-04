@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Functions/FunctionFactory.h>
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

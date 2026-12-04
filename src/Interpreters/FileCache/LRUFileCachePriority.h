@@ -1,12 +1,11 @@
 #pragma once
 
 #include <deque>
+#include <Common/Exception.h>
 #include <list>
 #include <mutex>
-#include <optional>
 #include <Interpreters/FileCache/IFileCachePriority.h>
 #include <Interpreters/FileCache/CacheUsage.h>
-#include <Common/logger_useful.h>
 #include <Interpreters/FileCache/Guards.h>
 
 class FileCacheTest_MoveEvictionPos_Test;

@@ -1,21 +1,19 @@
 #pragma once
 
-#include <Common/Throttler.h>
 #include <Core/Names.h>
-#include <Core/Types.h>
-#include <Core/QueryProcessingStage.h>
+#include <Common/IThrottler.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
+
+
 #include <Core/Block.h>
 #include <Core/Protocol.h>
 
 #include <QueryPipeline/ProfileInfo.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <IO/ConnectionTimeouts.h>
 #include <IO/Progress.h>
 
 #include <Storages/MergeTree/RequestResponse.h>
-
-#include <boost/noncopyable.hpp>
 
 #include <optional>
 #include <vector>

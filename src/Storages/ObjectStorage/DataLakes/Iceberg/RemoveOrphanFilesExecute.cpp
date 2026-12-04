@@ -8,7 +8,6 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

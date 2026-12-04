@@ -3,7 +3,7 @@
 #include <functional>
 #include <mutex>
 
-#include <Core/Types.h>
+#include <vector>
 
 namespace DB
 {

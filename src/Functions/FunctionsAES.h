@@ -6,8 +6,6 @@
 #include <base/sanitizer_defs.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <Common/OpenSSLHelpers.h>
 #include <Common/safe_cast.h>
 
 #if USE_SSL
@@ -16,17 +14,13 @@
 #include <Columns/ColumnString.h>
 #include <Common/typeid_cast.h>
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 
-#include <fmt/format.h>
-
 #include <openssl/evp.h>
-#include <openssl/engine.h>
 
 #include <string_view>
-#include <functional>
 #include <initializer_list>
 
 #include <string.h>

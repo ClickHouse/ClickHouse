@@ -1,6 +1,4 @@
 #pragma once
-#include <Core/Types.h>
-#include <optional>
 #include <memory>
 #include <Common/ZooKeeper/ZooKeeperLock.h>
 #include <Common/ZooKeeper/ZooKeeper.h>

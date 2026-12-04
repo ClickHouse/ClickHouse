@@ -1,13 +1,13 @@
 #include "config.h"
 
 #if USE_S2_GEOMETRY
+#include <s2/s2latlng.h>
+#include <s2/s2cell_id.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/NaNUtils.h>
-
-#include <Functions/s2_fwd.h>
 
 class S2CellId;
 

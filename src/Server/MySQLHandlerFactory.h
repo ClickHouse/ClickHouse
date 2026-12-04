@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/Types.h>
-#include <Server/IServer.h>
 #include <Server/TCPServerConnectionFactory.h>
 #include <Common/ProfileEvents.h>
 
@@ -14,6 +12,14 @@
 #if USE_SSL
 #    include <Common/Crypto/KeyPair.h>
 #endif
+
+namespace DB
+{
+
+class IServer;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,6 @@
-#include <Common/SipHash.h>
+
+#include <DataTypes/Serializations/SerializationDynamic.h>
+#include <Common/JSONParsers/DummyJSONParser.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/WriteHelpers.h>
@@ -10,7 +12,6 @@
 #if USE_RAPIDJSON
 #include <Common/JSONParsers/RapidJSONParser.h>
 #endif
-#include <Common/JSONParsers/DummyJSONParser.h>
 
 namespace DB
 {

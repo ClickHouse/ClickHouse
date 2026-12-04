@@ -1,10 +1,8 @@
 #pragma once
 
-#include <Interpreters/Context_fwd.h>
 #include <IO/ReadBuffer.h>
 #include <Server/HTTP/HTTPRequest.h>
 #include <Server/HTTP/HTTPContext.h>
-#include <Common/StackTrace.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>

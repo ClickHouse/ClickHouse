@@ -3,7 +3,6 @@
 #include <Common/saturatedDuration.h>
 
 #include <chrono>
-#include <cstdint>
 #include <limits>
 
 using namespace DB;

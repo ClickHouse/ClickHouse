@@ -5,7 +5,6 @@
 #include <Poco/Exception.h>
 #include <Poco/URI.h>
 
-#include <array>
 #include <string>
 #include <unordered_map>
 

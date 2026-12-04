@@ -1,16 +1,18 @@
 #include <Coordination/KeeperStateManager.h>
 
+
+#include <IO/ReadSettings.h>
+#include <IO/WriteBufferFromFileBase.h>
+
 #include <filesystem>
-#include <Coordination/Defines.h>
 #include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/isLocalAddress.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/ReadBufferFromFile.h>
 #include <Common/getMultipleKeysFromConfig.h>
-#include <Disks/DiskLocal.h>
+#include <Disks/IDisk.h>
 #include <Common/logger_useful.h>
 #include <Coordination/CoordinationSettings.h>
 

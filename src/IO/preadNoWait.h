@@ -2,8 +2,6 @@
 
 #include <base/types.h>
 
-#include <sys/types.h>
-
 
 namespace DB
 {

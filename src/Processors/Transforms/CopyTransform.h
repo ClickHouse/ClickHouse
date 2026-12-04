@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Processors/Chunk.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>

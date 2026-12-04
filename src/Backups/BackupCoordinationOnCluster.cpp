@@ -1,8 +1,9 @@
 #include <Backups/BackupCoordinationOnCluster.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Backups/BackupSettings.h>
 
 #include <Access/Common/AccessEntityType.h>
 #include <Backups/BackupCoordinationReplicatedAccess.h>
-#include <Backups/BackupCoordinationStage.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/escapeForFileName.h>

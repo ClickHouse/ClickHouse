@@ -1,4 +1,8 @@
 #include <Access/Credentials.h>
+#include <Common/OpenSSLHelpers.h>
+
+
+#include <Core/MySQL/PacketEndpoint.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/PacketsConnection.h>
 #include <Interpreters/Session.h>
@@ -10,9 +14,6 @@
 #include <Poco/RandomStream.h>
 
 #include <openssl/sha.h>
-
-#include <base/scope_guard.h>
-#include <base/defines.h>
 
 
 using namespace std::literals;

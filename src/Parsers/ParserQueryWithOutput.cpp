@@ -1,6 +1,5 @@
-#include <Parsers/ASTExplainQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSetQuery.h>
+
+
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserBackupQuery.h>
 #include <Parsers/ParserCheckQuery.h>
@@ -31,8 +30,6 @@
 #include <Parsers/Access/ParserShowCreateAccessEntityQuery.h>
 #include <Parsers/Access/ParserShowGrantsQuery.h>
 #include <Parsers/Access/ParserShowPrivilegesQuery.h>
-#include <Common/Exception.h>
-#include <Common/assert_cast.h>
 
 #include <algorithm>
 

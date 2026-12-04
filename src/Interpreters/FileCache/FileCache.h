@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <set>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -17,13 +18,20 @@
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache_fwd_internal.h>
 #include <Interpreters/FileCache/FileCacheMaintenanceTask.h>
-#include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/FileCache/SplitFileCachePriority.h>
 #include <filesystem>
 #include <random>
 #include <pcg_random.hpp>
+
+
+namespace DB
+{
+
+struct FileCacheSettings;
+
+}
 
 
 namespace DB

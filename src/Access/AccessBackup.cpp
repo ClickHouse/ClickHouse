@@ -15,9 +15,6 @@
 #include <Backups/RestoreSettings.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
-#include <IO/ReadBufferFromString.h>
-#include <Poco/UUIDGenerator.h>
-#include <base/insertAtEnd.h>
 
 #include <boost/range/adaptor/map.hpp>
 #include <boost/range/algorithm/copy.hpp>

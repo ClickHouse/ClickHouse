@@ -1,6 +1,6 @@
 #pragma once
+#include <Core/SettingIndex.h> // IWYU pragma: keep (used by the macro `DECLARE_SETTING_TRAIT`)
 
-#include <Core/SettingIndex.h>
 
 /// Forward-declares CLASS_NAME so it can be used as a template tag in SettingIndex,
 /// even though the full struct definition comes later in the header.

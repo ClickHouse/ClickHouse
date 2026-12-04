@@ -1,10 +1,17 @@
 #pragma once
-#include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/PatchParts/applyPatches.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Core/Block.h>
-#include <Common/CacheBase.h>
 #include <boost/core/noncopyable.hpp>
+
+namespace DB
+{
+
+struct MarkRange;
+struct MarkRanges;
+
+}
+
 
 namespace DB
 {

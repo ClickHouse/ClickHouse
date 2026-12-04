@@ -1,34 +1,26 @@
 #include <memory>
+
+
+#include <IO/ConnectionTimeouts.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/diskSettings.h>
 
 #if USE_AWS_S3
 
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Common/logger_useful.h>
-#include <Common/Macros.h>
-#include <Common/Throttler.h>
 #include <Common/HTTPHeaderFilter.h>
-#include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/ProxyConfigurationResolver.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Disks/DiskFactory.h>
 
-#include <aws/core/client/DefaultRetryStrategy.h>
-#include <base/getFQDNOrHostName.h>
 #include <IO/S3Common.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 
 #include <IO/S3Settings.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
-#include <Disks/DiskLocal.h>
-#include <Interpreters/StorageID.h>
 #include <Common/Logger.h>
 
 namespace DB

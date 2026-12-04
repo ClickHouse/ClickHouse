@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/Hash.h> // IWYU pragma: keep
 #include <Common/HashTable/HashTable.h>
 
 #include <base/constexpr_helpers.h>

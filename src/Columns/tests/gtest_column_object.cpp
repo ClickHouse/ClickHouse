@@ -1,4 +1,5 @@
 #include <Columns/ColumnObject.h>
+#include <IO/WriteBufferFromVector.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVariant.h>
@@ -8,7 +9,6 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromString.h>
 
 #include <Common/Arena.h>
 #include <Common/SipHash.h>

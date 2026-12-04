@@ -5,9 +5,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
-#include <Common/PODArray.h>
 #include <Common/iota.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

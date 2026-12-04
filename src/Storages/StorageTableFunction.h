@@ -1,7 +1,8 @@
 #pragma once
 #include <Storages/IStorage.h>
+
+#include <Core/Block.h>
 #include <TableFunctions/ITableFunction.h>
-#include <QueryPipeline/Pipe.h>
 #include <Storages/StorageProxy.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/QueryPlan/QueryPlan.h>

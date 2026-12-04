@@ -1,7 +1,10 @@
 #include <algorithm>
+#include <Functions/IFunctionAdaptors.h>
+
+
+#include <Interpreters/ActionsMatcher.h>
 #include <memory>
 
-#include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>

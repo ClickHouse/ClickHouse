@@ -2,15 +2,12 @@
 #include <Columns/ColumnVector.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/Types.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NumberTraits.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Concepts.h>
@@ -19,13 +16,10 @@
 #include <Common/register_objects.h>
 #include <base/range.h>
 
-#include <algorithm>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <limits>
 #include <type_traits>
-#include <string>
 
 namespace DB
 {

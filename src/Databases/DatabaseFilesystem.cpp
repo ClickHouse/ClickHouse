@@ -8,8 +8,6 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <IO/Archives/ArchiveUtils.h>
-#include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>

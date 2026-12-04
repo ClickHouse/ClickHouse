@@ -5,8 +5,6 @@
 #include <string_view>
 #include <vector>
 #include <cerrno>
-#include <fcntl.h>
-#include <unistd.h>
 #include <Server/PostgreSQLHandler.h>
 #include <IO/CascadeWriteBuffer.h>
 #include <IO/ConcatReadBuffer.h>
@@ -50,7 +48,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ParserQuery.h>
 #include <fmt/format.h>
 #include <Formats/FormatFactory.h>

@@ -1,7 +1,14 @@
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 
-#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
+
+namespace DB
+{
+
+class QueryPipelineBuilder;
+
+}
+
 
 namespace DB
 {

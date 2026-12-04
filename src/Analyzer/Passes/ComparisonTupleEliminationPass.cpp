@@ -4,10 +4,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeNothing.h>
 
-#include <Functions/FunctionFactory.h>
-
-#include <Interpreters/Context.h>
-
 #include <Columns/ColumnConst.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>

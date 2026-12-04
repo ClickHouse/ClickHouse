@@ -5,8 +5,6 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnsNumber.h>
-#include <Common/Exception.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

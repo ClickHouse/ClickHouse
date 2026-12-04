@@ -1,5 +1,7 @@
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
+#include <Databases/DataLake/Common.h>
+
+
 #include <Poco/Net/HTTPRequest.h>
 #include <Common/Exception.h>
 #include <Common/RemoteHostFilter.h>
@@ -20,9 +22,7 @@
 #include <Databases/DataLake/StorageCredentials.h>
 #include <base/find_symbols.h>
 #include <Core/Settings.h>
-#include <Common/escapeForFileName.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Common/Base64.h>
 #include <Common/checkStackSize.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/CurrentThread.h>
@@ -32,7 +32,6 @@
 #include <IO/GCPOAuth.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadBuffer.h>
-#include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/parseURI.h>
@@ -53,7 +52,6 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/HTTPSClientSession.h>
-#include <Poco/Net/SSLManager.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Poco/Util/AbstractConfiguration.h>

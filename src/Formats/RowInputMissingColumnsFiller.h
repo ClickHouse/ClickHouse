@@ -3,7 +3,6 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
-#include <DataTypes/IDataType.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 

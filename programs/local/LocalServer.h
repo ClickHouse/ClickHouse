@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Client/ClientApplicationBase.h>
-#include <Client/LocalConnection.h>
 
 #include <Core/ServerSettings.h>
 #include <Interpreters/Context_fwd.h>

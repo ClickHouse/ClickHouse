@@ -5,7 +5,6 @@
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
 #include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
-#include <Processors/Port.h>
 #include <Core/Block.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>

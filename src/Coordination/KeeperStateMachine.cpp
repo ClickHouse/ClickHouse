@@ -1,4 +1,8 @@
 #include <algorithm>
+
+
+#include <Common/thread_local_rng.h>
+
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -18,7 +22,6 @@
 #include <Common/ProfiledLocks.h>
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
-#include <boost/noncopyable.hpp>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadSettings.h>

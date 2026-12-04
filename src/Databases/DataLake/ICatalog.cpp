@@ -12,7 +12,6 @@
 #include <filesystem>
 #include <iterator>
 #include <set>
-#include <tuple>
 
 #include <Common/FailPoint.h>
 #include <Poco/URI.h>

@@ -1,4 +1,5 @@
 #include <string_view>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Backups/BackupEntryFromImmutableFile.h>
 #include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/BackupSettings.h>

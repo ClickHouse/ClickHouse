@@ -3,8 +3,6 @@
 #include <Analyzer/Identifier.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/ColumnTransformers.h>
-#include <Parsers/ASTAsterisk.h>
-#include <Common/re2.h>
 
 
 namespace DB

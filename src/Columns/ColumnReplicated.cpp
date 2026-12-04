@@ -1,6 +1,5 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnCompressed.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

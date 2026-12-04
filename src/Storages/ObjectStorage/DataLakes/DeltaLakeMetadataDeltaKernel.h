@@ -1,16 +1,15 @@
 #pragma once
 
 #include "config.h"
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
 #include <Interpreters/Context_fwd.h>
 #include <Core/Types.h>
 #include <Common/CacheBase.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeTableStateSnapshot.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <optional>
 

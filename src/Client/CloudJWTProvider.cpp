@@ -4,13 +4,11 @@
 #include <Client/CloudJWTProvider.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Common/ErrorCodes.h>
 
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPSClientSession.h>
-#include <Poco/Net/SSLManager.h>
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadHelpers.h>
 #include <Poco/URI.h>
@@ -22,8 +20,6 @@
 #include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
 
-#include <thread>
-#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <jwt-cpp/jwt.h>
@@ -158,7 +154,7 @@ void CloudJWTProvider::exchangeIdPTokenForClickHouseJWT(bool show_messages)
     std::string request_body;
     WriteBufferFromString request_payload_buffer(request_body);
     writeCString(R"({"hostname": )", request_payload_buffer);
-    writeJSONString(host_str, request_payload_buffer, {});
+    writeJSONString(host_str, request_payload_buffer, FormatSettings{});
     writeCString(R"(})", request_payload_buffer);
     request_payload_buffer.finalize();
 

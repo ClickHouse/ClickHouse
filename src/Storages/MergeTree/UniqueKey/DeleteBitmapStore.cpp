@@ -14,7 +14,6 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
-#include <map>
 #include <unordered_set>
 
 namespace ProfileEvents

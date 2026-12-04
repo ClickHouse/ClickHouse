@@ -1,12 +1,12 @@
 #pragma once
 
 #include <mutex>
+#include <Common/Priority.h>
 #include <condition_variable>
 #include <variant>
 #include <utility>
 
-#include <boost/circular_buffer.hpp>
-#include <boost/noncopyable.hpp>
+#include <boost/circular_buffer.hpp> // IWYU pragma: keep
 #include <Poco/Event.h>
 
 #include <Storages/MergeTree/IExecutableTask.h>

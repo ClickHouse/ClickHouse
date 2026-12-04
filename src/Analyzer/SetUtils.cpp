@@ -1,7 +1,5 @@
 #include <Analyzer/SetUtils.h>
 
-#include <Core/Block.h>
-
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -111,7 +109,7 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
 {
     try
     {
-        ColumnPtr result = convertColumnToTypeOrNull(member, from_type, to_type, {}, /*strict=*/true);
+        ColumnPtr result = convertColumnToTypeOrNull(member, from_type, to_type, FormatSettings{}, /*strict=*/true);
         if (!result)
             return std::nullopt;
         return result;

@@ -1,4 +1,5 @@
 #include "config.h"
+#include <Common/SettingsChanges.h>
 
 #if USE_AVRO
 

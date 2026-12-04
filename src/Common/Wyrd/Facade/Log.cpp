@@ -3,11 +3,7 @@
 #if defined(WYRD_ENABLED)
 #    include <Common/Wyrd/Strategies/Simulation/Syscall.h>
 #    include <Common/Wyrd/Strategies/Mode.h>
-#    include <base/getThreadId.h>
-#    include <cstdio>
 #else
-#    include <base/getThreadId.h>
-#    include <cstdio>
 #endif
 
 namespace DB::Wyrd

@@ -1,12 +1,9 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Formats/FormatSettings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <Common/FieldVisitorToString.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -15,7 +12,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteBufferFromVector.h>
 #include <Common/Arena.h>
 #include <Common/FieldBinaryEncoding.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

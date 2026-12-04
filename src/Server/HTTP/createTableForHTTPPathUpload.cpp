@@ -1,4 +1,5 @@
 #include <Server/HTTP/createTableForHTTPPathUpload.h>
+#include <Formats/FormatSettings.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Core/Block.h>

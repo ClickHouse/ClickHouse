@@ -5,7 +5,6 @@
 #if USE_ARROW
 
 #include <Columns/IColumn_fwd.h>
-#include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 

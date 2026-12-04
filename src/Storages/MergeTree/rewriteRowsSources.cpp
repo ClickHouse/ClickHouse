@@ -11,7 +11,6 @@
 #include <Common/assert_cast.h>
 
 #include <deque>
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

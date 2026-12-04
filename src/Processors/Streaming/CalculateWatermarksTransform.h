@@ -2,11 +2,18 @@
 
 #include <Processors/ISimpleTransform.h>
 
-#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ExpressionActions.h>
 
 #include <Core/Field.h>
+
+namespace DB
+{
+
+class ActionsDAG;
+
+}
+
 
 namespace DB
 {

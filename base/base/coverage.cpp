@@ -1,5 +1,4 @@
 #include "coverage.h"
-
 #include <base/sanitizer_defs.h>
 
 #pragma clang diagnostic ignored "-Wreserved-identifier"

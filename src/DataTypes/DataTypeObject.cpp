@@ -1,8 +1,8 @@
 #include <algorithm>
+#include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <ranges>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeString.h>
@@ -27,11 +27,9 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTObjectTypeArgument.h>
-#include <Parsers/ASTNameTypePair.h>
 #include <Formats/JSONExtractTree.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>

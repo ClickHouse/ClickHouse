@@ -1,4 +1,5 @@
 #include <Core/BaseSettings.h>
+#include <Formats/FormatSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/FormatFactorySettings.h>
 #include <Interpreters/Context.h>

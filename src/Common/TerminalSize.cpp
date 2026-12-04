@@ -5,10 +5,8 @@
 #if defined(OS_SUNOS)
 #  include <sys/termios.h>
 #endif
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/TerminalSize.h>
-#include <boost/program_options.hpp>
 
 
 namespace DB::ErrorCodes

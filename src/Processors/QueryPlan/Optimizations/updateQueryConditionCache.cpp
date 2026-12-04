@@ -1,10 +1,11 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
-#include <Functions/IFunction.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>

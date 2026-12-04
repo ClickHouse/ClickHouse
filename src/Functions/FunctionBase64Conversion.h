@@ -2,12 +2,10 @@
 #include "config.h"
 
 #if USE_SIMDUTF
-#    include <Columns/ColumnFixedString.h>
-#    include <Columns/ColumnString.h>
-#    include <DataTypes/DataTypeString.h>
-#    include <Functions/FunctionBaseXXConversion.h>
-#    include <Interpreters/Context_fwd.h>
-#    include <simdutf.h>
+#include <base/types.h>
+
+
+#    include <simdutf.h> // IWYU pragma: keep
 
 #    include <cstddef>
 #    include <functional>

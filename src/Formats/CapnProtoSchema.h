@@ -1,11 +1,11 @@
 #pragma once
 
 #include "config.h"
+#include <Formats/StructureToCapnProtoSchema.h>
 #if USE_CAPNP
 
 #include <Formats/FormatSchemaInfo.h>
 #include <capnp/schema-parser.h>
-#include <capnp/dynamic.h>
 
 namespace DB
 {

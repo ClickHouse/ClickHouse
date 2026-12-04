@@ -7,7 +7,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage_fwd.h>
-#include <Storages/registerStorages.h>
 #include <Access/Common/AccessType.h>
 #include <unordered_map>
 

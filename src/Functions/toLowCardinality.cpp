@@ -1,6 +1,6 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
-#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/IDataType.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Common/typeid_cast.h>
 #include <Common/Exception.h>

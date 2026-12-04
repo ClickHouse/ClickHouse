@@ -1,4 +1,5 @@
 #include <Access/resolveEffectiveSettings.h>
+#include <Access/EnabledRolesInfo.h>
 
 #include <Access/AccessControl.h>
 #include <Access/SettingsConstraints.h>

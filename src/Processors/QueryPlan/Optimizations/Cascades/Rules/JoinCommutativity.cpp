@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Core/Joins.h>
 #include <Common/typeid_cast.h>
-#include <Common/Exception.h>
 #include <memory>
 
 namespace DB

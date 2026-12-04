@@ -21,7 +21,7 @@ enum class EntryType : UInt8
 #include <Common/callOnce.h>
 #include <Common/SharedMutex.h>
 
-#include <boost/multi_index_container.hpp>
+#include <boost/multi_index_container.hpp> // IWYU pragma: keep
 #include <boost/multi_index/composite_key.hpp>
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/member.hpp>

@@ -13,9 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
-#include <Parsers/ASTLiteral.h>
 #include <Poco/Net/HTTPRequest.h>
-#include <QueryPipeline/Pipe.h>
 #include <Common/logger_useful.h>
 #include <Common/escapeForFileName.h>
 

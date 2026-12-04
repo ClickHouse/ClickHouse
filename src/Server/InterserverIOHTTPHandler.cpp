@@ -1,9 +1,11 @@
 #include <Server/InterserverIOHTTPHandler.h>
+#include <Interpreters/InterserverCredentials.h>
+#include <base/defines.h>
+
 
 #include <Server/IServer.h>
 
 #include <Compression/CompressedWriteBuffer.h>
-#include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterserverIOHandler.h>
 #include <Server/HTTP/HTMLForm.h>
@@ -18,7 +20,6 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
-#include <Poco/Util/LayeredConfiguration.h>
 
 #include <shared_mutex>
 

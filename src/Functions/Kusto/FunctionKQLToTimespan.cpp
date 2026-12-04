@@ -2,13 +2,10 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeInterval.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/Kusto/KQLExactArithmetic.h>
-#include <Interpreters/Context.h>
 #include <Parsers/Kusto/KQLLexer.h>
 #include <base/arithmeticOverflow.h>
 

@@ -25,7 +25,6 @@
 
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
-#include <Common/scope_guard_safe.h>
 
 #include <algorithm>
 #include <memory>

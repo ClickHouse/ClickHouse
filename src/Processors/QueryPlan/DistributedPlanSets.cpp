@@ -1,5 +1,6 @@
 #include <Interpreters/Context.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/IAST.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -8,7 +9,6 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Core/Settings.h>
-#include <Common/Exception.h>
 
 namespace DB
 {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Exception.h>
 #include <base/arithmeticOverflow.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnLowCardinality.h>

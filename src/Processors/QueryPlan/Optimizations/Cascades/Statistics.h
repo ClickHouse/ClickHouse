@@ -1,15 +1,22 @@
 #pragma once
 
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+
+#include <Storages/Statistics/RelationProfile.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/EquivalenceClasses.h>
-#include <Core/Block.h>
 #include <base/types.h>
 #include <limits>
 #include <memory>
 #include <optional>
-#include <unordered_map>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

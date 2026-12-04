@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <mutex>
 #include <string_view>
 
 #include <Poco/Net/HTTPClientSession.h>
@@ -13,8 +12,15 @@
 #include <Common/ProxyConfiguration.h>
 #include <Core/Types.h>
 
-#include <IO/ConnectionTimeouts.h>
 #include <IO/HTTP/HTTPClientIO.h>
+
+
+namespace DB
+{
+
+struct ConnectionTimeouts;
+
+}
 
 
 namespace DB

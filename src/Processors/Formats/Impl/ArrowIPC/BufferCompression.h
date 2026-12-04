@@ -6,9 +6,7 @@
 
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <cstdint>
 #include <utility>
-#include <vector>
 #include <base/sanitizer_defs.h>
 
 namespace DB::ArrowIPC

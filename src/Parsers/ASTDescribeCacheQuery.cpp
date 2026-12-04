@@ -1,4 +1,5 @@
 #include <Parsers/ASTDescribeCacheQuery.h>
+#include <IO/Operators.h>
 #include <Common/quoteString.h>
 
 

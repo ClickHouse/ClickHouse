@@ -5,7 +5,6 @@
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 
@@ -24,7 +23,6 @@
 #include <Functions/IFunction.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/castColumn.h>
 
 #include <IO/WriteHelpers.h>
 

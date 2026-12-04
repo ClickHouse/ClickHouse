@@ -5,6 +5,7 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupIO_File.h>
+#include <Backups/BackupSettings.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Core/UUID.h>

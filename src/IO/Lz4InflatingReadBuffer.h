@@ -2,10 +2,17 @@
 
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/CompressionMethod.h>
-#include <IO/ReadBuffer.h>
 
 #include <lz4.h>
 #include <lz4frame.h>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

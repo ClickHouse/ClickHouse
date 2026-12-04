@@ -1,4 +1,5 @@
 #include <Storages/Hive/HiveFile.h>
+#include <Processors/Formats/Impl/ORC/Type.h>
 
 #if USE_HIVE
 

@@ -1,5 +1,8 @@
 #include <Dictionaries/XDBCDictionarySource.h>
 
+
+#include <QueryPipeline/BlockIO.h>
+
 #include <Columns/ColumnString.h>
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeString.h>

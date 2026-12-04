@@ -14,8 +14,6 @@
 #include <Poco/Logger.h>
 #include <Poco/Message.h>
 
-#include <fmt/ranges.h>
-
 #include <filesystem>
 #include <optional>
 #include <unordered_set>

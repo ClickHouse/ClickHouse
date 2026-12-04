@@ -7,7 +7,7 @@
 #include <base/types.h>
 
 #include <algorithm>
-#include <compare>
+#include <compare> // IWYU pragma: keep
 #include <cstddef>
 #include <cstring>
 #include <exception>

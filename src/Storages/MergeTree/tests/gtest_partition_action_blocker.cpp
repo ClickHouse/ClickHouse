@@ -1,12 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <vector>
-#include <thread>
-#include <fmt/format.h>
-
 #include <Storages/MergeTree/PartitionActionBlocker.h>
-
-#include <iomanip>
 
 using namespace DB;
 

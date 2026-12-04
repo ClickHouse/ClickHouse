@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/PODArray.h>
+#include <Common/PODArray_fwd.h>
 #include "config.h"
 
 #if USE_VORTEX

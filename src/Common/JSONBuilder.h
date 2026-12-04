@@ -1,9 +1,16 @@
 #pragma once
 #include <type_traits>
 #include <vector>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/writeJSONNumber.h>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

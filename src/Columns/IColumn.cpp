@@ -25,12 +25,9 @@
 #include <Columns/IColumnDummy.h>
 #include <Columns/IColumn_fwd.h>
 #include <Core/Block.h>
-#include <Core/Field.h>
-#include <DataTypes/Serializations/SerializationInfo.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
-#include <Interpreters/RowDataStore.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <base/types.h>
 #include <Common/Exception.h>

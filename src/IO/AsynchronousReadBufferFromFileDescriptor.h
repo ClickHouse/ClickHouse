@@ -7,7 +7,6 @@
 #include <Common/Priority.h>
 
 #include <optional>
-#include <unistd.h>
 
 
 namespace DB

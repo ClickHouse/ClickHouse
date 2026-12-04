@@ -5,8 +5,9 @@
 #if USE_AWS_S3
 #include <IO/S3Settings.h>
 #include <Storages/ObjectStorage/Common.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
+#include <Storages/StorageFactory.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+#include <IO/S3/S3Capabilities.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/ObjectStorage/S3/Serde.h>
 #endif

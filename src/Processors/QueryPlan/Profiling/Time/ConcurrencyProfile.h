@@ -1,6 +1,5 @@
 #pragma once
 
-#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 #include <Processors/QueryPlan/Profiling/Time/TimeIntervals.h>

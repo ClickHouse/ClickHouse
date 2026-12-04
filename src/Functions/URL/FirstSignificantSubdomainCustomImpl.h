@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/StringHelpers.h>
 #include <Columns/ColumnString.h>

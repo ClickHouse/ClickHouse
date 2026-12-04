@@ -1,4 +1,6 @@
 #include <IO/WriteBuffer.h>
+#include <base/defines.h>
+
 
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>

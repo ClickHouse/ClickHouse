@@ -1,10 +1,17 @@
 #pragma once
 
-#include <Core/Field.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Formats/FormatSettings.h>
 
 #include <string_view>
+
+
+namespace DB
+{
+
+class Field;
+
+}
 
 
 namespace DB

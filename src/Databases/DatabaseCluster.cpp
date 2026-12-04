@@ -11,7 +11,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Storages/StorageDistributed.h>
 #include <Common/Macros.h>
-#include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 

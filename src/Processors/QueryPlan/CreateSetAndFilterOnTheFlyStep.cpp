@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/Transforms/CreateSetAndFilterOnTheFlyTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -7,7 +6,6 @@
 #include <Interpreters/SetWithState.h>
 #include <Common/JSONBuilder.h>
 #include <Common/logger_useful.h>
-#include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Processors/IProcessor.h>
 #include <Processors/PingPongProcessor.h>

@@ -1,13 +1,20 @@
 #pragma once
 
 #include <Common/PODArray.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
 
 #include <algorithm>
 #include <array>
 #include <span>
 #include <vector>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

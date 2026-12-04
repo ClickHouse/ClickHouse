@@ -13,9 +13,6 @@
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Common/HashTable/HashSet.h>
 
-#include <unordered_map>
-#include <unordered_set>
-
 namespace DB
 {
 

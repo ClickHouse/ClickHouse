@@ -4,8 +4,6 @@
 #include <Core/SettingsTierType.h>
 #include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
-#include <Common/Documentation.h>
-#include <Common/IFactoryWithAliases.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -15,7 +13,15 @@
 #include <source_location>
 #include <utility>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
+
+namespace DB
+{
+
+struct Documentation;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,6 @@
 #pragma once
 #include <config.h>
+#include <Storages/ObjectStorage/IObjectIterator.h>
 
 #if USE_AVRO
 
@@ -15,11 +16,7 @@
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonPersistentComponents.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonClient.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PartitionPruner.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 
 
 namespace DB

@@ -1,18 +1,17 @@
 #pragma once
 
+#include <DataTypes/NumberTraits.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
 
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Types.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/getLeastSupertype.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -26,6 +25,12 @@
 
 #include <limits>
 #include <type_traits>
+
+#include "config.h"
+
+#if USE_EMBEDDED_COMPILER
+#    include <llvm/IR/IRBuilder.h>
+#endif
 
 namespace DB
 {

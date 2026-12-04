@@ -1,4 +1,6 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Memory/MetadataStorageFromMemory.h>
@@ -9,7 +11,6 @@
 #include <Disks/DiskLocal.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <Poco/TemporaryFile.h>

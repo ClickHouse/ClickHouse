@@ -10,7 +10,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
 
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 
 #include <TableFunctions/TableFunctionFactory.h>

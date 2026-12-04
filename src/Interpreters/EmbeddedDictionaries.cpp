@@ -6,7 +6,6 @@
 #include <Common/setThreadName.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#include <Poco/Util/Application.h>
 
 
 namespace DB

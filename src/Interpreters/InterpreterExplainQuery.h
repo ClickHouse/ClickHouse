@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/IAST_fwd.h>

@@ -1,7 +1,7 @@
 #pragma once
 #include <Common/ZooKeeper/Common.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace zkutil
 {

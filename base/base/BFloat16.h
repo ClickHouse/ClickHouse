@@ -2,7 +2,7 @@
 
 #include <bit>
 #include <base/types.h>
-#include <base/defines.h>
+#include <base/sanitizer_defs.h>
 
 /** BFloat16 is a 16-bit floating point type, which has the same number (8) of exponent bits as Float32.
   * It has a nice property: if you take the most significant two bytes of the representation of Float32, you get BFloat16.

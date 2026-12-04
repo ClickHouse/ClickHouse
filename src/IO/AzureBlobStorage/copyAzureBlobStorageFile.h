@@ -4,7 +4,7 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
-#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <base/types.h>

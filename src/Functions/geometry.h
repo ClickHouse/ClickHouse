@@ -1,15 +1,12 @@
 #pragma once
 
-#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Functions/geometryConverters.h>
-
-#include <base/EnumReflection.h>
 
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <base/types.h>

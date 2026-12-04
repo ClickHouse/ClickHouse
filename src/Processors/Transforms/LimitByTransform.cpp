@@ -1,10 +1,8 @@
 #include <Processors/Transforms/LimitByTransform.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/replaceNegativeZeros.h>
-#include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
 #include <base/defines.h>

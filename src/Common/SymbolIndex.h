@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <boost/noncopyable.hpp>
 #if defined(__ELF__)
 #include <Common/CompactSymbols.h>
 #endif

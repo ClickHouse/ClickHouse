@@ -1,4 +1,6 @@
 #include <Interpreters/DNSCacheUpdater.h>
+#include <string>
+
 
 #include <Interpreters/Context.h>
 #include <Common/DNSResolver.h>

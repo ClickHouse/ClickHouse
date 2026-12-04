@@ -7,10 +7,8 @@
 #include <Coordination/Storage/StorageState.h>
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
-#include <Common/Exception.h>
 #include <Core/Defines.h>
 #include <Disks/IDisk.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/CompressionMethod.h>
 #include <base/defines.h>

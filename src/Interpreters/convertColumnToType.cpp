@@ -8,7 +8,6 @@
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
 #include <Columns/ColumnDynamic.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>

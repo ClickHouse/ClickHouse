@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Coordination/KeeperNodesStorage.h>
+#include <Coordination/KeeperDelta.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <Coordination/SnapshotableHashTable.h>
 #include <Common/StringHashForHeterogeneousLookup.h>

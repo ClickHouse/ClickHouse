@@ -17,7 +17,6 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/Stopwatch.h>
-#include <Common/Throttler.h>
 #include <Common/re2.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <base/sleep.h>
@@ -28,7 +27,6 @@
 #include <IO/copyData.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <IO/S3/ProviderType.h>
 #include <IO/SocketPeerClosed.h>
 #include <Interpreters/Context.h>
 
@@ -36,11 +34,9 @@
 #include <smithy/tracing/NoopTelemetryProvider.h>
 #include <aws/core/http/HttpResponse.h>
 #include <aws/core/utils/xml/XmlSerializer.h>
-#include <aws/core/monitoring/HttpClientMetrics.h>
 #include <aws/core/utils/ratelimiter/RateLimiterInterface.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 

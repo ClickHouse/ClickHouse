@@ -1,6 +1,5 @@
 #include <vector>
 #include <Storages/Utils.h>
-#include <Storages/IStorage.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
 

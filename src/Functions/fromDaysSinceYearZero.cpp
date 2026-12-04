@@ -1,19 +1,19 @@
 #include <Functions/IFunction.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDate32.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <Interpreters/castColumn.h>
 #include <base/int8_to_string.h>
 #include <base/sanitizer_defs.h>
 
-#include <Common/DateLUT.h>
+namespace DB
+{
 
-#include <array>
-#include <cmath>
+class DataTypeDate;
+class DataTypeDate32;
+
+}
+
 
 namespace DB
 {

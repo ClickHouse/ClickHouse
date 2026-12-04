@@ -1,7 +1,8 @@
 #include <Access/AccessControl.h>
+#include <Interpreters/DatabaseAndTableWithAlias.h>
+
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
-#include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -41,27 +42,23 @@
 
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
-#include <Parsers/ASTWindowDefinition.h>
 #include <Common/typeid_cast.h>
 
-#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Processors/Transforms/MaterializingTransform.h>
+#include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <Parsers/QueryParameterVisitor.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
 #include <Analyzer/QueryTreeBuilder.h>
@@ -73,6 +70,14 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Databases/IDatabase.h>
+
+namespace DB
+{
+
+struct BuildQueryPipelineSettings;
+
+}
+
 
 namespace DB
 {

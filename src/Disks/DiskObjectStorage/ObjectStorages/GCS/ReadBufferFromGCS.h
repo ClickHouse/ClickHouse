@@ -5,10 +5,10 @@
 #if USE_GOOGLE_CLOUD
 
 #include <memory>
+#include <Common/Logger.h>
 #include <base/types.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadSettings.h>
-#include <Common/logger_useful.h>
 
 #include <google/cloud/storage/client.h>
 

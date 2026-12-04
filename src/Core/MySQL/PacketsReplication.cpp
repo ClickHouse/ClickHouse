@@ -1,7 +1,7 @@
 #include <Core/MySQL/PacketsReplication.h>
 
-#include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
+#include <IO/WriteBuffer.h>
+
 #include <Core/MySQL/PacketsGeneric.h>
 
 namespace DB

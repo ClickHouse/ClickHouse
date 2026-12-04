@@ -1,4 +1,7 @@
 #include <IO/ReaderExecutor.h>
+
+
+#include <IO/IFileBasedSourceReader.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ByteRangeSet.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
@@ -6,7 +9,6 @@
 #include <Common/Exception.h>
 #include <Common/MemoryPressureMonitor.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>

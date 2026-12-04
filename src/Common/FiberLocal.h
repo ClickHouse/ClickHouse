@@ -9,8 +9,6 @@
 #include <memory>
 #include <type_traits>
 
-#include <base/defines.h>
-
 #include <Common/CacheLine.h>
 #include <Common/VariableContext.h>
 

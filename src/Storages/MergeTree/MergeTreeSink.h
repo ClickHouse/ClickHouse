@@ -2,7 +2,6 @@
 
 #include <exception>
 #include <Processors/Sinks/SinkToStorage.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Common/ProfileEvents.h>

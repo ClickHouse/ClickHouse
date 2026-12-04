@@ -10,7 +10,6 @@
 #include <Common/CurrentThread.h>
 #include <Processors/ISpillable.h>
 #include <base/defines.h>
-#include <base/scope_guard.h>
 
 
 namespace ProfileEvents

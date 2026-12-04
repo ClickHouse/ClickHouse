@@ -5,6 +5,7 @@
 #include <Interpreters/Context.h>
 
 #if USE_H3
+#include <h3api.h>
 
 namespace DB
 {

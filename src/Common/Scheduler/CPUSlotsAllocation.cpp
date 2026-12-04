@@ -1,7 +1,5 @@
 #include <mutex>
 
-#include <base/scope_guard.h>
-
 #include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/ISchedulerQueue.h>
 #include <Common/Exception.h>

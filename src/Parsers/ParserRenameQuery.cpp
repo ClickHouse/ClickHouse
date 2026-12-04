@@ -1,4 +1,5 @@
-#include <Parsers/ASTIdentifier_fwd.h>
+
+#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ASTRenameQuery.h>
 
 #include <Parsers/CommonParsers.h>

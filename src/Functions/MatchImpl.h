@@ -2,8 +2,8 @@
 
 #include <limits>
 #include <optional>
+#include <Interpreters/JIT/callJITFunction.h>
 #include <type_traits>
-#include <absl/base/attributes.h>
 #include <base/types.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/Volnitsky.h>

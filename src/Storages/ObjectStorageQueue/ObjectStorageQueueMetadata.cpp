@@ -1,4 +1,10 @@
 #include <IO/Operators.h>
+
+#include <IO/ReadSettings.h>
+#include <base/defines.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Core/Types.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/SipHash.h>
 #include <Core/BackgroundSchedulePool.h>

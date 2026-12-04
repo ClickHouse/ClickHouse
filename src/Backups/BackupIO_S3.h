@@ -6,7 +6,6 @@
 #include <Backups/BackupIO_Default.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
-#include <IO/S3Common.h>
 #include <IO/S3Settings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/BlobStorageLogWriter.h>

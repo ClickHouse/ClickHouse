@@ -1,6 +1,5 @@
 #pragma once
 
-#include <mutex>
 #include <Databases/IDatabase.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>

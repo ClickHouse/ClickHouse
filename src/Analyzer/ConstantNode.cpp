@@ -11,10 +11,8 @@
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Common/SipHash.h>
-#include <DataTypes/DataTypeDateTime64.h>
 
 #include <IO/WriteBuffer.h>
-#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
 #include <DataTypes/IDataType.h>

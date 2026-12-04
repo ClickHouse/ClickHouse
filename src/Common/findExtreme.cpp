@@ -5,7 +5,6 @@
 #include <Common/findExtreme.h>
 
 #include <limits>
-#include <type_traits>
 
 namespace DB
 {

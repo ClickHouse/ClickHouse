@@ -1,6 +1,9 @@
 #include "config.h"
+#include <IO/WriteHelpers.h>
 
-#include <algorithm>
+#include <Common/LockMemoryExceptionInThread.h>
+
+
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -23,11 +26,9 @@
 #include <Common/ThreadStatus.h>
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/IKeeper.h>
-#include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/noexcept_scope.h>
 
-#include <base/sleep.h>
 #include <fmt/ranges.h>
 #include <Core/UUID.h>
 

@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/QueryFuzzer.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>

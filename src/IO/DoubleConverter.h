@@ -3,9 +3,8 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdouble-promotion"
 
-#include <base/defines.h>
-#include <double-conversion/double-conversion.h>
-#include <boost/noncopyable.hpp>
+#include <double-conversion/double-conversion.h> // IWYU pragma: keep
+#include <boost/core/noncopyable.hpp>
 
 #pragma clang diagnostic pop
 

@@ -1,13 +1,9 @@
 #include <Core/Settings.h>
 
-#include <IO/ReadBufferFromString.h>
-
 #include <Interpreters/Context.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterShowProcesslistQuery.h>
-
-#include <Parsers/ASTQueryWithOutput.h>
 
 
 namespace DB

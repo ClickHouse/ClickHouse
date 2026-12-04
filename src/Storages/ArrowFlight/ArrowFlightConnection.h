@@ -7,10 +7,7 @@
 #include <Storages/StorageArrowFlight.h>
 
 #include <arrow/flight/Flight.grpc.pb.h>
-#include <grpcpp/channel.h>
 #include <grpcpp/client_context.h>
-
-#include <optional>
 
 
 namespace DB

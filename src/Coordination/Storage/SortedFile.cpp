@@ -5,7 +5,6 @@
 #include <Coordination/Storage/Node.h>
 #include <Coordination/Storage/StorageState.h>
 #include <Coordination/CoordinationSettings.h>
-#include <Coordination/KeeperContext.h>
 #include <Common/Exception.h>
 #include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>

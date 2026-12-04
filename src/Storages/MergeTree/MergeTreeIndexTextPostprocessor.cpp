@@ -1,14 +1,12 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
+#include <Interpreters/ITokenizer.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Core/Field.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ITokenizer.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>

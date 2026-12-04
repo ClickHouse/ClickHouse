@@ -2,7 +2,6 @@
 #include <random>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
-#include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>

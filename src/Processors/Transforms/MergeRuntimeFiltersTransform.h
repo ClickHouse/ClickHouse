@@ -1,5 +1,6 @@
 #pragma once
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 

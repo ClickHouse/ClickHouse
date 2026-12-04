@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <boost/noncopyable.hpp>
-#include <base/types.h>
+#include <Dictionaries/Embedded/GeodataProviders/Types.h>
+#include <boost/core/noncopyable.hpp>
 #include <Dictionaries/Embedded/GeodataProviders/IHierarchiesProvider.h>
 #include <Core/Defines.h>
 

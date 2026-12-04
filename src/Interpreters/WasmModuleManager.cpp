@@ -1,13 +1,14 @@
 #include <Interpreters/WasmModuleManager.h>
+#include <string>
+
+
+#include <IO/WriteBufferFromFileBase.h>
 #include <Interpreters/WebAssembly/HostApi.h>
 #include <Interpreters/WebAssembly/WasmTimeRuntime.h>
 
 #include <Interpreters/Context.h>
 
-#include <Disks/DiskLocal.h>
-#include <IO/Operators.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromString.h>
+#include <IO/ReadBufferFromFileBase.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>

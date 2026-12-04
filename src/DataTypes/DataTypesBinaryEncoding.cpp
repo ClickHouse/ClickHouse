@@ -12,14 +12,10 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeInterval.h>
-#include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -31,12 +27,19 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 #include <IO/WriteBuffer.h>
-#include <IO/ReadBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Common/FieldBinaryEncoding.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

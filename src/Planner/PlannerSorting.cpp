@@ -1,4 +1,5 @@
 #include <Planner/PlannerSorting.h>
+#include <Analyzer/ListNode.h>
 
 #include <Core/Settings.h>
 

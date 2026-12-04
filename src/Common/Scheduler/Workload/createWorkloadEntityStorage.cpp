@@ -3,7 +3,6 @@
 #include <Common/Scheduler/Workload/WorkloadEntityKeeperStorage.h>
 #include <Common/Scheduler/Workload/WorkloadEntityConfigStorage.h>
 #include <Common/Scheduler/Workload/WorkloadEntityImplicitStorage.h>
-#include <Common/Scheduler/Workload/WorkloadEntityStorageBase.h>
 #include <Interpreters/Context.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <filesystem>

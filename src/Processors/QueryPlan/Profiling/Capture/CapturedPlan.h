@@ -1,15 +1,12 @@
 #pragma once
 
-#include <Common/JSONBuilder.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsModel.h>
 #include <base/types.h>
 
 #include <cstddef>
-#include <memory>
 #include <optional>
-#include <string_view>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

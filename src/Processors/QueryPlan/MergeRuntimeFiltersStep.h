@@ -1,8 +1,15 @@
 #pragma once
-#include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct ExchangeStreamId;
+
+}
+
 
 namespace DB
 {

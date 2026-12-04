@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <boost/core/noncopyable.hpp>
 
-#include <boost/noncopyable.hpp>
 
 #include <mysqlxx/Exception.h>
 #include <mysqlxx/SSLParams.h>

@@ -4,13 +4,20 @@
 #include <Core/ColumnsWithTypeAndName.h>
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/JoinNode.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/IJoin.h>
-#include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
-#include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+
+namespace DB
+{
+
+class JoinNode;
+class IJoin;
+struct JoinSettings;
+struct PreparedJoinStorage;
+
+}
+
 
 namespace DB
 {

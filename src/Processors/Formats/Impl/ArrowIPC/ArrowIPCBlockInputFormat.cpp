@@ -10,7 +10,6 @@
 #include <Common/WKB.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WithFileSize.h>
 #include <IO/copyData.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -23,11 +22,8 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -35,7 +31,6 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
-#include <Core/UUID.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <Interpreters/convertFieldToType.h>
 #include <algorithm>

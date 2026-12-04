@@ -1,13 +1,12 @@
 #include <Formats/StructureToProtobufSchema.h>
 #include <Formats/StructureToFormatSchemaUtils.h>
-#include <Columns/ColumnString.h>
+#include <IO/WriteHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <Common/StringUtils.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

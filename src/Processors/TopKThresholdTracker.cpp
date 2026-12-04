@@ -1,7 +1,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <Processors/TopKThresholdTracker.h>
-#include <Columns/Collator.h>
 #include <Columns/IColumn.h>
 #include <Core/CompareHelper.h>
 #include <DataTypes/IDataType.h>

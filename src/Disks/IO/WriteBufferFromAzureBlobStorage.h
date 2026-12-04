@@ -7,14 +7,11 @@
 #include <memory>
 
 #include <IO/WriteBufferFromFileBase.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
-#include <azure/storage/blobs.hpp>
-#include <azure/core/io/body_stream.hpp>
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/BufferAllocationPolicy.h>
 #include <Common/BlobStorageLogWriter.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 
 namespace Poco
 {

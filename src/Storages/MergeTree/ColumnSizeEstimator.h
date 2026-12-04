@@ -1,6 +1,8 @@
 #pragma once
 
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <map>
+#include <base/types.h>
+#include <Core/NamesAndTypes.h>
 
 
 namespace DB

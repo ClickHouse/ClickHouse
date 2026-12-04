@@ -1,12 +1,11 @@
 #pragma once
 
 #include <functional>
-#include <string>
 #include <vector>
 #include <Client/AI/AIConfiguration.h>
 #include <Core/Names.h>
 #include <base/types.h>
-#include <ai/ai.h>
+#include <ai/ai.h> // IWYU pragma: keep
 
 namespace DB
 {

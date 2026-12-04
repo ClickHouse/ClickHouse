@@ -1,6 +1,6 @@
 #pragma once
 
-#include <magic_enum.hpp>
+#include <magic_enum.hpp> // IWYU pragma: export
 #include <fmt/format.h>
 
 template <typename T> concept is_enum = std::is_enum_v<T>;

@@ -5,11 +5,9 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
-#include <Core/Defines.h>
 #include <Processors/Chunk.h>
 #include <Common/Exception.h>
 

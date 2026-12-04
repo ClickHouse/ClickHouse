@@ -1,15 +1,17 @@
 #pragma once
 
-#include <Core/Names.h>
-
-#include <Interpreters/Context_fwd.h>
-
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/HashUtils.h>
-#include <Analyzer/IQueryTreeNode.h>
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/WindowDescription.h>
+
+namespace DB
+{
+
+class ConstantNode;
+
+}
+
 
 namespace DB
 {

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <vector>
+#include <Common/Exception.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <Common/VectorWithMemoryTracking.h>

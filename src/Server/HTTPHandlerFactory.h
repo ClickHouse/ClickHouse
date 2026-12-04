@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Server/HTTP/HTTPRequestHandlerFactory.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTPHandlerRequestFilter.h>
-#include <Server/HTTPRequestHandlerFactoryMain.h>
 #include <Common/StringUtils.h>
 #include <Poco/Util/AbstractConfiguration.h>
 

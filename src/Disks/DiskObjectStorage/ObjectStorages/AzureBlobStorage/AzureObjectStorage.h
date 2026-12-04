@@ -3,14 +3,11 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/MultiVersion.h>
 #include <base/defines.h>
-#include <azure/storage/blobs.hpp>
 #include <azure/storage/files/datalake/datalake_file_client.hpp>
-#include <azure/core/http/curl_transport.hpp>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 
 namespace Poco

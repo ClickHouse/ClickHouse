@@ -2,9 +2,7 @@
 
 #include <Access/IAccessEntity.h>
 #include <Common/Logger_fwd.h>
-#include <Core/UUID.h>
 #include <vector>
-#include <memory>
 #include <unordered_set>
 
 namespace Poco::Util

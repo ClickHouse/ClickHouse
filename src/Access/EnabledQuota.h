@@ -3,10 +3,8 @@
 #include <Access/Common/QuotaDefs.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/ProfileEvents.h>
-#include <Core/UUID.h>
 #include <Poco/Net/IPAddress.h>
 #include <boost/container/flat_set.hpp>
-#include <boost/noncopyable.hpp>
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 #include <atomic>
 #include <chrono>

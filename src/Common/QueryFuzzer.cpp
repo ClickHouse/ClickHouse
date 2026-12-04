@@ -5,31 +5,13 @@
 #include <Core/UUID.h>
 #include <Common/DateLUT.h>
 
-#include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDateTime.h>
-#include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeDynamic.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeFixedString.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeQBit.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTime64.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/re2.h>
 
-#include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <IO/WriteHelpers.h>
 
 #include <Access/Common/SQLSecurityDefs.h>
@@ -64,7 +46,6 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTDropResourceQuery.h>
 #include <Parsers/ASTDropWorkloadQuery.h>
-#include <Parsers/ASTEnumDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
@@ -104,10 +85,8 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTTimeInterval.h>
 #include <Parsers/ASTTransactionControl.h>
-#include <Parsers/ASTTupleDataType.h>
 #include <Parsers/ASTUndropQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
-#include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/Access/ASTCreateQuotaQuery.h>
@@ -122,7 +101,6 @@
 #include <Parsers/Access/ASTSettingsProfileElement.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserDataType.h>
-#include <Parsers/ParserQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/SyncReplicaMode.h>

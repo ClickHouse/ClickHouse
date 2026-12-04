@@ -1,10 +1,8 @@
 #pragma once
 
-#include <Common/ThreadGroupSwitcher.h>
-#include <Common/HashTable/HashSet.h>
+#include <Common/HashTable/HashTable.h>
 #include <Common/PODArray.h>
 #include <Common/ThreadPool.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/VectorWithMemoryTracking.h>

@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Core/Field.h>
-#include <DataTypes/IDataType.h>
 
 #include <optional>
 

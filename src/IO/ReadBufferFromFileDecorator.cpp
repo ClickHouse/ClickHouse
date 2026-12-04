@@ -1,4 +1,5 @@
 #include <IO/ReadBufferFromFileDecorator.h>
+#include <Core/Field.h>
 
 
 namespace DB

@@ -1,14 +1,13 @@
 #pragma once
 
-#include <base/time.h>
 #include <base/types.h>
 #include <base/defines.h>
 
 #include <atomic>
 #include <limits>
 #include <memory>
-#include <system_error>
 #include <cerrno>
+#include <base/time.h> // IWYU pragma: keep
 
 
 /// From clock_getres(2):

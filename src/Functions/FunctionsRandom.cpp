@@ -1,5 +1,4 @@
 #include <Functions/FunctionsRandom.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/VectorExtension.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/TargetSpecific.h>

@@ -8,7 +8,6 @@
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
 #include <Core/Field.h>
 

@@ -3,7 +3,6 @@
 #include "config.h"
 
 #if USE_HDFS
-#include <IO/WriteBuffer.h>
 #include <IO/WriteSettings.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/BlobStorageLogWriter.h>

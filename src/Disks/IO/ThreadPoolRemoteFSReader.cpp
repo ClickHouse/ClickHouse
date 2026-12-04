@@ -1,11 +1,10 @@
 #include <Disks/IO/ThreadPoolRemoteFSReader.h>
+#include <Common/threadPoolCallbackRunner.h>
 
 #include <IO/AsyncReadCounters.h>
 #include <IO/SeekableReadBuffer.h>
 #include <IO/CachedInMemoryReadBufferFromFile.h>
-#include <base/getThreadId.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
@@ -14,7 +13,6 @@
 #include <Common/assert_cast.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
-#include "config.h"
 
 #include <future>
 #include <memory>

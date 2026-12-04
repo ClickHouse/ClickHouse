@@ -4,9 +4,16 @@
 #include <functional>
 #include <optional>
 #include <Core/Types_fwd.h>
-#include <Formats/FormatSchemaInfo.h>
 #include <Formats/FormatSettings.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class FormatSchemaInfo;
+
+}
+
 
 namespace DB
 {

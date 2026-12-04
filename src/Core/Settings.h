@@ -1,21 +1,26 @@
 #pragma once
 
 #include <Core/BaseSettingsFwdMacros.h>
-#include <Core/Field.h>
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
 #include <base/types.h>
-#include <Common/FlatStringMap.h>
-#include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
-
-#include <map>
 
 #include <optional>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
+
+namespace DB
+{
+
+class Field;
+struct FlatStringMap;
+struct SettingChange;
+class SettingsChanges;
+
+}
+
 
 namespace boost
 {

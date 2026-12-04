@@ -2,14 +2,21 @@
 
 #include <Core/Field.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/SortDescription.h>
-#include <Interpreters/ActionsDAG.h>
-#include <QueryPipeline/Pipe.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 
 #include <functional>
 #include <optional>
+
+namespace DB
+{
+
+class SortDescription;
+class ActionsDAG;
+class Pipe;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,10 @@
-#include <Core/ProtocolDefines.h>
+
+
+#include <Common/CurrentMemoryTracker.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
+
+
+#include <Core/Types.h>
 #include <Access/AccessControl.h>
 #include <Columns/IColumn.h>
 #include <Common/CurrentMemoryTracker.h>
@@ -6,21 +12,18 @@
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/SeccompFilter.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/ServerSettings.h>
 #include <IO/MMappedFileCache.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
-#include <Interpreters/Cache/QueryConditionCache.h>
 #include <IO/UncompressedCache.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/S3Defines.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
-#include <Storages/MarkCache.h>
 #include <limits>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
@@ -34,6 +37,7 @@
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #    include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
 #endif
+#include <base/sanitizer_defs.h>
 #if USE_PARQUET
 #    include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #endif
@@ -42,10 +46,9 @@
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
-#include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/types.h>
-#include <Common/Config/ConfigReloader.h>
+#include <Common/ThreadPool.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/MemoryPressureMonitor.h>
 #include <Common/MemoryTracker.h>

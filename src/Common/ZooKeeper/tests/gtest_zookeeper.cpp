@@ -1,4 +1,5 @@
 #include <IO/ReadBufferFromString.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <IO/WriteBufferFromString.h>
 
 #include <Common/ZooKeeper/Types.h>

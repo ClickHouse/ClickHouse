@@ -1,4 +1,4 @@
-#include <Disks/IO/ThreadPoolRemoteFSReader.h>
+
 #include <Disks/DiskObjectStorage/ObjectStorages/IOSchedulingSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
@@ -8,7 +8,6 @@
 #include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
-#include <Common/ObjectStorageKeyGenerator.h>
 #include <IO/WriteBufferFromString.h>
 
 

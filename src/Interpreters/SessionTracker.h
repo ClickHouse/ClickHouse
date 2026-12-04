@@ -8,7 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

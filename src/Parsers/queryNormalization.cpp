@@ -1,4 +1,5 @@
 #include <Parsers/Lexer.h>
+#include <Common/PODArray.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>

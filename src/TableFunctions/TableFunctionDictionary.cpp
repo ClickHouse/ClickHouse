@@ -1,8 +1,6 @@
 #include <TableFunctions/TableFunctionDictionary.h>
+#include <Common/quoteString.h>
 
-#include <Parsers/ASTLiteral.h>
-
-#include <Access/Common/AccessFlags.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>

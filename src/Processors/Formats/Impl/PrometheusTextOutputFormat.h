@@ -6,8 +6,6 @@
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
-#include <string>
-
 
 namespace DB
 {

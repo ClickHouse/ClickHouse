@@ -1,10 +1,9 @@
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/Sources/NativeCompressedSource.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <IO/WriteHelpers.h>

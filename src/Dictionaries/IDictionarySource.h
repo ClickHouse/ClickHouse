@@ -1,10 +1,17 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <QueryPipeline/QueryPipeline.h>
-#include <QueryPipeline/BlockIO.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/types.h>
+
+
+namespace DB
+{
+
+struct BlockIO;
+
+}
 
 
 namespace DB
