@@ -26,6 +26,11 @@ extern const int ARGUMENT_OUT_OF_BOUND;
 namespace
 {
 
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwNegativeArgument(Int64 value)
+{
+    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Expected a non-negative integer, got: {}", std::to_string(value));
+}
+
 struct DateTraits
 {
     static constexpr auto name = "fromDaysSinceYearZero";
@@ -91,11 +96,18 @@ public:
         auto & dst_data = result_column.getData();
         dst_data.resize(rows_count);
 
+        if constexpr (std::is_signed_v<T>)
+        {
+            T min_value = 0;
+            for (size_t i = 0; i < rows_count; ++i)
+                min_value = std::min(min_value, src_data[i]);
+            if (min_value < 0)
+                throwNegativeArgument(*std::find_if(src_data.begin(), src_data.end(), [](T value) { return value < 0; }));
+        }
+
         for (size_t i = 0; i < rows_count; ++i)
         {
             auto value = src_data[i];
-            if (value < 0)
-                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Expected a non-negative integer, got: {}", std::to_string(value));
             /// prevent potential signed integer overflows (aka. undefined behavior) with Date32 results
             auto value_uint64 = static_cast<UInt64>(value); /// NOLINT(bugprone-signed-char-misuse,cert-str34-c)
             dst_data[i] = static_cast<RawReturnType>(value_uint64 - ToDaysSinceYearZeroImpl::DAYS_BETWEEN_YEARS_0_AND_1970);
