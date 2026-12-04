@@ -4635,6 +4635,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
         metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
+        indexes->key_conditions_for_previous_sorting_keys,
         data,
         metadata_snapshot,
         context_,

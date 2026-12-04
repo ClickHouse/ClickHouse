@@ -17297,6 +17297,17 @@ static std::optional<String> findKeyColumnChangedByMutation(
     for (const auto & mutation_command : mutation_commands)
     {
         NameSet changed_columns;
+
+        /// A name that is not a column of the table denotes the whole Nested group `<name>.*`:
+        /// `CLEAR COLUMN n` clears every column `n.x`, as `checkAlterIsPossible` counts it too.
+        auto add_column_or_nested_group = [&](const String & name)
+        {
+            changed_columns.insert(name);
+            if (!metadata.columns.has(name))
+                for (const auto & nested_column : metadata.columns.getNested(name))
+                    changed_columns.insert(nested_column.name);
+        };
+
         switch (mutation_command.type)
         {
             case MutationCommand::UPDATE:
@@ -17308,11 +17319,11 @@ static std::optional<String> findKeyColumnChangedByMutation(
             case MutationCommand::MATERIALIZE_COLUMN:
             case MutationCommand::DROP_COLUMN:
             case MutationCommand::READ_COLUMN:
-                changed_columns.insert(mutation_command.column_name);
+                add_column_or_nested_group(mutation_command.column_name);
                 break;
             case MutationCommand::RENAME_COLUMN:
-                changed_columns.insert(mutation_command.column_name);
-                changed_columns.insert(mutation_command.rename_to);
+                add_column_or_nested_group(mutation_command.column_name);
+                add_column_or_nested_group(mutation_command.rename_to);
                 break;
             /// The TTL of a column replaces its expired values with the default ones.
             case MutationCommand::MATERIALIZE_TTL:
@@ -17370,6 +17381,14 @@ std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys
     }
 
     return {};
+}
+
+std::optional<String> MergeTreeData::findSortingKeyColumnChangedByMutation(
+    const MutationCommands & commands, const StorageInMemoryMetadata & metadata, ContextPtr local_context)
+{
+    const NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+    MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
+    return findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands, metadata);
 }
 
 void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(

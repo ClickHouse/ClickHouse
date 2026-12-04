@@ -747,6 +747,12 @@ IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::tryGetIndex() const
 
 IMergeTreeDataPart::IndexPtr IMergeTreeDataPart::loadIndexToCache(PrimaryIndexCache & index_cache) const
 {
+    /// Without the keys of the part, there is nothing to load (see `getIndex`), and nothing is put into the cache:
+    /// the key of an entry is the path of the part, so an empty index would be found there
+    /// also when the table has got the keys. It matters for the prewarming of the cache, which calls this method directly.
+    if (hasUnknownSortingKeyVersion())
+        return std::make_shared<Index>();
+
     auto key = PrimaryIndexCache::hash(getDataPartStorage().getDiskName() + ":" + getRelativePathOfActivePart());
     auto callback = [this] { return loadIndex(); };
     return index_cache.getOrSet(key, callback);

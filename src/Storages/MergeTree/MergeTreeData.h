@@ -1341,8 +1341,12 @@ public:
     /// in such parts, and the columns cannot be dropped, renamed or change their type while such parts exist.
     NameSet getColumnsRequiredForPreviousSortingKeysOfParts(const StorageMetadataPtr & metadata_snapshot) const;
 
-    /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
-    /// then the existing data parts are sorted by the new sorting key as well.
+    /// Returns a column that the sorting key in `metadata` is calculated from and that the mutation changes
+    /// (directly, or through the materialized columns that the mutation calculates again), if there is one.
+    /// It is what `checkUnfinishedMutationsDoNotAffectSortingKey` looks for.
+    static std::optional<String> findSortingKeyColumnChangedByMutation(
+        const MutationCommands & commands, const StorageInMemoryMetadata & metadata, ContextPtr local_context);
+
     /// Throws if a mutation that is not finished yet changes a column that the sorting key of `new_metadata` depends on.
     /// It is checked when ALTER starts a new version of the sorting key, see `StorageInMemoryMetadata::previous_sorting_keys`.
     void checkUnfinishedMutationsDoNotAffectSortingKey(
@@ -1367,6 +1371,8 @@ public:
     /// Throws if the table has previous sorting keys and a column named `_part_offset`.
     static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);
 
+    /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
+    /// then the existing data parts are sorted by the new sorting key as well.
     void checkAddedSortingKeyExpressionsUseOnlyNewColumns(
         const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
 

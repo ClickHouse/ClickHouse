@@ -528,6 +528,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     NamesAndTypesList available_real_columns,
     const RangesInDataParts & parts,
     ConditionTemplate<KeyCondition>::Ptr & key_condition,
+    const std::unordered_map<UInt32, ReadFromMergeTree::Indexes::KeyConditionForSortingKeyVersion> & key_conditions_for_previous_sorting_keys,
     const MergeTreeData & data,
     const StorageMetadataPtr & metadata_snapshot,
     ContextPtr context,
@@ -536,6 +537,16 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
     const Settings & settings = context->getSettingsRef();
     /// Sampling.
     MergeTreeDataSelectSamplingData sampling;
+
+    /// The bounds of the sampling key are for the primary index of every part: a part written with a previous version
+    /// of the sorting key is analyzed with the key condition of that version. A primary key without the sampling key
+    /// ignores the bound (see `KeyCondition::addCondition`).
+    const auto add_to_key_conditions = [&](const ConditionTemplate<KeyCondition>::Transformer & transformer)
+    {
+        key_condition->addTransformation(transformer);
+        for (const auto & [_, condition_for_version] : key_conditions_for_previous_sorting_keys)
+            condition_for_version.key_condition->addTransformation(transformer);
+    };
 
     RelativeSize relative_sample_size = 0;
     RelativeSize relative_sample_offset = 0;
@@ -719,7 +730,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 if (!std::ranges::contains(metadata_snapshot->getPrimaryKey().column_names, sampling_key.column_names[0]))
                     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Sampling column not in primary key");
 
-                key_condition->addTransformation([lower, sampling_key_name = sampling_key.column_names[0], sampling_key_type = sampling_key.data_types[0]](KeyCondition & condition)
+                add_to_key_conditions([lower, sampling_key_name = sampling_key.column_names[0], sampling_key_type = sampling_key.data_types[0]](KeyCondition & condition)
                 {
                     condition.addCondition(sampling_key_name, Range::createLeftBounded(lower, true, isNullableOrLowCardinalityNullable(sampling_key_type)));
                 });
@@ -741,7 +752,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 if (!std::ranges::contains(metadata_snapshot->getPrimaryKey().column_names, sampling_key.column_names[0]))
                     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Sampling column not in primary key");
 
-                key_condition->addTransformation([upper, sampling_key_name = sampling_key.column_names[0], sampling_key_type = sampling_key.data_types[0]](KeyCondition & condition)
+                add_to_key_conditions([upper, sampling_key_name = sampling_key.column_names[0], sampling_key_type = sampling_key.data_types[0]](KeyCondition & condition)
                 {
                     condition.addCondition(sampling_key_name, Range::createRightBounded(upper, false, isNullableOrLowCardinalityNullable(sampling_key_type)));
                 });

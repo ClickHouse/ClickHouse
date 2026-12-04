@@ -2315,6 +2315,15 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
             if (*mutation_version > future_part->part_info.getDataVersion())
                 future_part->raiseMutationVersion(*mutation_version);
+
+            if (const auto mutation = getPendingMutationOfSortingKeyColumn(
+                    future_part->part_info.getDataVersion(), future_part->part_info.getPartitionId(), *metadata_snapshot, lock))
+                return std::unexpected(SelectMergeFailure{
+                    .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                    .explanation = PreformattedMessage::create(
+                        "Merging {} would write a part with the sorting key of the table, and the pending mutation {} changes "
+                        "a column of this key, so the source parts have to be mutated first", future_part->name, *mutation),
+                });
         }
 
         if ((*getSettings())[MergeTreeSetting::assign_part_uuids])
@@ -3337,6 +3346,45 @@ std::optional<Int64> StorageMergeTree::getMutationVersionForMergedPart(
     }
 
     return version;
+}
+
+std::optional<String> StorageMergeTree::getPendingMutationOfSortingKeyColumn(
+    Int64 sources_data_version,
+    const String & partition_id,
+    const StorageInMemoryMetadata & metadata,
+    std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const
+{
+    /// A mutation is checked against the keys of the table when it is assigned, and ALTER does not change the sorting key
+    /// while a mutation of a column of the new key is not finished. But the other replicas of a `Replicated` database
+    /// run the ALTER again and cannot refuse it (see `isInitialAlterQuery`), while the data and the mutations of a table
+    /// that is not replicated are its own on every replica. Only a change that starts a new version of the sorting key
+    /// can make a column that an existing mutation changes a column of the key.
+    if (metadata.getSortingKeyVersion() == 0)
+        return {};
+
+    /// Such a mutation is still applied to the parts that have a previous sorting key, with the keys of the part
+    /// (see `MutateTask`), which the mutation does not change. A merge would write the rows with the sorting key
+    /// of the table, and the mutation would fail on the merged part forever.
+    for (auto it = current_mutations_by_version.upper_bound(sources_data_version); it != current_mutations_by_version.end(); ++it)
+    {
+        const auto & commands = *it->second.commands;
+        if (!findSortingKeyColumnChangedByMutation(commands, metadata, getContext()))
+            continue;
+
+        /// A command that is scoped to other partitions is not applied to these parts.
+        MutationCommands commands_for_partition;
+        for (const auto & command : commands)
+        {
+            const auto alter = command.ast();
+            if (getPartitionScope(*this, alter.get(), command.partition_ids, partition_id, getContext()) != PartitionScope::OtherPartitions)
+                commands_for_partition.push_back(command);
+        }
+
+        if (findSortingKeyColumnChangedByMutation(commands_for_partition, metadata, getContext()))
+            return it->second.file_name;
+    }
+
+    return {};
 }
 
 UInt64 StorageMergeTree::getNextMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const

@@ -349,6 +349,16 @@ private:
         const String & partition_id,
         std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
 
+    /// A merge writes its result with the sorting key of the table. Returns the name of a pending mutation
+    /// of the source parts that changes a column of that key, if there is one: it could not be applied
+    /// to the merged part, so the source parts, which still have a previous sorting key, have to be mutated first.
+    /// `metadata` is the one that the merge writes its result with.
+    std::optional<String> getPendingMutationOfSortingKeyColumn(
+        Int64 sources_data_version,
+        const String & partition_id,
+        const StorageInMemoryMetadata & metadata,
+        std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
     /// Returns the maximum level and the maximum mutation version of the outdated parts in a range
     /// (left; right) whose creation was not rolled back, or zeros in case if empty range.
     /// Merges have to be aware of the outdated part's levels and mutation versions inside designated merge range.

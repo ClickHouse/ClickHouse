@@ -463,12 +463,15 @@ public:
 
     /// Create expression for sampling.
     /// Also, calculate _sample_factor if needed.
-    /// Also, update key condition with selected sampling range.
+    /// Also, update key condition with selected sampling range: the one of the table, and the ones for the parts
+    /// written with a previous version of the sorting key (see `ReadFromMergeTree::Indexes`), whose primary index
+    /// can have the sampling key as well.
     static MergeTreeDataSelectSamplingData getSampling(
         const SelectQueryInfo & select_query_info,
         NamesAndTypesList available_real_columns,
         const RangesInDataParts & parts,
         ConditionTemplate<KeyCondition>::Ptr & key_condition,
+        const std::unordered_map<UInt32, ReadFromMergeTree::Indexes::KeyConditionForSortingKeyVersion> & key_conditions_for_previous_sorting_keys,
         const MergeTreeData & data,
         const StorageMetadataPtr & metadata_snapshot,
         ContextPtr context,
