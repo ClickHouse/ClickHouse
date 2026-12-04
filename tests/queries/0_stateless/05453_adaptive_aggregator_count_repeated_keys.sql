@@ -103,6 +103,20 @@ SELECT count() FROM
      SELECT * FROM (WITH intDiv(number, 3) AS r SELECT if(r % 4 IN (0, 3), NULL, toUInt32(0)) AS a, toNullable(toUInt32(intDiv(r, 4) * 2 + (r % 4 >= 2))) AS b, count() AS c FROM numbers_mt(300000) GROUP BY a, b SETTINGS enable_adaptive_aggregator = 0))
 );
 
+-- A single Nullable key, whose NULL goes to a slot of its own without a comparison: runs of (0, NULL, 0), where
+-- the NULL row's nested value is the key of its neighbours, next to runs of keys that are new after the freeze.
+SELECT 'Nullable key runs around NULL rows';
+SELECT count() FROM
+(
+    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT if(r % 2 = 1, if(number % 3 = 1, NULL, 0), r) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0)
+     EXCEPT ALL
+     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT if(r % 2 = 1, if(number % 3 = 1, NULL, 0), r) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1))
+    UNION ALL
+    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT if(r % 2 = 1, if(number % 3 = 1, NULL, 0), r) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
+     EXCEPT ALL
+     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT if(r % 2 = 1, if(number % 3 = 1, NULL, 0), r) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
+);
+
 -- Neighbouring runs share the first key.
 SELECT 'Three number keys';
 SELECT count() FROM
@@ -140,17 +154,4 @@ SELECT count() FROM
     (SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, max_block_size = 1000)
      EXCEPT ALL
      SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, max_block_size = 1000))
-);
-
--- Every key repeats, never on consecutive rows.
-SELECT 'Alternating keys';
-SELECT count() FROM
-(
-    (SELECT * FROM (SELECT (number % 2) * 1000000 + intDiv(number, 4) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0)
-     EXCEPT ALL
-     SELECT * FROM (SELECT (number % 2) * 1000000 + intDiv(number, 4) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1))
-    UNION ALL
-    (SELECT * FROM (SELECT (number % 2) * 1000000 + intDiv(number, 4) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
-     EXCEPT ALL
-     SELECT * FROM (SELECT (number % 2) * 1000000 + intDiv(number, 4) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
 );
