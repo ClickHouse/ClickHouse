@@ -317,7 +317,8 @@ struct MatchRules
 /// Whether the first rows of the batch come sorted by the equality keys and then by the ASOF column, in either direction,
 /// as from a table ordered by them. Then the ASOF match of a row is near the previous match of its key, and a lookup that
 /// starts there is cheaper. Other batches use the plain lookup, so that the hint costs them nothing.
-inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
+/// Not inlined: it runs once per batch, and inlining it would copy it into every ASOF probe function.
+NO_INLINE inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
 {
     static constexpr size_t checked_rows = 65;
     /// The ASOF column is the last key column.
