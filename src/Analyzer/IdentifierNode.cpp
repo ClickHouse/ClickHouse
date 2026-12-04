@@ -53,11 +53,14 @@ void IdentifierNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_sta
     }
 }
 
-bool IdentifierNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool IdentifierNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     const auto & rhs_typed = assert_cast<const IdentifierNode &>(rhs);
     if (identifier != rhs_typed.identifier || table_expression_modifiers != rhs_typed.table_expression_modifiers)
         return false;
+
+    if (!compare_options.compare_name_quotes)
+        return true;
 
     /// Compare quote structure only when some part is double-quoted; all-unquoted identifiers compare as before.
     if (!identifier_name.anyPartDoubleQuoted() && !rhs_typed.identifier_name.anyPartDoubleQuoted())
@@ -77,14 +80,14 @@ bool IdentifierNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) con
     return true;
 }
 
-void IdentifierNode::updateTreeHashImpl(HashState & state, CompareOptions) const
+void IdentifierNode::updateTreeHashImpl(HashState & state, CompareOptions compare_options) const
 {
     const auto & full_name = identifier.getFullName();
     state.update(full_name.size());
     state.update(full_name);
 
     /// Mix quote flags only when a double-quoted part is present, so all-unquoted identifiers hash as before.
-    if (identifier_name.anyPartDoubleQuoted())
+    if (compare_options.compare_name_quotes && identifier_name.anyPartDoubleQuoted())
     {
         for (const auto & part : identifier_name)
             state.update(static_cast<UInt8>(part.quote == IdentifierPartQuote::DoubleQuoted));

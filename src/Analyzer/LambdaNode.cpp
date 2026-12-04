@@ -46,11 +46,14 @@ void LambdaArgumentsNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & forma
     }
 }
 
-bool LambdaArgumentsNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool LambdaArgumentsNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     const auto & rhs_typed = assert_cast<const LambdaArgumentsNode &>(rhs);
     if (names != rhs_typed.names)
         return false;
+
+    if (!compare_options.compare_name_quotes)
+        return true;
 
     for (size_t i = 0; i < names.size(); ++i)
         if (isPinned(i) != rhs_typed.isPinned(i))
@@ -59,7 +62,7 @@ bool LambdaArgumentsNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions
     return true;
 }
 
-void LambdaArgumentsNode::updateTreeHashImpl(HashState & hash_state, CompareOptions) const
+void LambdaArgumentsNode::updateTreeHashImpl(HashState & hash_state, CompareOptions compare_options) const
 {
     hash_state.update(names.size());
     for (const auto & name : names)
@@ -69,6 +72,8 @@ void LambdaArgumentsNode::updateTreeHashImpl(HashState & hash_state, CompareOpti
     }
 
     /// Only pinned arguments are mixed in, so the hash of an unquoted lambda stays unchanged.
+    if (!compare_options.compare_name_quotes)
+        return;
     for (size_t i = 0; i < names.size(); ++i)
         if (isPinned(i))
             hash_state.update(i);

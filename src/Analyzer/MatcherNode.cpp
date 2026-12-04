@@ -181,7 +181,7 @@ static bool identifierNameQuotesEqual(const IdentifierName & lhs, const Identifi
     return true;
 }
 
-bool MatcherNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool MatcherNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     const auto & rhs_typed = assert_cast<const MatcherNode &>(rhs);
     if (matcher_type != rhs_typed.matcher_type ||
@@ -190,16 +190,19 @@ bool MatcherNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         columns_identifiers_set != rhs_typed.columns_identifiers_set)
         return false;
 
-    if (!identifierNameQuotesEqual(qualified_identifier_name, rhs_typed.qualified_identifier_name))
-        return false;
-
-    /// Missing quote structure (a synthesized matcher) compares as all-unquoted.
-    size_t columns_identifier_names_size = std::max(columns_identifier_names.size(), rhs_typed.columns_identifier_names.size());
-    for (size_t i = 0; i < columns_identifier_names_size; ++i)
+    if (compare_options.compare_name_quotes)
     {
-        auto name_at = [i](const std::vector<IdentifierName> & names) { return i < names.size() ? names[i] : IdentifierName{}; };
-        if (!identifierNameQuotesEqual(name_at(columns_identifier_names), name_at(rhs_typed.columns_identifier_names)))
+        if (!identifierNameQuotesEqual(qualified_identifier_name, rhs_typed.qualified_identifier_name))
             return false;
+
+        /// Missing quote structure (a synthesized matcher) compares as all-unquoted.
+        size_t columns_identifier_names_size = std::max(columns_identifier_names.size(), rhs_typed.columns_identifier_names.size());
+        for (size_t i = 0; i < columns_identifier_names_size; ++i)
+        {
+            auto name_at = [i](const std::vector<IdentifierName> & names) { return i < names.size() ? names[i] : IdentifierName{}; };
+            if (!identifierNameQuotesEqual(name_at(columns_identifier_names), name_at(rhs_typed.columns_identifier_names)))
+                return false;
+        }
     }
 
     const auto & rhs_columns_matcher = rhs_typed.columns_matcher;
@@ -214,7 +217,7 @@ bool MatcherNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     return columns_matcher->pattern() == rhs_columns_matcher->pattern();
 }
 
-void MatcherNode::updateTreeHashImpl(HashState & hash_state, CompareOptions) const
+void MatcherNode::updateTreeHashImpl(HashState & hash_state, CompareOptions compare_options) const
 {
     hash_state.update(static_cast<size_t>(matcher_type));
 
@@ -223,12 +226,12 @@ void MatcherNode::updateTreeHashImpl(HashState & hash_state, CompareOptions) con
     hash_state.update(qualified_identifier_full_name);
 
     /// Mix quote flags only when a double-quoted part is present, so all-unquoted matchers hash as before.
-    if (qualified_identifier_name.anyPartDoubleQuoted())
+    if (compare_options.compare_name_quotes && qualified_identifier_name.anyPartDoubleQuoted())
         for (const auto & part : qualified_identifier_name)
             hash_state.update(static_cast<UInt8>(part.quote == IdentifierPartQuote::DoubleQuoted));
 
     for (const auto & columns_identifier_name : columns_identifier_names)
-        if (columns_identifier_name.anyPartDoubleQuoted())
+        if (compare_options.compare_name_quotes && columns_identifier_name.anyPartDoubleQuoted())
             for (const auto & part : columns_identifier_name)
                 hash_state.update(static_cast<UInt8>(part.quote == IdentifierPartQuote::DoubleQuoted));
 

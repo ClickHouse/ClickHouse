@@ -2343,9 +2343,11 @@ GetColumnsOptions QueryAnalyzer::buildGetColumnsOptions(QueryTreeNodePtr & match
 
 /// For a COLUMNS(name, ...) matcher under `standard` matching: the canonical names selected from
 /// `available_names`, folding entries like column references with quoted pins; nullopt means match exactly.
+/// A foldable entry does not reach a name of `pinned_names` (defined double-quoted in its source), if given.
 static std::optional<std::unordered_set<std::string>> buildStandardColumnsListMatchSet(
     const MatcherNode & matcher_node,
     const Names & available_names,
+    const std::unordered_set<String> * pinned_names,
     const IdentifierResolveScope & scope)
 {
     if (matcher_node.getMatcherType() != MatcherNodeType::COLUMNS_LIST)
@@ -2361,7 +2363,9 @@ static std::optional<std::unordered_set<std::string>> buildStandardColumnsListMa
     std::unordered_set<std::string> match_set;
     for (const auto & identifier_name : identifier_names)
     {
-        auto matches = collectFoldedNameMatchesInNames(available_names, identifier_name);
+        auto matches = pinned_names
+            ? collectFoldedNameMatchesInNames(available_names, identifier_name, *pinned_names)
+            : collectFoldedNameMatchesInNames(available_names, identifier_name);
         if (matches.size() > 1)
             throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                 "Identifier '{}' in COLUMNS matcher is ambiguous under standard name matching. Candidates: {}. In scope {}",
@@ -2382,12 +2386,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
 {
     auto & matcher_node_typed = matcher_node->as<MatcherNode &>();
 
-    Names matched_column_names;
-    matched_column_names.reserve(matched_columns.size());
-    for (const auto & column : matched_columns)
-        matched_column_names.push_back(column.name);
-    auto standard_columns_list_match_set = buildStandardColumnsListMatchSet(matcher_node_typed, matched_column_names, scope);
-
     /** Use resolved columns from table expression data in nearest query scope if available.
       * It is important for ALIAS columns to use column nodes with resolved ALIAS expression.
       */
@@ -2395,6 +2393,16 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     const auto * nearest_query_scope = scope.getNearestQueryScope();
     if (nearest_query_scope)
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
+
+    Names matched_column_names;
+    matched_column_names.reserve(matched_columns.size());
+    for (const auto & column : matched_columns)
+        matched_column_names.push_back(column.name);
+    auto standard_columns_list_match_set = buildStandardColumnsListMatchSet(
+        matcher_node_typed,
+        matched_column_names,
+        table_expression_data ? &table_expression_data->pinned_column_names : nullptr,
+        scope);
 
     /** Whether the column will be removed by `EXCEPT` or substituted by `REPLACE` in `resolveMatcher`
       * (an `APPLY` before them uses the column). Such a column does not need to be resolved,
@@ -2770,7 +2778,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
                 const auto & element_names = tuple_data_type->getElementNames();
                 QueryTreeNodesWithNames matched_expression_nodes_with_column_names;
 
-                auto standard_columns_list_match_set = buildStandardColumnsListMatchSet(matcher_node_typed, element_names, scope);
+                auto standard_columns_list_match_set = buildStandardColumnsListMatchSet(matcher_node_typed, element_names, /*pinned_names=*/ nullptr, scope);
 
                 auto qualified_matcher_element_identifier = matcher_node_typed.getQualifiedIdentifier();
                 for (const auto & element_name : element_names)
@@ -9611,7 +9619,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     /// Under `sensitive` matching `x` and `"x"` are the same alias, so their definitions are compared without the quote.
     const IQueryTreeNode::CompareOptions duplicated_alias_compare_options
-        = {.compare_aliases = true, .ignore_cte = false, .compare_alias_quotes = name_match_mode == NameMatchMode::Standard};
+        = {.compare_aliases = true, .ignore_cte = false, .compare_name_quotes = name_match_mode == NameMatchMode::Standard};
 
     for (const auto & node_with_duplicated_alias : scope.aliases.nodes_with_duplicated_aliases)
     {
