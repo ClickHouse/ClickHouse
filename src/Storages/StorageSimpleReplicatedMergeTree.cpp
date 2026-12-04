@@ -114,6 +114,7 @@ namespace FailPoints
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_pause_before_registering_fetched_part[];
     extern const char simple_replicated_merge_tree_session_expired[];
+    extern const char simple_replicated_merge_tree_pause_before_removing_lost_part[];
     extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
@@ -1910,7 +1911,7 @@ bool StorageSimpleReplicatedMergeTree::prepareReplacementOfSourceParts(
 }
 
 bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
-    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version)
+    const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version)
 {
     const String lost_part_count_path = fs::path(zookeeper_path) / "lost_part_count";
 
@@ -1931,6 +1932,9 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
     marker_entry.creator = replica_name;
     marker_entry.detach = true;
 
+    /// At this moment the replica has decided that the part is lost. The part and its blocks can change before the transaction.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_lost_part);
+
     /// The lost parts are counted by the transactions that remove them, so every lost part is counted exactly once.
     /// If another lost part is removed at the same time, the counter is read again.
     constexpr size_t max_tries = 10;
@@ -1942,25 +1946,12 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
         if (!zookeeper->tryGet(lost_part_count_path, lost_part_count_str, &lost_part_count_stat))
             return false;
 
-        /// The blocks are removed by the same transaction: while a block exists, an INSERT of the same data is skipped as a duplicate,
-        /// so the block must not outlive the part and the part must not be removed if the removal of the blocks fails.
+        /// The blocks of the part are not removed by this transaction: a block can expire and be created again by an INSERT
+        /// of the same data in the meantime, and the new node cannot be told from the old one by its version.
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeSetRequest(lost_part_count_path, toString(parse<UInt64>(lost_part_count_str) + 1), lost_part_count_stat.version));
         ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(info, part_name), version));
         ops.emplace_back(zkutil::makeCreateRequest(getPartPath(marker_info, marker), marker_entry.toString(), zkutil::CreateMode::Persistent));
-
-        if (!entry.block_ids.empty())
-        {
-            std::vector<String> paths;
-            for (const auto & block_id : entry.block_ids)
-                paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
-
-            /// A block could be already removed by the cleanup of old blocks.
-            auto block_responses = zookeeper->tryGet(paths);
-            for (size_t i = 0; i < paths.size(); ++i)
-                if (block_responses[i].error == Coordination::Error::ZOK && block_responses[i].data == part_name)
-                    ops.emplace_back(zkutil::makeRemoveRequest(paths[i], block_responses[i].stat.version));
-        }
 
         Coordination::Responses responses;
         auto code = zookeeper->tryMulti(ops, responses);
@@ -1969,7 +1960,7 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
         if (code == Coordination::Error::ZBADVERSION && zkutil::getFailedOpIndex(code, responses) == 0)
             continue;
 
-        /// The part or a block was changed in the meantime, it will be checked again.
+        /// The part was changed in the meantime, it will be checked again.
         if (code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
             return false;
 
@@ -1991,6 +1982,11 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
             changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
         }
         sync_task->schedule();
+
+        /// The blocks of the part are removed, so its data can be inserted again. The same as in `dropPartImpl`:
+        /// while a block of the removed part exists, an INSERT of the same data replaces it, see `ensureDuplicatesAreNotLost`,
+        /// and if the blocks are not removed here, the cleanup removes them before the marker, see `clearProcessedDropMarkers`.
+        removeBlocksOfRemovedParts(zookeeper, {marker_info});
 
         return true;
     }
@@ -2483,7 +2479,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 LOG_WARNING(log, "The part {} was inserted by this replica, but the replica does not have it and nobody else has it. "
                     "Removing it from the common set of parts", part_name);
 
-                removeLostInsertedPart(zookeeper, info, part_name, entry, stat.version);
+                removeLostInsertedPart(zookeeper, info, part_name, stat.version);
                 continue;
             }
 
@@ -2548,7 +2544,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             /// (the replicas that had the part have lost it or they were removed), the part is lost.
             /// If the node was changed in the meantime, it will be checked again.
             LOG_ERROR(log, "The part {} is lost: no replica has it. Removing it from the common set of parts", part_name);
-            removeLostInsertedPart(zookeeper, info, part_name, entry, stat.version);
+            removeLostInsertedPart(zookeeper, info, part_name, stat.version);
             continue;
         }
 

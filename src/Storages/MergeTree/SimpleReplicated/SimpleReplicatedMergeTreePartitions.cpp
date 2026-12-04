@@ -559,8 +559,8 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                         continue;
 
                     /// Otherwise the part was removed, and its data can be inserted again. It was removed as a lost part
-                    /// (then its blocks were removed by the same transaction) or along with its range of blocks. In the latter case
-                    /// the blocks are removed after the parts, and the query could be interrupted in between.
+                    /// or along with its range of blocks. The blocks are removed after the parts in both cases,
+                    /// and the removal could be interrupted in between.
                     /// The blocks are replaced by the transaction that commits the new parts.
                     blocks_of_removed_parts.insert(block_ids_of_existing_part.begin(), block_ids_of_existing_part.end());
                     continue;
@@ -603,7 +603,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                         LOG_WARNING(log, "The part {} was inserted by this replica, but the replica does not have it and nobody else has it. "
                             "Removing it from the common set of parts, the data will be inserted again", existing_part_name);
 
-                        removeLostInsertedPart(zookeeper, existing_info, existing_part_name, entry, stat.version);
+                        removeLostInsertedPart(zookeeper, existing_info, existing_part_name, stat.version);
                         return false;
                     }
 

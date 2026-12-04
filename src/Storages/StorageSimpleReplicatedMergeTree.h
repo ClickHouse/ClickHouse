@@ -641,13 +641,13 @@ private:
     bool prepareReplacementOfSourceParts(
         const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const;
 
-    /// Removes an inserted part that no replica is registered as having from the common set of parts along with its blocks
-    /// for deduplication, and increments the `lost_part_count` node, by one transaction. The node of the part is replaced
+    /// Removes an inserted part that no replica is registered as having from the common set of parts,
+    /// and increments the `lost_part_count` node, by one transaction. The node of the part is replaced
     /// with a marker of its range, as `DROP PART` does it: a replica that has fetched the part and has not registered itself yet
     /// removes the part from its working set and keeps a copy of it in the `detached` directory, see `processDropMarkers`.
+    /// The blocks of the part for deduplication are removed after that, as `DROP PART` does it, see `removeBlocksOfRemovedParts`.
     /// Returns false if the node of the part was changed in the meantime (`version` is its version).
-    bool removeLostInsertedPart(
-        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);
+    bool removeLostInsertedPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, Int32 version);
 
     /// --- Block numbers ---
 
@@ -827,8 +827,8 @@ private:
     /// (if needed, it stores the new part under the name of the existing part or waits until the existing part is fetched).
     /// Returns false if the blocks are not duplicates anymore, and the parts have to be committed again.
     ///
-    /// A block can refer to a part that was removed along with its range of blocks: a query removes the blocks after the parts
-    /// (see `removeBlocksOfRemovedParts`), and it can be interrupted in between. The data of such a block can be inserted again.
+    /// A block can refer to a part that was removed along with its range of blocks or as a lost part: the blocks are removed
+    /// after the parts (see `removeBlocksOfRemovedParts`), and it can be interrupted in between. The data of such a block can be inserted again.
     /// Such a block exists only while the marker of the removed range exists: the cleanup removes the blocks before the marker.
     /// The identifiers of such blocks are put into `blocks_of_removed_parts`.
     bool ensureDuplicatesAreNotLost(
@@ -853,8 +853,8 @@ private:
     void dropPartImpl(const String & part_name, bool detach, bool throw_if_noop, ContextPtr query_context);
     /// Remove the identifiers of the blocks of the parts inside the removed ranges, so the same data can be inserted again.
     /// Returns false if some of these blocks are not removed, because parts are being added to the table at the same time.
-    /// It is called by the query that removes the parts, where it can be interrupted, and by the cleanup,
-    /// which does not remove the marker of a range while the blocks of its parts exist, see `clearProcessedDropMarkers`.
+    /// It is called after the parts are removed (by a query or as lost parts, see `removeLostInsertedPart`), where it can be interrupted,
+    /// and by the cleanup, which does not remove the marker of a range while the blocks of its parts exist, see `clearProcessedDropMarkers`.
     bool removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos);
     void waitForDropMarkersOnReplicas(
         const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers,
