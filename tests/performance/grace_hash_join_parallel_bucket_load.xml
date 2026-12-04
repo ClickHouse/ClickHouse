@@ -9,4 +9,5 @@
     </settings>
 
     <query>SELECT sum(length(v)) FROM (SELECT number AS k FROM numbers_mt(20000000)) AS l JOIN (SELECT number AS k, toString(number) AS v FROM numbers_mt(20000000)) AS r USING (k) FORMAT Null</query>
+    <query>SELECT sum(length(v)) FROM (SELECT number AS k FROM numbers_mt(20000000)) AS l JOIN (SELECT number AS k, toString(number) AS v FROM numbers_mt(20000000)) AS r USING (k) SETTINGS hash_join_layout = 'auto' FORMAT Null</query>
 </test>

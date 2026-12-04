@@ -10902,6 +10902,7 @@ Throw an exception instead of logging a warning when Hive-style partitioning det
 For an `INNER`, `LEFT`, `RIGHT` or `FULL` hash join, this threshold decides how the hash table is built.
 If the estimated number of rows in the right table is below the threshold, the join builds the hash table as one part, on one thread.
 At or above the threshold, and also when there is no estimate, the join splits the hash table into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`).
+A grace hash join applies the threshold again to each bucket that it loads from disk, with the number of rows written to the bucket as the estimate (see `hash_join_layout`).
 `0` always splits the hash table.
 With `hash_join_layout` set to `serial` or `parallel`, this threshold is not used: the join builds one part or splits the hash table, whatever the estimate.
 The estimate comes from the query plan, or from the statistics of earlier runs of the same join (see `collect_hash_table_stats_during_joins`).
@@ -10919,19 +10920,21 @@ Possible values:
 
 - `auto` — `parallel_hash_join_threshold` decides, from the estimated number of rows in the right table. See that setting for a join without an estimate.
 - `serial` — the hash table is one part, filled by one thread, whatever the estimate.
-- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate. A grace hash join then also splits the hash table of a bucket that it loads from disk, and loads that bucket on up to `max_threads` threads. Under a memory limit, this needs more memory than loading on one thread.
+- `parallel` — the hash table is split into parts that up to `max_threads` threads fill at the same time (one thread with `max_threads = 1`), whatever the estimate.
 
-  A grace hash join still loads a bucket on one thread when:
+A grace hash join chooses the layout again for each bucket that it loads from disk. The estimate is then the number of rows written to the bucket. It loads a bucket with the split hash table on up to `max_threads` threads. Under a memory limit, this needs more memory than loading on one thread.
 
-  - the bucket's right-side data is one part. A part ends after the block that brings it to 8 MiB, so a bucket below 8 MiB is one part, and so is a bucket written as one block.
-  - `max_bytes_in_join` is set, or `legacy_join_size_limits_trigger_spilling` is enabled.
-  - the empty split hash table would take more than a quarter of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`).
+A grace hash join still loads a bucket on one thread when:
+
+- the bucket's right-side data is one part. A part ends after the block that brings it to 8 MiB, so a bucket below 8 MiB is one part, and so is a bucket written as one block.
+- `max_bytes_in_join` is set, or `legacy_join_size_limits_trigger_spilling` is enabled.
+- the empty split hash table would take more than a quarter of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`).
 
 Some joins always build one part, whatever the value:
 
 - joins of other kinds, such as `CROSS`;
 - a join with a `Join` table or a key-value storage on the right;
-- each bucket of a grace hash join, except the buckets that `parallel` loads on several threads;
+- each bucket of a grace hash join, except a bucket that it loads from disk on several threads;
 - the hash join that `join_algorithm = 'auto'` starts with when the join cannot spill to disk (for example with `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join` both `0`) and can switch to a partial merge join instead;
 - each per-shard join of `query_plan_join_shard_by_pk_ranges`.
 )", 0, \
