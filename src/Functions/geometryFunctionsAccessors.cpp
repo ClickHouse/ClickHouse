@@ -675,14 +675,21 @@ It is `ST_DumpSegments` of PostGIS, which returns a set of rows with the path of
             R"(
 Returns whether two geometries are the same geometry written in the same way, the same as `ST_OrderingEquals` of PostGIS: they are of the same type and have the same elements, the same rings and the same points in the same order.
 
-It is stricter than the equality of the sets of points: a line and the same line in the opposite direction are not equal, and neither are a polygon and the same polygon whose ring starts from another point. Two empty geometries of the same type are equal. A `Ring` is a polygon of one ring. The coordinates are compared as they are stored, so `0` and `-0` are different.
+It is stricter than the equality of the sets of points: a line and the same line in the opposite direction are not equal, and neither are a polygon and the same polygon whose ring starts from another point. Two empty geometries of the same type are equal. A `Ring` is a polygon of one ring.
+
+The geometries are compared as they are stored. So `0` and `-0` are different, and a ring that is stored without its closing point is not the same as the ring with it: they have different numbers of points, as `nPoints` shows. `equalsCartesian` takes both for the same polygon.
 )",
             "orderingEquals(geometry1, geometry2)",
             {{"geometry1", "A geometry.", {"Geometry", "String"}}, {"geometry2", "A geometry.", {"Geometry", "String"}}},
             {"1 if the geometries have the same structure and the same points in the same order, 0 otherwise.", {"UInt8", "Nullable(UInt8)"}},
             {{"The same line and the reversed line",
               "SELECT orderingEquals('LINESTRING(0 0,1 1)', 'LINESTRING(0 0,1 1)'), orderingEquals('LINESTRING(0 0,1 1)', 'LINESTRING(1 1,0 0)')",
-              "1\t0"}}));
+              "1\t0"},
+             {"A ring without its closing point and with it",
+              "SELECT orderingEquals([(0., 0.), (1., 0.), (1., 1.)]::Ring, [(0., 0.), (1., 0.), (1., 1.), (0., 0.)]::Ring)",
+              "0"}}),
+        /// The rings are not closed before the comparison: it is of what is stored, and a closing point is a point.
+        values);
     registerPostGISAliases(factory, "orderingEquals", {"ST_OrderingEquals"});
 
     GeometryFunctionOptions same_type = structure;

@@ -10,6 +10,10 @@ namespace DB
 template <typename CoordinateSystem>
 struct PerimeterCalculator
 {
+    /// A ring that does not end with its first point is closed: the boundary of a polygon has the segment
+    /// from the last point of a ring to its first one, whether the ring is stored with its closing point or not.
+    static constexpr RingCorrection ring_correction = RingCorrection::Close;
+
     Float64 operator()(const Geo::GeometryView & geometry, GeometryKind)
     {
         /// The perimeter of a line is its length.
@@ -32,7 +36,9 @@ REGISTER_FUNCTION(Perimeter)
 {
     {
         FunctionDocumentation::Description description = R"(
-Returns the perimeter of the object. For a `LineString` or a `MultiLineString`, returns its length, while `ST_Perimeter` of PostGIS returns `0` for lines.
+Returns the perimeter of the object: the length of the boundaries of its polygons, of their exterior rings and of their holes. A ring that is stored without its closing point is closed: the segment from its last point to its first one is a part of the boundary.
+
+For a `LineString` or a `MultiLineString`, returns its length, while `ST_Perimeter` of PostGIS returns `0` for lines.
         )";
         FunctionDocumentation::Syntax syntax = "perimeterCartesian(object)";
         FunctionDocumentation::Arguments arguments = {
@@ -53,7 +59,9 @@ Returns the perimeter of the object. For a `LineString` or a `MultiLineString`, 
     }
     {
             FunctionDocumentation::Description description = R"(
-    Returns the perimeter of the object. For a `LineString` or a `MultiLineString`, returns its length.
+Returns the perimeter of the object on a sphere: the length of the boundaries of its polygons, of their exterior rings and of their holes. A ring that is stored without its closing point is closed: the segment from its last point to its first one is a part of the boundary.
+
+For a `LineString` or a `MultiLineString`, returns its length.
         )";
         FunctionDocumentation::Syntax syntax = "perimeterSpherical(object)";
         FunctionDocumentation::Arguments arguments = {
