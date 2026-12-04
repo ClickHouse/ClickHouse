@@ -1,0 +1,14 @@
+GROUP BY
+0	10
+0	10
+0	10
+0	10
+DISTINCT
+0
+LIMIT BY
+0
+ARRAY JOIN
+20
+20
+deterministic filter is still pushed
+Aggregating Filter Filter

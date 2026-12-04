@@ -182,6 +182,9 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     const auto & filter_column_name = filter->getFilterColumnName();
     const bool removes_filter = filter->removesFilterColumn();
 
+    if (step_changes_the_number_of_rows && dependsOnItsBlock(expression))
+        return {};
+
     const auto & all_inputs = child->getInputHeaders()[child_idx]->getColumnsWithTypeAndName();
     const bool allow_deterministic_functions = !step_changes_the_number_of_rows;
     const bool is_filter_column_const_before = isFilterColumnConst(*filter);
@@ -1597,7 +1600,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             return updated_steps;
 
         /// e.g. an OR over the elements of several arrays: add the part that the input can compute below, keep the filter above
-        if (!array_join->hasRelaxedFilterBelow())
+        if (!array_join->hasRelaxedFilterBelow() && !dependsOnItsBlock(filter->getExpression()))
         {
             Names safe_inputs;
             for (const auto * input : filter->getExpression().getInputs())
