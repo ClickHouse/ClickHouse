@@ -60,7 +60,7 @@ namespace
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
         selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
         selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
-        /// One sample per row whatever a shard's table stores, as the wrapper's version reads them (see outerSamplesVersion).
+        /// One sample per row whatever a shard's table stores, see fromRangeSelector().
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
         shard_builder.from_table_function = std::move(selector_function);
 
@@ -124,8 +124,10 @@ namespace
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
+        /// The shards return one sample per row, whatever their tables store.
         if (context.distributed)
         {
+            res.store_method = StoreMethod::TIMESTAMP_AND_VALUE;
             res.select_query = fromRangeSelectorOnCluster(instant_selector_text, min_time, max_time, filter_stale_markers, context);
             return res;
         }
