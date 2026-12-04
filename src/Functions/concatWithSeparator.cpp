@@ -1,12 +1,7 @@
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnStringHelpers.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/Serializations/ISerialization.h>
-#include <Formats/FormatSettings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -18,13 +13,15 @@ namespace DB
 {
 namespace ErrorCodes
 {
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int ILLEGAL_COLUMN;
 }
 
 namespace
 {
 
-class ConcatWithSeparatorImpl final : public IFunction
+class ConcatWithSeparatorImpl : public IFunction
 {
 public:
     ConcatWithSeparatorImpl(ContextPtr context_, const char * name_, bool is_injective_)
@@ -35,29 +32,44 @@ public:
         return std::make_shared<ConcatWithSeparatorImpl>(context, name, is_injective);
     }
 
-    [[nodiscard]] String getName() const override { return function_name; }
+    String getName() const override { return function_name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
+    bool isVariadic() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return injective; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(StringOrFixedString, [Any], ...) -> String";
+        if (arguments.empty())
+            throw Exception(
+                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                "Number of arguments for function {} doesn't match: passed {}, should be at least 1",
+                getName(),
+                arguments.size());
+
+        const auto * separator_arg = arguments[0].get();
+        if (!isStringOrFixedString(separator_arg))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of first argument of function {}",
+                separator_arg->getName(),
+                getName());
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        chassert(!arguments.empty());
+        assert(!arguments.empty());
         if (arguments.size() == 1)
             return result_type->createColumnConstWithDefaultValue(input_rows_count);
 
@@ -76,11 +88,11 @@ public:
         const size_t num_exprs = arguments.size() - 1;
         const size_t num_args = 2 * num_exprs - 1;
 
-        VectorWithMemoryTracking<const ColumnString::Chars *> data(num_args);
-        VectorWithMemoryTracking<const ColumnString::Offsets *> offsets(num_args);
-        VectorWithMemoryTracking<size_t> fixed_string_sizes(num_args);
-        VectorWithMemoryTracking<std::optional<String>> constant_strings(num_args);
-        VectorWithMemoryTracking<ColumnString::MutablePtr> converted_col_ptrs(num_args);
+        std::vector<const ColumnString::Chars *> data(num_args);
+        std::vector<const ColumnString::Offsets *> offsets(num_args);
+        std::vector<size_t> fixed_string_sizes(num_args);
+        std::vector<std::optional<String>> constant_strings(num_args);
+        std::vector<ColumnString::MutablePtr> converted_col_ptrs(num_args);
 
         bool has_column_string = false;
         bool has_column_fixed_string = false;
@@ -125,16 +137,20 @@ public:
             else
             {
                 /// A non-String/non-FixedString-type argument: use the default serialization to convert it to String.
-                auto full_column = column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+                /// Only strip top-level wrappers (Const, Sparse, LowCardinality) without recursing into subcolumns.
+                /// Using the recursive convertToFullIfNeeded would strip LowCardinality from inside
+                /// compound types like Variant while the type is not updated, creating a type/column mismatch.
+                auto full_column
+                    = column->convertToFullColumnIfConst()->convertToFullColumnIfSparse()->convertToFullColumnIfLowCardinality();
 
                 chassert(full_column->size() == input_rows_count);
 
                 auto serialization = arguments[i +1].type->getDefaultSerialization();
                 auto converted_col_str = ColumnString::create();
-                ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*converted_col_str, input_rows_count);
+                ColumnStringHelpers::WriteHelper<ColumnString> write_helper(*converted_col_str, column->size());
                 auto & write_buffer = write_helper.getWriteBuffer();
                 FormatSettings format_settings;
-                for (size_t row = 0; row < input_rows_count; ++row)
+                for (size_t row = 0; row < column->size(); ++row)
                 {
                     serialization->serializeText(*full_column, row, write_buffer, format_settings);
                     write_helper.finishRow();
@@ -174,98 +190,6 @@ private:
     ContextWeakPtr context;
     const char * function_name;
     bool injective;
-};
-
-class ConcatWithSeparatorIgnoreNullsImpl final : public IFunction
-{
-public:
-    static constexpr auto name = "concatWithSeparatorIgnoreNulls";
-
-    static FunctionPtr create(ContextPtr) { return std::make_shared<ConcatWithSeparatorIgnoreNullsImpl>(); }
-
-    [[nodiscard]] String getName() const override { return name; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
-
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(S : MaybeNullable(StringOrFixedString) | NULL, [Any], ...) -> selectIf(anyNullable(S), Nullable(String), String)";
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
-    {
-        const auto * separator_column = checkAndGetColumn<ColumnConst>(arguments.front().column.get());
-        if (!separator_column)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The first argument of function {} must be a constant separator", getName());
-
-        if (input_rows_count == 0)
-            return result_type->createColumn();
-
-        if (separator_column->isNullAt(0))
-            return result_type->createColumnConstWithDefaultValue(input_rows_count);
-
-        const auto separator = separator_column->getDataAt(0);
-
-        struct Value
-        {
-            const IColumn * column;
-            SerializationPtr serialization;
-            bool is_constant;
-        };
-
-        VectorWithMemoryTracking<Value> values;
-        values.reserve(arguments.size() - 1);
-        bool all_constant = true;
-        for (size_t i = 1; i < arguments.size(); ++i)
-        {
-            const auto & argument = arguments[i];
-            const auto * constant = checkAndGetColumn<ColumnConst>(argument.column.get());
-            const bool is_string = isStringOrFixedString(removeNullable(argument.type));
-            values.push_back({
-                constant ? &constant->getDataColumn() : argument.column.get(),
-                is_string ? nullptr : argument.type->getDefaultSerialization(),
-                constant != nullptr});
-            all_constant &= constant != nullptr;
-        }
-
-        const size_t rows_to_write = all_constant ? 1 : input_rows_count;
-        auto strings = ColumnString::create();
-        ColumnStringHelpers::WriteHelper<ColumnString> writer(*strings, rows_to_write);
-        auto & buffer = writer.getWriteBuffer();
-        const FormatSettings format_settings;
-
-        for (size_t row = 0; row < rows_to_write; ++row)
-        {
-            bool has_value = false;
-            for (const auto & value : values)
-            {
-                const size_t value_row = value.is_constant ? 0 : row;
-                if (value.column->isNullAt(value_row))
-                    continue;
-
-                if (has_value)
-                    writeString(separator, buffer);
-                has_value = true;
-
-                if (value.serialization)
-                    value.serialization->serializeText(*value.column, value_row, buffer, format_settings);
-                else
-                    writeString(value.column->getDataAt(value_row), buffer);
-            }
-            writer.finishRow();
-        }
-        writer.finalize();
-
-        ColumnPtr result = std::move(strings);
-        if (result_type->isNullable())
-            result = makeNullable(result);
-        if (all_constant)
-            result = ColumnConst::create(std::move(result), input_rows_count);
-        return result;
-    }
 };
 
 }
@@ -350,32 +274,8 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
     };
     FunctionDocumentation documentation_injective = {description_injective, syntax_injective, arguments_injective, {}, returned_value_injective, examples_injective, introduced_in, category};
 
-    FunctionDocumentation documentation_ignore_nulls = {
-        .description = R"(
-Concatenates the values in order with a constant separator, skipping top-level `NULL` values.
-Empty strings are kept. If no values are supplied or all values are `NULL`, a non-`NULL` separator yields `''`.
-Values of types other than `String` and `FixedString` are converted to strings using their default text serialization.
-)",
-        .syntax = "concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])",
-        .arguments = {
-            {"separator", "A constant `String` or `FixedString`, including nullable and low-cardinality forms, or the `NULL` literal.",
-                {"String", "FixedString", "Nullable(String)", "Nullable(FixedString)", "LowCardinality", "NULL"}},
-            {"value1, value2, ...", "Values to concatenate.", {"Any"}}
-        },
-        .returned_value = {
-            "Returns the concatenated string. The result is `Nullable(String)` if the separator type is nullable, including the `NULL` literal, and `String` otherwise. A `NULL` separator returns `NULL`.",
-            {"String", "Nullable(String)"}
-        },
-        .examples = {
-            {"Skip null values", "SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result", "x,y"}
-        },
-        .introduced_in = {26, 12},
-        .category = FunctionDocumentation::Category::String
-    };
-
     factory.registerFunction("concatWithSeparator", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparator", false); }, documentation);
     factory.registerFunction("concatWithSeparatorAssumeInjective", [](ContextPtr ctx){ return ConcatWithSeparatorImpl::create(ctx, "concatWithSeparatorAssumeInjective", true); }, documentation_injective);
-    factory.registerFunction<ConcatWithSeparatorIgnoreNullsImpl>(documentation_ignore_nulls);
 
     /// Compatibility with Spark and MySQL:
     factory.registerAlias("concat_ws", "concatWithSeparator", FunctionFactory::Case::Insensitive);
