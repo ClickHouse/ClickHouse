@@ -72,7 +72,8 @@ SELECT k, uniqExact(nullIf(u, 0)) AS c FROM threshold_top_k_events GROUP BY k OR
 SELECT k, count(u) AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_n_count_argument' FORMAT Null;
 
--- Shapes the threshold merge must not serve.
+-- Shapes the threshold merge must not serve. The bucket selection by result serves those that rank by one aggregate that
+-- is not a count (the last column).
 -- The estimating uniq: its estimate is not exactly subadditive.
 SELECT k, uniq(u) AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_h_uniq_estimate' FORMAT Null;

@@ -4,6 +4,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
+#include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -157,7 +158,10 @@ private:
     {
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
-        size_t tokens_count = 0;
+
+        /// Tokens that are disjoint substrings of the rows fit into the input chars; n-grams may need more.
+        if constexpr (TokensTraits::mode == TokensMode::Plain && std::is_same_v<StringColumnType, ColumnString>)
+            column_result.getChars().reserve_exact(column_input.getChars().size());
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -173,20 +177,29 @@ private:
                 while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
                 {
                     column_result.insertData(token.data(), token.size());
-                    ++tokens_count;
                 }
             }
             else
             {
                 forEachToken(tokenizer_, input.data(), input.size(), [&](const char * token_start, size_t token_len)
                 {
-                    column_result.insertData(token_start, token_len);
-                    ++tokens_count;
+                    if (token_len <= 16)
+                    {
+                        /// Plain tokens are slices of the input column, which has 15 bytes of right padding.
+                        auto & chars = column_result.getChars();
+                        const size_t new_size = chars.size() + token_len;
+                        chars.resize(new_size);
+                        if (token_len)
+                            memcpySmallAllowReadWriteOverflow15(chars.data() + new_size - token_len, token_start, token_len);
+                        column_result.getOffsets().push_back(new_size);
+                    }
+                    else
+                        column_result.insertData(token_start, token_len);
                     return false;
                 });
             }
 
-            offsets_data[i] = tokens_count;
+            offsets_data[i] = column_result.size();
         }
     }
 
