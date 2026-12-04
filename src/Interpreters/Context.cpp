@@ -2565,6 +2565,7 @@ void Context::setReplayNamedCollectionRights(AccessRightsElements rights)
 {
     std::lock_guard lock(mutex);
     replay_named_collection_rights = std::make_shared<const AccessRightsElements>(std::move(rights));
+    client_info.is_restricted_replay = true;
     need_recalculate_access = true;
 }
 

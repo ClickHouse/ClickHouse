@@ -178,6 +178,9 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
+    /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
+    bool is_restricted_replay = false;
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
