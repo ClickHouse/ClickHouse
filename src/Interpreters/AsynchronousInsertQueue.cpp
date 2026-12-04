@@ -1314,7 +1314,7 @@ String serializeQuery(const IAST & query, size_t max_length)
 {
     /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
     String text = query.formatForLogging();
-    maskSecretsInText(text);
+    maskCredentialsInText(text);
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 

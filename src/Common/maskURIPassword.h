@@ -82,6 +82,11 @@ bool maskURICredentials(String & url);
 std::optional<String> maskSecretsInText(std::string_view text);
 bool maskSecretsInText(String & text);
 
+/// `maskSecretsInText` without the values of the query: for a text that the formatter already masks, like the logged
+/// query or the output of `EXPLAIN`, where the same value can be shown elsewhere, like as a table name.
+std::optional<String> maskCredentialsInText(std::string_view text);
+bool maskCredentialsInText(String & text);
+
 /// The values that `masked` hides with `[HIDDEN]` in `unmasked`, two formats of the same query that differ only there.
 /// Stops at the first other difference. Values shorter than 8 bytes are left out.
 Strings collectHiddenValues(std::string_view unmasked, std::string_view masked);

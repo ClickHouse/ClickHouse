@@ -1242,6 +1242,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
                 auto format_settings = getFormatSettings(query_context);
                 format_settings.json.quote_64bit_integers = false;
+                /// Unescaped, so that the masking of the output recognizes the URLs in it.
+                format_settings.json.escape_forward_slashes = false;
 
                 JSONBuilder::FormatSettings json_format_settings{.settings = format_settings, .camel_case_keys = camel_case_keys};
                 JSONBuilder::FormatContext format_context{.out = buf};
@@ -1606,7 +1608,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         /// that a plan step prints, are hidden like in an exception message.
         std::optional<String> masked;
         if (!canDisplaySecrets(query_context))
-            masked = maskSecretsInText(std::string_view(buf.str()));
+            masked = maskCredentialsInText(std::string_view(buf.str()));
         const String & text = masked ? *masked : buf.str();
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());

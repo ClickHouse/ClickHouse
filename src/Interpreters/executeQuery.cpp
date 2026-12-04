@@ -568,11 +568,11 @@ static String httpRequestURLForLogging(const ContextPtr & context)
 }
 
 /// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
-/// like in a URL in a string literal, are hidden too (`maskSecretsInText`), before the text is cut.
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
 static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
 {
     String text = ast.formatForLogging();
-    maskSecretsInText(text);
+    maskCredentialsInText(text);
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
@@ -924,12 +924,12 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
-/// The text of a query for logging: `query_masking_rules`, then `maskSecretsInText`, then cut. Masked before it is cut,
-/// which could leave a partial credential that is no longer recognized.
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
 static String maskQueryTextForLogging(const String & query, size_t max_length)
 {
     String text = wipeSensitiveDataAndCutToLength(query, 0, true);
-    maskSecretsInText(text);
+    maskCredentialsInText(text);
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
@@ -3138,7 +3138,7 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
-        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskSecretsInText`
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
         /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {

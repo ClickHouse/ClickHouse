@@ -561,11 +561,26 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
 
 }
 
-std::optional<String> maskSecretsInText(std::string_view text)
+std::optional<String> maskCredentialsInText(std::string_view text)
 {
     std::optional<String> result = maskURLsInText(text);
     if (auto without_azure_secrets = maskAzureSecretsInText(result ? std::string_view(*result) : text))
         result = std::move(without_azure_secrets);
+    return result;
+}
+
+bool maskCredentialsInText(String & text)
+{
+    auto masked = maskCredentialsInText(std::string_view(text));
+    if (!masked)
+        return false;
+    text = std::move(*masked);
+    return true;
+}
+
+std::optional<String> maskSecretsInText(std::string_view text)
+{
+    std::optional<String> result = maskCredentialsInText(text);
     if (auto without_query_secrets = maskQuerySecretsInText(result ? std::string_view(*result) : text))
         result = std::move(without_query_secrets);
     return result;

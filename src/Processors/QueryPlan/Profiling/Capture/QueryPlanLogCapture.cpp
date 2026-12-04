@@ -1,7 +1,6 @@
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Settings.h>
@@ -144,15 +143,6 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
         for (const auto & [name, value] : context->getQueryParameters())
             if (masker->hasSensitiveData(value))
                 return declined("`query_masking_rules` matched a query parameter, and the plan could show its value");
-    }
-
-    /// The same for credentials that `maskSecretsInText` hides, like those of a URL.
-    if (maskSecretsInText(std::string_view(query)))
-        return declined("the query has credentials, and the plan could show values derived from them");
-    for (const auto & [name, value] : context->getQueryParameters())
-    {
-        if (maskSecretsInText(std::string_view(value)))
-            return declined("a query parameter has credentials, and the plan could show them");
     }
 
     /// Sampled last, so that only queries which could be captured take part. The comparison,
