@@ -196,12 +196,12 @@ void ASTIdentifier::setShortName(const String & new_name)
     semantic->table = table;
 }
 
-void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+/// `getID` (hashed by `IAST::updateTreeHashImpl`) contains only `full_name`, which joins the components
+/// with dots, so it cannot tell ``db.`inner.t` `` from `` `db.inner`.t`` - different objects. The
+/// boundaries are ambiguous only when a component itself contains a dot; otherwise they follow from
+/// `full_name`, so the hash of an ordinary identifier stays the same.
+static void updateTreeHashWithNameParts(SipHash & hash_state, const Strings & name_parts)
 {
-    /// `getID` (hashed by the base class) contains only `full_name`, which joins the components with
-    /// dots, so it cannot tell ``db.`inner.t` `` from `` `db.inner`.t`` - different objects. The
-    /// boundaries are ambiguous only when a component itself contains a dot; otherwise they follow from
-    /// `full_name`, so the hash of an ordinary identifier stays the same.
     if (std::ranges::any_of(name_parts, [](const String & part) { return part.contains('.'); }))
     {
         hash_state.update(name_parts.size());
@@ -211,6 +211,11 @@ void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases
             hash_state.update(part);
         }
     }
+}
+
+void ASTIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
+{
+    updateTreeHashWithNameParts(hash_state, name_parts);
     ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -530,7 +535,17 @@ void ASTTableIdentifier::resetTable(const String & database_name, const String &
 void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     hash_state.update(uuid);
-    ASTIdentifier::updateTreeHashImpl(hash_state, ignore_aliases);
+
+    /// A table identifier is a database and a table: `formatImplWithoutAlias` folds the components after
+    /// the first one into a single quoted table name, so `db.ns.t` and ``db.`ns.t` `` name the same table
+    /// and format the same way. Hash the components in that folded form, so that the two forms (and the
+    /// original and reparsed ASTs of the same query) have the same hash.
+    if (name_parts.size() > 2)
+        updateTreeHashWithNameParts(hash_state, Strings{name_parts[0], getTableName()});
+    else
+        updateTreeHashWithNameParts(hash_state, name_parts);
+
+    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
 void ASTTableIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
