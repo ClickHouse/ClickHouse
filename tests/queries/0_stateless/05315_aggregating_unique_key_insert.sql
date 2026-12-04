@@ -17,7 +17,7 @@ ORDER BY k;
 SET log_comment = 'agg_unique_keys';
 INSERT INTO t VALUES (3, 30, 300), (1, 10, 100), (2, 20, 200);
 
-SELECT * FROM t;
+SELECT * FROM t ORDER BY k;
 
 SYSTEM FLUSH LOGS query_log;
 
