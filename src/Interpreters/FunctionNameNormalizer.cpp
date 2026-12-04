@@ -107,7 +107,9 @@ void FunctionNameNormalizer::visitImpl(IAST * ast, bool for_comparison)
         /// `quantile(ABS(-0.9))(b)`, and `APPLY quantile(abs(-0.9))` produces
         /// `quantile(abs(-0.9))(b)`. Treating the two as the same definition would admit parts
         /// whose projection columns the other side does not know, and forced projection reads of
-        /// them would return wrong results.
+        /// them would return wrong results. The parameters are children of the transformer, so
+        /// `visit` normalizes them before a new definition is stored; the two spellings can still
+        /// differ in a definition stored by an older version, which kept the parameters as written.
         if (for_comparison)
             if (const auto * apply = ast->as<ASTColumnsApplyTransformer>(); apply && child == apply->parameters)
                 continue;

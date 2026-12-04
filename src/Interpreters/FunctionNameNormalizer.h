@@ -22,7 +22,8 @@ struct FunctionNameNormalizer
     /// stay as written, because their spelling names the physical projection columns. It also lowercases
     /// the type of a skip index declaration, which the engine treats case-insensitively.
     ///
-    /// Comparison-only. `visit` deliberately keeps the transformer as written: it runs on every
+    /// Comparison-only. `visit` deliberately keeps the function name of the transformer as written
+    /// (it normalizes the lambda and the parameters, which are children of the transformer): it runs on every
     /// `CREATE`/`ALTER` before the definition is persisted (table metadata on disk and in
     /// ZooKeeper), older replicas compare the serialized `projections` field byte-for-byte, and
     /// the canonical form of an older version is the definition as written. Rewriting it on the
