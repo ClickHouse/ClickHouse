@@ -221,7 +221,7 @@ void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
 
 bool DataTypeAggregateFunction::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     auto lhs_state_type = function->getNormalizedStateType();

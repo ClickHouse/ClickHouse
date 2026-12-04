@@ -1026,6 +1026,45 @@ def test_insert(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}` ORDER BY ALL") == "\\N\tAAPL\t193.24\t193.31\t('bot')\n\\N\tPavel Ivanov (pudge1000-7) pereezhai v amsterdam\t193.24\t193.31\t('bot')\n"
 
 
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
+
+
 def test_plain_optimize_rejected_with_catalog(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -4162,7 +4201,8 @@ def test_alter_database_settings_not_supported(started_cluster):
         f"""
         ATTACH DATABASE {glue_db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     error = node.query_and_get_error(
         f"ALTER DATABASE {glue_db_name} MODIFY SETTING region = 'eu-west-1'"
@@ -4182,7 +4222,8 @@ def test_alter_database_settings_rest_auth_header(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-rest:1/api')
         SETTINGS catalog_type = 'rest', warehouse = 'wh', auth_header = '{old_header}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4221,7 +4262,8 @@ def test_alter_database_settings_onelake_persistence(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-0', onelake_tenant_id = 'tenant-1', onelake_bearer_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4326,7 +4368,8 @@ def test_alter_database_settings_onelake_refresh_token(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-1', onelake_client_id = 'client-1', onelake_refresh_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(

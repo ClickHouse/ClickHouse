@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -54,6 +55,9 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <fmt/format.h>
+#include <algorithm>
+#include <array>
+#include <string_view>
 
 namespace DB::ErrorCodes
 {
@@ -67,6 +71,15 @@ namespace DB::Setting
 
 namespace DB::QueryPlanOptimizations
 {
+
+/// The branch input column this DAG output carries through, renamed through alias nodes only, or null
+/// if the output is a computed value rather than an input.
+static const ActionsDAG::Node * resolvePassThroughInput(const ActionsDAG::Node * node)
+{
+    while (node && node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.empty() ? nullptr : node->children.front();
+    return node && node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
+}
 
 /// Assert that `node->children` has at least `child_num` elements
 static void checkChildrenSize(QueryPlan::Node * node, size_t child_num)
@@ -1247,7 +1260,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            parent = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
+            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
+            expression_step->setStepDescription(*filter);
+            parent = std::move(expression_step);
             filter = nullptr;
         }
         else
@@ -1333,6 +1348,144 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     }
 
     return updated_steps;
+}
+
+/// Whether the filter calls a function reporting where `Dynamic` or `JSON` keeps a value (a dedicated
+/// variant or path versus the shared data). These keep `isDeterministic`, so `getInputsReadByRepresentation`
+/// does not see them, but a set operation matches values stored differently in its branches as equal.
+static bool readsDynamicStorageLayout(const ActionsDAG & dag)
+{
+    static constexpr std::array<std::string_view, 5> layout_readers{
+        "isDynamicElementInSharedData",
+        "JSONDynamicPaths",
+        "JSONDynamicPathsWithTypes",
+        "JSONSharedDataPaths",
+        "JSONSharedDataPathsWithTypes",
+    };
+    auto is_layout_reader = [](const IFunctionBase & function) { return std::ranges::find(layout_readers, function.getName()) != layout_readers.end(); };
+
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type == ActionsDAG::ActionType::FUNCTION && is_layout_reader(*node.function_base))
+            return true;
+        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, is_layout_reader))
+            return true;
+    }
+    return false;
+}
+
+static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node)
+{
+    auto & parent = parent_node->step;
+    QueryPlanStepPtr & child = child_node->step;
+    auto * filter = assert_cast<FilterStep *>(parent.get());
+
+    auto * intersect_or_except = typeid_cast<IntersectOrExceptStep *>(child.get());
+    if (!intersect_or_except)
+        return 0;
+
+    /// IntersectOrExcept does not change the header and its branches are positionally aligned,
+    /// so a filter above it can be cloned into every branch, exactly as for UnionStep.
+    ///
+    /// TODO(#117559): a pushed-down filter also runs on branch rows the set operation removes,
+    /// so a predicate that throws on some values raises there instead of returning rows.
+    if (isSensitiveToEvaluationCount(filter->getExpression()))
+        return 0;
+
+    /// The set operation returns full columns while a branch may emit constant ones, so a filter reading the
+    /// representation (e.g. `isConstant`) would see a different one there.
+    if (!ActionsDAG::getInputsReadByRepresentation(filter->getExpression().getOutputs()).empty())
+        return 0;
+    if (readsDynamicStorageLayout(filter->getExpression()))
+        return 0;
+
+    /// A set operation matches NULL keys whatever lies under the null map, so the cloned filter must not read it.
+    if (dagReadsUnspecifiedValueUnderNull(filter->getExpression()))
+        return 0;
+
+    /// In a branch that produces totals the filter could sink below TotalsHaving and change the totals.
+    for (auto * branch : child_node->children)
+        if (canProduceTotals(*branch))
+            return 0;
+
+    /// Forcing the filter's output header onto a branch whose input header is not the output one
+    /// would reinstate a constness that branch does not emit, as for UnionStep.
+    const auto & set_key_header = *intersect_or_except->getOutputHeader();
+    for (const auto & input_header : child->getInputHeaders())
+        if (!blocksHaveEqualStructure(*input_header, set_key_header))
+            return 0;
+
+    /// IntersectOrExcept compares whole rows positionally: its entire header is the set key, and
+    /// the pushed filter's output header becomes the new one. Dropping a set-key column coarsens
+    /// the comparison; projecting them all away (e.g. a count() parent) computes the set over zero
+    /// columns and aborts on num_srcs > 0. Consistent renaming or reordering is harmless, so only
+    /// the column count and positional types must be preserved.
+    auto expected_output = filter->getOutputHeader();
+    if (expected_output->columns() != set_key_header.columns())
+        return 0;
+    for (size_t i = 0; i < set_key_header.columns(); ++i)
+    {
+        if (!expected_output->getByPosition(i).type->equals(*set_key_header.getByPosition(i).type))
+            return 0;
+    }
+
+    /// The same width and types are not enough: the new set key must be a permutation of the
+    /// original, so every column resolves to a branch input and each input is used exactly once.
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> output_by_name;
+    for (const auto * out : filter->getExpression().getOutputs())
+        output_by_name.emplace(out->result_name, out);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> used_inputs;
+    for (const auto & col : *expected_output)
+    {
+        auto it = output_by_name.find(col.name);
+        if (it == output_by_name.end())
+            return 0;
+        const auto * input = resolvePassThroughInput(it->second);
+        if (!input || !used_inputs.emplace(input).second)
+            return 0;
+    }
+
+    auto input_headers = child->getInputHeaders();
+
+    for (auto & input_header : input_headers)
+        input_header = expected_output;
+
+    ///                          - Something
+    /// Filter - IntersectExcept - Something
+    ///                          - Something
+
+    child = std::make_unique<IntersectOrExceptStep>(
+        input_headers, intersect_or_except->getOperator(), intersect_or_except->getMaxThreads());
+
+    std::swap(parent, child);
+    std::swap(parent_node->children, child_node->children);
+    std::swap(parent_node->children.front(), child_node->children.front());
+
+    ///                - Filter - Something
+    /// IntersectExcept - Something
+    ///                - Something
+
+    for (size_t i = 1; i < parent_node->children.size(); ++i)
+    {
+        auto & filter_node = nodes.emplace_back();
+        filter_node.children.push_back(parent_node->children[i]);
+        parent_node->children[i] = &filter_node;
+
+        auto new_filter = std::make_unique<FilterStep>(
+            filter_node.children.front()->step->getOutputHeader(),
+            filter->getExpression().clone(),
+            filter->getFilterColumnName(),
+            filter->removesFilterColumn());
+        new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        filter_node.step = std::move(new_filter);
+    }
+
+    ///                - Filter - Something
+    /// IntersectExcept - Filter - Something
+    ///                - Filter - Something
+
+    return 3;
 }
 
 /// Whether a conjunct might fix a column to a single value, and so let a read go in order:
@@ -1699,6 +1852,9 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         return 3;
     }
+
+    if (auto updated_steps = tryPushDownOverIntersectOrExceptStep(parent_node, nodes, child_node))
+        return updated_steps;
 
     /// A filter left above the local fragment (see below) would keep this one from reaching it, while the
     /// remote step gathers every filter in the chain above it. So join the two, and split them together.
