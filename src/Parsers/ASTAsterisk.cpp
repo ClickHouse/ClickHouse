@@ -25,7 +25,6 @@ void formatMatcherExpression(const IAST & expression, WriteBuffer & ostr, const 
     }
     else
     {
-        /// Like the operand of `[]` and `.N`: an operator puts itself in parentheses.
         frame.need_parens = true;
         frame.allow_moving_operators_before_parens = false;
     }
