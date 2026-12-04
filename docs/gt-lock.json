@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T03:44:26.625Z",
+          "updatedAt": "2026-12-04T05:27:32.821Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "es": {
-          "updatedAt": "2026-12-04T03:44:26.057Z",
+          "updatedAt": "2026-12-04T05:27:32.283Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "zh": {
-          "updatedAt": "2026-12-04T03:44:26.470Z",
+          "updatedAt": "2026-12-04T05:27:32.672Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T03:44:26.312Z",
+          "updatedAt": "2026-12-04T05:27:32.520Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ja": {
-          "updatedAt": "2026-12-04T03:44:26.150Z",
+          "updatedAt": "2026-12-04T05:27:32.360Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ru": {
-          "updatedAt": "2026-12-04T03:44:26.391Z",
+          "updatedAt": "2026-12-04T05:27:32.595Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ar": {
-          "updatedAt": "2026-12-04T03:44:26.547Z",
+          "updatedAt": "2026-12-04T05:27:32.747Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ko": {
-          "updatedAt": "2026-12-04T03:44:26.231Z",
+          "updatedAt": "2026-12-04T05:27:32.443Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         }
@@ -86406,47 +86406,47 @@
     },
     {
       "fileId": "aa2cf12758c94e9cc9c6ccdf36c67298cbc02e781bfc8522aedc5d39a5e5cfe9",
-      "versionId": "7fb7e3dfe644418a4db84869530294fe69241a705589eccafa6c1027d4429c2d",
+      "versionId": "28c823e0db09225e3c6d28c576e510cff306a52bc7c304d2fc2bb71441fe3d21",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-11-29T16:01:39.541Z",
-          "fileName": "zh/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "1e48564ff053205feee59b59d30af6c210f4852277d584c694b2b775350e79f1"
-        },
-        "ko": {
-          "updatedAt": "2026-11-29T16:01:39.542Z",
-          "fileName": "ko/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "003315e473997ba056f37bf88f00361cc29c70cc36c54453ede04713a885a44d"
-        },
-        "fr": {
-          "updatedAt": "2026-11-29T16:01:39.543Z",
-          "fileName": "fr/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "c51800e74d02950a96a04aa19f3b77fb248e9bd811e71860dd6280075328a937"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-29T16:01:39.544Z",
-          "fileName": "pt-BR/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "b7efa38bfdad09cb9c7588338dd1d12dce2f6ecc88bd17e1d3e4a577e4f85188"
-        },
         "es": {
-          "updatedAt": "2026-11-29T16:01:39.545Z",
+          "updatedAt": "2026-12-04T05:27:37.515Z",
           "fileName": "es/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "570be86b29aa9d2a4029be0bdcb4f931909f092ff55105afa68ab0c9fec4bcbf"
+          "postProcessHash": "561a54a1712906855f87af73b610fad914512e1754d2449b16d9067fe3a84781"
         },
         "ru": {
-          "updatedAt": "2026-11-29T16:01:39.546Z",
+          "updatedAt": "2026-12-04T05:27:37.520Z",
           "fileName": "ru/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "69d57e816517d5c579e5b02bc85a57ef76519bd9f0beef111ea7432a6e3ce236"
+          "postProcessHash": "5f22626beee4e853565d1bb72a48b5de64bc9adcf34b4069f85ee947c50fdbcb"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T05:27:37.521Z",
+          "fileName": "zh/reference/engines/table-engines/mergetree-family/textindexes.mdx",
+          "postProcessHash": "8828f25a3f7a93e284376b495488b7f861e0bd989a1a02f7c86e5964ca6046f2"
         },
         "ja": {
-          "updatedAt": "2026-11-29T16:01:39.546Z",
+          "updatedAt": "2026-12-04T05:27:37.522Z",
           "fileName": "ja/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "14483a16a56b22f7c0bdf765110459f1d544106067bebdbb01b4b9094ac90a47"
+          "postProcessHash": "cdeb144d5edee43932ead37f533e901e17c6b579e77a6d520b17ff66bf0671a5"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T05:27:37.523Z",
+          "fileName": "ko/reference/engines/table-engines/mergetree-family/textindexes.mdx",
+          "postProcessHash": "ea3d2140ed328bf36ed2aef0c15b75553ae62c5eb43414792c6b47b0dc409a95"
         },
         "ar": {
-          "updatedAt": "2026-11-29T16:01:39.547Z",
+          "updatedAt": "2026-12-04T05:27:37.524Z",
           "fileName": "ar/reference/engines/table-engines/mergetree-family/textindexes.mdx",
-          "postProcessHash": "911dc85e1764ce3aaa11693e58756744bcac8ff04f85bab4ce02893094c2ff83"
+          "postProcessHash": "14ac681b6b6f66a888663aed190e8299d3fe4eddd3d6cfae4762f3636ca4dda8"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T05:27:37.524Z",
+          "fileName": "fr/reference/engines/table-engines/mergetree-family/textindexes.mdx",
+          "postProcessHash": "1bfac22463afe261d95fe3a3a5b5df98329a6973eb0d44d0546c07bd48a766d7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T05:27:37.525Z",
+          "fileName": "pt-BR/reference/engines/table-engines/mergetree-family/textindexes.mdx",
+          "postProcessHash": "ee04141981df3184b5075f941ca2c8424e7b4cd7911101b17f4b7c92dccdf0be"
         }
       },
       "fileName": "reference/engines/table-engines/mergetree-family/textindexes.mdx"

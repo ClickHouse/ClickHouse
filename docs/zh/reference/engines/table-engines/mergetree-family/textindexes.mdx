@@ -629,7 +629,7 @@ ORDER BY tuple();
 该间隔可确保短语不会跨越元素 (这是 [`hasPhrase`](#functions-example-hasphrase) 的要求) ，从而使该函数能够直接从索引读取结果。
 间隔越大，位置数据占用的空间越大。
 不含标记的元素 (空字符串、`NULL`) 不会增加间隔。
-该参数要求 `support_phrase_search = 1`，且不支持 `array` 分词器：在该分词器下，每个元素即为一个标记，短语本身就跨越连续的多个元素。
+该参数要求 `support_phrase_search = 1`。短语永远不会跨越两个元素，使用 `array` 分词器 (每个元素即为一个标记) 时也是如此。
 
 <Warning>
   此参数为实验性功能，仅应用于测试。

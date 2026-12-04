@@ -623,14 +623,14 @@ Lorsqu’il est défini sur `1`, l’index stocke également des données de pos
 Le stockage des positions augmente la taille de l’index sur disque et le coût d’écriture ; il est donc optionnel.
 Le format sur disque n’est pas encore stable ; ce paramètre est donc expérimental et pourrait changer dans une prochaine version.
 La création d’un index avec `support_phrase_search = 1` nécessite donc que le paramètre MergeTree [`allow_experimental_text_index_phrase_search`](/fr/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_phrase_search) soit activé.
-Définissez `support_phrase_search = 0` (la valeur par défaut) pour conserver un stockage reposant uniquement sur des posting lists ; les index de texte créés sans cet argument restent sans positions.
+Définissez `support_phrase_search = 0` (la valeur par défaut) pour conserver un stockage reposant uniquement sur des listes de postings ; les index de texte créés sans cet argument restent sans positions.
 Les positions stockées peuvent être consultées dans la colonne `positions` de la fonction de table [mergeTreeTextIndex](/fr/reference/functions/table-functions/mergeTreeTextIndex).
 
 Pour un index sur une colonne `Array`, les jetons de tous les éléments d’une ligne partagent une même séquence de positions, et le paramètre expérimental `position_increment_gap` (par défaut : `63`, entre `1` et `127`) définit le nombre de positions libres entre deux éléments.
 Cette lacune maintient une expression au sein d’un seul élément, comme l’exige [`hasPhrase`](#functions-example-hasphrase), afin que la fonction soit résolue par des lectures directes depuis l’index.
 Une lacune plus grande augmente la taille des positions.
 Les éléments sans jetons (chaînes vides, `NULL`) n’ajoutent aucune lacune.
-Ce paramètre nécessite `support_phrase_search = 1` et n’est pas pris en charge avec le tokenizer `array` : dans ce cas, chaque élément constitue un seul jeton, et une expression s’étend sur des éléments consécutifs.
+Ce paramètre nécessite `support_phrase_search = 1`. Une expression ne s’étend jamais sur deux éléments, y compris avec le tokenizer `array`, où chaque élément constitue un seul jeton.
 
 <Warning>
   Cet argument est expérimental et ne doit être utilisé que pour des tests.

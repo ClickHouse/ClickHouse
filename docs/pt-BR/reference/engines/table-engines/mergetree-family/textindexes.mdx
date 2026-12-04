@@ -630,7 +630,7 @@ Em um índice sobre uma coluna `Array`, os tokens de todos os elementos de uma l
 A lacuna mantém uma frase dentro de um único elemento, como [`hasPhrase`](#functions-example-hasphrase) exige, de modo que a função possa ser respondida por leituras diretas do índice.
 Uma lacuna maior aumenta o tamanho dos dados de posição.
 Elementos sem tokens (strings vazias, `NULL`) não adicionam lacuna.
-O parâmetro exige `support_phrase_search = 1` e não é compatível com o tokenizador `array`: nesse caso, cada elemento é um único token, e uma frase abrange elementos consecutivos.
+O parâmetro exige `support_phrase_search = 1`. Uma frase nunca abrange dois elementos, nem mesmo com o tokenizador `array`, em que cada elemento é um único token.
 
 <Warning>
   Esse argumento é experimental e deve ser usado apenas para testes.

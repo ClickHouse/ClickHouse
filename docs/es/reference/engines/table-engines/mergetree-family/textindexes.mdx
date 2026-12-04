@@ -630,7 +630,7 @@ En un índice sobre una columna `Array`, los tokens de todos los elementos de un
 El hueco mantiene cada frase dentro de un único elemento, como exige [`hasPhrase`](#functions-example-hasphrase), de modo que la función se resuelve mediante lecturas directas del índice.
 Un hueco mayor aumenta el tamaño de las posiciones.
 Los elementos sin tokens (cadenas vacías, `NULL`) no añaden ningún hueco.
-El parámetro requiere `support_phrase_search = 1` y no es compatible con el tokenizador `array`: con este tokenizador, cada elemento es un único token y una frase abarca elementos consecutivos.
+El parámetro requiere `support_phrase_search = 1`. Una frase nunca abarca dos elementos, tampoco con el tokenizador `array`, en el que cada elemento es un único token.
 
 <Warning>
   Este argumento es experimental y solo debe usarse para pruebas.
