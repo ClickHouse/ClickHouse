@@ -1,6 +1,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/ProcessList.h>
 
 #include <string_view>
@@ -76,6 +77,8 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
 
 BlockIO::~BlockIO()
 {
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     reset();
 }
 

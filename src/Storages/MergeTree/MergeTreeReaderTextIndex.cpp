@@ -282,10 +282,9 @@ void MergeTreeReaderTextIndex::readGranule()
     LOG_TRACE(getLogger("MergeTreeReaderTextIndex"), "Reading text index granule for data part '{}'", data_part->getDataPartStorage().getFullPath());
 
     auto sparse_index_stream = makeTextIndexInputStream(*data_part_info_for_read, index_read_task.index.index->getFileName(), substreams[0], settings, /*expected_buffer_size=*/ std::nullopt);
-    sparse_index_stream->seekToStart();
     resetCursors();
 
-    /// The analysis opens the dictionary and postings streams itself.
+    /// The analysis opens the index stream only on a header cache miss, and the dictionary and postings streams itself.
     MergeTreeIndexInputStreams streams;
     streams[MergeTreeIndexSubstream::Type::Regular] = sparse_index_stream.get();
 
@@ -447,6 +446,7 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index_read_task.index.index->index.name);
 
     /// use_page_cache_lookahead: positions are read in token order, not in file order.
+    /// The file is opened by the first read, so a reader without a phrase search does not open it.
     positions_stream = makeTextIndexInputStream(
         *data_part_info_for_read,
         index_read_task.index.index->getFileName(),
@@ -454,8 +454,6 @@ void MergeTreeReaderTextIndex::initializePositionsStream()
         settings,
         /*expected_buffer_size=*/ std::nullopt,
         /*use_page_cache_lookahead=*/ false);
-
-    positions_stream->seekToStart();
 }
 
 size_t MergeTreeReaderTextIndex::readRows(
