@@ -1,0 +1,526 @@
+#include <Storages/BigQuery/BigQueryStorageReadClient.h>
+
+#if USE_BIGQUERY_STORAGE_API
+
+#include <IO/HTTPHeaderEntries.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
+#include <Interpreters/Context.h>
+#include <Common/Exception.h>
+#include <Common/HTTPHeaderFilter.h>
+#include <Common/ProfileEvents.h>
+#include <Common/RemoteHostFilter.h>
+#include <Common/config_version.h>
+
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
+#include <Poco/URI.h>
+
+#include <google/cloud/bigquery/storage/v1/storage.grpc.pb.h>
+#include <grpcpp/channel.h>
+#include <grpcpp/client_context.h>
+#include <grpcpp/create_channel.h>
+#include <grpcpp/security/credentials.h>
+#include <grpcpp/support/channel_arguments.h>
+
+#include <fmt/format.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <mutex>
+
+namespace ProfileEvents
+{
+    extern const Event BigQueryStorageReadSessions;
+    extern const Event BigQueryStorageReadEstimatedBytesScanned;
+    extern const Event BigQueryStorageReadStreams;
+    extern const Event BigQueryStorageReadStreamResumptions;
+    extern const Event BigQueryStorageReadReceivedBytes;
+}
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int ACCESS_DENIED;
+    extern const int AUTHENTICATION_FAILED;
+    extern const int BAD_ARGUMENTS;
+    extern const int NETWORK_ERROR;
+    extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+}
+
+namespace bigquery_storage = google::cloud::bigquery::storage::v1;
+
+namespace
+{
+
+/// The server may take long to plan a session over a large table; this is the timeout of the Google clients.
+constexpr auto CREATE_READ_SESSION_TIMEOUT = std::chrono::seconds(600);
+
+/// The server does not split a session into more streams than this.
+constexpr size_t MAX_STREAM_COUNT = 1000;
+
+/// A stream that breaks is reopened at the row it stopped at. This is how many times in a row it may break
+/// without having returned a single response in between.
+constexpr size_t MAX_STREAM_FAILURES_WITHOUT_PROGRESS = 5;
+constexpr auto STREAM_RETRY_INITIAL_BACKOFF = std::chrono::milliseconds(100);
+constexpr auto STREAM_RETRY_MAX_BACKOFF = std::chrono::seconds(10);
+
+const char * statusCodeName(grpc::StatusCode code)
+{
+    switch (code)
+    {
+        case grpc::StatusCode::OK: return "OK";
+        case grpc::StatusCode::CANCELLED: return "CANCELLED";
+        case grpc::StatusCode::UNKNOWN: return "UNKNOWN";
+        case grpc::StatusCode::INVALID_ARGUMENT: return "INVALID_ARGUMENT";
+        case grpc::StatusCode::DEADLINE_EXCEEDED: return "DEADLINE_EXCEEDED";
+        case grpc::StatusCode::NOT_FOUND: return "NOT_FOUND";
+        case grpc::StatusCode::ALREADY_EXISTS: return "ALREADY_EXISTS";
+        case grpc::StatusCode::PERMISSION_DENIED: return "PERMISSION_DENIED";
+        case grpc::StatusCode::UNAUTHENTICATED: return "UNAUTHENTICATED";
+        case grpc::StatusCode::RESOURCE_EXHAUSTED: return "RESOURCE_EXHAUSTED";
+        case grpc::StatusCode::FAILED_PRECONDITION: return "FAILED_PRECONDITION";
+        case grpc::StatusCode::ABORTED: return "ABORTED";
+        case grpc::StatusCode::OUT_OF_RANGE: return "OUT_OF_RANGE";
+        case grpc::StatusCode::UNIMPLEMENTED: return "UNIMPLEMENTED";
+        case grpc::StatusCode::INTERNAL: return "INTERNAL";
+        case grpc::StatusCode::UNAVAILABLE: return "UNAVAILABLE";
+        case grpc::StatusCode::DATA_LOSS: return "DATA_LOSS";
+        default: return "UNKNOWN";
+    }
+}
+
+int errorCodeOfStatus(grpc::StatusCode code)
+{
+    switch (code)
+    {
+        case grpc::StatusCode::PERMISSION_DENIED: return ErrorCodes::ACCESS_DENIED;
+        case grpc::StatusCode::UNAUTHENTICATED: return ErrorCodes::AUTHENTICATION_FAILED;
+        case grpc::StatusCode::UNAVAILABLE:
+        case grpc::StatusCode::DEADLINE_EXCEEDED: return ErrorCodes::NETWORK_ERROR;
+        default: return ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+    }
+}
+
+/// A broken connection ends a stream with one of these, and the stream can be continued in a new call.
+/// The messages are the ones the Google clients resume a stream on.
+bool isStreamResumable(const grpc::Status & status)
+{
+    if (status.error_code() == grpc::StatusCode::UNAVAILABLE)
+        return true;
+    if (status.error_code() == grpc::StatusCode::INTERNAL)
+    {
+        const auto & message = status.error_message();
+        return message.contains("RST_STREAM") || message.contains("Received unexpected EOS on DATA frame from server");
+    }
+    return false;
+}
+
+/// The value of a parameter in the `x-goog-request-params` header, which routes a request, is URL-encoded.
+String encodeRequestParam(const String & value)
+{
+    String encoded;
+    Poco::URI::encode(value, "/?#@!$&'()*+,;=:", encoded);
+    return encoded;
+}
+
+/// The project of a service account, from its key. An empty string if the key does not name it.
+String projectOfServiceAccountKey(const String & service_account_key)
+{
+    try
+    {
+        Poco::JSON::Parser parser;
+        auto object = parser.parse(service_account_key).extract<Poco::JSON::Object::Ptr>();
+        if (object && object->has("project_id"))
+            return object->getValue<String>("project_id");
+    }
+    catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
+    {
+        /// A key that is not valid JSON is reported when a token is requested with it.
+    }
+    return {};
+}
+
+}
+
+struct BigQueryStorageReadClient::Channel
+{
+    std::shared_ptr<grpc::Channel> channel;
+    std::unique_ptr<bigquery_storage::BigQueryRead::Stub> stub;
+};
+
+BigQueryStorageReadClient::BigQueryStorageReadClient(
+    const BigQueryConfiguration & configuration_, ContextPtr context_, std::shared_ptr<BigQueryTokenProvider> token_provider_)
+    : configuration(configuration_)
+    , context(std::move(context_))
+    , token_provider(std::move(token_provider_))
+    , log(getLogger("BigQueryStorageReadClient"))
+{
+    const String url = configuration.getStorageApiUrl();
+    if (url.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The endpoint of the BigQuery Storage Read API is not known, because `base_url` is not the Google endpoint: "
+            "specify it with the `storage_api_url` argument, or disable the setting `bigquery_use_storage_read_api`");
+
+    Poco::URI uri(url);
+    /// Enforce `remote_url_allow_hosts` before any connection is established: gRPC connects by itself.
+    context->getRemoteHostFilter().checkURL(uri);
+
+    use_tls = uri.getScheme() == "https";
+    if (use_tls)
+    {
+        /// The CA certificates configured for the HTTPS clients of the server (a file with certificates in the
+        /// PEM format) are trusted here as well, so that the two APIs of BigQuery are verified the same way.
+        /// Without them gRPC uses the certificates of the system.
+        const String ca_config = context->getConfigRef().getString("openSSL.client.caConfig", "");
+        if (!ca_config.empty() && std::filesystem::is_regular_file(ca_config))
+        {
+            ReadBufferFromFile in(ca_config);
+            readStringUntilEOF(root_certificates, in);
+        }
+    }
+    const auto & host = uri.getHost();
+    /// An IPv6 address is enclosed in brackets in a gRPC target.
+    target = (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, uri.getPort()) : fmt::format("{}:{}", host, uri.getPort());
+
+    /// A session is created in, and billed to, a project where the caller may create sessions, which is not
+    /// necessarily the project of the table: reading a public dataset is billed to the reader.
+    if (!configuration.billing_project.empty())
+        parent_project = configuration.billing_project;
+    else if (configuration.credentials_kind == BigQueryConfiguration::CredentialsKind::ServiceAccountKey)
+        parent_project = projectOfServiceAccountKey(String(configuration.service_account_key));
+    if (parent_project.empty())
+        parent_project = configuration.project;
+}
+
+BigQueryStorageReadClient::~BigQueryStorageReadClient() = default;
+
+std::shared_ptr<BigQueryStorageReadClient::Channel> BigQueryStorageReadClient::createChannel() const
+{
+    grpc::ChannelArguments arguments;
+    /// A response with rows can be up to 100 MiB plus the overhead of the message.
+    arguments.SetMaxReceiveMessageSize(-1);
+    arguments.SetUserAgentPrefix(fmt::format("ClickHouse/{}", VERSION_STRING));
+    /// Channels to one target share their connections by default, and all the streams of a query would then be
+    /// multiplexed over a single connection, which limits the throughput to what one connection gives.
+    arguments.SetInt(GRPC_ARG_USE_LOCAL_SUBCHANNEL_POOL, 1);
+
+    std::shared_ptr<grpc::ChannelCredentials> credentials;
+    if (use_tls)
+    {
+        grpc::SslCredentialsOptions options;
+        options.pem_root_certs = root_certificates;
+        credentials = grpc::SslCredentials(options);
+    }
+    else
+        credentials = grpc::InsecureChannelCredentials();
+
+    auto result = std::make_shared<Channel>();
+    result->channel = grpc::CreateCustomChannel(target, credentials, arguments);
+    result->stub = bigquery_storage::BigQueryRead::NewStub(result->channel);
+    return result;
+}
+
+namespace
+{
+
+/// The headers of a call: the access token, the project for the quota, and the parameters the request is routed by.
+void addCallMetadata(
+    grpc::ClientContext & call,
+    const BigQueryConfiguration & configuration,
+    const ContextPtr & context,
+    BigQueryTokenProvider & token_provider,
+    bool force_new_token,
+    const String & request_params)
+{
+    HTTPHeaderEntries headers;
+    headers.emplace_back("authorization", fmt::format("Bearer {}", token_provider.getToken(context, force_new_token)));
+    if (!configuration.billing_project.empty())
+        headers.emplace_back("x-goog-user-project", configuration.billing_project);
+    headers.emplace_back("x-goog-request-params", request_params);
+
+    /// The same check as for the headers of the REST requests.
+    context->getHTTPHeaderFilter().checkHeaders(headers);
+
+    for (const auto & header : headers)
+        call.AddMetadata(header.name, String(std::string_view(header.value)));
+}
+
+}
+
+BigQueryReadSession BigQueryStorageReadClient::createReadSession(
+    const Names & selected_fields, const String & row_restriction, size_t max_stream_count) const
+{
+    const String table_path = fmt::format("projects/{}/datasets/{}/tables/{}", configuration.project, configuration.dataset, configuration.table);
+
+    bigquery_storage::CreateReadSessionRequest request;
+    request.set_parent(fmt::format("projects/{}", parent_project));
+    request.set_max_stream_count(static_cast<int>(std::min(max_stream_count, MAX_STREAM_COUNT)));
+
+    auto & session = *request.mutable_read_session();
+    session.set_table(table_path);
+    session.set_data_format(bigquery_storage::DataFormat::ARROW);
+    auto & read_options = *session.mutable_read_options();
+    for (const auto & field : selected_fields)
+        read_options.add_selected_fields(field);
+    if (!row_restriction.empty())
+        read_options.set_row_restriction(row_restriction);
+
+    auto channel = createChannel();
+    const String request_params = "read_session.table=" + encodeRequestParam(table_path);
+
+    bigquery_storage::ReadSession response;
+    grpc::Status status;
+    auto do_request = [&](bool force_new_token)
+    {
+        grpc::ClientContext call;
+        call.set_deadline(std::chrono::system_clock::now() + CREATE_READ_SESSION_TIMEOUT);
+        addCallMetadata(call, configuration, context, *token_provider, force_new_token, request_params);
+        response.Clear();
+        status = channel->stub->CreateReadSession(&call, request, &response);
+    };
+
+    do_request(/*force_new_token*/ false);
+    if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED && token_provider->canRefresh())
+    {
+        /// The cached token could have expired, retry once with a fresh one.
+        LOG_DEBUG(log, "Retrying the creation of a BigQuery read session with a fresh token");
+        do_request(/*force_new_token*/ true);
+    }
+
+    if (status.error_code() == grpc::StatusCode::PERMISSION_DENIED)
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot create a BigQuery read session for the table `{}.{}.{}` in the project '{}': {}. "
+            "Reading through the BigQuery Storage Read API requires the permission `bigquery.readsessions.create` "
+            "(the role `roles/bigquery.readSessionUser`) in the project the session is created in and billed to, "
+            "in addition to the permission to read the table. That project is the `billing_project` argument if it is "
+            "specified, otherwise the project of the service account key, otherwise the project of the table; "
+            "a table of another project, such as a public dataset, needs `billing_project`. "
+            "To read with the `tabledata.list` method instead, which needs no additional permission "
+            "but is slow, disable the setting `bigquery_use_storage_read_api`",
+            configuration.project, configuration.dataset, configuration.table, parent_project, status.error_message());
+
+    if (!status.ok())
+        throw Exception(
+            errorCodeOfStatus(status.error_code()),
+            "Cannot create a BigQuery read session for the table `{}.{}.{}` in the project '{}': {}: {}",
+            configuration.project, configuration.dataset, configuration.table, parent_project,
+            statusCodeName(status.error_code()), status.error_message());
+
+    if (!response.has_arrow_schema())
+        throw Exception(
+            ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+            "The BigQuery read session '{}' has no Arrow schema", response.name());
+
+    BigQueryReadSession result;
+    result.name = response.name();
+    result.arrow_schema = std::move(*response.mutable_arrow_schema()->mutable_serialized_schema());
+    result.estimated_total_bytes_scanned = response.estimated_total_bytes_scanned();
+    result.estimated_row_count = response.estimated_row_count();
+    result.streams.reserve(response.streams_size());
+    for (const auto & stream : response.streams())
+        result.streams.push_back(stream.name());
+
+    ProfileEvents::increment(ProfileEvents::BigQueryStorageReadSessions);
+    ProfileEvents::increment(ProfileEvents::BigQueryStorageReadStreams, result.streams.size());
+    if (result.estimated_total_bytes_scanned > 0)
+        ProfileEvents::increment(ProfileEvents::BigQueryStorageReadEstimatedBytesScanned, static_cast<UInt64>(result.estimated_total_bytes_scanned));
+
+    return result;
+}
+
+struct BigQueryStorageReadClient::Stream::Impl
+{
+    Impl(const BigQueryStorageReadClient & client_, String stream_name_)
+        : configuration(client_.configuration)
+        , context(client_.context)
+        , token_provider(client_.token_provider)
+        , channel(client_.createChannel())
+        , stream_name(std::move(stream_name_))
+        , request_params("read_stream=" + encodeRequestParam(stream_name))
+        , log(client_.log)
+    {
+    }
+
+    ~Impl()
+    {
+        /// A call has to be finished; one that is not read to the end is cancelled first.
+        if (reader)
+        {
+            std::shared_ptr<grpc::ClientContext> context_to_cancel;
+            {
+                std::lock_guard lock(mutex);
+                context_to_cancel = call_context;
+            }
+            if (context_to_cancel)
+                context_to_cancel->TryCancel();
+            reader->Finish();
+        }
+    }
+
+    /// Opens the call at the row the stream has been read to.
+    void open(bool force_new_token)
+    {
+        auto new_call_context = std::make_shared<grpc::ClientContext>();
+        addCallMetadata(*new_call_context, configuration, context, *token_provider, force_new_token, request_params);
+
+        bigquery_storage::ReadRowsRequest request;
+        request.set_read_stream(stream_name);
+        request.set_offset(offset);
+
+        {
+            std::lock_guard lock(mutex);
+            call_context = new_call_context;
+            /// `cancel` could have been called before the call was published, and then it found nothing to abort.
+            if (cancelled)
+                new_call_context->TryCancel();
+        }
+        reader = channel->stub->ReadRows(new_call_context.get(), request);
+    }
+
+    /// Finishes the call and returns its status.
+    grpc::Status finish()
+    {
+        auto status = reader->Finish();
+        reader.reset();
+        std::lock_guard lock(mutex);
+        call_context.reset();
+        return status;
+    }
+
+    bool isCancelled()
+    {
+        std::lock_guard lock(mutex);
+        return cancelled;
+    }
+
+    /// Waits before the stream is reopened. Returns false if the stream was cancelled meanwhile.
+    bool waitBeforeRetry(std::chrono::milliseconds duration)
+    {
+        std::unique_lock lock(mutex);
+        return !cancel_event.wait_for(lock, duration, [this]() TSA_REQUIRES(mutex) { return cancelled; });
+    }
+
+    const BigQueryConfiguration configuration;
+    const ContextPtr context;
+    const std::shared_ptr<BigQueryTokenProvider> token_provider;
+    const std::shared_ptr<Channel> channel;
+    const String stream_name;
+    const String request_params;
+    const LoggerPtr log;
+
+    /// The number of rows received: where to continue the stream from when it breaks.
+    Int64 offset = 0;
+    bool finished = false;
+    size_t failures_without_progress = 0;
+    bool retried_with_new_token = false;
+
+    std::mutex mutex;
+    std::condition_variable cancel_event;
+    bool cancelled TSA_GUARDED_BY(mutex) = false;
+    /// The context of the call while it is open, for the cancellation from another thread.
+    std::shared_ptr<grpc::ClientContext> call_context TSA_GUARDED_BY(mutex);
+    std::unique_ptr<grpc::ClientReader<bigquery_storage::ReadRowsResponse>> reader;
+};
+
+BigQueryStorageReadClient::Stream::Stream(const BigQueryStorageReadClient & client_, String stream_name_)
+    : impl(std::make_unique<Impl>(client_, std::move(stream_name_)))
+{
+}
+
+BigQueryStorageReadClient::Stream::~Stream() = default;
+
+bool BigQueryStorageReadClient::Stream::read(String & record_batch)
+{
+    bool force_new_token = false;
+    while (!impl->finished)
+    {
+        if (impl->isCancelled())
+            return false;
+
+        if (!impl->reader)
+        {
+            impl->open(force_new_token);
+            force_new_token = false;
+        }
+
+        bigquery_storage::ReadRowsResponse response;
+        if (impl->reader->Read(&response))
+        {
+            impl->failures_without_progress = 0;
+            impl->retried_with_new_token = false;
+            impl->offset += response.row_count();
+            /// A response may carry no rows, only the statistics of the stream.
+            if (!response.has_arrow_record_batch() || response.arrow_record_batch().serialized_record_batch().empty())
+                continue;
+            record_batch = std::move(*response.mutable_arrow_record_batch()->mutable_serialized_record_batch());
+            ProfileEvents::increment(ProfileEvents::BigQueryStorageReadReceivedBytes, record_batch.size());
+            return true;
+        }
+
+        const auto status = impl->finish();
+        if (status.ok())
+        {
+            impl->finished = true;
+            break;
+        }
+
+        /// The call is aborted when the query is cancelled, which is not an error of the stream.
+        if (impl->isCancelled())
+            return false;
+
+        if (status.error_code() == grpc::StatusCode::UNAUTHENTICATED && impl->token_provider->canRefresh() && !impl->retried_with_new_token)
+        {
+            /// A stream that is continued after a break may find the cached token expired.
+            impl->retried_with_new_token = true;
+            force_new_token = true;
+            continue;
+        }
+
+        ++impl->failures_without_progress;
+        if (!isStreamResumable(status) || impl->failures_without_progress > MAX_STREAM_FAILURES_WITHOUT_PROGRESS)
+            throw Exception(
+                errorCodeOfStatus(status.error_code()),
+                "Cannot read the BigQuery stream '{}' at the row {}: {}: {}",
+                impl->stream_name, impl->offset, statusCodeName(status.error_code()), status.error_message());
+
+        const auto backoff = std::min<std::chrono::milliseconds>(
+            STREAM_RETRY_INITIAL_BACKOFF * (1ULL << (impl->failures_without_progress - 1)), STREAM_RETRY_MAX_BACKOFF);
+        LOG_DEBUG(
+            impl->log, "The BigQuery stream '{}' broke at the row {} ({}: {}), it will be continued in {} ms",
+            impl->stream_name, impl->offset, statusCodeName(status.error_code()), status.error_message(), backoff.count());
+        ProfileEvents::increment(ProfileEvents::BigQueryStorageReadStreamResumptions);
+        if (!impl->waitBeforeRetry(backoff))
+            return false;
+    }
+    return false;
+}
+
+void BigQueryStorageReadClient::Stream::cancel() noexcept
+{
+    /// Runs in parallel with `read`, which blocks inside the call. The mutex covers only the handover, never the
+    /// call itself, and the copy keeps the context alive for the duration of `TryCancel`.
+    std::shared_ptr<grpc::ClientContext> context_to_cancel;
+    {
+        std::lock_guard lock(impl->mutex);
+        impl->cancelled = true;
+        context_to_cancel = impl->call_context;
+    }
+    impl->cancel_event.notify_all();
+    if (context_to_cancel)
+        context_to_cancel->TryCancel();
+}
+
+std::unique_ptr<BigQueryStorageReadClient::Stream> BigQueryStorageReadClient::readStream(const String & stream_name) const
+{
+    return std::make_unique<Stream>(*this, stream_name);
+}
+
+}
+
+#endif

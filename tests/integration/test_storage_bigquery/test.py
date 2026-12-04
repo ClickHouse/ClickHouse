@@ -1,10 +1,17 @@
 import json
 import os
+import socket
+import sys
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.mock_servers import start_mock_servers
+
+script_dir = os.path.dirname(os.path.realpath(__file__))
+if script_dir not in sys.path:
+    sys.path.append(script_dir)
+import bigquery_storage_mock
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -62,8 +69,17 @@ Fi+vmHCH4O3yRMexoG4CYA==
 """
 
 
+# The mock of the BigQuery Storage Read API (a gRPC service that returns Arrow record batches). It needs
+# `grpcio` and `pyarrow`, which the image of the server does not have, so it runs in the process of the
+# test, and the server reaches it by the address of this host.
+storage_mock = None
+storage_api_url = None
+
+
 @pytest.fixture(scope="module", autouse=True)
 def started_cluster():
+    global storage_mock, storage_api_url
+    storage_server = None
     try:
         cluster.start()
         start_mock_servers(
@@ -71,8 +87,14 @@ def started_cluster():
             os.path.dirname(__file__),
             [("bigquery_mock_server.py", "node", MOCK_PORT)],
         )
+        storage_server, storage_mock, storage_port = bigquery_storage_mock.start_server()
+        storage_api_url = (
+            f"http://{socket.gethostbyname(socket.gethostname())}:{storage_port}"
+        )
         yield cluster
     finally:
+        if storage_server:
+            storage_server.stop(None)
         cluster.shutdown()
 
 
@@ -1684,3 +1706,194 @@ def test_sync_remote_read_fans_out_to_max_distributed_connections():
         },
     )
     assert "Resize 1 → 2" in plan, plan
+
+
+# The settings of a query that reads through the Storage Read API. The mock splits a table into at most 3
+# streams, so 4 threads ask for more streams than there are.
+STORAGE_READ = {
+    "bigquery_use_storage_read_api": 1,
+    "max_threads": 4,
+    "max_threads_min_free_memory_per_thread": 0,
+}
+
+
+def bq_storage(table, creds=f"access_token = '{ACCESS_TOKEN}'", extra=""):
+    return bq(table, creds=f"{creds}, storage_api_url = '{storage_api_url}'{extra}")
+
+
+def test_storage_read_api_same_result():
+    # A table has the same content through both APIs: every type, NULLs, arrays, records (a NULL record
+    # too), and GEOGRAPHY, which comes as WKT text in Arrow as well.
+    storage_mock.reset()
+    for table in ("test_types", "test_nested_rec", "test_geo", "test_paging"):
+        query = f"SELECT * FROM {bq_storage(table)} ORDER BY i FORMAT TSV"
+        assert node.query(query, settings=STORAGE_READ) == node.query(query), table
+
+    # The session is created in the project of the table when nothing else names a project, and the
+    # requests are routed by the table and by the stream.
+    table_path = f"projects/{PROJECT}/datasets/{DATASET}/tables/test_types"
+    request = storage_mock.create_requests[0]
+    assert request["parent"] == f"projects/{PROJECT}"
+    assert request["table"] == table_path
+    assert request["max_stream_count"] == 4
+    assert request["request_params"] == "read_session.table=" + table_path.replace(
+        "/", "%2F"
+    )
+    assert request["user_project"] is None
+    request = storage_mock.read_requests[0]
+    assert request["request_params"] == "read_stream=" + request["read_stream"].replace(
+        "/", "%2F"
+    )
+
+    # A column declared as a `Tuple` without `Nullable` for a NULLABLE record gets the defaults for a NULL.
+    engine = bq_storage("test_nested_rec").replace("bigquery(", "BigQuery(", 1)
+    node.query("DROP TABLE IF EXISTS bq_storage_declared")
+    node.query(
+        f"CREATE TABLE bq_storage_declared (i Int64, parent Tuple(child Tuple(x Int64))) ENGINE = {engine}"
+    )
+    assert (
+        node.query(
+            "SELECT * FROM bq_storage_declared ORDER BY i", settings=STORAGE_READ
+        )
+        == "1\t((5))\n2\t((0))\n"
+    )
+    node.query("DROP TABLE bq_storage_declared")
+
+    # The list of the columns of a wide table does not have to fit into a URL here.
+    assert (
+        node.query(f"SELECT * FROM {bq_storage('test_wide')}", settings=STORAGE_READ)
+        == "\t".join(["1"] * 41) + "\n"
+    )
+
+
+def test_storage_read_api_pushdown():
+    storage_mock.reset()
+    query = (
+        f"SELECT s FROM {bq_storage('test_paging')} WHERE i >= 7 AND s != 'value8' "
+        r"AND s NOT IN ('it''s a\\b') AND length(s) > 0 ORDER BY i"
+    )
+    restriction = r"(`i` >= 7) AND (`s` != 'value8') AND (`s` IS NULL OR `s` NOT IN ('it\'s a\\b'))"
+
+    # Only the columns of the query are read, and the conditions that BigQuery evaluates the same way are
+    # sent to it. The mock does not apply them, and the result shows that ClickHouse still does.
+    assert node.query(query, settings=STORAGE_READ) == "value7\nvalue9\n"
+    request = storage_mock.create_requests[-1]
+    assert sorted(request["selected_fields"]) == ["i", "s"]
+    assert request["row_restriction"] == restriction
+
+    plan = node.query(f"EXPLAIN actions = 1 {query} FORMAT TSVRaw", settings=STORAGE_READ)
+    assert f"Row restriction: {restriction}\n" in plan, plan
+
+    settings = dict(STORAGE_READ, bigquery_storage_read_api_filter_push_down=0)
+    assert node.query(query, settings=settings) == "value7\nvalue9\n"
+    assert storage_mock.create_requests[-1]["row_restriction"] == ""
+
+    # The conditions on the other types.
+    plan = node.query(
+        f"EXPLAIN actions = 1 SELECT i FROM {bq_storage('test_types')} WHERE "
+        "fl < 10 AND d = '2024-01-02' AND ts > '2024-01-01 00:00:00' "
+        "AND dt <= toDateTime64('2024-01-02 03:04:05.5', 3, 'UTC') "
+        "AND NOT flag AND num IN (1, 2.5) AND bignum >= 3 AND (i = 1 OR s IS NULL) "
+        # These are not sent: a decimal is compared with a floating-point number as a floating-point
+        # number, a date with a time by a conversion of its own, and the arrays, the records and the
+        # functions of a column are not comparisons of a column with a constant.
+        "AND num > 0.5 AND d < now() AND has(arr, 1) AND rec.x = 1 AND lower(s) = 'hello' FORMAT TSVRaw",
+        settings=STORAGE_READ,
+    )
+    assert (
+        "Row restriction: (`fl` < CAST('10' AS FLOAT64)) AND (`d` = DATE '2024-01-02') "
+        "AND (`ts` > TIMESTAMP '2024-01-01 00:00:00.000000+00') "
+        "AND (`dt` <= DATETIME '2024-01-02 03:04:05.500000') AND (NOT (`flag`)) "
+        "AND (`num` IS NOT NULL AND `num` IN (NUMERIC '1', NUMERIC '2.5')) "
+        "AND (`bignum` >= BIGNUMERIC '3') AND ((`i` = 1) OR (`s` IS NULL))\n" in plan
+    ), plan
+
+
+def test_storage_read_api_streams():
+    # The 10 rows are split into 3 streams of record batches of 2 rows. Every stream breaks once after its
+    # first record batch, and is continued from the row it stopped at.
+    storage_mock.reset()
+    storage_mock.break_streams_once = True
+    assert (
+        node.query(
+            f"SELECT count(), sum(i) FROM {bq_storage('test_paging')}",
+            settings=STORAGE_READ,
+        )
+        == "10\t45\n"
+    )
+    offsets = {}
+    for request in storage_mock.read_requests:
+        offsets.setdefault(request["read_stream"], []).append(request["offset"])
+    assert sorted(offsets.values()) == [[0, 2], [0, 2], [0, 2]]
+
+    # A query that needs only a few rows does not have to read the streams to the end.
+    result = node.query(
+        f"SELECT i FROM {bq_storage('test_paging')} LIMIT 1", settings=STORAGE_READ
+    )
+    assert result.count("\n") == 1
+
+
+def test_storage_read_api_project():
+    # The project the session is created in and billed to is `billing_project`, otherwise the project of
+    # the service account, otherwise the project of the table.
+    storage_mock.reset()
+    billed = bq_storage("test_paging", extra=", billing_project = 'billing-project'")
+    assert node.query(f"SELECT count() FROM {billed}", settings=STORAGE_READ) == "10\n"
+    assert storage_mock.create_requests[-1]["parent"] == "projects/billing-project"
+    assert storage_mock.create_requests[-1]["user_project"] == "billing-project"
+
+    key = json.loads(service_account_key())
+    key["project_id"] = "account-project"
+    with_key = bq_storage(
+        "test_paging", creds="service_account_key = " + sql_str(json.dumps(key))
+    )
+    assert node.query(f"SELECT count() FROM {with_key}", settings=STORAGE_READ) == "10\n"
+    assert storage_mock.create_requests[-1]["parent"] == "projects/account-project"
+
+    # The permission to create read sessions is a separate one, and the error says which and where.
+    denied_project = bigquery_storage_mock.DENIED_PROJECT
+    denied = bq_storage(
+        "test_paging", extra=f", billing_project = '{denied_project}'"
+    )
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {denied}", settings=STORAGE_READ
+    )
+    assert "ACCESS_DENIED" in error
+    assert "bigquery.readsessions.create" in error
+    assert "roles/bigquery.readSessionUser" in error
+    assert f"in the project '{denied_project}'" in error
+
+
+def test_storage_read_api_errors():
+    storage_mock.reset()
+
+    # The endpoint of the Storage Read API is not derived from a custom `base_url`.
+    error = node.query_and_get_error(
+        f"SELECT * FROM {bq('test_paging')}", settings=STORAGE_READ
+    )
+    assert "BAD_ARGUMENTS" in error and "storage_api_url" in error
+
+    # RANGE has no conversion from its Arrow form; the other columns of such a table are readable.
+    error = node.query_and_get_error(
+        f"SELECT * FROM {bq_storage('test_range')}", settings=STORAGE_READ
+    )
+    assert "NOT_IMPLEMENTED" in error and "RANGE" in error
+    assert (
+        node.query(
+            f"SELECT i FROM {bq_storage('test_range')} ORDER BY i",
+            settings=STORAGE_READ,
+        )
+        == "1\n2\n"
+    )
+
+    # The table is read as it is when the session is created. If a column has got another type since the
+    # query was analyzed, its values are not converted to the type the query expects.
+    schema = json.loads(json.dumps(bigquery_storage_mock.rest_mock.PAGING_SCHEMA))
+    schema[0]["type"] = "STRING"
+    storage_mock.set_schema("test_paging", schema)
+    error = node.query_and_get_error(
+        f"SELECT i FROM {bq_storage('test_paging')}", settings=STORAGE_READ
+    )
+    assert "INCORRECT_DATA" in error
+    assert "changed between query analysis and execution" in error
+    storage_mock.reset()
