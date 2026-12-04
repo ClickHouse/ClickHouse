@@ -353,7 +353,22 @@ struct BinaryOperation
             }
             else
             {
-                if constexpr (disable_vectorization)
+                if constexpr (requires (B x) { Op::isValidSecondArgument(x); })
+                {
+                    /// The second argument is checked after the loop.
+                    bool all_valid = true;
+                    for (size_t i = 0; i < size; ++i)
+                    {
+                        all_valid &= Op::isValidSecondArgument(b[i]);
+                        if constexpr (op_case == OpCase::Vector)
+                            c[i] = Op::template applyUnchecked<ResultType>(a[i], b[i]);
+                        else
+                            c[i] = Op::template applyUnchecked<ResultType>(*a, b[i]);
+                    }
+                    if (!all_valid)
+                        Op::throwInvalidSecondArgument();
+                }
+                else if constexpr (disable_vectorization)
                 {
                     #pragma clang loop vectorize(disable)
                     for (size_t i = 0; i < size; ++i)
