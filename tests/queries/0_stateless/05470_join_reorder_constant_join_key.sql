@@ -135,14 +135,15 @@ SELECT 'constant against a column with an NDV', count() FROM (EXPLAIN PLAN
 WHERE explain ILIKE '%Selectivity: estimated (NDV) 1';
 
 -- An `ANY` join keeps one row per row of its preserved side, also on a constant key, so the join above it builds from it.
+-- `query_plan_remove_unused_joins = 0` keeps the `ANY` join, whose right side is not read.
 SELECT 'any join', countIf(explain ILIKE '%Output rows: estimated 1.00 thousand%'), countIf(explain ILIKE '%tp[%] ⋈ (s)%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT w.k AS k FROM w ANY LEFT JOIN r ON r.src = w.src) AS s JOIN tp ON tp.k = s.k
-    SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0);
+    SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0, query_plan_remove_unused_joins = 0);
 
 SELECT 'any join, greedy', countIf(explain ILIKE '%Output rows: estimated 1.00 thousand%'), countIf(explain ILIKE '%tp[%] ⋈ (s)%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT w.k AS k FROM w ANY LEFT JOIN r ON r.src = w.src) AS s JOIN tp ON tp.k = s.k
     SETTINGS query_plan_join_swap_table = 'auto', query_plan_convert_any_join_to_semi_or_anti_join = 0,
-        query_plan_optimize_join_order_algorithm = 'greedy');
+        query_plan_optimize_join_order_algorithm = 'greedy', query_plan_remove_unused_joins = 0);
 
 -- A semi join on a constant key, reordered with the other joins, does not multiply rows either: it keeps the key-join cost.
 SELECT 'semi join', count() FROM (EXPLAIN PLAN
