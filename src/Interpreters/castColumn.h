@@ -2,6 +2,7 @@
 
 #include <Core/ColumnWithTypeAndName.h>
 #include <Functions/CastOverloadResolver.h>
+#include <Common/PODArray_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <mutex>
@@ -44,6 +45,11 @@ ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePt
 /// a NULL, which then matches another NULL. Any other type uses the plain `CAST`.
 ColumnPtr castColumnToCommonType(const ColumnWithTypeAndName & arg, const DataTypePtr & type);
 ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
+/// Cast to `type` the rows of `arg` where `selected` is 1, and leave the default value of `type` in the other rows. A conditional function
+/// evaluates a branch only for the rows that take it, and the other rows hold a placeholder. The conversion of a text to a
+/// `FixedString(N, 'representation')` raises an error on the empty placeholder, so convert only the rows that the result takes.
+/// Any other type uses `castColumn` for all rows, as the conversion of a placeholder is harmless.
+ColumnPtr castColumnForSelectedRows(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const PaddedPODArray<UInt8> & selected);
 
 /// Accurately cast the non-NULL rows of a materialized column to a non-nullable type. The NULL rows are those
 /// of `getOuterNullMap`, and a column without them converts as a whole. Preserve row positions and leave

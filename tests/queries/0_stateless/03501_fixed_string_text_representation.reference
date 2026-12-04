@@ -350,3 +350,14 @@ AKb	target
 -- IN a Set table with a composite key that holds a String
 -- ALTER a FixedString key to LowCardinality(FixedString)
 ab	LowCardinality(FixedString(2))
+-- Short-circuit of a conditional function converts only the rows that the result takes
+6162
+6364
+6162
+6162
+6162
+6364
+6162
+6364
+6162
+6364

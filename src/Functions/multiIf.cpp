@@ -11,6 +11,7 @@
 #include <Columns/MaskOperations.h>
 #include <Core/Settings.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Columns/IColumn.h>
@@ -382,6 +383,11 @@ public:
         const DataTypePtr & return_type = result_type;
         CastColumnToType cast_to_return_type(return_type);
 
+        /// A branch that was short-circuited holds a placeholder in the rows that it does not give to the result. The conversion of a text to
+        /// a `FixedString(N, 'representation')` raises an error on the empty placeholder, so convert only the rows that the result takes.
+        const bool convert_selected_rows_only = hasFixedStringWithTextRepresentation(*return_type);
+        VectorWithMemoryTracking<std::pair<size_t, ColumnWithTypeAndName>> unconverted_sources;
+
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
             Instruction instruction;
@@ -443,6 +449,12 @@ public:
             {
                 instruction.source = source_col.column;
             }
+            else if (convert_selected_rows_only && !isColumnConst(*source_col.column))
+            {
+                /// Converted below, when the branch of each row is known.
+                instruction.source = source_col.column;
+                unconverted_sources.emplace_back(instructions.size(), source_col);
+            }
             else
             {
                 /// Cast all columns to result type.
@@ -457,6 +469,20 @@ public:
 
             if (instructions.back().condition_always_true)
                 break;
+        }
+
+        if (!unconverted_sources.empty())
+        {
+            PaddedPODArray<UInt32> branch_of_row(input_rows_count, static_cast<UInt32>(instructions.size()));
+            calculateInserts(instructions, input_rows_count, branch_of_row);
+            for (const auto & [instruction_index, source_col] : unconverted_sources)
+            {
+                IColumn::Filter selected(input_rows_count);
+                for (size_t row = 0; row < input_rows_count; ++row)
+                    selected[row] = branch_of_row[row] == instruction_index;
+                converted_columns_holder.emplace_back(castColumnForSelectedRows(source_col, return_type, selected));
+                instructions[instruction_index].source = converted_columns_holder.back();
+            }
         }
 
         /// Special case if first instruction condition is always true and source is constant

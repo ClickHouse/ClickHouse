@@ -71,6 +71,17 @@ ColumnPtr castColumnToCommonType(const ColumnWithTypeAndName & arg, const DataTy
     return castColumn(arg, type);
 }
 
+ColumnPtr castColumnForSelectedRows(const ColumnWithTypeAndName & arg, const DataTypePtr & type, const PaddedPODArray<UInt8> & selected)
+{
+    if (!hasFixedStringWithTextRepresentation(*type) || arg.type->equals(*type) || isColumnConst(*arg.column))
+        return castColumn(arg, type);
+
+    ColumnWithTypeAndName selected_rows{arg.column->filter(selected, -1), arg.type, arg.name};
+    MutableColumnPtr converted = IColumn::mutate(castColumnToCommonType(selected_rows, type)->convertToFullColumnIfConst());
+    converted->expand(selected, /* inverted = */ false);
+    return converted;
+}
+
 ColumnPtr castColumnMatchingTupleElementsByName(const ColumnWithTypeAndName & arg, const DataTypePtr & type, bool case_insensitive)
 {
     const auto matching = case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;

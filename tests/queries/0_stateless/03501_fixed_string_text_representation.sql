@@ -477,3 +477,12 @@ INSERT INTO t_fs_alter_lc VALUES ('ab');
 ALTER TABLE t_fs_alter_lc MODIFY COLUMN id LowCardinality(FixedString(2));
 SELECT id, toTypeName(id) FROM t_fs_alter_lc;
 DROP TABLE t_fs_alter_lc;
+
+SELECT '-- Short-circuit of a conditional function converts only the rows that the result takes';
+SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364']) AS s);
+SELECT if(s = '6162', lower(s), CAST('6162' AS FixedString(2, 'Hex'))) FROM (SELECT arrayJoin(['6162', '6364']) AS s);
+SELECT multiIf(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), s = 'zz', CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364']) AS s);
+SELECT CASE WHEN s = '6162' THEN CAST('6162' AS FixedString(2, 'Hex')) ELSE lower(s) END FROM (SELECT arrayJoin(['6162', '6364']) AS s);
+SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364']) AS s) SETTINGS short_circuit_function_evaluation = 'disable';
+SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', 'zz']) AS s); -- { serverError INCORRECT_DATA }
+SELECT multiIf(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), s = '6364', CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364', 'zz']) AS s); -- { serverError INCORRECT_DATA }
