@@ -14,6 +14,7 @@
 #include <Common/SipHash.h>
 #include <Common/HashTable/Hash.h>
 #include <Columns/MaskOperations.h>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -75,20 +76,21 @@ void ColumnVariant::constructOffsetsFromDiscriminators()
     /// so the non-const access there is safe.
     const ColumnDiscriminators * discriminators_concrete = typeid_cast<const ColumnDiscriminators *>(std::as_const(local_discriminators).get());
     Offsets & offsets_data = typeid_cast<ColumnOffsets *>(offsets.get())->getData();
+    const size_t num_rows = discriminators_concrete->size();
     offsets_data.clear();
-    offsets_data.reserve(discriminators_concrete->size());
+    offsets_data.reserve(num_rows);
     /// If we have only NULLs, offsets column will not contain any real offsets.
     if (hasOnlyNulls())
     {
         /// Offsets of NULL rows are never read for their value, but compression reads the whole buffer.
-        offsets_data.resize_fill(discriminators_concrete->size(), 0);
+        offsets_data.resize_fill(num_rows, 0);
     }
     /// If we have only one non empty variant and no NULLs,
     /// offsets column will contain just sequential offsets 0, 1, 2, ...
     else if (getLocalDiscriminatorOfOneNoneEmptyVariantNoNulls())
     {
-        for (size_t i = 0; i != discriminators_concrete->size(); ++i)
-            offsets_data.push_back(i);
+        offsets_data.resize(num_rows);
+        iota(offsets_data.data(), num_rows, Offset{0});
     }
     /// Otherwise we should iterate through discriminators and
     /// remember current offset for each variant column.
@@ -376,7 +378,7 @@ MutableColumnPtr ColumnVariant::cloneResized(size_t new_size) const
     /// [0, new_size)
     if (2 * new_size <= size)
     {
-        for (ssize_t i = new_size - 1; i > -1; --i)
+        for (ssize_t i = static_cast<ssize_t>(new_size) - 1; i > -1; --i)
         {
             Discriminator discr = local_discriminators_data[i];
             if (discr != NULL_DISCRIMINATOR)
@@ -1360,7 +1362,7 @@ ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
         Discriminator discr = local_discriminators_data[i];
         if (discr != NULL_DISCRIMINATOR)
         {
-            size_t repeat_count = replicate_offsets[i] - replicate_offsets[i - 1];
+            size_t repeat_count = replicate_offsets[i] - replicate_offsets[static_cast<ssize_t>(i) - 1];
             nested_replicated_offsets[discr].push_back(nested_replicated_offsets[discr].back() + repeat_count);
         }
     }

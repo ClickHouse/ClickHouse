@@ -74,8 +74,9 @@ This page describes the process for enabling deployment of HIPAA compliant servi
 </Step>
 <Step title="Deploy services to HIPAA compliant regions" id="deploy-hipaa-services">
 
-1. Select **New service** in the upper left corner of the home screen in the console
-2. Change the **Region type** to **HIPAA compliant**
+1. Select **New service** in the upper left corner of the home screen in the console.
+2. Select a cloud provider and a region that supports HIPAA. The region list shows the compliance types each region supports under **Compliance availability**.
+3. Under **Compliance**, select **HIPAA**.
 
 <br />
 
@@ -88,7 +89,7 @@ This page describes the process for enabling deployment of HIPAA compliant servi
 
 <br />
 
-3. Enter a name for the service and enter the remaining information
+4. Enter a name for the service and enter the remaining information.
 
 For a complete listing of HIPAA compliant cloud providers and services, review our [Supported cloud regions](/products/cloud/reference/supported-regions) page.
 </Step>
@@ -102,10 +103,14 @@ If migration from standard to HIPAA compliant regions is required, follow these 
 
 1. Select the service to be migrated.
 2. Click **Backups** on the left.
-3. Select the three dots to the left of the backup to be restored.
-4. Select the **Region type** to restore the backup to a HIPAA compliant region.
-5. Once the restoration is complete, run a few queries to verify the schemas and record counts are as expected.
-6. Delete the old service.
+3. Test first: take a backup and restore it to a HIPAA compliant region on a throwaway service, recording how long each takes. This is your expected downtime.
+4. Stop all inserts into the service: ClickPipes, ingestion jobs, application writers. (downtime starts here)
+5. Run a backup and wait for it to complete.
+6. On the new backup, select the three dots on the left.
+7. Select the **Region type** to restore the backup to a HIPAA compliant region.
+8. Once the restoration is complete, run a few queries to verify the schemas and record counts are as expected. Also check users, grants, dictionaries and ClickPipes.
+9. Repoint applications and ingestion to the new service and resume inserts. (downtime ends here)
+10. Delete the old service after 1–7 days, not immediately, termination is irreversible and takes its backups with it.
 
 <Info>
 **Restrictions**

@@ -22,6 +22,8 @@
         <use_iceberg_partition_pruning>1</use_iceberg_partition_pruning>
         <use_iceberg_manifest_list_partition_pruning>0</use_iceberg_manifest_list_partition_pruning>
         <use_iceberg_metadata_files_cache>0</use_iceberg_metadata_files_cache>
+        <!-- Preserve one manifest per INSERT for this reuse benchmark. -->
+        <iceberg_insert_merge_manifests>0</iceberg_insert_merge_manifests>
     </settings>
 
     <substitutions>

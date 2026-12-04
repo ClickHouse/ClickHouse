@@ -120,14 +120,15 @@ public:
 /// Identifies the manifest's partition specification and schema metadata.
 struct ManifestPrunerCacheKey
 {
+    Int32 partition_spec_id;
     String partition_specification_header;
     Int32 manifest_schema_id;
     String schema_header;
 
     auto operator<=>(const ManifestPrunerCacheKey & other) const
     {
-        return std::tie(partition_specification_header, manifest_schema_id, schema_header)
-            <=> std::tie(other.partition_specification_header, other.manifest_schema_id, other.schema_header);
+        return std::tie(partition_spec_id, partition_specification_header, manifest_schema_id, schema_header)
+            <=> std::tie(other.partition_spec_id, other.partition_specification_header, other.manifest_schema_id, other.schema_header);
     }
 };
 

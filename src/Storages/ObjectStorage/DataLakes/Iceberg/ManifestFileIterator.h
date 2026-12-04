@@ -111,6 +111,8 @@ public:
         std::shared_ptr<const DB::KeyDescription> partition_key;
     };
 
+    /// `legacy_schema_scope_` is the one of the metadata.json that the manifest is read for, see
+    /// `IcebergSchemaProcessor::LegacySchemaScope`. Without it, a manifest that names no schema is not read with the legacy `schema`.
     static std::shared_ptr<ManifestFileIterator> create(
         std::shared_ptr<AvroForIcebergDeserializer> manifest_file_deserializer,
         const IcebergPathFromMetadata & path_to_manifest_file,
@@ -119,9 +121,11 @@ public:
         Int64 inherited_sequence_number,
         Int64 inherited_snapshot_id,
         std::optional<UInt64> inherited_first_row_id,
+        Int32 partition_spec_id,
         DB::ContextPtr context,
         std::shared_ptr<const ActionsDAG> filter_dag_,
         Int32 table_snapshot_schema_id_,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope_ = nullptr,
         std::shared_ptr<SharedManifestFilesPruners> shared_pruners_ = nullptr);
 
     ManifestFileEntriesHandle getFilesWithoutDeletedHandle() const;
@@ -156,11 +160,16 @@ private:
         std::optional<UInt64> inherited_first_row_id,
         DB::ContextPtr context,
         Int32 manifest_schema_id,
+        Int32 partition_spec_id,
+        bool manifest_schema_covers_all_entries,
+        IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope,
         String partition_specification_header,
         String schema_header,
         std::shared_ptr<const PartitionSpecification> common_partition_specification,
         std::optional<DB::KeyDescription> partition_key_description,
         size_t partition_spec_fields_count,
+        std::vector<std::optional<size_t>> partition_value_positions,
+        size_t partition_record_fields_count,
         size_t total_rows,
         std::shared_ptr<const ActionsDAG> filter_dag,
         Int32 table_snapshot_schema_id,
@@ -179,11 +188,19 @@ private:
     std::vector<std::optional<UInt64>> entry_first_row_ids;
     const DB::ContextPtr context;
     const Int32 manifest_schema_id;
+    const Int32 partition_spec_id;
+    /// Whether `manifest_schema_id` is the schema of every entry, not only of those added by `inherited_snapshot_id`.
+    const bool manifest_schema_covers_all_entries;
+    /// Set if `manifest_schema_id` is the legacy `schema` of a table without `schemas`: the snapshots whose entries have it too.
+    const IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope;
     const String partition_specification_header;
     const String schema_header;
     const std::shared_ptr<const PartitionSpecification> common_partition_specification;
     const std::shared_ptr<const DB::KeyDescription> partition_key_description;
     const size_t partition_spec_fields_count;
+    /// Position in the partition record of the value of each spec field, nullopt for NULL. Empty if no reordering is needed.
+    const std::vector<std::optional<size_t>> partition_value_positions;
+    const size_t partition_record_fields_count;
     const Int32 table_snapshot_schema_id;
 
     /// Iteration state
