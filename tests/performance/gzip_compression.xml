@@ -1,0 +1,58 @@
+<!--
+    Reading and writing files with the `gzip` compression method: DEFLATE in the gzip container with CRC-32,
+    implemented in `src/IO/Deflate`. Also the functions that calculate CRC-32.
+    The data is text (`URL` and `Title` of `hits_10m_single` in `TSV`) and binary columns (integers in `RowBinary`).
+    The files to read are written by the fill queries with the default level by the serial writer, once per server:
+    its output is the same as before the implementation was changed, so the old and the new server read the same data.
+    The timed writes go to `/dev/null`, so nothing is left of them. With one thread of compression, it is the serial writer,
+    and the level is the one of the compressor (as in libdeflate): a hash table (level 1), hash chains with greedy (3),
+    lazy (6) and double lazy (9) parsing, and the near-optimal parsing with binary trees (12).
+    With four threads, it is the parallel writer, whose levels are the ones of zlib.
+    The queries are in one thread, so the order of rows and the compressed data are the same in every run.
+    The queries that read have to use the data: `count()` alone is answered from the cache of the numbers of rows in files.
+-->
+<test>
+
+<preconditions>
+    <table_exists>hits_10m_single</table_exists>
+</preconditions>
+
+<settings>
+    <max_threads>1</max_threads>
+    <max_insert_threads>1</max_insert_threads>
+    <output_format_parallel_formatting>0</output_format_parallel_formatting>
+    <input_format_parallel_parsing>0</input_format_parallel_parsing>
+</settings>
+
+<substitutions>
+    <substitution>
+        <name>level</name>
+        <values>
+            <value>1</value>
+            <value>3</value>
+            <value>6</value>
+            <value>9</value>
+        </values>
+    </substitution>
+</substitutions>
+
+<fill_query>INSERT INTO FUNCTION file('perf_gzip_text.tsv.gz', 'TSV', 'URL String, Title String') SELECT URL, Title FROM hits_10m_single LIMIT 2000000 SETTINGS engine_file_truncate_on_insert = 1, max_generic_compression_threads = 1</fill_query>
+<fill_query>INSERT INTO FUNCTION file('perf_gzip_binary.bin.gz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64') SELECT WatchID, EventTime, RegionID, UserID, URLHash FROM hits_10m_single LIMIT 5000000 SETTINGS engine_file_truncate_on_insert = 1, max_generic_compression_threads = 1</fill_query>
+
+<query>SELECT sum(length(line)) FROM file('perf_gzip_text.tsv.gz', 'LineAsString', 'line String')</query>
+<query>SELECT sum(WatchID), sum(UserID) FROM file('perf_gzip_binary.bin.gz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64')</query>
+
+<query>INSERT INTO FUNCTION file('/dev/null', 'TSV', 'URL String, Title String', 'gzip') SELECT URL, Title FROM hits_10m_single LIMIT 300000 SETTINGS output_format_compression_level = {level}, max_generic_compression_threads = 1</query>
+<query>INSERT INTO FUNCTION file('/dev/null', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64', 'gzip') SELECT WatchID, EventTime, RegionID, UserID, URLHash FROM hits_10m_single LIMIT 1000000 SETTINGS output_format_compression_level = {level}, max_generic_compression_threads = 1</query>
+<query>INSERT INTO FUNCTION file('/dev/null', 'TSV', 'URL String, Title String', 'gzip') SELECT URL, Title FROM hits_10m_single LIMIT 30000 SETTINGS output_format_compression_level = 12, max_generic_compression_threads = 1</query>
+
+<query>INSERT INTO FUNCTION file('/dev/null', 'TSV', 'URL String, Title String', 'gzip') SELECT URL, Title FROM hits_10m_single LIMIT 1000000 SETTINGS output_format_compression_level = {level}, max_generic_compression_threads = 4</query>
+<query>INSERT INTO FUNCTION file('/dev/null', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64', 'gzip') SELECT WatchID, EventTime, RegionID, UserID, URLHash FROM hits_10m_single LIMIT 3000000 SETTINGS output_format_compression_level = {level}, max_generic_compression_threads = 4</query>
+
+<query>SELECT sum(CRC32(URL)), sum(CRC32IEEE(Title)) FROM hits_10m_single</query>
+<query>SELECT sum(CRC32(repeat(URL, 30))) FROM hits_10m_single LIMIT 1000000</query>
+
+<drop_query>INSERT INTO FUNCTION file('perf_gzip_text.tsv.gz', 'TSV', 'URL String, Title String') SELECT '', '' FROM numbers(0) SETTINGS engine_file_truncate_on_insert = 1</drop_query>
+<drop_query>INSERT INTO FUNCTION file('perf_gzip_binary.bin.gz', 'RowBinary', 'WatchID Int64, EventTime DateTime, RegionID UInt32, UserID Int64, URLHash Int64') SELECT 0, 0, 0, 0, 0 FROM numbers(0) SETTINGS engine_file_truncate_on_insert = 1</drop_query>
+
+</test>

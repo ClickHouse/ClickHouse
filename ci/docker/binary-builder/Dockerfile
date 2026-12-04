@@ -10,6 +10,8 @@ ENV CXX=clang++-${LLVM_VERSION}
 #non-functional change
 
 COPY --from=cctools /cctools /cctools
+# QEMU user-mode emulators for ci/jobs/scripts/qemu_smoke.py
+COPY --from=cctools /opt/qemu/ /usr/local/
 
 # We need OpenSSL FIPS in permissive mode for build on MasterCI
 COPY --from=cctools \
@@ -44,11 +46,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*
 
 # Optional PGO+BOLT optimized toolchain override
-ARG TOOLCHAIN_COMMIT=51fdb0b1b64e10e205041802cd91d962fb1d281c
+ARG TOOLCHAIN_COMMIT=842c354337b638c73da75ffdf8560112df9919b9
 # S3 directory of that commit's artifacts. Praktika owns the prefix layout and
 # has changed it, so the location is pinned next to the commit instead of being
 # spelled from it; update_toolchain_dockerfile.py rewrites both lines together.
-ARG TOOLCHAIN_S3_DIR=REFs/master/51fdb0b1b64e10e205041802cd91d962fb1d281c/optimizetoolchain
+ARG TOOLCHAIN_S3_DIR=REFs/master/842c354337b638c73da75ffdf8560112df9919b9/optimizetoolchain
 RUN if [ "$TOOLCHAIN_COMMIT" != "none" ]; then \
     arch=${TARGETARCH:-amd64} && \
     case $arch in \
@@ -81,20 +83,6 @@ RUN if [ "$CLICKHOUSE_PROFILES_COMMIT" != "none" ]; then \
         fi ; \
     done \
     ; fi
-
-# Download and install mold for s390x build
-ARG MOLD_VERSION=2.40.4
-RUN arch=${TARGETARCH:-amd64} \
-    && case $arch in \
-        amd64) rarch=x86_64 ;; \
-        arm64) rarch=aarch64 ;; \
-    esac \
-    && curl -Lo /tmp/mold.tar.gz "https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-${rarch}-linux.tar.gz" \
-    && mkdir /tmp/mold \
-    && tar -xzf /tmp/mold.tar.gz -C /tmp/mold \
-    && cp -r /tmp/mold/mold*/* /usr \
-    && rm -rf /tmp/mold \
-    && rm /tmp/mold.tar.gz
 
 # Architecture of the image when BuildKit/buildx is used
 ARG NFPM_VERSION=2.20.0
