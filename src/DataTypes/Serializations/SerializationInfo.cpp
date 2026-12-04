@@ -1,4 +1,6 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <Formats/FormatSettings.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 
@@ -23,6 +25,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
+    extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int INCORRECT_DATA;
 }
 
 namespace
@@ -98,15 +102,17 @@ void SerializationInfo::Data::add(const Data & other)
     /// The default value of `exact_num_defaults` is false and would otherwise pin
     /// the merged result to non exact even when every input is exact.
     bool was_empty = (num_rows == 0);
-    num_rows += other.num_rows;
-    num_defaults += other.num_defaults;
+    /// The counts are modular, like in `remove`.
+    num_rows = common::addIgnoreOverflow(num_rows, other.num_rows);
+    num_defaults = common::addIgnoreOverflow(num_defaults, other.num_defaults);
     exact_num_defaults = was_empty ? other.exact_num_defaults : (exact_num_defaults && other.exact_num_defaults);
 }
 
 void SerializationInfo::Data::remove(const Data & other)
 {
-    num_rows -= other.num_rows;
-    num_defaults -= other.num_defaults;
+    /// The counts are modular: the aggregated hints of a table can have less than the removed part had.
+    num_rows = common::subIgnoreOverflow(num_rows, other.num_rows);
+    num_defaults = common::subIgnoreOverflow(num_defaults, other.num_defaults);
     exact_num_defaults = exact_num_defaults && other.exact_num_defaults;
 }
 
@@ -260,7 +266,18 @@ void SerializationInfo::serialializeKindStackBinary(WriteBuffer & out) const
     }
 }
 
-void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in)
+void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in, ISerialization::KindSet allowed_kinds)
+{
+    readKindStacksBinary(in);
+    checkKindStacks(allowed_kinds);
+}
+
+void SerializationInfo::checkKindStacks(ISerialization::KindSet allowed_kinds) const
+{
+    ISerialization::checkKindStack(kind_stack, allowed_kinds);
+}
+
+void SerializationInfo::readKindStacksBinary(ReadBuffer & in)
 {
     UInt8 type = 0;
     readBinary(type, in);
@@ -289,6 +306,12 @@ void SerializationInfo::deserializeFromKindsBinary(ReadBuffer & in)
         {
             size_t num_kinds = 0;
             readVarUInt(num_kinds, in);
+            /// Refuse an impossible peer-declared count before reading that many kinds;
+            /// `checkKindStacks` rejects the same stacks afterwards by their shape.
+            if (num_kinds > magic_enum::enum_count<ISerialization::Kind>())
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Too many serialization kinds in a kind stack: {}", num_kinds);
+
+            kind_stack.clear();
             for (size_t i = 0; i != num_kinds; ++i)
             {
                 UInt8 kind = 0;
@@ -593,12 +616,15 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
     if (!object->has(KEY_VERSION))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Missed version of serialization infos");
 
+    /// A version or a field this server does not know about means the part was written by a newer
+    /// server, not that the part is corrupted: report it as `UNKNOWN_FORMAT_VERSION`, so that callers
+    /// (`RESTORE`, in particular) can tell "too new to read" apart from "damaged".
     MergeTreeSerializationInfoVersion version = MergeTreeSerializationInfoVersion::BASIC;
     {
         auto version_value = static_cast<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(object->getValue<size_t>(KEY_VERSION));
         auto maybe_enum = magic_enum::enum_cast<MergeTreeSerializationInfoVersion>(version_value);
         if (!maybe_enum)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown version of serialization infos ({})", version_value);
+            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version of serialization infos ({})", version_value);
         version = *maybe_enum;
     }
 
@@ -630,7 +656,7 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         }
         else
         {
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected field '{}' in MergeTreeSerializationInfo JSON", key);
+            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unexpected field '{}' in MergeTreeSerializationInfo JSON", key);
         }
     }
 
@@ -654,26 +680,26 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeStringSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
                 string_serialization_version = *maybe_enum;
             }
             else if (type_name == KEY_NULLABLE_SERIALIZATION_VERSION)
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeNullableSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
                 nullable_serialization_version = *maybe_enum;
             }
             else if (type_name == KEY_MAP_SERIALIZATION_VERSION)
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeMapSerializationVersion>(version_value);
                 if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version {} for type '{}'", version_value, type_name);
+                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
                 map_serialization_version = *maybe_enum;
             }
             else
             {
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown field '{}' in types_serialization_versions", type_name);
+                throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown field '{}' in types_serialization_versions", type_name);
             }
         }
     }
@@ -712,6 +738,17 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
             auto info = it->second->createSerializationInfo(infos.settings);
             info->fromJSON(*elem_object);
+
+            try
+            {
+                info->checkKindStacks(SerializationInfo::persistent_kinds);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While checking serialization info of column '{}'", name);
+                throw;
+            }
+
             infos.emplace(name, std::move(info));
         }
     }
@@ -733,7 +770,7 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
             mc.type_name = elem_object->getValue<String>(KEY_MISSING_COL_TYPE);
             if (physical_column_names.contains(mc.name))
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Column '{}' is both physical and missing in serialization infos", mc.name);
-            DataTypeFactory::instance().get(mc.type_name);
+            (void)DataTypeFactory::instance().get(mc.type_name);
             missing_columns.push_back(std::move(mc));
         }
         infos.setMissingColumns(std::move(missing_columns));

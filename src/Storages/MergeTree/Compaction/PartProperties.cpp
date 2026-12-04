@@ -23,8 +23,11 @@ std::optional<PartProperties::GeneralTTLInfo> buildGeneralTTLInfo(StorageMetadat
 
     return PartProperties::GeneralTTLInfo{
         .has_any_non_finished_ttls = part->ttl_infos.hasAnyNonFinishedTTLs(),
+        .has_any_non_finished_row_ttls = part->ttl_infos.hasAnyNonFinishedRowTTLs(),
+        .has_any_non_finished_column_ttls = part->ttl_infos.hasAnyNonFinishedColumnTTLs(),
         .part_min_ttl = part->ttl_infos.part_min_ttl,
         .part_max_ttl = part->ttl_infos.part_max_ttl,
+        .column_min_ttl = part->ttl_infos.getMinimalNonFinishedColumnTTL(),
     };
 }
 
@@ -50,7 +53,7 @@ std::optional<PartProperties::RecompressTTLInfo> buildRecompressTTLInfo(StorageM
 
         /// FIXME: Implement in other way -- not string comparison
         const std::string next_codec = astToString(ttl_description->recompression_codec);
-        const std::string current_codec = astToString(part->default_codec->getFullCodecDesc());
+        const std::string current_codec = astToString(part->default_codec->getFullCodecDescription());
 
         return PartProperties::RecompressTTLInfo{
             .will_change_codec = (next_codec != current_codec),
@@ -65,8 +68,9 @@ std::set<std::string> getCalculatedProjectionNames(const MergeTreeDataPartPtr & 
 {
     std::set<std::string> projection_names;
 
+    /// A broken projection that may hold lightweight-deleted rows still counts: its part has `_row_exists`, so a merge rebuilds or drops it.
     for (auto && [name, projection_part] : part->getProjectionParts())
-        if (!projection_part->is_broken)
+        if (!projection_part->is_broken || !part->getProjectionPartDeletedRowsReason(*projection_part).empty())
             projection_names.insert(name);
 
     return projection_names;
