@@ -29,6 +29,7 @@
 #include <Storages/StreamingStorageRegistry.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/Macros.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/Stopwatch.h>
@@ -94,6 +95,11 @@ namespace KafkaSetting
     extern const KafkaSettingsUInt64 kafka_schema_registry_skip_bytes;
     extern const KafkaSettingsBool kafka_thread_per_consumer;
     extern const KafkaSettingsString kafka_topic_list;
+}
+
+namespace FailPoints
+{
+    extern const char storage_kafka_pause_heartbeat_of_first_consumer[];
 }
 
 namespace ErrorCodes
@@ -220,9 +226,16 @@ StorageKafka::StorageKafka(
     /// Not in the pool of the streaming tasks: a streaming task keeps its thread while it collects
     /// a block, for as long as `kafka_flush_interval_ms`, so when all the threads of that pool are
     /// taken by streaming tasks, nothing would send the heartbeats, and the consumers would lose
-    /// their membership in the group after the session timeout. A heartbeat is a short request.
-    heartbeat_task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (heartbeats)", [this]{ heartbeatFunc(); });
-    heartbeat_task->deactivate();
+    /// their membership in the group after the session timeout. A heartbeat is a short request,
+    /// but when the group coordinator does not answer it, it waits for as long as the session
+    /// timeout: so every consumer has a task of its own, and does not wait behind another one.
+    heartbeat_tasks.reserve(num_consumers);
+    for (size_t i = 0; i < num_consumers; ++i)
+    {
+        auto task = getContext()->getSchedulePool()->createTask(getStorageID(), log->name() + " (heartbeats)", [this, i]{ heartbeatFunc(i); });
+        task->deactivate();
+        heartbeat_tasks.emplace_back(std::move(task));
+    }
 
     consumers.resize(num_consumers);
     for (size_t i = 0; i < num_consumers; ++i)
@@ -302,7 +315,8 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
 void StorageKafka::startup()
 {
     /// Consumers are also created by direct reads from the table, which do not depend on streaming to views.
-    heartbeat_task->activateAndSchedule();
+    for (auto & task : heartbeat_tasks)
+        task->activateAndSchedule();
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
@@ -365,7 +379,8 @@ void StorageKafka::shutdown(bool)
     }
 
     /// After the consumers: the sessions stay alive while the ones that are still in use are waited for.
-    heartbeat_task->deactivate();
+    for (auto & task : heartbeat_tasks)
+        task->deactivate();
 
     StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
 }
@@ -623,7 +638,7 @@ void StorageKafka::cleanConsumersByTTL()
     LOG_TRACE(log, "Consumers cleanup thread finished");
 }
 
-void StorageKafka::heartbeatFunc()
+void StorageKafka::heartbeatFunc(size_t consumer_index)
 {
     /// How soon a consumer that has just joined its group gets its first heartbeat, at the latest.
     static constexpr std::chrono::milliseconds max_delay{1000};
@@ -631,26 +646,30 @@ void StorageKafka::heartbeatFunc()
 
     try
     {
-        std::vector<KafkaConsumer::GroupConsumerPtr> group_consumers;
+        KafkaConsumer::GroupConsumerPtr group_consumer;
         {
             std::lock_guard lock(mutex);
-            group_consumers.reserve(consumers.size());
-            for (const auto & consumer : consumers)
-                if (auto group_consumer = consumer->getGroupConsumer())
-                    group_consumers.push_back(std::move(group_consumer));
+            /// There are no consumers anymore when the table is shut down.
+            if (consumer_index < consumers.size())
+                group_consumer = consumers[consumer_index]->getGroupConsumer();
         }
 
-        /// A heartbeat is a request to the group coordinator, which is the same broker for all
-        /// consumers of the table. Nothing is sent for a consumer whose heartbeat is not due yet.
-        for (const auto & group_consumer : group_consumers)
+        if (group_consumer)
+        {
+            /// A heartbeat that the group coordinator does not answer, for the tests.
+            if (consumer_index == 0)
+                FailPointInjection::pauseFailPoint(FailPoints::storage_kafka_pause_heartbeat_of_first_consumer);
+
+            /// Nothing is sent when the heartbeat is not due yet.
             delay = std::min(delay, group_consumer->heartbeat());
+        }
     }
     catch (...)
     {
-        tryLogCurrentException(log, "While sending heartbeats of Kafka consumers");
+        tryLogCurrentException(log, "While sending a heartbeat of a Kafka consumer");
     }
 
-    heartbeat_task->scheduleAfter(std::max<Int64>(1, delay.count()));
+    heartbeat_tasks[consumer_index]->scheduleAfter(std::max<Int64>(1, delay.count()));
 }
 
 size_t StorageKafka::getMaxBlockSize() const

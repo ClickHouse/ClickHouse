@@ -147,10 +147,13 @@ private:
     std::unique_ptr<ThreadFromGlobalPool> cleanup_thread;
 
     /// The Kafka client has no threads of its own, so the sessions of the consumers in their
-    /// consumer group are kept alive by this task: a consumer can spend more than the session
+    /// consumer group are kept alive by these tasks: a consumer can spend more than the session
     /// timeout on writing one block, and it stays a member of the group while it waits in the
     /// pool to be used again.
-    BackgroundSchedulePoolTaskHolder heartbeat_task;
+    /// A task for every consumer: a heartbeat waits for the answer of the group coordinator, for
+    /// as long as the session timeout when the answer does not come, and the other consumers of
+    /// the table must not lose their sessions meanwhile.
+    std::vector<BackgroundSchedulePoolTaskHolder> heartbeat_tasks;
 
     /// Creates KafkaConsumer object without real consumer (`Kafka::GroupConsumer`)
     KafkaConsumerPtr createKafkaConsumer(size_t consumer_number);
@@ -167,7 +170,7 @@ private:
     void scheduleStreamingTasksImpl() override;
 
     void threadFunc(size_t idx);
-    void heartbeatFunc();
+    void heartbeatFunc(size_t consumer_index);
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;
