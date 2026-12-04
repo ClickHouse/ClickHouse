@@ -213,10 +213,11 @@ struct TopicProducer::Impl
                 continue;
             }
 
+            const auto attempt_started = Clock::now();
             try
             {
                 if (!topic_requested_at)
-                    topic_requested_at = Clock::now();
+                    topic_requested_at = attempt_started;
                 partition_count
                     = requestPartitionCount(Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)));
                 partition_count_checked_at = Clock::now();
@@ -243,11 +244,9 @@ struct TopicProducer::Impl
                 }
 
                 /// An attempt that ends by a timeout at the moment when the records cannot wait any longer was
-                /// stopped by the producer, see `withinDeliveryTimeout`: the brokers did not fail in it. It may
-                /// have had a millisecond, and its timeout tells only that the time is over. What an earlier
-                /// attempt failed with is why the records are not delivered.
-                if (last_error.empty() || e.getKind() != ErrorKind::Timeout || !deliveryTimeIsOver())
-                    last_error = e.message();
+                /// stopped by the producer, see `withinDeliveryTimeout` and `deliveryFailureReason`.
+                last_error = deliveryFailureReason(
+                    last_error, e, e.getKind() == ErrorKind::Timeout && deliveryTimeIsOver(), Clock::now() - attempt_started);
                 retry_at = Clock::now() + options.retry_backoff;
                 LOG_DEBUG(
                     log,
@@ -437,8 +436,10 @@ struct TopicProducer::Impl
             if (unrouted.empty())
             {
                 unrouted_since = accepted_at;
-                /// What the brokers failed with before is about the records that are not here anymore.
+                /// What the brokers failed with before, and the pause after it, are about the records that
+                /// are not here anymore.
                 last_error.clear();
+                retry_at = {};
             }
             unrouted.insert(unrouted.end(), std::make_move_iterator(records.begin()), std::make_move_iterator(records.end()));
         }

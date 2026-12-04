@@ -388,6 +388,30 @@ TEST(KafkaClientProducer, AnErrorThatTheProducerGotOverIsNotAboutTheLaterBatches
     }
 }
 
+TEST(KafkaClientProducer, TheReasonOfAFailedDelivery)
+{
+    using namespace std::chrono_literals;
+    const Exception refused(ErrorKind::Connection, "refused");
+    const Exception timeout(ErrorKind::Timeout, "timed out");
+
+    /// An attempt that failed by itself is the reason.
+    EXPECT_EQ(deliveryFailureReason("", refused, false, 1ms), "refused");
+    EXPECT_EQ(deliveryFailureReason("before", refused, false, 1ms), "refused");
+    EXPECT_EQ(deliveryFailureReason("refused", timeout, false, 10s), "timed out");
+
+    /// An attempt that the producer stopped, because the records could not wait any longer, does not replace
+    /// the reason of the attempts before it.
+    EXPECT_EQ(deliveryFailureReason("refused", timeout, true, 0ms), "refused");
+    EXPECT_EQ(deliveryFailureReason("refused", timeout, true, 99ms), "refused");
+    /// It is added to the reason when a broker was silent in it for long,
+    EXPECT_EQ(deliveryFailureReason("refused", timeout, true, 900ms), "refused; the last attempt did not finish in 900 ms: timed out");
+    /// unless it is the same thing once more.
+    EXPECT_EQ(deliveryFailureReason("timed out", timeout, true, 900ms), "timed out");
+    /// It is the reason when there is no other one, with the time that it had.
+    EXPECT_EQ(deliveryFailureReason("", timeout, true, 1ms), "the last attempt did not finish in 1 ms: timed out");
+    EXPECT_EQ(deliveryFailureReason("", timeout, true, 900ms), "the last attempt did not finish in 900 ms: timed out");
+}
+
 TEST(KafkaClientProducer, MaxRetriesLimitsTheAttempts)
 {
     Rig rig(

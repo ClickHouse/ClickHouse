@@ -487,25 +487,27 @@ TEST(KafkaClientTopicProducer, ABrokerThatDoesNotAnswerIsNotWaitedForLongerThanT
 TEST(KafkaClientTopicProducer, TheEndOfTheDeliveryTimeIsNotTheReasonOfTheFailure)
 {
     /// The last attempt before the records are given up has only the time that is left to them: a millisecond,
-    /// if the attempts went one after another. It ends by a timeout, which tells nothing about the brokers.
-    /// The error of the delivery names what the attempts before it failed with.
+    /// if the attempts went one after another. It ends by a timeout, which is not a failure of the brokers.
+    /// The error of the delivery names what the attempts before it failed with, and after that the last
+    /// attempt, if a broker was silent in it for long.
     const String refused = "Test scripted no further connections";
     const String silent = "Scripted transport has no more data";
-    const TopicProducer::Options options{
-        .delivery_timeout = std::chrono::milliseconds{100}, .retry_backoff = std::chrono::milliseconds{1}};
+    const auto delivery_timeout = std::chrono::milliseconds{300};
+    const TopicProducer::Options options{.delivery_timeout = delivery_timeout, .retry_backoff = std::chrono::milliseconds{1}};
 
     /// A call without time makes one attempt.
-    auto send_one_record = [](TopicProducer & producer)
+    auto send_one_record = [](TopicProducer & producer) -> String
     {
         try
         {
             producer.send(makeUnkeyedRecords(1), std::chrono::milliseconds{0});
-            FAIL() << "expected a timeout";
+            ADD_FAILURE() << "expected an error";
         }
         catch (const Exception & e)
         {
-            EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+            return e.message();
         }
+        return {};
     };
 
     auto final_error = [](auto && call) -> String
@@ -523,6 +525,19 @@ TEST(KafkaClientTopicProducer, TheEndOfTheDeliveryTimeIsNotTheReasonOfTheFailure
         return {};
     };
 
+    /// Whether the broker was silent for most of the time of the record. It was not, if the host stalled the test.
+    auto was_silent_for_long = [&](const ScriptedTransport & transport)
+    {
+        return !transport.waits.empty() && transport.waits.front() >= delivery_timeout / 2;
+    };
+
+    auto expect_the_last_attempt = [&](const String & message)
+    {
+        const auto pos = message.find("; the last attempt did not finish in ");
+        ASSERT_NE(pos, String::npos) << message;
+        EXPECT_NE(message.find(silent, pos), String::npos) << message;
+    };
+
     {
         /// No broker takes a connection, and the record waits for the partitions of the topic. Then a broker
         /// takes the connection and is silent until the record cannot wait any longer.
@@ -531,9 +546,9 @@ TEST(KafkaClientTopicProducer, TheEndOfTheDeliveryTimeIsNotTheReasonOfTheFailure
         send_one_record(producer);
         rig.addSilent();
         const auto message = final_error([&] { producer.flush(long_timeout); });
-        EXPECT_NE(message.find("Cannot deliver 1 record(s) to topic 't' in 100 ms: "), String::npos) << message;
-        EXPECT_NE(message.find(refused), String::npos) << message;
-        EXPECT_EQ(message.find(silent), String::npos) << message;
+        EXPECT_NE(message.find("Cannot deliver 1 record(s) to topic 't' in 300 ms: " + refused), String::npos) << message;
+        if (was_silent_for_long(*rig.transports[0]))
+            expect_the_last_attempt(message);
     }
     {
         /// The same with the leader of the partition: the batch waits for the connection.
@@ -544,22 +559,23 @@ TEST(KafkaClientTopicProducer, TheEndOfTheDeliveryTimeIsNotTheReasonOfTheFailure
         send_one_record(producer);
         rig.addSilent();
         const auto message = final_error([&] { producer.flush(long_timeout); });
-        EXPECT_NE(message.find("Cannot deliver 1 record(s) in 1 batch(es) to t[0] in 100 ms: "), String::npos) << message;
-        EXPECT_NE(message.find(refused), String::npos) << message;
-        EXPECT_EQ(message.find(silent), String::npos) << message;
+        EXPECT_NE(message.find("Cannot deliver 1 record(s) in 1 batch(es) to t[0] in 300 ms: " + refused), String::npos) << message;
+        if (was_silent_for_long(*rig.transports[1]))
+            expect_the_last_attempt(message);
     }
     {
-        /// The reason is about the records that waited: the ones that come after they were given up
-        /// do not get it.
+        /// The reason, and the pause after the last attempt, are about the records that waited: the ones that
+        /// come after they were given up get neither.
         Rig rig(std::vector<std::vector<String>>{});
         TopicProducer producer(
-            rig.cluster, "t", {.delivery_timeout = std::chrono::milliseconds{1}, .retry_backoff = std::chrono::milliseconds{1}});
-        auto message = final_error([&] { producer.send(makeUnkeyedRecords(1), long_timeout); });
-        EXPECT_NE(message.find(refused), String::npos) << message;
+            rig.cluster, "t", {.delivery_timeout = std::chrono::milliseconds{1}, .retry_backoff = std::chrono::seconds{10}});
+        final_error([&] { producer.send(makeUnkeyedRecords(1), long_timeout); });
         rig.addSilent();
-        message = final_error([&] { producer.send(makeUnkeyedRecords(1), long_timeout); });
-        EXPECT_NE(message.find("Cannot deliver 1 record(s) to topic 't' in 1 ms"), String::npos) << message;
+        /// Either the record is given up already, or the call is out of time after an attempt with the silent broker.
+        const auto message = send_one_record(producer);
+        EXPECT_FALSE(message.empty());
         EXPECT_EQ(message.find(refused), String::npos) << message;
+        EXPECT_EQ(message.find("()"), String::npos) << message;
     }
 }
 

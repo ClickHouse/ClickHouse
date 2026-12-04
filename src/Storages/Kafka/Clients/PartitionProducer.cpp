@@ -198,7 +198,7 @@ struct PartitionProducer::Impl
 
     /// Returns true when the error is final and has to be thrown to the caller. Otherwise the
     /// batches that were in flight are queued again, and the next attempt is scheduled.
-    bool handleFailure(const Exception & e)
+    bool handleFailure(const Exception & e, Clock::duration lasted)
     {
         const bool retriable = e.getKind() == ErrorKind::Timeout || e.isRetriable();
         if (e.getKind() == ErrorKind::Wakeup || !retriable)
@@ -209,11 +209,14 @@ struct PartitionProducer::Impl
         }
 
         /// A step that ends by a timeout at the moment when the oldest batch cannot wait any longer was stopped
-        /// by the producer, see `withinDeliveryTimeout`: the broker did not fail in it. It may have had
-        /// a millisecond, and its timeout tells only that the time is over. What an earlier attempt failed
-        /// with is why the batches are not delivered.
-        if (e.getKind() != ErrorKind::Timeout || !deliveryTimeIsOver() || errorOfTheBatches().empty())
-            rememberError(e.message());
+        /// by the producer, see `withinDeliveryTimeout` and `deliveryFailureReason`.
+        const bool stopped = e.getKind() == ErrorKind::Timeout && deliveryTimeIsOver();
+        const String known = errorOfTheBatches();
+        String reason = deliveryFailureReason(known, e, stopped, lasted);
+        if (stopped && !known.empty())
+            last_error = std::move(reason); /// It is the reason of the earlier attempt, and of its time.
+        else
+            rememberError(std::move(reason));
         const size_t was_in_flight = in_flight.size();
         dropConnection();
         cluster.invalidateTopic(tp.topic);
@@ -443,13 +446,14 @@ struct PartitionProducer::Impl
             /// First the acknowledgements that have arrived, and only then the age of the batches: the
             /// producer may have been called the last time long ago, and a batch that was acknowledged
             /// since is not one that waits.
+            auto started = Clock::now();
             try
             {
                 collectArrived();
             }
             catch (const Exception & e)
             {
-                if (handleFailure(e))
+                if (handleFailure(e, Clock::now() - started))
                     throw;
             }
 
@@ -457,13 +461,14 @@ struct PartitionProducer::Impl
             if (!isDone(until_acknowledged))
             {
                 checkLimits();
+                started = Clock::now();
                 try
                 {
                     can_continue = step(deadline);
                 }
                 catch (const Exception & e)
                 {
-                    if (handleFailure(e))
+                    if (handleFailure(e, Clock::now() - started))
                         throw;
                 }
             }
@@ -561,18 +566,43 @@ struct PartitionProducer::Impl
 
     std::vector<Ack> poll()
     {
+        const auto started = Clock::now();
         try
         {
             collectArrived();
         }
         catch (const Exception & e)
         {
-            if (handleFailure(e))
+            if (handleFailure(e, Clock::now() - started))
                 throw;
         }
         return std::exchange(acks, {});
     }
 };
+
+String deliveryFailureReason(const String & reason, const Exception & error, bool stopped, std::chrono::nanoseconds lasted)
+{
+    if (!stopped)
+        return error.message();
+
+    /// A broker that refuses a connection does it in less than a millisecond. An attempt that was stopped
+    /// after this long is one that the broker did not answer.
+    static constexpr std::chrono::milliseconds noticeable{100};
+
+    /// The same as before: there is nothing to add.
+    if (reason == error.message())
+        return reason;
+
+    auto last_attempt = fmt::format(
+        "the last attempt did not finish in {} ms: {}",
+        std::chrono::duration_cast<std::chrono::milliseconds>(lasted).count(),
+        error.message());
+    if (reason.empty())
+        return last_attempt;
+    if (lasted < noticeable)
+        return reason;
+    return reason + "; " + last_attempt;
+}
 
 PartitionProducer::PartitionProducer(Client & client, TopicPartition tp) : PartitionProducer(client, std::move(tp), Options{})
 {

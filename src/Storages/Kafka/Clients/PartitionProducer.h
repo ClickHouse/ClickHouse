@@ -128,4 +128,15 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
+/// The reason why records are not delivered, after one more attempt has failed with `error` and has
+/// lasted for `lasted`; `reason` is what was known before it. For `PartitionProducer` and `TopicProducer`.
+///
+/// `stopped` tells that the attempt ended by a timeout at the moment when the records could not wait any
+/// longer. The steps of a producer are limited by the time that is left to its records, so it is the
+/// producer that stopped the attempt, and the attempt may have had a millisecond: the brokers did not
+/// fail in it. Such an attempt does not replace the reason of the attempts before it. It is added to
+/// that reason when it lasted long enough to tell something (a broker that did not answer), and it is
+/// the reason, together with the time that it had, when there is no other one.
+String deliveryFailureReason(const String & reason, const Exception & error, bool stopped, std::chrono::nanoseconds lasted);
+
 }
