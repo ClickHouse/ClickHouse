@@ -326,6 +326,9 @@ public:
     /// Halves the bucket `bucket` if its keys fit in half its cells, and returns the bytes freed. Different buckets can be halved at once.
     size_t halveBucket(size_t bucket);
 
+    /// The number of buckets of a two-level map in the Robin Hood mode because their keys are dense, see `RobinHoodMode::OnDenseKeys`.
+    size_t robinHoodBucketsForDenseKeys() const;
+
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
 

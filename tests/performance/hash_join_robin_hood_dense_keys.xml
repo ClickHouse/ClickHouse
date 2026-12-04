@@ -1,0 +1,65 @@
+<test>
+    <settings>
+        <join_algorithm>parallel_hash</join_algorithm>
+        <hash_join_layout>parallel</hash_join_layout>
+        <query_plan_join_swap_table>0</query_plan_join_swap_table>
+        <query_plan_convert_outer_join_to_inner_join>0</query_plan_convert_outer_join_to_inner_join>
+        <max_threads>16</max_threads>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <!-- The buckets of the join switch to the Robin Hood mode only for dense keys: consecutive integers, even numbers, or
+         an offset added to them. Random, mixed and TPC-H-like order keys stay in the ordinary mode. The last query has its
+         build side in the order a `GROUP BY` emits it, which is the slowest order for the Robin Hood mode. The queries run
+         without the hash table statistics, because a run sized from them reserves the buckets as before and does not grow
+         them. One dense query uses the statistics, as a control. -->
+    <create_query>CREATE TABLE rh_dense_probe (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_dense_40m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_dense_20m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_even_20m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_offset_20m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_mixed_20m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_random_probe (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_random_20m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_orders_probe (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_orders_15m (k UInt64, v UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_group_by_order_probe (k UInt64) ENGINE = Memory</create_query>
+    <create_query>CREATE TABLE rh_group_by_order_20m (k UInt64) ENGINE = Memory</create_query>
+
+    <fill_query>INSERT INTO rh_dense_probe SELECT number FROM numbers_mt(40000000)</fill_query>
+    <fill_query>INSERT INTO rh_dense_40m SELECT number, number FROM numbers_mt(40000000)</fill_query>
+    <fill_query>INSERT INTO rh_dense_20m SELECT number, number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO rh_even_20m SELECT number * 2, number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO rh_offset_20m SELECT number + 1000000000000, number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO rh_mixed_20m SELECT if(number &lt; 10000000, number, intHash64(number)), number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO rh_random_probe SELECT intHash64(number) FROM numbers_mt(40000000)</fill_query>
+    <fill_query>INSERT INTO rh_random_20m SELECT intHash64(number), number FROM numbers_mt(20000000)</fill_query>
+    <fill_query>INSERT INTO rh_orders_probe SELECT intDiv(intDiv(number, 2), 8) * 32 + intDiv(number, 2) % 8 + 1 FROM numbers_mt(30000000)</fill_query>
+    <fill_query>INSERT INTO rh_orders_15m SELECT intDiv(number, 8) * 32 + number % 8 + 1, number FROM numbers_mt(15000000)</fill_query>
+    <fill_query>INSERT INTO rh_group_by_order_probe SELECT sipHash64(number) AS k FROM numbers_mt(20000000) ORDER BY k</fill_query>
+    <fill_query>INSERT INTO rh_group_by_order_20m SELECT k FROM (SELECT sipHash64(number) AS k FROM numbers_mt(20000000)) GROUP BY k SETTINGS max_insert_threads = 1</fill_query>
+
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_dense_40m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_even_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_offset_20m AS r ON l.k + 1000000000000 = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l LEFT JOIN rh_dense_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_dense_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_dense_20m AS r ON l.k = r.k FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_random_probe AS l INNER JOIN rh_random_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_dense_probe AS l INNER JOIN rh_mixed_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(r.v) FROM rh_orders_probe AS l INNER JOIN rh_orders_15m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+    <query>SELECT count() FROM rh_group_by_order_probe AS l INNER JOIN rh_group_by_order_20m AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS rh_dense_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_dense_40m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_dense_20m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_even_20m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_offset_20m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_mixed_20m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_random_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_random_20m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_orders_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_orders_15m</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_group_by_order_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS rh_group_by_order_20m</drop_query>
+</test>

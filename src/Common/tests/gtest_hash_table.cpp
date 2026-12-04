@@ -3,6 +3,7 @@
 #include <numeric>
 #include <random>
 #include <ranges>
+#include <set>
 #include <unordered_map>
 
 #include <Interpreters/AggregationCommon.h>
@@ -666,6 +667,7 @@ struct HashTableWithInvariantsCheck : Base
     {
         const auto & grower = this->grower;
         size_t num_elements = this->hasZero() ? 1 : 0;
+        size_t distance_sum = 0;
         for (size_t i = 0; i < grower.bufSize(); ++i)
         {
             if (this->buf[i].isZero(*this))
@@ -674,6 +676,7 @@ struct HashTableWithInvariantsCheck : Base
 
             /// The element is reachable from its optimal position.
             size_t distance = this->distanceFromOptimalPosition(this->buf[i], i);
+            distance_sum += distance;
             for (size_t j = 1; j <= distance; ++j)
                 ASSERT_FALSE(this->buf[grower.place(i + grower.bufSize() - j)].isZero(*this)) << "element at " << i << " is unreachable";
 
@@ -684,6 +687,11 @@ struct HashTableWithInvariantsCheck : Base
                 ASSERT_GE(this->distanceFromOptimalPosition(this->buf[prev], prev) + 1, distance) << "elements at " << prev << " and " << i << " are out of order";
         }
         ASSERT_EQ(num_elements, this->size());
+
+        /// In the Robin Hood mode for dense keys the grower keeps the exact sum of the distances.
+        if constexpr (requires { grower.isRobinHoodForDenseKeys(); })
+            if (grower.isRobinHoodForDenseKeys())
+                ASSERT_EQ(grower.distanceSum(), distance_sum);
     }
 };
 
@@ -755,6 +763,7 @@ void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_eras
 }
 
 using RobinHoodTestGrower = HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 8>;
+using RobinHoodDenseTestGrower = HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 8, 90, true>;
 
 }
 
@@ -887,16 +896,36 @@ struct LatchingBudget final : HashTableGrowthBudget
     {
     }
 
-    bool preferSmallerTable(size_t /*growth_cells*/, size_t bucket_cells) override
+    bool preferSmallerTableUncounted(size_t /*growth_cells*/, size_t bucket_cells) override
     {
         ++asked;
         latched = latched || bucket_cells >= latch_at_cells;
         return latched;
     }
 
+    void countGrowth(size_t /*growth_cells*/, size_t /*bucket_cells*/) override { ++counted; }
+
     size_t latch_at_cells;
     size_t asked = 0;
+    size_t counted = 0;
     bool latched = false;
+};
+
+/// Says no to the first `yes_from - 1` questions, and yes from then on.
+struct YesFromAsk final : HashTableGrowthBudget
+{
+    explicit YesFromAsk(size_t yes_from_)
+        : yes_from(yes_from_)
+    {
+    }
+
+    bool preferSmallerTableUncounted(size_t /*growth_cells*/, size_t /*bucket_cells*/) override { return ++asked >= yes_from; }
+
+    void countGrowth(size_t /*growth_cells*/, size_t /*bucket_cells*/) override { ++counted; }
+
+    size_t yes_from;
+    size_t asked = 0;
+    size_t counted = 0;
 };
 
 }
@@ -1081,4 +1110,323 @@ TEST(HashTableRobinHood, OnMemoryPressureMovesCellsThatOwnMemory)
     ASSERT_GT(halved.halveInRobinHoodMode(), 0);
     ASSERT_TRUE(halved.isRobinHoodMode());
     check(halved, 300);
+}
+
+namespace
+{
+
+/// With `IdentityHash` consecutive keys land in distinct cells, as consecutive integers do with CRC32.
+template <typename Hash, typename Grower = RobinHoodDenseTestGrower>
+struct DenseKeysMap : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, Hash, Grower>>
+{
+    explicit DenseKeysMap(RobinHoodMode mode, HashTableGrowthBudget * budget = nullptr) { this->grower.setRobinHoodMode(mode, budget); }
+
+    [[nodiscard]] bool isRobinHoodForDenseKeys() const { return this->grower.isRobinHoodForDenseKeys(); }
+
+    /// The sum of the distances of the elements from their optimal positions.
+    [[nodiscard]] size_t exactDistanceSum() const
+    {
+        size_t res = 0;
+        for (size_t i = 0; i < this->grower.bufSize(); ++i)
+            if (!this->buf[i].isZero(*this))
+                res += this->distanceFromOptimalPosition(this->buf[i], i);
+        return res;
+    }
+
+    [[nodiscard]] std::optional<size_t> distanceSumUpTo(size_t limit) const { return this->distanceSumAtMost(limit); }
+
+    /// Inserts the keys one by one, and returns how many times the buffer grew.
+    size_t insertKeysCountingGrowths(const std::vector<UInt64> & keys)
+    {
+        size_t growths = 0;
+        for (UInt64 key : keys)
+        {
+            const size_t cells = this->getBufferSizeInCells();
+            (*this)[key] = common::mulIgnoreOverflow(key, 10);
+            growths += this->getBufferSizeInCells() != cells;
+        }
+        return growths;
+    }
+
+    void insertKeys(const std::vector<UInt64> & keys)
+    {
+        for (UInt64 key : keys)
+            (*this)[key] = common::mulIgnoreOverflow(key, 10);
+    }
+
+    void checkKeys(const std::vector<UInt64> & keys) const
+    {
+        this->checkInvariants();
+        for (UInt64 key : keys)
+        {
+            const auto * it = this->find(key);
+            ASSERT_TRUE(it) << key;
+            ASSERT_EQ(it->getMapped(), common::mulIgnoreOverflow(key, 10));
+        }
+    }
+};
+
+using DenseMap = DenseKeysMap<IdentityHash<UInt64>>;
+
+std::vector<UInt64> consecutiveKeys(UInt64 from, UInt64 to)
+{
+    std::vector<UInt64> keys;
+    for (UInt64 key = from; key < to; ++key)
+        keys.push_back(key);
+    return keys;
+}
+
+std::vector<UInt64> randomKeys(size_t num)
+{
+    std::mt19937_64 rng(42); /// NOLINT(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed) a reproducible sequence
+    std::vector<UInt64> keys;
+    for (size_t i = 0; i < num; ++i)
+        keys.push_back(rng() | 1);
+    return keys;
+}
+
+}
+
+TEST(HashTableRobinHood, DenseKeys)
+{
+    /// The Robin Hood mode holds 4000 keys in 8192 cells, the ordinary mode grows to 16384.
+    const auto keys = consecutiveKeys(1, 4001);
+    DenseMap map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_TRUE(map.isRobinHoodMode());
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 8192);
+    map.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, DenseModesNeedTheGrowerFlag)
+{
+    const auto keys = consecutiveKeys(1, 4001);
+    DenseKeysMap<IdentityHash<UInt64>, RobinHoodTestGrower> map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_FALSE(map.isRobinHoodMode());
+    ASSERT_EQ(map.getBufferSizeInCells(), 16384);
+    map.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, RandomKeysStayOutOfDenseMode)
+{
+    const auto keys = consecutiveKeys(1, 4001);
+    DenseKeysMap<DefaultHash<UInt64>> map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_FALSE(map.isRobinHoodMode());
+    ASSERT_EQ(map.getBufferSizeInCells(), 16384);
+    map.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, DenseKeysLeaveWhenFar)
+{
+    auto keys = consecutiveKeys(1, 201);
+    DenseMap map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 256);
+
+    /// A random key inside the run of dense keys shifts the rest of the run, so the hash table leaves the mode before it is
+    /// full: 256 cells hold 230 keys in the Robin Hood mode.
+    size_t left_at = 0;
+    for (UInt64 key : randomKeys(3000))
+    {
+        map[key] = common::mulIgnoreOverflow(key, 10);
+        keys.push_back(key);
+        if (!left_at && !map.isRobinHoodMode())
+            left_at = map.size();
+    }
+    ASSERT_GT(left_at, 0);
+    ASSERT_LE(left_at, 230);
+    ASSERT_FALSE(map.isRobinHoodMode());
+    ASSERT_FALSE(map.isRobinHoodForDenseKeys());
+    map.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, DenseKeysUnderMemoryPressure)
+{
+    /// 200 dense keys grow the hash table from 16 to 64 and 256 cells, and overflow 256 plain cells at 129 keys.
+    auto keys = consecutiveKeys(1, 201);
+
+    /// The budget is asked first: a yes switches the hash table as in the mode `OnMemoryPressure`, without measuring the keys.
+    LatchingBudget yes_at_256(256);
+    DenseMap switched(RobinHoodMode::OnMemoryPressureOrDenseKeys, &yes_at_256);
+    switched.insertKeys(keys);
+    ASSERT_TRUE(switched.isRobinHoodMode());
+    ASSERT_FALSE(switched.isRobinHoodForDenseKeys());
+    ASSERT_TRUE(yes_at_256.latched);
+    EXPECT_EQ(yes_at_256.asked, 3);
+    EXPECT_EQ(yes_at_256.counted, 2);
+    switched.checkKeys(keys);
+
+    /// A no at 256 cells is not counted when the hash table then switches for its keys. Each growth in the mode for its keys
+    /// is counted, and nothing else asks. The exit asks, and its yes keeps the Robin Hood mode for good.
+    YesFromAsk yes_at_fourth(4);
+    DenseMap dense(RobinHoodMode::OnMemoryPressureOrDenseKeys, &yes_at_fourth);
+    dense.insertKeys(keys);
+    ASSERT_TRUE(dense.isRobinHoodForDenseKeys());
+    ASSERT_EQ(dense.getBufferSizeInCells(), 256);
+    EXPECT_EQ(yes_at_fourth.asked, 3);
+    EXPECT_EQ(yes_at_fourth.counted, 2);
+
+    const auto more_keys = consecutiveKeys(201, 1001);
+    const size_t growths_in_mode = dense.insertKeysCountingGrowths(more_keys);
+    keys.insert(keys.end(), more_keys.begin(), more_keys.end());
+    ASSERT_TRUE(dense.isRobinHoodForDenseKeys());
+    ASSERT_EQ(dense.getBufferSizeInCells(), 2048);
+    ASSERT_EQ(growths_in_mode, 3);
+    EXPECT_EQ(yes_at_fourth.asked, 3);
+    EXPECT_EQ(yes_at_fourth.counted, 2 + growths_in_mode);
+    dense.checkKeys(keys);
+
+    const auto random_keys = randomKeys(3000);
+    dense.insertKeys(random_keys);
+    keys.insert(keys.end(), random_keys.begin(), random_keys.end());
+    ASSERT_TRUE(dense.isRobinHoodMode());
+    ASSERT_FALSE(dense.isRobinHoodForDenseKeys());
+    EXPECT_EQ(yes_at_fourth.asked, 4);
+    EXPECT_EQ(yes_at_fourth.counted, 2 + growths_in_mode);
+    dense.checkKeys(keys);
+
+    /// A budget that always says no counts every growth once, the switch for the keys never, and lets the hash table leave the mode.
+    LatchingBudget no(size_t(1) << 40);
+    DenseMap left(RobinHoodMode::OnMemoryPressureOrDenseKeys, &no);
+    size_t growths = left.insertKeysCountingGrowths(consecutiveKeys(1, 1001));
+    ASSERT_TRUE(left.isRobinHoodForDenseKeys());
+    growths += left.insertKeysCountingGrowths(random_keys);
+    ASSERT_FALSE(left.isRobinHoodMode());
+    EXPECT_EQ(no.counted, growths);
+    left.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, DenseKeysDistanceSumAfterGrowth)
+{
+    /// Pairs whose keys share their optimal cell at 256 cells only (`k`, `k + 256`) and at both 256 and 512 cells (`k`, `k + 512`),
+    /// far enough apart that their chains do not merge, and dense keys in their own cells. The hash table switches for its keys
+    /// at 256 cells and grows in the mode to 512 cells at the 231st key: the distance sum goes from 5 to 3.
+    std::vector<UInt64> keys;
+    std::set<UInt64> pair_cells;
+    for (UInt64 k : {10, 30})
+    {
+        keys.push_back(k);
+        keys.push_back(k + 256);
+        pair_cells.insert({k, k + 1});
+    }
+    for (UInt64 k : {50, 70, 90})
+    {
+        keys.push_back(k);
+        keys.push_back(k + 512);
+        pair_cells.insert({k, k + 1});
+    }
+    for (UInt64 key = 1; keys.size() < 230; ++key)
+        if (!pair_cells.contains(key))
+            keys.push_back(key);
+
+    DenseMap map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 256);
+    const size_t sum_before = map.exactDistanceSum();
+    ASSERT_EQ(sum_before, 5);
+    map.checkKeys(keys);
+
+    UInt64 last = keys.back() + 1;
+    while (pair_cells.contains(last))
+        ++last;
+    keys.push_back(last);
+    map.insertKeys({last});
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 512);
+    ASSERT_NE(map.exactDistanceSum(), 0);
+    ASSERT_NE(map.exactDistanceSum(), sum_before);
+    map.checkKeys(keys);
+}
+
+TEST(HashTableRobinHood, DenseKeysScanStopsAtTheLimit)
+{
+    /// Three keys share their optimal cell, so their distances are 0, 1 and 2.
+    DenseMap map(RobinHoodMode::Never);
+    map.insertKeys({1, 17, 33});
+    const size_t sum = map.exactDistanceSum();
+    ASSERT_EQ(sum, 3);
+    ASSERT_TRUE(map.distanceSumUpTo(sum).has_value());
+    ASSERT_EQ(*map.distanceSumUpTo(sum), sum);
+    ASSERT_FALSE(map.distanceSumUpTo(sum - 1).has_value());
+}
+
+TEST(HashTableRobinHood, DenseKeysStateLifecycle)
+{
+    /// 1000 even keys in their optimal cells, and 540 keys one cell from theirs: a mean distance of 0.35.
+    std::vector<UInt64> keys;
+    for (UInt64 i = 1; i <= 1000; ++i)
+        keys.push_back(2 * i);
+    for (UInt64 i = 1; i <= 540; ++i)
+        keys.push_back(2 * i + 2048);
+    DenseMap map(RobinHoodMode::OnDenseKeys);
+    map.insertKeys(keys);
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 2048);
+
+    /// `clear` keeps the mode and forgets the distances: a distance sum of 540 would make 1025 keys leave it.
+    map.clear();
+    const auto dense = consecutiveKeys(1, 1101);
+    map.insertKeys(dense);
+    ASSERT_TRUE(map.isRobinHoodForDenseKeys());
+    ASSERT_EQ(map.getBufferSizeInCells(), 2048);
+    map.checkKeys(dense);
+
+    map.clear();
+    const auto random_keys = randomKeys(1500);
+    map.insertKeys(random_keys);
+    ASSERT_FALSE(map.isRobinHoodMode());
+    map.checkKeys(random_keys);
+
+    /// A hash table sized up front is not in the mode because of its keys, also when the budget sizes it in the Robin Hood mode.
+    LatchingBudget yes_at_2048(2048);
+    DenseMap target(RobinHoodMode::OnMemoryPressureOrDenseKeys, &yes_at_2048);
+    target.insertKeys(dense);
+    ASSERT_TRUE(target.isRobinHoodForDenseKeys());
+    ASSERT_EQ(target.getBufferSizeInCells(), 2048);
+
+    DenseMap source(RobinHoodMode::OnDenseKeys);
+    source.insertKeys(keys);
+    WriteBufferFromOwnString out;
+    source.write(out);
+    ReadBufferFromString in(out.str());
+    target.read(in);
+    ASSERT_TRUE(target.isRobinHoodMode());
+    ASSERT_FALSE(target.isRobinHoodForDenseKeys());
+    ASSERT_EQ(target.size(), keys.size());
+    target.checkKeys(keys);
+
+    DenseMap reserved(RobinHoodMode::OnDenseKeys);
+    reserved.insertKeys(dense);
+    ASSERT_TRUE(reserved.isRobinHoodForDenseKeys());
+    reserved.reserve(5000);
+    ASSERT_FALSE(reserved.isRobinHoodForDenseKeys());
+    reserved.checkKeys(dense);
+}
+
+TEST(HashTableRobinHood, DenseKeysExactConfirmation)
+{
+    /// The 8 sampled windows of a buffer of 8192 cells are the first 512 cells of each 1024. The keys in them are in their
+    /// optimal cells, and the keys between them pile on one optimal cell per gap, so the mean distance is far above 1/4.
+    using Map = DenseKeysMap<IdentityHash<UInt64>, HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 13, 90, true>>;
+    Map map(RobinHoodMode::OnDenseKeys);
+    map.reserve(2049);
+    ASSERT_EQ(map.getBufferSizeInCells(), 8192);
+
+    std::vector<UInt64> keys;
+    for (UInt64 window = 0; window < 8; ++window)
+        for (UInt64 cell = 0; cell < 512; cell += 2)
+            keys.push_back(window * 1024 + cell + 1);
+    /// 4097 keys overflow 8192 cells in the ordinary mode.
+    for (UInt64 i = 0; keys.size() < 4097; ++i)
+        keys.push_back((i % 8) * 1024 + 512 + 8 + (i / 8) * 8192);
+    map.insertKeys(keys);
+
+    ASSERT_FALSE(map.isRobinHoodMode());
+    ASSERT_EQ(map.getBufferSizeInCells(), 32768);
+    map.checkKeys(keys);
 }
