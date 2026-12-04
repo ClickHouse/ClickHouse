@@ -1670,10 +1670,14 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
             pack_download->failed = !pack_download->file;
         }
         file = pack_download->file;
-        if (pack_download->reads_left > 0 && --pack_download->reads_left == 0)
+        if (pack_download->reads_left > 0)
         {
-            pack_download->file.reset();
-            pack_download->released = true;
+            --pack_download->reads_left;
+            if (pack_download->reads_left == 0)
+            {
+                pack_download->file.reset();
+                pack_download->released = true;
+            }
         }
     }
 
