@@ -75,6 +75,12 @@ SELECT toFloat64(extract(explain, 'rehashes ([0-9.]+)')) > 0 FROM
 WHERE explain LIKE '%rehashes%'
 SETTINGS log_comment = '05872_parallel_bucket_load';
 
+-- A bucket of one key that is loaded from disk on several threads is not split either.
+SELECT count(), sum(r.v) FROM (SELECT number + 1018 AS k FROM numbers(1)) AS l
+INNER JOIN (SELECT number % 1 + 1018 AS k, number AS v FROM numbers(2000000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'parallel', max_threads = 4, max_block_size = 65536, max_bytes_in_join = 0,
+    grace_hash_join_initial_buckets = 2, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 8000000;
+
 -- Both queries loaded a bucket on several threads.
 SYSTEM FLUSH LOGS query_log;
 SELECT count(), min(ProfileEvents['HashJoinBuiltWithParallelLayout'] > 0) FROM system.query_log

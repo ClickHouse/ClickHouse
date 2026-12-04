@@ -33,7 +33,7 @@ extern const int LOGICAL_ERROR;
 /// Returns the threshold (in bytes) above which prefetching is enabled in JOIN.
 size_t getMinBytesForPrefetchInJoin();
 
-/// Whether `arrive` keeps `map.hash` per row in `ArrivedRows::hashes`: only for unpacked `String` and `FixedString`
+/// Whether `arrive` can keep `map.hash` per row in `ArrivedRows::hashes`: only for unpacked `String` and `FixedString`
 /// keys. Fixed-width keys hash in a few instructions, `LowCardinality` keys use dictionary `saved_hash`, and
 /// `PreparedKeyGetter` keys store `ArrivedRows::prebuilt_keys`.
 constexpr bool arrivalKeepsMapHash(HashJoin::Type type)
@@ -274,10 +274,10 @@ public:
     void reserve(size_t keys_to_reserve) { slots.setReserve(keys_to_reserve); }
 
     /// The arrival of a block in a two-phase build: fills `arrived` where the key type keeps prebuilt keys or hashes for a
-    /// later `insert` or `hasNewKeys`. If `sketch` is set, adds to it the keys of the rows that `insert` takes, skipping
-    /// those with a `NULL` key or filtered out by the `ON` mask.
+    /// later `insert` or `hasNewKeys`, if they take at most `max_kept_bytes`. If `sketch` is set, adds to it the keys of the
+    /// rows that `insert` takes, skipping those with a `NULL` key or filtered out by the `ON` mask.
     template <typename Maps>
-    void arrive(const InsertRows & rows, ArrivedRows & arrived, JoinKeySketch * sketch) const
+    void arrive(const InsertRows & rows, ArrivedRows & arrived, JoinKeySketch * sketch, size_t max_kept_bytes) const
     {
         if constexpr (std::is_same_v<Maps, HashJoin::MapsAsof>)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A two-phase build has no ASOF join");
@@ -287,9 +287,9 @@ public:
                 {
                     using KeyGetter = typename KeyGetterForType<TYPE, JoinMapOf<TYPE, Maps>>::Type;
                     if (sketch)
-                        arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch);
+                        arriveRows<TYPE, Maps, /*with_sketch=*/true>(rows, arrived, sketch, max_kept_bytes);
                     else if constexpr (PreparedKeyGetter<KeyGetter> || arrivalKeepsMapHash(TYPE))
-                        arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, nullptr);
+                        arriveRows<TYPE, Maps, /*with_sketch=*/false>(rows, arrived, nullptr, max_kept_bytes);
                 });
     }
 
@@ -467,6 +467,9 @@ private:
 
         if constexpr (arrivalKeepsMapHash(TYPE))
         {
+            /// Hashes not kept are computed from the key columns.
+            if (arrived.hashes.empty())
+                return nullptr;
             if (arrived.hashes.size() != rows.num_rows)
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR, "{} join key hashes were kept for a block of {} rows", arrived.hashes.size(), rows.num_rows);
@@ -534,7 +537,10 @@ private:
         {
             if (slots.size() > 1)
             {
-                scattered = scatterBySlot<keeps_hash>(map, key_getter, rows.selector, map_hashes, /*bucket_rows=*/nullptr);
+                if (map_hashes)
+                    scattered = scatterBySlot<keeps_hash>(map, key_getter, rows.selector, map_hashes, /*bucket_rows=*/nullptr);
+                else
+                    scattered = scatterBySlot<false>(map, key_getter, rows.selector, nullptr, /*bucket_rows=*/nullptr);
                 per_slot = scattered;
             }
         }
@@ -557,7 +563,7 @@ private:
                     auto key_holder = key_getter.getKeyHolder(row, pool);
                     bool found = false;
                     if constexpr (keeps_hash)
-                        found = map.find(keyHolderGetKey(key_holder), map_hashes[row]);
+                        found = map_hashes ? map.find(keyHolderGetKey(key_holder), map_hashes[row]) : map.find(keyHolderGetKey(key_holder));
                     else
                         found = map.find(keyHolderGetKey(key_holder));
                     if (!found)
@@ -572,7 +578,10 @@ private:
 
     template <Type TYPE, typename Maps, bool with_sketch>
     NO_INLINE void arriveRows(
-        const InsertRows & rows, [[maybe_unused]] ArrivedRows & arrived, [[maybe_unused]] JoinKeySketch * sketch) const
+        const InsertRows & rows,
+        [[maybe_unused]] ArrivedRows & arrived,
+        [[maybe_unused]] JoinKeySketch * sketch,
+        [[maybe_unused]] size_t max_kept_bytes) const
     {
         using HashMap = JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, HashMap>::Type;
@@ -584,12 +593,15 @@ private:
         KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
         if constexpr (PreparedKeyGetter<KeyGetter>)
         {
-            /// Only keys smaller than their columns are built ahead. Otherwise the block keeps the key columns.
+            /// Only keys smaller than their columns and `max_kept_bytes` are built ahead. Otherwise the block keeps the key columns.
             size_t key_column_bytes = 0;
             for (const auto * column : rows.key_columns)
                 key_column_bytes += column->byteSize();
-            if (rows.num_rows * sizeof(UInt128) < key_column_bytes)
+            const size_t keys_bytes = rows.num_rows * sizeof(UInt128);
+            if (keys_bytes < key_column_bytes && keys_bytes <= max_kept_bytes)
             {
+                /// Exactly the checked bytes: a plain `resize` rounds them up to a power of two.
+                arrived.prebuilt_keys.reserve_exact(rows.num_rows);
                 key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
                 /// The round reads only these keys, without the key columns.
                 if (num_rows)
@@ -603,8 +615,14 @@ private:
             [[maybe_unused]] UInt64 * map_hashes = nullptr;
             if constexpr (keeps_hash)
             {
-                arrived.hashes.resize_fill(block_rows, 0);
-                map_hashes = arrived.hashes.data();
+                if (block_rows * sizeof(UInt64) <= max_kept_bytes)
+                {
+                    arrived.hashes.reserve_exact(block_rows);
+                    arrived.hashes.resize_fill(block_rows, 0);
+                    map_hashes = arrived.hashes.data();
+                }
+                else if constexpr (!with_sketch)
+                    return;
             }
 
             if (!num_rows)
@@ -633,7 +651,8 @@ private:
                     if constexpr (keeps_hash)
                     {
                         const UInt64 hash = map.hash(key);
-                        map_hashes[row] = hash;
+                        if (map_hashes)
+                            map_hashes[row] = hash;
                         if constexpr (with_sketch)
                             sketch_hashes[taken++] = joinKeySketchHash(hash);
                     }

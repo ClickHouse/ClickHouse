@@ -60,15 +60,28 @@ constexpr size_t keys_stopped_min_waiting_rows = 100'000;
 constexpr size_t keys_stopped_rows_per_new_key = 16;
 constexpr size_t keys_stopped_quiet_windows = 2;
 
-/// Admits `bytes` into `budget` only if `smallest` also fits within the query and workload hard memory limits.
-bool tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t also_fits, size_t smallest)
+/// The bytes that the query can still allocate within the query and workload hard memory limits.
+size_t getQueryHardRoom()
 {
     size_t room = static_cast<size_t>(getCurrentQueryAvailableMemory().value_or(std::numeric_limits<UInt64>::max()));
     const auto query_context = CurrentThread::tryGetQueryContext();
     const QueryStatusPtr query = query_context ? query_context->getProcessListElement() : nullptr;
     if (const MemoryReservation * reservation = query ? query->getMemoryReservation() : nullptr)
         room = std::min(room, reservation->getHardLimitRoom(query->getMemoryTracker()->get()));
-    return smallest <= room && budget.tryAcquire(bytes, also_fits);
+    return room;
+}
+
+/// The keys or hashes that the arrival of a block may keep for its insert: they only save building them again, so they leave
+/// the query at least as much memory as they take.
+size_t arrivalMaxKeptBytes()
+{
+    return getQueryHardRoom() / 2;
+}
+
+/// Admits `bytes` into `budget` only if `smallest` also fits within the query and workload hard memory limits.
+bool tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t also_fits, size_t smallest)
+{
+    return smallest <= getQueryHardRoom() && budget.tryAcquire(bytes, also_fits);
 }
 
 /// Charges the tables of `round` to the workload before they are allocated. Without the charge, two queries that both find
@@ -436,7 +449,8 @@ HashJoinArrival HashJoin::prepareWaitingBlock(
             kind,
             strictness,
             getMapsKind(),
-            [&]<JoinKind, JoinStrictness, typename Maps>() { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch); });
+            [&]<JoinKind, JoinStrictness, typename Maps>()
+            { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch, arrivalMaxKeptBytes()); });
     }
 
     const bool keys_built = !waiting.arrived.prebuilt_keys.empty();
@@ -656,7 +670,8 @@ void HashJoin::insertOnArrival(
             kind,
             strictness,
             getMapsKind(),
-            [&]<JoinKind, JoinStrictness, typename Maps>() { data->tables.front()->arrive<Maps>(insert_rows, arrived, nullptr); });
+            [&]<JoinKind, JoinStrictness, typename Maps>()
+            { data->tables.front()->arrive<Maps>(insert_rows, arrived, nullptr, arrivalMaxKeptBytes()); });
     }
 
     /// The tables do not grow below the fill limit of the round, so only the block is checked.

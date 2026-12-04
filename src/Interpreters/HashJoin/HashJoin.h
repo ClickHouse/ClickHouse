@@ -124,7 +124,7 @@ struct BuildResult
 /// What the arrival of a right block keeps for its insert in a round of a two-phase build, see `HashJoinTable::arrive`.
 struct ArrivedRows
 {
-    /// Saved map hash per row for unpacked `String` and `FixedString` keys (0 for skipped rows).
+    /// Saved map hash per row for unpacked `String` and `FixedString` keys (0 for skipped rows), if the arrival kept them.
     PaddedPODArray<UInt64> hashes;
     /// Prebuilt 128-bit keys for `hashed` and `key_packed_string` key getters.
     PaddedPODArray<UInt128> prebuilt_keys;
