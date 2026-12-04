@@ -29,8 +29,8 @@ public:
 
     void mergeFrom(const SplitBlockBloomFilter & source);
 
-    size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
-    const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
+    [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
+    [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
 
 private:
     VectorWithMemoryTracking<Block> blocks;
