@@ -3066,7 +3066,7 @@ AzureURLParts parseAzureURL(const String & url)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Azure `{}` URL must be of the form {}://<container>@<account>.dfs.core.windows.net/<path>, got: {}",
-                scheme, scheme, url);
+                scheme, scheme, maskURLCredentialsForDiagnostics(url));
 
         parts.container = rest.substr(0, at_pos);
         const String host_and_path = rest.substr(at_pos + 1);
@@ -3096,7 +3096,7 @@ AzureURLParts parseAzureURL(const String & url)
             "Azure `{}` URL must include the storage account host, e.g. "
             "{}://<account>.blob.core.windows.net/<container>/<path>; got: {}. "
             "Use the `azureBlobStorage` table function for connection-string based access.",
-            scheme, scheme, url);
+            scheme, scheme, maskURLCredentialsForDiagnostics(url));
 
     parts.account_url = "https://" + host + query;
     auto path_slash = path.find('/');
@@ -3104,7 +3104,7 @@ AzureURLParts parseAzureURL(const String & url)
     parts.blob_path = (path_slash == String::npos) ? "" : path.substr(path_slash + 1);
 
     if (parts.container.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Azure URL is missing the container name: {}", url);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Azure URL is missing the container name: {}", maskURLCredentialsForDiagnostics(url));
 
     return parts;
 }
@@ -3442,7 +3442,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The URL engine does not support headers(...) when dispatching to the {} engine (URL '{}')",
-            engine_name, configuration.url);
+            engine_name, maskURLCredentialsForDiagnostics(configuration.url));
 
     const String & format = configuration.format;
     const String & compression = configuration.compression_method;
@@ -3505,7 +3505,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Table engine {} (required to handle URL '{}' in the unified URL engine) is not available in this build",
-            engine_name, configuration.url);
+            engine_name, maskURLCredentialsForDiagnostics(configuration.url));
 
     const String engine_name_str = engine_name;
 
@@ -3552,7 +3552,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
                 ErrorCodes::LOGICAL_ERROR,
                 "Unexpected delegate storage '{}' while resolving the inferred format for the unified URL "
                 "engine dispatching scheme of URL '{}' (expected File or object storage)",
-                delegate_storage->getName(), configuration.url);
+                delegate_storage->getName(), maskURLCredentialsForDiagnostics(configuration.url));
     }
 
     return std::make_shared<StorageURLSchemeDispatch>(
@@ -3572,6 +3572,12 @@ static bool maskURLCredentials(String & url)
         changed = true;
     }
     return changed;
+}
+
+String maskURLCredentialsForDiagnostics(String url)
+{
+    maskURLCredentials(url);
+    return url;
 }
 
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
