@@ -607,10 +607,24 @@ private:
         return values;
     }
 
-    /// `remote` reads the table that its named collection names, which is any when this session cannot see it.
-    void addRemoteCollection(const String & collection, const ASTs & arguments)
+    /// A table function or an engine passed a named collection reads the tables that the `DEFAULT` expressions of its
+    /// `structure` read, and `remote` its table. A value this session cannot see can name any table.
+    void addCollectionCall(const ASTFunction & function, const String & collection, const ASTs & arguments)
     {
         const auto values = collectionValues(collection, arguments);
+        if (auto structure = values.find("structure"); structure != values.end())
+        {
+            if (structure->second)
+                addStructure(*structure->second);
+            else
+                result.reads_collection = true;
+        }
+        if (function.name != "remote" && function.name != "remoteSecure")
+        {
+            if (readsClickHouseTables(function.name))
+                result.reads_collection = true;
+            return;
+        }
         const auto value = [&](const String & key, const String & default_value)
         {
             auto it = values.find(key);
@@ -672,11 +686,14 @@ private:
     /// A string argument can be a `structure`, whose DEFAULT expressions can read tables too.
     void addStructure(const IAST & node)
     {
-        const auto * literal = node.as<ASTLiteral>();
-        if (!literal || literal->value.getType() != Field::Types::String)
-            return;
+        if (const auto * literal = node.as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            addStructure(literal->value.safeGet<String>());
+    }
+
+    void addStructure(const String & text)
+    {
         ParserColumnDeclarationList parser;
-        if (const ASTPtr columns = tryParse(parser, literal->value.safeGet<String>()))
+        if (const ASTPtr columns = tryParse(parser, text))
         {
             forEachNode(*columns, [&](const IAST & column_node)
             {
@@ -782,17 +799,14 @@ private:
         if (!is_engine
             && (function.name.contains('.') || (own_tables != emitted.end() && own_tables->second.contains(function.name))))
             added->insert(splitName(function.name, binding));
-        if (!readsClickHouseTables(function.name))
-            return;
         if (const auto * identifier = arguments.empty() ? nullptr : arguments[0]->as<ASTIdentifier>();
             identifier && isCollection(identifier->name()))
         {
-            if (function.name == "remote" || function.name == "remoteSecure")
-                addRemoteCollection(identifier->name(), arguments);
-            else
-                result.reads_collection = true;
+            addCollectionCall(function, identifier->name(), arguments);
             return;
         }
+        if (!readsClickHouseTables(function.name))
+            return;
         /// `loop` reads a table function, or the table of a database and a table name, which it can compute.
         if (function.name == "loop")
         {
@@ -1587,8 +1601,9 @@ void dumpDatabaseSchema(
     try
     {
         std::set<String> names;
-        for (const auto & row : fetch("SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where'), collection) "
-                 "FROM system.named_collections"))
+        const String collections_query = "SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where', "
+            "'structure'), collection) FROM system.named_collections";
+        for (const auto & row : fetch(collections_query))
         {
             const auto & name = row[0].safeGet<String>();
             names.insert(name);

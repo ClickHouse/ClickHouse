@@ -80,3 +80,9 @@ equal
 Warning: d_cc.aaa uses named collection d_base_nc, which the dump does not create; create it before replaying.
 Warning: d_cc.zzz uses named collection d_aaa_nc, which the dump does not create; create it before replaying.
 Warning: d_cc.aaa, d_cc.zzz read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.
+CREATE DATABASE d_u
+CREATE TABLE d_u.zzz_src
+CREATE TABLE d_u.aaa_proxy
+dump rc=0
+replay rc=0
+re-dump equal

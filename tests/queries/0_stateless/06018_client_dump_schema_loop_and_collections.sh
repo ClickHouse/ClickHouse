@@ -100,4 +100,17 @@ $CLICKHOUSE_CLIENT --dump-schema="${D}_cc" 2>&1 > /dev/null | normalize
 drop "${D}_cc"
 run "DROP NAMED COLLECTION ${D}_base_nc; DROP NAMED COLLECTION ${D}_aaa_nc"
 
+# `url` reads the structure of its named collection, whose `DEFAULT` reads `zzz_src`, although this session cannot see it.
+run "
+CREATE NAMED COLLECTION ${D}_url_nc AS url = 'http://127.0.0.1:1/unused', format = 'TSV',
+    structure = 'k UInt64, b UInt8 DEFAULT k IN ${D}_u.zzz_src';
+CREATE DATABASE ${D}_u;
+CREATE TABLE ${D}_u.zzz_src (k UInt64) ENGINE = Memory;
+CREATE TABLE ${D}_u.aaa_proxy (k UInt64) AS url(${D}_url_nc)"
+$CLICKHOUSE_CLIENT --dump-schema="${D}_u" > "$WORK/u.sql" 2>/dev/null
+heads "$WORK/u.sql"
+round_trip "${D}_u"
+drop "${D}_u"
+run "DROP NAMED COLLECTION ${D}_url_nc"
+
 rm -rf "$WORK"
