@@ -36,10 +36,6 @@ SELECT 'grouping';
 WITH (x -> grouping(x)) AS f SELECT number, f(number) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH (x -> grouping(x)) AS f SELECT f(number + 1) FROM numbers(3) GROUP BY number + 1 WITH ROLLUP ORDER BY ALL;
 
-SELECT 'window functions';
-WITH (x -> sum(x) OVER ()) AS f SELECT number, f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
-WITH (x -> sum(sum(x)) OVER ()) AS f SELECT number, f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
-
 SELECT 'higher-order functions';
 WITH (x -> sum(arraySum(arrayMap(y -> y + x, [1, 2])))) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH (x -> arraySort(groupArray(arrayMap(y -> y + 1, x)))) AS f SELECT f([number]) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;

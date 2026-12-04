@@ -6,7 +6,6 @@
 #include <Backups/IBackupCoordination.h>
 #include <Backups/BackupInfo.h>
 #include <Common/Logger_fwd.h>
-#include <Common/callOnce.h>
 #include <atomic>
 #include <map>
 #include <memory>
@@ -112,7 +111,6 @@ public:
     void finalizeWriting() override;
     bool setIsCorrupted() noexcept override;
     bool tryRemoveAllFiles() noexcept override;
-    bool tryRemoveLockFileIfNothingWritten() noexcept override;
     void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept override;
 
 private:
@@ -159,9 +157,6 @@ private:
     /// Calculates and sets `compressed_size`.
     void setCompressedSize();
 
-    /// Throws if the destination is case-insensitive and two data files of the backup differ only in case.
-    void checkDataFileNamesDoNotCollideIgnoringCase();
-
     std::unique_ptr<ReadBufferFromFileBase>
     readFileImpl(const String & file_name, const SizeAndChecksum & size_and_checksum, bool read_encrypted) const;
 
@@ -181,6 +176,8 @@ private:
     String original_endpoint; /// endpoint of source disk, we need to write it to metafile to restore a snapshot.
     String original_namespace; /// namespace of source disk, we need to write it to metafile to restore a snapshot.
 
+    BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
+    size_t data_file_name_prefix_length = 3;
     std::shared_ptr<IBackupCoordination> coordination;
 
     mutable std::mutex mutex;
@@ -222,20 +219,13 @@ private:
 #endif
     String lock_file_contents;
     std::atomic<bool> lock_file_before_first_file_checked = false;
-    OnceFlag data_file_names_check_once;
 
     bool writing_finalized = false;
-    bool started_writing_metadata = false;
     bool corrupted = false;
     /// Outcome of the one own-lock cleanup a failed `open` performs; see `tryRemoveOwnLockFile`.
     std::optional<bool> own_lock_cleanup_result;
-    /// Whether this `open` wrote the destination lock, which is what makes it ours to take back. After a
-    /// failed lock write it is set only on a backend that creates the lock exclusively: elsewhere the
-    /// matching contents `removeLockFile` relies on may sit in a lock this attempt wrote over.
+    /// Whether this `open` wrote the destination lock, which is what makes it ours to take back.
     bool created_own_lock_file = false;
-    /// `createLockFile` has created the lock file exclusively, or read it back and found this attempt's own
-    /// contents in it, so there is nothing for an immediate re-check to add.
-    bool lock_file_verified_on_create = false;
     const LoggerPtr log;
 };
 
