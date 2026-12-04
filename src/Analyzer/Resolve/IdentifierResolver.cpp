@@ -325,6 +325,17 @@ static bool isTableMetadataVisible(const TableNode & table_node, const ContextPt
             table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), context);
 }
 
+/// Throws unless the table is visible (see `isTableMetadataVisible`). Through `checkAccessToTableMetadata`, not a check of
+/// `SELECT` on the table: for an `Alias`, which may be granted while a table of its chain is hidden, that would pass.
+static void checkTableMetadataVisible(const TableNode & table_node, const ContextPtr & context)
+{
+    if (table_node.getTemporaryTableName().empty())
+    {
+        IdentifierResolver::checkAccessToTableMetadata(
+            table_node.getStorage(), table_node.getStorageID(), table_node.getStorageSnapshot(), context);
+    }
+}
+
 /// Try resolve table identifier from database catalog
 std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     const Identifier & table_identifier,
@@ -375,7 +386,7 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
                 return specified_database_result;
 
             /// Neither is visible: deny the table the identifier means without table namespaces.
-            context->checkAccess(AccessType::SELECT, specified_database_result->getStorageID());
+            checkTableMetadataVisible(*specified_database_result, context);
             return specified_database_result;
         }
 
@@ -383,8 +394,10 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     }
 
     /// The standard check reports the table-level requirement without naming any column.
-    if (result && !isTableMetadataVisible(*result, context))
-        context->checkAccess(AccessType::SELECT, result->getStorageID());
+    if (result)
+    {
+        checkTableMetadataVisible(*result, context);
+    }
     return result;
 }
 
