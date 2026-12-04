@@ -411,7 +411,8 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
             const size_t segment = file_ranges[range_index].first >> segment_bits;
             const size_t segment_end = (segment + 1) << segment_bits;
             auto & shard = shards[(file->file + segment) % shards.size()];
-            /// The ranges grow only within the limit. Past it, they are counted and freed before going on.
+            /// The ranges grow only within the limit, or while a sweep frees them. Past it, they are counted and freed
+            /// before going on.
             bool over_limit = false;
             {
                 std::lock_guard lock(shard.mutex);
