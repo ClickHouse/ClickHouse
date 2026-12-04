@@ -31,7 +31,6 @@
 #include <Storages/transformQueryForExternalDatabaseAnalyzer.h>
 
 #include <cmath>
-#include <limits>
 #include <queue>
 
 
@@ -103,7 +102,7 @@ public:
                 const IColumn & inner_column = assert_cast<const ColumnConst &>(*result.column).getDataColumn();
 
                 WriteBufferFromOwnString out;
-                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, getDefaultFormatSettings());
+                result.type->getDefaultSerialization()->serializeText(inner_column, 0, out, FormatSettings());
                 node = make_intrusive<ASTLiteral>(out.str());
             }
         }
@@ -1190,11 +1189,7 @@ String transformQueryForExternalDatabaseImpl(
         }
     }
 
-    /// A `LIMIT` in ClickHouse is any `UInt64` (for example MySQL's "all rows" idiom,
-    /// `LIMIT 18446744073709551615`), while PostgreSQL and SQLite accept only a signed 64-bit value and
-    /// fail on a larger one (`bigint out of range`, `datatype mismatch`). A limit that large does not
-    /// cut off the rows of any table, so it is not sent to the external database at all.
-    if (limit && *limit <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+    if (limit)
         select->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, make_intrusive<ASTLiteral>(*limit));
 
     ASTPtr select_ptr = select;

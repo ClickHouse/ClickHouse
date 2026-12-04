@@ -209,7 +209,7 @@ StorageFileLog::StorageFileLog(
 
     if (!fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
     {
-        if (!isFreshDefinition(mode))
+        if (LoadingStrictnessLevel::SECONDARY_CREATE <= mode)
         {
             LOG_ERROR(log, "The absolute data path should be inside `user_files_path`({})", getContext()->getUserFilesPath());
             return;
@@ -221,7 +221,7 @@ StorageFileLog::StorageFileLog(
     bool created_metadata_directory = false;
     try
     {
-        if (!expectsExistingState(mode))
+        if (mode < LoadingStrictnessLevel::ATTACH)
         {
             if (disk->existsDirectory(metadata_base_path))
             {
@@ -234,7 +234,7 @@ StorageFileLog::StorageFileLog(
             created_metadata_directory = true;
         }
 
-        loadMetaFiles(expectsExistingState(mode));
+        loadMetaFiles(LoadingStrictnessLevel::ATTACH <= mode);
         loadFiles();
 
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
@@ -253,7 +253,7 @@ StorageFileLog::StorageFileLog(
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode <= LoadingStrictnessLevel::ATTACH)
         {
             if (created_metadata_directory)
                 disk->removeRecursive(metadata_base_path);

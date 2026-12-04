@@ -76,10 +76,6 @@ private:
     void readArray(IColumn & column, const DataTypePtr & data_type, BSONType bson_type);
     void readMap(IColumn & column, const DataTypePtr & data_type, BSONType bson_type);
 
-    /// The maximum size of a field name, including its terminator, in a nested document
-    /// that starts at `document_start` and has size `document_size`.
-    size_t nestedNameMaxSize(size_t document_start, size_t document_size) const;
-
     const FormatSettings format_settings;
 
     /// Buffer for the read from the stream field name. Used when you have to copy it.

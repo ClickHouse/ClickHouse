@@ -147,9 +147,6 @@ public:
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override;
     QueryKind getQueryKind() const override;
 
-    /// The partitions of the elements, `settings` and `cluster_host_ids` are not in `children`, so they are checked here.
-    bool hasSecretParts() const override;
-
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
     {
         f(reinterpret_cast<IAST **>(&backup_name), nullptr);

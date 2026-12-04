@@ -396,19 +396,26 @@ void ThreadFuzzer::setup() const
 /// the endless recursion takes place, you can find an example in [4]).
 ///
 ///   [4]: https://gist.github.com/azat/588d9c72c1e70fc13ebe113197883aa2
-///
-/// The mutexes inside jemalloc are not intercepted in the builds with musl:
-/// jemalloc is compiled to call __pthread_mutex_lock/__pthread_mutex_unlock
-/// directly (see contrib/jemalloc-cmake/CMakeLists.txt). ThreadFuzzer is meant
-/// to shake the synchronization of our code, and inside the allocator a
-/// migration to another CPU makes jemalloc move the thread cache to the arena
-/// of the new CPU, which locks and unlocks a mutex for every bin, and each of
-/// these operations was an injection point again.
 
 /// Starting from glibc 2.34 there are no internal symbols without version,
 /// so not __pthread_mutex_lock but __pthread_mutex_lock@2.2.5
 #if defined(OS_LINUX) and !defined(USE_MUSL) and !defined(__loongarch64)
-    #include <base/glibc_symver.h>
+    /// You can get version from glibc/sysdeps/unix/sysv/linux/$ARCH/$BITS_OR_BYTE_ORDER/libc.abilist
+    #if defined(__amd64__)
+    #    define GLIBC_SYMVER "GLIBC_2.2.5"
+    #elif defined(__aarch64__)
+    #    define GLIBC_SYMVER "GLIBC_2.17"
+    #elif defined(__riscv) && (__riscv_xlen == 64)
+    #    define GLIBC_SYMVER "GLIBC_2.27"
+    #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    #    define GLIBC_SYMVER "GLIBC_2.17"
+    #elif (defined(__S390X__) || defined(__s390x__))
+    #    define GLIBC_SYMVER "GLIBC_2.2"
+    #elif defined(__e2k__)
+    #    define GLIBC_SYMVER "GLIBC_2.0"
+    #else
+    #    error Your platform is not supported.
+    #endif
 
     #define GLIBC_COMPAT_SYMBOL(func) __asm__(".symver " #func "," #func "@" GLIBC_SYMVER);
 
@@ -453,7 +460,7 @@ FOR_EACH_WRAPPED_FUNCTION(MAKE_WRAPPER_USING_DLSYM)
 #else
 #define MAKE_WRAPPER_USING_INTERNAL_SYMBOLS(RET, NAME, ...) \
     extern "C" RET __##NAME(__VA_ARGS__);                   \
-    extern "C" SHARED_ACROSS_DSO RET NAME(__VA_ARGS__)      \
+    extern "C" RET NAME(__VA_ARGS__)                        \
     {                                                       \
         if (!ThreadFuzzer::isStarted())                     \
         {                                                   \

@@ -385,7 +385,7 @@ void BackupEntriesCollector::gatherDatabasesMetadata()
                 gatherDatabaseMetadata(
                     element.database_name,
                     /* throw_if_database_not_found= */ true,
-                    /* backup_create_database_query= */ backup_settings.backup_create_database_for_tables,
+                    /* backup_create_database_query= */ false,
                     element.table_name,
                     /* throw_if_table_not_found= */ true,
                     element.partitions,

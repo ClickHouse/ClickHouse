@@ -54,20 +54,12 @@ struct MergeTreeDataPartTTLInfos
 
     TTLInfoMap group_by_ttl;
 
-    /// The latest time when the delete or recompression TTL was applied to the data of the part, zero if never.
-    /// Only the TTL merges set it, to `time_of_merge`. Without `persist_ttl_merge_times` it is not kept.
-    time_t delete_ttl_applied_at = 0;
-    time_t recompression_ttl_applied_at = 0;
-
     /// Return the smallest max recompression TTL value
     [[nodiscard]] time_t getMinimalMaxRecompressionTTL() const;
 
     void read(ReadBuffer & in);
     void write(WriteBuffer & out) const;
     void update(const MergeTreeDataPartTTLInfos & other_infos);
-
-    /// Drop all TTL bounds before they are calculated again, but keep the times of the past TTL merges.
-    void resetBounds();
 
     /// Has any TTLs which are not calculated on completely expired parts.
     [[nodiscard]] bool hasAnyNonFinishedTTLs() const;
@@ -94,17 +86,10 @@ struct MergeTreeDataPartTTLInfos
             part_max_ttl = ttl_info.max;
     }
 
-    /// Has the bounds of any TTL. `part_min_ttl` is the minimum of the rows, rows_where and group_by TTLs.
-    [[nodiscard]] bool hasAnyTTLBounds() const
+    [[nodiscard]] bool empty() const
     {
-        return part_min_ttl || !moves_ttl.empty() || !recompression_ttl.empty() || !columns_ttl.empty() || !rows_where_ttl.empty()
-            || !group_by_ttl.empty();
-    }
-
-    /// Has anything to store in `ttl.txt`: the TTL bounds or the times when the TTL was applied.
-    [[nodiscard]] bool needWriteTTLFile() const
-    {
-        return hasAnyTTLBounds() || delete_ttl_applied_at || recompression_ttl_applied_at;
+        /// part_min_ttl in minimum of rows, rows_where and group_by TTLs
+        return !part_min_ttl && moves_ttl.empty() && recompression_ttl.empty() && columns_ttl.empty() && rows_where_ttl.empty() && group_by_ttl.empty();
     }
 };
 

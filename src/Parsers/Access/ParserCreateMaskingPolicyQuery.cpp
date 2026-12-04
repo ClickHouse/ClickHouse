@@ -12,8 +12,6 @@
 #include <Parsers/CommonParsers.h>
 #include <Access/IAccessStorage.h>
 
-#include <limits>
-
 
 namespace DB
 {
@@ -80,12 +78,7 @@ namespace
             if (!literal || literal->value.getType() != Field::Types::UInt64)
                 return false;
 
-            /// The priority is stored as `Int64`, larger values would wrap to negative ones.
-            UInt64 value = literal->value.safeGet<UInt64>();
-            if (value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                return false;
-
-            priority = static_cast<Int64>(value);
+            priority = literal->value.safeGet<UInt64>();
             return true;
         });
     }
@@ -167,7 +160,8 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     ASTPtr update_assignments;
     ASTPtr where_condition;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    std::optional<Int64> priority;
+    Int64 priority = 0;
+    bool has_priority = false;
     String storage_name;
 
     while (true)
@@ -184,12 +178,13 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (!roles && parseToRoles(pos, expected, attach_mode, roles))
             continue;
 
-        if (!priority)
+        if (!has_priority)
         {
             Int64 new_priority = 0;
             if (parsePriority(pos, expected, new_priority))
             {
                 priority = new_priority;
+                has_priority = true;
                 continue;
             }
         }

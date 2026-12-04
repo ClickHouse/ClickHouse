@@ -147,11 +147,3 @@ add_library(_zstd ${Sources} ${Headers})
 add_library(ch_contrib::zstd ALIAS _zstd)
 target_include_directories(_zstd BEFORE PUBLIC ${LIBRARY_DIR})
 target_compile_options(_zstd PRIVATE -fno-sanitize=undefined)
-
-# Uninstrumented copy for utils/self-extracting-executable, which runs zstd over the whole binary at build time and at its first start.
-if (SANITIZE STREQUAL "thread")
-    add_library(_zstd_no_tsan ${Sources} ${Headers})
-    add_library(ch_contrib::zstd_no_tsan ALIAS _zstd_no_tsan)
-    target_include_directories(_zstd_no_tsan BEFORE PUBLIC ${LIBRARY_DIR})
-    target_compile_options(_zstd_no_tsan PRIVATE -fno-sanitize=thread)
-endif ()
