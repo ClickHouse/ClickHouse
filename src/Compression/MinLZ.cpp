@@ -870,8 +870,9 @@ emit_remainder:
 /// The tables for data above 64 KiB are too large for the stack. They are allocated for every block:
 /// that is nothing next to the time to clear them, and a thread does not keep the memory.
 ///
-/// The memory is cleared with `memset`. (A `VectorWithMemoryTracking` of zeros is filled by a loop
-/// over the elements, which takes several times longer.)
+/// The memory is cleared with `memset`. (A `VectorWithMemoryTracking` of zeros, like a `std::vector`,
+/// is filled by a loop over the elements, which takes several times longer:
+/// https://github.com/ClickHouse/ClickHouse/issues/137569)
 template <typename Position>
 class Table
 {
