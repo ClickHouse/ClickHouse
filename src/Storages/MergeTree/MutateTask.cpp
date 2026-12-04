@@ -5566,8 +5566,7 @@ bool MutateTask::prepare()
             return command.type == MutationCommand::DELETE;
         });
 
-        /// An empty part is rebuilt from the metadata instead of rewritten: the columns of an empty
-        /// covering part can already include ALTERs that are newer than its data version.
+        /// The columns of an empty covering part can already include ALTERs newer than its data version.
         if (has_only_delete_commands || ctx->source_part->isEmpty())
         {
             LOG_TRACE(ctx->log,
