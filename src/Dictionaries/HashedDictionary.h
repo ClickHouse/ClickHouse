@@ -663,20 +663,35 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            /// See the comment on the loop below.
-            UInt8 * __restrict out_data = out.data();
-            const auto * __restrict containers_data = no_attributes_containers.data();
-            size_t found = 0;
-
-            extractor.forEachKey([&](size_t requested_key_index, auto key)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
             {
-                const auto & container = containers_data[getShard<sharded_>(key)];
-                UInt8 has = container.find(key) != container.end();
-                out_data[requested_key_index] = has;
-                found += has;
-            });
+                /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
+                for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
+                {
+                    auto key = extractor.extractCurrentKey();
+                    const auto & container = no_attributes_containers[getShard<sharded_>(key)];
+                    out[requested_key_index] = container.find(key) != container.end();
+                    keys_found += out[requested_key_index];
+                    extractor.rollbackCurrentKey();
+                }
+            }
+            else
+            {
+                /// See the comment on the loop below.
+                UInt8 * __restrict out_data = out.data();
+                const auto * __restrict containers_data = no_attributes_containers.data();
+                size_t found = 0;
 
-            keys_found += found;
+                extractor.forEachKey([&](size_t requested_key_index, auto key)
+                {
+                    const auto & container = containers_data[getShard<sharded_>(key)];
+                    UInt8 has = container.find(key) != container.end();
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
+
+                keys_found += found;
+            }
         };
 
         if (sharded())
@@ -696,32 +711,50 @@ ColumnUInt8::Ptr HashedDictionary<dictionary_key_type, sparse>::hasKeys(const Co
     {
         auto has_keys = [&]<bool sharded_>()
         {
-            /// The loop is memory-bound, one random access into the hash table per key, so its throughput
-            /// is set by how many keys the out-of-order window keeps in flight, that is by the number of
-            /// instructions between two lookups. Everything captured by reference lives behind pointers,
-            /// and the compiler does not always prove that the stores into `out` and the key counters do
-            /// not clobber them: clang-23 with libc++ 23 reloads the key column, its data pointer and the
-            /// container vector, with their bounds checks, for every key (`hashed_dictionary_load_factor`,
-            /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
-            UInt8 * __restrict out_data = out.data();
-            const auto * __restrict containers_data = containers.data();
-            const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
-            size_t found = 0;
-
-            extractor.forEachKey([&](size_t requested_key_index, auto key)
+            if constexpr (dictionary_key_type == DictionaryKeyType::Complex && !sparse)
             {
-                auto shard = getShard<sharded_>(key);
-                const auto & container = containers_data[shard];
+                /// Not through `forEachKey`: in that shape clang tests a probed cell's key size before its saved hash.
+                for (size_t requested_key_index = 0; requested_key_index < keys_size; ++requested_key_index)
+                {
+                    auto key = extractor.extractCurrentKey();
+                    auto shard = getShard<sharded_>(key);
+                    const auto & container = containers[shard];
+                    out[requested_key_index] = container.find(key) != container.end();
+                    if (is_attribute_nullable && !out[requested_key_index])
+                        out[requested_key_index] = (*attribute.is_nullable_sets)[shard].find(key) != nullptr;
+                    keys_found += out[requested_key_index];
+                    extractor.rollbackCurrentKey();
+                }
+            }
+            else
+            {
+                /// The loop is memory-bound, one random access into the hash table per key, so its throughput
+                /// is set by how many keys the out-of-order window keeps in flight, that is by the number of
+                /// instructions between two lookups. Everything captured by reference lives behind pointers,
+                /// and the compiler does not always prove that the stores into `out` and the key counters do
+                /// not clobber them: clang-23 with libc++ 23 reloads the key column, its data pointer and the
+                /// container vector, with their bounds checks, for every key (`hashed_dictionary_load_factor`,
+                /// +16% on AArch64). Hoist them by hand and read the keys through one pointer.
+                UInt8 * __restrict out_data = out.data();
+                const auto * __restrict containers_data = containers.data();
+                const auto * __restrict nullable_sets_data = is_attribute_nullable ? attribute.is_nullable_sets->data() : nullptr;
+                size_t found = 0;
 
-                UInt8 has = container.find(key) != container.end();
-                if (nullable_sets_data && !has)
-                    has = nullable_sets_data[shard].find(key) != nullptr;
+                extractor.forEachKey([&](size_t requested_key_index, auto key)
+                {
+                    auto shard = getShard<sharded_>(key);
+                    const auto & container = containers_data[shard];
 
-                out_data[requested_key_index] = has;
-                found += has;
-            });
+                    UInt8 has = container.find(key) != container.end();
+                    if (nullable_sets_data && !has)
+                        has = nullable_sets_data[shard].find(key) != nullptr;
 
-            keys_found += found;
+                    out_data[requested_key_index] = has;
+                    found += has;
+                });
+
+                keys_found += found;
+            }
         };
 
         if (sharded())
