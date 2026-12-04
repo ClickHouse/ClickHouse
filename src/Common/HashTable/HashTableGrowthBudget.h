@@ -10,7 +10,6 @@ enum class RobinHoodMode : UInt8
     OnMemoryPressure,
     /// Only while the keys of a large hash table are dense: close to their optimal cells, as consecutive integers are with CRC32.
     OnDenseKeys,
-    /// `OnMemoryPressure` and `OnDenseKeys` together.
     OnMemoryPressureOrDenseKeys,
     Always,
 };
@@ -43,6 +42,5 @@ struct HashTableGrowthBudget
     /// The same without counting a no. A caller that then grows the bucket calls `countGrowth` with the same arguments.
     virtual bool preferSmallerTableUncounted(size_t growth_cells, size_t bucket_cells) = 0;
 
-    /// Counts the bucket as grown from `bucket_cells` by `growth_cells`.
     virtual void countGrowth(size_t growth_cells, size_t bucket_cells) = 0;
 };

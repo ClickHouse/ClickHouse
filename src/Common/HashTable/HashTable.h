@@ -351,11 +351,9 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
   *
   * With `RobinHoodMode::OnDenseKeys` a hash table of at least 2^robin_hood_size_degree cells that would grow switches in place
-  * if the mean distance of its elements from their optimal positions is at most 1/4. It grows and leaves the mode once more than
-  * half full with a mean distance above 1/2, see `increaseSize(elems, dense_distance_sum)`. A grower that also switches on memory
-  * pressure asks the budget first, and measures the keys only when the budget lets the hash table grow.
-  * Only a grower with `with_dense_keys_mode` measures the keys: any other treats `OnDenseKeys` as `Never` and
-  * `OnMemoryPressureOrDenseKeys` as `OnMemoryPressure`, at no cost.
+  * if the mean distance of its elements from their optimal positions is at most 1/4, and grows out of the mode once more than
+  * half full with a mean distance above 1/2. Only a grower with `with_dense_keys_mode` measures the keys: any other treats
+  * `OnDenseKeys` as `Never` and `OnMemoryPressureOrDenseKeys` as `OnMemoryPressure`.
   *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
@@ -384,7 +382,6 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
-    /// The sum of the distances of the elements from their optimal positions.
     size_t distance_sum = 0;
 
     /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell. So in the Robin Hood mode
@@ -439,9 +436,8 @@ public:
         budget = budget_;
     }
 
-    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing in a mode that does not
-    /// switch on memory pressure (see `switchesOnMemoryPressure`), in the Robin Hood mode, at the initial size,
-    /// or if `num_elems` do not fit half the cells.
+    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing in a mode that does not switch
+    /// on memory pressure, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
     bool halveInRobinHoodMode(size_t num_elems)
     {
         if (!switchesOnMemoryPressure(robin_hood_mode) || robin_hood || size_degree <= initial_size_degree)
@@ -507,8 +503,7 @@ public:
     void setDistanceSum(size_t sum) { distance_sum = sum; }
     void resetDistanceSum() { distance_sum = 0; }
 
-    /// Whether a hash table in the Robin Hood mode for dense keys has to grow because its elements are too far from their
-    /// optimal positions. A buffer that is at most half full is not larger than in the ordinary mode, so it can stay.
+    /// Whether a hash table in the Robin Hood mode for dense keys must grow because its elements are too far from their optimal cells.
     [[nodiscard]] bool distanceOverflow(size_t elems) const
     {
         return robin_hood_for_dense_keys && elems > bufSize() / 2 && distance_sum * 2 > elems;
@@ -516,9 +511,8 @@ public:
 
     [[nodiscard]] size_t distanceSum() const { return distance_sum; }
 
-    /// Like `increaseSize`, for a hash table with `elems` elements. A grower that switches on memory pressure asks the budget
-    /// first, as `increaseSize` does, and measures the keys only if the budget lets it grow: `dense_distance_sum(limit)` gives the
-    /// sum of the distances of the elements from their optimal positions if it is at most `limit`, else `std::nullopt`.
+    /// Like `increaseSize`, for `elems` elements. A pressure mode asks the budget first, and the keys are measured only if it lets the
+    /// table grow: `dense_distance_sum(limit)` is the sum of the distances of the elements, or `std::nullopt` above `limit`.
     template <typename DenseDistanceSum>
     void increaseSize(size_t elems, DenseDistanceSum && dense_distance_sum)
     {
@@ -531,7 +525,6 @@ public:
                 setSizeDegree(static_cast<UInt8>(size_degree + step), false);
                 return;
             }
-            /// Under memory pressure the hash table stays in the Robin Hood mode, as in the mode `OnMemoryPressure`.
             distance_sum = 0;
             if (!overflow(elems))
                 return;
@@ -547,7 +540,6 @@ public:
                 setSizeDegree(size_degree, true);
                 return;
             }
-            /// A mean distance of at most 1/4. Random keys have about 1/2 in a half full buffer.
             if (const std::optional<size_t> sum = dense_distance_sum(elems / 4))
             {
                 setSizeDegree(size_degree, true);
@@ -837,7 +829,7 @@ protected:
     }
 
     /// Make the cell at place_value empty by moving it and the following elements of the collision resolution chain one cell to the right.
-    /// Returns the number of moved elements. Not inlined to keep the code of inserts small.
+    /// Returns the number of moved elements, 0 unless the grower has the dense keys mode. Not inlined to keep the code of inserts small.
     size_t NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW shiftCellsRight(size_t place_value)
     {
         size_t empty_place = findEmptyCell(place_value);
@@ -859,8 +851,7 @@ protected:
         return moved;
     }
 
-    /// Whether a few windows of the buffer have a mean distance of the elements from their optimal positions of at most 1/4.
-    /// It only rejects: a sample can miss long chains, so `distanceSumAtMost` confirms it.
+    /// Whether sampled windows have a mean distance of at most 1/4. A sample can miss long chains, so `distanceSumAtMost` confirms it.
     [[nodiscard]] bool sampleLooksDense() const
     {
         static constexpr size_t windows = 8;
@@ -885,7 +876,6 @@ protected:
         return sampled > 0 && distance * 4 <= sampled;
     }
 
-    /// The sum of the distances of all elements from their optimal positions, or `std::nullopt` once it exceeds `limit`.
     [[nodiscard]] std::optional<size_t> distanceSumAtMost(size_t limit) const
     {
         size_t res = 0;
@@ -900,7 +890,6 @@ protected:
         return res;
     }
 
-    /// Accounts for an element inserted at place_value in the Robin Hood mode for dense keys, which moved `shifted` elements.
     void ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW addDistanceOfInsert(size_t place_value, size_t hash_value, size_t shifted)
     {
         if constexpr (GrowerWithDenseKeysMode<Grower>)

@@ -109,7 +109,6 @@ public:
             impl.grower.setRobinHoodMode(mode, budget);
     }
 
-    /// The number of buckets in the Robin Hood mode because their keys are dense.
     size_t robinHoodBucketsForDenseKeys() const
     requires GrowerWithRobinHood<Grower>
     {
