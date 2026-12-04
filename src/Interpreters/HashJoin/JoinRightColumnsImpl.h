@@ -317,7 +317,7 @@ struct MatchRules
 /// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys. A found row
 /// that loses its claim or has no ASOF row is a miss. The row refs are kept in order at the front of
 /// `JoinRightColumnsData::match_words`.
-template <typename Handling>
+template <typename Handling, bool asof_hint = false>
 class MatchAdder
 {
 public:
@@ -363,7 +363,12 @@ public:
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
-            const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i);
+            auto & lookup = *reinterpret_cast<SortedLookupVectorBase *>(word_of_key());
+            const RowRef * row = nullptr;
+            if constexpr (asof_hint)
+                row = lookup.findAsof(*asof_key, first_row + i, asof_lookup_hint);
+            else
+                row = lookup.findAsof(*asof_key, first_row + i);
             if (!row)
                 return addMiss(i);
             addMatch(i, row->encode());
@@ -477,6 +482,8 @@ private:
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
     const IColumn * asof_key = nullptr;
+    /// With `asof_hint`, where the previous lookup ended: the next lookup starts there.
+    AsofLookupHint asof_lookup_hint;
     size_t matched_count = 0;
     size_t kept = 0;
     size_t row_count = 0;
@@ -850,14 +857,48 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     return left_rows;
 }
 
+/// Whether the first rows of the batch come sorted by the equality keys and then by the ASOF column, in either direction,
+/// as from a table ordered by them. Then the ASOF match of a row is near the previous match of its key, and a lookup that
+/// starts there is cheaper. Other batches use the plain lookup, so that the hint costs them nothing.
+inline bool asofRowsLookSorted(const JoinRightColumnsData & data)
+{
+    static constexpr size_t checked_rows = 65;
+    /// The ASOF column is the last key column.
+    const ColumnRawPtrs & keys = data.left_block_state.disjuncts[0].columns.key_columns;
+    const IColumn & asof_key = data.added_columns.leftAsofKey();
+    const size_t end = data.batch_first_row + std::min(data.batch_rows, checked_rows);
+    size_t pairs = 0;
+    size_t ascending = 0;
+    size_t descending = 0;
+    for (size_t row = data.batch_first_row + 1; row < end; ++row)
+    {
+        ++pairs;
+        bool same_key = true;
+        for (size_t k = 0; same_key && k + 1 < keys.size(); ++k)
+            same_key = keys[k]->compareAt(row, row - 1, *keys[k], 1) == 0;
+        if (!same_key)
+            continue;
+        const int order = asof_key.compareAt(row, row - 1, asof_key, 1);
+        ascending += order >= 0;
+        descending += order <= 0;
+    }
+    /// In sorted rows, two neighbours have different keys only where a key ends.
+    return pairs != 0 && 8 * std::max(ascending, descending) >= 7 * pairs;
+}
+
 /// One disjunct and no additional filter: finds the keys and adds the output of each row in one pass, so that nothing is
 /// stored and loaded again. It searches the block in search batches, with one adder for the whole block.
-template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup>
+template <HashJoin::Type TYPE, bool fast_path, typename Handling, typename Lookup, bool asof_hint = false>
 NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
 {
     using Maps = typename Handling::Maps;
     static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
-    MatchAdder<Handling> adder(data);
+    if constexpr (Handling::on_match == OnMatch::AsofRow && !asof_hint)
+    {
+        if (asofRowsLookSorted(data))
+            return findKeysAndAddMatches<TYPE, fast_path, Handling, Lookup, true>(data);
+    }
+    MatchAdder<Handling, asof_hint> adder(data);
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);

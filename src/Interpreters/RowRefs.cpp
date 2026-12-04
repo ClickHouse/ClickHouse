@@ -120,29 +120,37 @@ public:
         row_refs.emplace_back(RowRef(block_no, row_num));
     }
 
-    /// Unrolled version of upper_bound and lower_bound
+    /// The entries that a value skips are a prefix of the vector, and the boundary is its end:
+    /// upper_bound skips the entries not greater than the value, lower_bound skips the entries less than it.
+    static ALWAYS_INLINE bool skips(TKey value, const TKey & entry)
+    {
+        if constexpr (use_upper_bound)
+            return value >= entry;
+        else
+            return value > entry;
+    }
+
+    ALWAYS_INLINE bool skipsEntry(TKey value, size_t pos) const
+    {
+        chassert(pos < entries.size());
+        return skips(value, entries[pos].value);
+    }
+
+    /// Unrolled version of upper_bound and lower_bound, for a boundary known to be in [low, low + size].
     /// Loosely based on https://web.archive.org/web/20190917063426/https://academy.realm.io/posts/how-we-beat-cpp-stl-binary-search/
     /// In the future it'd interesting to replace it with a B+Tree Layout as described
     /// at https://en.algorithmica.org/hpc/data-structures/s-tree/
-    size_t boundSearch(TKey value)
+    size_t boundSearch(TKey value, size_t low, size_t size) const
     {
-        size_t size = entries.size();
-        size_t low = 0;
-
         /// This is a single binary search iteration as a macro to unroll.
-        /// upper_bound skips the entries not greater than the value, lower_bound skips the entries less than it.
 #define BOUND_ITERATION \
     { \
         size_t half = size / 2; \
         size_t other_half = size - half; \
         size_t probe = low + half; \
         size_t other_low = low + other_half; \
-        TKey & v = entries[probe].value; \
         size = half; \
-        if constexpr (use_upper_bound) \
-            low = value >= v ? other_low : low; \
-        else \
-            low = value > v ? other_low : low; \
+        low = skipsEntry(value, probe) ? other_low : low; \
     }
 
         while (size >= 8)
@@ -161,15 +169,102 @@ public:
         return low;
     }
 
+    /// A hinted lookup gallops this far from the hint before it searches the rest of the vector.
+    static constexpr size_t max_gallop_step = 16;
+    /// A boundary this close to the previous one makes the next lookup start at the hint: about the distance that galloping
+    /// covers with `max_gallop_step`, and at most 1/64 of the vector. A hinted lookup whose boundary is far from the hint
+    /// costs more than the binary search; with this limit, left rows in random order start from the hint in only about one
+    /// of 32 lookups.
+    static constexpr size_t max_near_distance = 2 * max_gallop_step - 1;
+    static constexpr size_t near_distance_fraction = 64;
+
+    /// The boundary of `value`, searched from `hint`, which is a boundary in this vector. Exponential search in the
+    /// direction of the boundary, then a binary search between the last two probes.
+    size_t boundSearchFrom(TKey value, size_t hint) const
+    {
+        const size_t size = entries.size();
+        chassert(hint <= size);
+
+        if (hint < size && skipsEntry(value, hint))
+        {
+            /// The boundary is after the hint.
+            size_t low = hint + 1;
+            for (size_t step = 1; step <= max_gallop_step; step *= 2)
+            {
+                const size_t probe = low + step - 1;
+                if (probe >= size)
+                    break;
+                if (!skipsEntry(value, probe))
+                    return boundSearch(value, low, probe - low);
+                low = probe + 1;
+            }
+            return boundSearch(value, low, size - low);
+        }
+
+        if (hint > 0 && !skipsEntry(value, hint - 1))
+        {
+            /// The boundary is before the hint.
+            size_t high = hint - 1;
+            for (size_t step = 1; step <= max_gallop_step; step *= 2)
+            {
+                if (high < step)
+                    break;
+                const size_t probe = high - step;
+                if (skipsEntry(value, probe))
+                    return boundSearch(value, probe + 1, high - probe - 1);
+                high = probe;
+            }
+            return boundSearch(value, 0, high);
+        }
+
+        return hint;
+    }
+
     const RowRef * findAsof(const IColumn & asof_column, size_t row_num) override
     {
         sort();
 
         using ColumnType = ColumnVectorOrDecimal<TKey>;
         const auto & column = assert_cast<const ColumnType &>(asof_column);
-        TKey k = column.getElement(row_num);
+        return rowRefAt(boundSearch(column.getElement(row_num), 0, entries.size()));
+    }
 
-        size_t pos = boundSearch(k);
+    const RowRef * findAsof(const IColumn & asof_column, size_t row_num, AsofLookupHint & hint) override
+    {
+        sort();
+
+        using ColumnType = ColumnVectorOrDecimal<TKey>;
+        const auto & column = assert_cast<const ColumnType &>(asof_column);
+        const TKey k = column.getElement(row_num);
+
+        size_t pos = 0;
+        if constexpr (is_floating_point<KeyNative>)
+        {
+            /// With NaN among the entries the skipped entries need not be a prefix, and a search from the hint could find
+            /// another boundary than the binary search.
+            pos = boundSearch(k, 0, entries.size());
+        }
+        else
+        {
+            const bool same_vector = hint.vector == this;
+            if (same_vector && hint.near)
+                pos = boundSearchFrom(k, hint.position);
+            else
+                pos = boundSearch(k, 0, entries.size());
+
+            const size_t distance = pos > hint.position ? pos - hint.position : hint.position - pos;
+            const size_t near_distance = std::min(max_near_distance, entries.size() / near_distance_fraction);
+            hint.near = same_vector && distance <= near_distance;
+            hint.vector = this;
+            hint.position = pos;
+        }
+
+        return rowRefAt(pos);
+    }
+
+    /// The row of the boundary `pos`, or nullptr if there is none.
+    ALWAYS_INLINE const RowRef * rowRefAt(size_t pos) const
+    {
         if constexpr (take_last)
         {
             /// The last entry before the boundary
@@ -198,11 +293,17 @@ private:
     // The first thread that calls one of the lookup methods sorts the data
     // After calling the first lookup method it is no longer allowed to insert any data
     // the array becomes immutable
-    void sort()
+    /// Both lookups call it for every row: the check stays inline, the sort itself runs once.
+    ALWAYS_INLINE void sort()
     {
         if (sorted.load(std::memory_order_acquire))
             return;
 
+        sortOnce();
+    }
+
+    NO_INLINE void sortOnce()
+    {
         std::lock_guard<std::mutex> l(lock);
 
         if (sorted.load(std::memory_order_relaxed))

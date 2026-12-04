@@ -616,6 +616,20 @@ private:
 
 using StoredColumnsIndexPtr = std::shared_ptr<StoredColumnsIndex>;
 
+/// Where the previous ASOF lookup of a caller ended in a sorted lookup vector. A caller that keeps it between rows starts
+/// the next lookup in the same vector there. When the left rows come sorted by the ASOF key, as from a table ordered by the
+/// equality and the ASOF columns, the next match is at or near the previous one, so a lookup takes a few comparisons
+/// instead of a binary search over the whole vector.
+struct AsofLookupHint
+{
+    const void * vector = nullptr;
+    /// The boundary that the previous lookup found in `vector`.
+    size_t position = 0;
+    /// Whether the previous lookup found its boundary close to the one before it. Otherwise the next lookup is a plain
+    /// binary search.
+    bool near = false;
+};
+
 /**
  * This class is intended to push sortable data into.
  * When looking up values the container ensures that it is sorted for log(N) lookup
@@ -634,6 +648,9 @@ struct SortedLookupVectorBase
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
     virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
+    // The same, but starts the search at `hint` if it refers to this vector, and updates it. The result does not depend on
+    // the hint.
+    virtual const RowRef * findAsof(const IColumn &, size_t, AsofLookupHint & hint) = 0;
 };
 
 
