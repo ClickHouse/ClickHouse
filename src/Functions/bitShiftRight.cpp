@@ -14,6 +14,25 @@ namespace ErrorCodes
 namespace
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `BitShiftRightImpl`. It is not in the method of the struct, which is a function for every pair
+/// of types of the arguments: the code depends only on the width of the left one, and the linker does not fold
+/// the copies of such a function.
+NO_INLINE llvm::Value * compileBitShiftRight(
+    llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed, size_t left_width_bits)
+{
+    if (!left->getType()->isIntegerTy())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitShiftRightImpl expected an integral type");
+
+    /// A shift by the width of the left operand or more answers zero in `apply`, while a shift by such
+    /// an amount is poison. The width is that of the operand as declared: `compileImpl` has already
+    /// widened both values to the result type, while the interpreted path clamps at `8 * sizeof(A)`.
+    auto * width = llvm::ConstantInt::get(left->getType(), left_width_bits);
+    auto * shifted = is_signed ? b.CreateAShr(left, right) : b.CreateLShr(left, right);
+    return b.CreateSelect(b.CreateICmpULT(right, width), shifted, llvm::ConstantInt::get(left->getType(), 0));
+}
+#endif
+
 template <typename A, typename B>
 struct BitShiftRightImpl
 {
@@ -149,15 +168,7 @@ struct BitShiftRightImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (!left->getType()->isIntegerTy())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitShiftRightImpl expected an integral type");
-
-        /// A shift by the width of the left operand or more answers zero above, while a shift by such
-        /// an amount is poison. The width is that of the operand as declared: `compileImpl` has already
-        /// widened both values to the result type, while the interpreted path clamps at `8 * sizeof(A)`.
-        auto * width = llvm::ConstantInt::get(left->getType(), 8 * sizeof(A));
-        auto * shifted = is_signed ? b.CreateAShr(left, right) : b.CreateLShr(left, right);
-        return b.CreateSelect(b.CreateICmpULT(right, width), shifted, llvm::ConstantInt::get(left->getType(), 0));
+        return compileBitShiftRight(b, left, right, is_signed, 8 * sizeof(A));
     }
 #endif
 };

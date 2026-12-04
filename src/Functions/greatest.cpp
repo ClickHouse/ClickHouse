@@ -7,6 +7,23 @@
 namespace DB
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `GreatestBaseImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+static NO_INLINE llvm::Value * compileGreatest(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+{
+    if (!left->getType()->isIntegerTy())
+    {
+        /// Same as `apply`.
+        auto * left_wins = b.CreateOr(b.CreateFCmpOGT(left, right), b.CreateFCmpUNO(right, right));
+        return b.CreateSelect(left_wins, left, right);
+    }
+
+    auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
+    return b.CreateSelect(compare_value, left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct GreatestBaseImpl
 {
@@ -28,15 +45,7 @@ struct GreatestBaseImpl
 
     static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (!left->getType()->isIntegerTy())
-        {
-            /// Same as `apply`.
-            auto * left_wins = b.CreateOr(b.CreateFCmpOGT(left, right), b.CreateFCmpUNO(right, right));
-            return b.CreateSelect(left_wins, left, right);
-        }
-
-        auto * compare_value = is_signed ? b.CreateICmpSGT(left, right) : b.CreateICmpUGT(left, right);
-        return b.CreateSelect(compare_value, left, right);
+        return compileGreatest(b, left, right, is_signed);
     }
 #endif
 };

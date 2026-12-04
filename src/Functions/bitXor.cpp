@@ -11,6 +11,17 @@ namespace ErrorCodes
 namespace
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `BitXorImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+NO_INLINE llvm::Value * compileBitXor(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
+{
+    if (!left->getType()->isIntegerTy())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitXorImpl expected an integral type");
+    return b.CreateXor(left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct BitXorImpl
 {
@@ -32,11 +43,9 @@ struct BitXorImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (!left->getType()->isIntegerTy())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitXorImpl expected an integral type");
-        return b.CreateXor(left, right);
+        return compileBitXor(b, left, right, is_signed);
     }
 #endif
 };

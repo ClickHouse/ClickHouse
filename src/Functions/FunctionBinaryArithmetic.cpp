@@ -480,6 +480,18 @@ ColumnPtr executeDecimalKernels(
     return result;
 }
 
+#if USE_EMBEDDED_COMPILER
+llvm::Value * compileBinaryOperation(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type,
+    CompileBinaryOperation compile_operation, bool is_signed)
+{
+    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
+    auto * lval = nativeCast(b, arguments[0], result_type);
+    auto * rval = nativeCast(b, arguments[1], result_type);
+    return compile_operation(b, lval, rval, is_signed);
+}
+#endif
+
 }
 
 }
