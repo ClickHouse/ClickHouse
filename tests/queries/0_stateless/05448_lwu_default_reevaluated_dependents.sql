@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_lwu_sorting_key_dependent;
 DROP TABLE IF EXISTS t_lwu_shared_intermediate;
 DROP TABLE IF EXISTS t_lwu_shared_intermediate_pending_mutation;

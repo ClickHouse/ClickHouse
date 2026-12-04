@@ -1,6 +1,9 @@
 -- `k` is a sort-key column and keeps the value its `DEFAULT` gave. `z` reads the patched `a` and is evaluated again.
 -- Both read the missing `b DEFAULT rand64()`, so `z` must read the value of `b` that `k` was evaluated from.
 
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 SET allow_experimental_lightweight_update = 1;
 
 DROP TABLE IF EXISTS t_lwu_sort_key_consumer_v1;

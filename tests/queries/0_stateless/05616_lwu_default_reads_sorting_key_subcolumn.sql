@@ -2,6 +2,9 @@
 -- column `k`, which the part does not store. `z` must read the value the `DEFAULT` of `k` gave before patches, whether
 -- `k` is selected or not.
 
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_lwu_default_reads_key_subcolumn;
 
 CREATE TABLE t_lwu_default_reads_key_subcolumn (id UInt32) ENGINE = MergeTree ORDER BY id

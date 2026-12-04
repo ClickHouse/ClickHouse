@@ -2,6 +2,9 @@
 -- another `DEFAULT` reading `a` for the first time: it must evaluate it as if both were evaluated in one reader before
 -- the patches, and then again from the patched `a` only in the rows that still hold the `DEFAULT`.
 
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 SET allow_experimental_lightweight_update = 1;
 SET enable_multiple_prewhere_read_steps = 1;
 

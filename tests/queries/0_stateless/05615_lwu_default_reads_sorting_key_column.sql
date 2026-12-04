@@ -2,6 +2,9 @@
 -- of `k` reads too, makes `z` evaluated again. `k` keeps the value its `DEFAULT` gave, as the rows of the part are sorted
 -- by it, and `z` must read that value whether `k` is selected or not.
 
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_lwu_default_reads_key;
 
 CREATE TABLE t_lwu_default_reads_key (id UInt32) ENGINE = MergeTree ORDER BY id
