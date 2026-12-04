@@ -16,13 +16,14 @@ namespace DB
 class ReadBudget
 {
 public:
-    explicit ReadBudget(SizeLimits limits_);
+    ReadBudget(SizeLimits break_limits_, SizeLimits throw_limits_);
 
     [[nodiscard]] bool canAccount(UInt64 rows, UInt64 bytes) const;
     [[nodiscard]] bool tryAccount(UInt64 rows, UInt64 bytes);
 
 private:
-    const SizeLimits limits;
+    const SizeLimits break_limits;
+    const SizeLimits throw_limits;
 
     mutable std::mutex mutex;
     UInt64 accounted_rows TSA_GUARDED_BY(mutex) = 0;
