@@ -967,11 +967,12 @@ void StorageSimpleReplicatedMergeTree::movePartitionToTable(const StoragePtr &, 
 /// Removal of data
 /// ---------------------------------------------------------------------------------------------------------------------
 
-void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos)
+bool StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos)
 {
     /// The identifiers of the blocks are removed, so the same data can be inserted again after it was removed.
     /// An identifier starts with the identifier of the partition, and the value of the node is the name of the part.
     const String blocks_path = fs::path(zookeeper_path) / "blocks";
+    bool all_removed = true;
 
     Strings blocks = zookeeper->getChildren(blocks_path);
     Strings candidates;
@@ -1002,8 +1003,9 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
         for (size_t i = batch_begin; i < batch_end; ++i)
             paths.push_back(fs::path(blocks_path) / candidates[i]);
 
-        bool removed = false;
-        for (size_t try_no = 0; try_no < max_tries && !removed; ++try_no)
+        /// The blocks of the batch that refer to the removed parts are removed, or there are no such blocks.
+        bool done = false;
+        for (size_t try_no = 0; try_no < max_tries && !done; ++try_no)
         {
             Coordination::Stat block_number_stat;
             zookeeper->get(block_number_path, &block_number_stat);
@@ -1028,9 +1030,10 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
 
             /// There is nothing to remove.
             if (ops.size() == 1)
+            {
+                done = true;
                 break;
-
-            FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_blocks);
+            }
 
             Coordination::Responses op_responses;
             auto code = zookeeper->tryMulti(ops, op_responses);
@@ -1040,13 +1043,19 @@ void StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
                 continue;
 
             zkutil::KeeperMultiException::check(code, ops, op_responses);
-            removed = true;
+            done = true;
         }
 
-        /// It is not a problem: an INSERT of the same data replaces such a block, and the old blocks are removed by the cleanup.
-        if (!removed)
+        /// An INSERT of the same data replaces such a block while the markers of the removed ranges exist,
+        /// and the markers are not removed until the blocks are removed, see `clearProcessedDropMarkers`.
+        if (!done)
+        {
             LOG_INFO(log, "Some blocks of the removed parts are not removed, because parts are being added to the table at the same time");
+            all_removed = false;
+        }
     }
+
+    return all_removed;
 }
 
 void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<String> & partition_ids, bool detach, ContextPtr query_context)
@@ -1144,6 +1153,10 @@ void StorageSimpleReplicatedMergeTree::dropPartsInPartitions(const std::vector<S
     if (!markers.empty())
     {
         LOG_INFO(log, "Removed all parts in partitions {} from the common set of parts", fmt::join(partition_ids, ", "));
+
+        /// The query can be interrupted at this point, or it can fail to remove the blocks.
+        /// Then they are removed by the cleanup before it removes the markers, see `clearProcessedDropMarkers`.
+        FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_blocks);
         removeBlocksOfRemovedParts(zookeeper, marker_infos);
     }
 
@@ -1254,6 +1267,8 @@ void StorageSimpleReplicatedMergeTree::dropPartImpl(const String & part_name, bo
 
     LOG_INFO(log, "Removed part {} from the common set of parts", part_name);
 
+    /// The same as in `dropPartsInPartitions`: if the blocks are not removed here, the cleanup removes them before the marker.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_removing_blocks);
     removeBlocksOfRemovedParts(zookeeper, {marker_info});
 
     {

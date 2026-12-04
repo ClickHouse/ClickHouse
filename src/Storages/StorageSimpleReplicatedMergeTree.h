@@ -431,7 +431,8 @@ private:
     ThrottlerPtr replicated_fetches_throttler;
     ThrottlerPtr replicated_sends_throttler;
 
-    /// `SYSTEM STOP REPLICATION QUEUES`: the replica does not obtain the parts of the common set.
+    /// `SYSTEM STOP REPLICATION QUEUES`: the replica does not obtain the parts of the common set,
+    /// and it does not assign merges and mutations, see `scheduleDataProcessingJob`.
     ActionBlocker replication_blocker;
 
     mutable std::mutex current_zookeeper_mutex;
@@ -824,6 +825,7 @@ private:
     ///
     /// A block can refer to a part that was removed along with its range of blocks: a query removes the blocks after the parts
     /// (see `removeBlocksOfRemovedParts`), and it can be interrupted in between. The data of such a block can be inserted again.
+    /// Such a block exists only while the marker of the removed range exists: the cleanup removes the blocks before the marker.
     /// The identifiers of such blocks are put into `blocks_of_removed_parts`.
     bool ensureDuplicatesAreNotLost(
         const zkutil::ZooKeeperPtr & zookeeper,
@@ -835,6 +837,8 @@ private:
 
     /// Whether there is no part with the data of the part `info` in the common set of parts in Keeper:
     /// neither the part itself nor a part that contains it.
+    /// A part that contains the block numbers of the part `info` has its data: the parts are not merged over the marker
+    /// of a removed range, and the blocks of the removed parts do not outlive the marker, see `clearProcessedDropMarkers`.
     bool isPartRemovedFromCommonSet(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info) const;
 
     /// Replace all parts of the partitions in the common set with the markers of the removed ranges.
@@ -843,7 +847,11 @@ private:
     /// see `clearProcessedDropMarkers`, and that is what `waitForDropMarkersOnReplicas` relies on.
     void dropPartsInPartitions(const std::vector<String> & partition_ids, bool detach, ContextPtr query_context);
     void dropPartImpl(const String & part_name, bool detach, bool throw_if_noop, ContextPtr query_context);
-    void removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos);
+    /// Remove the identifiers of the blocks of the parts inside the removed ranges, so the same data can be inserted again.
+    /// Returns false if some of these blocks are not removed, because parts are being added to the table at the same time.
+    /// It is called by the query that removes the parts, where it can be interrupted, and by the cleanup,
+    /// which does not remove the marker of a range while the blocks of its parts exist, see `clearProcessedDropMarkers`.
+    bool removeBlocksOfRemovedParts(const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & removed_ranges_infos);
     void waitForDropMarkersOnReplicas(
         const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & marker_infos, const Strings & markers,
         bool only_active, ContextPtr query_context);

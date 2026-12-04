@@ -2257,8 +2257,13 @@ bool StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsA
             return ScheduleResult::NoFreeThreads;
         };
 
+        /// `SYSTEM STOP REPLICATION QUEUES`: the replica does not obtain the parts of the common set.
+        /// It does not assign merges and mutations either: a replica does that only when it has nothing to obtain,
+        /// and the result of a merge or a mutation that it has assigned is a part that it has to obtain.
+        if (replication_blocker.isCancelled())
+            return false;
+
         /// The parts that have to be obtained go first.
-        if (!replication_blocker.isCancelled())
         {
             auto result = select_and_schedule_part_task();
             if (result != ScheduleResult::NoTasks)
@@ -3759,9 +3764,19 @@ void StorageSimpleReplicatedMergeTree::clearProcessedDropMarkers(const zkutil::Z
     /// A marker can be removed when all replicas of the table have removed the parts in its range.
     Strings replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
 
+    struct ProcessedMarker
+    {
+        String part_name;
+        String path;
+        Int32 version;
+    };
+
+    std::vector<ProcessedMarker> processed_markers;
+    std::vector<MergeTreePartInfo> processed_marker_infos;
+
     for (const auto & [info, part_name] : markers)
     {
-        const String path = getPartPath(info, part_name);
+        String path = getPartPath(info, part_name);
 
         String data;
         Coordination::Stat stat;
@@ -3774,9 +3789,30 @@ void StorageSimpleReplicatedMergeTree::clearProcessedDropMarkers(const zkutil::Z
         if (!processed_by_all_replicas)
             continue;
 
-        auto code = zookeeper->tryRemove(path, stat.version);
+        processed_markers.push_back(ProcessedMarker{.part_name = part_name, .path = std::move(path), .version = stat.version});
+        processed_marker_infos.push_back(info);
+    }
+
+    if (processed_markers.empty())
+        return;
+
+    /// The blocks of the removed parts must not outlive the markers. The query that has removed the parts removes the blocks
+    /// after that, and it can be interrupted in between. While the marker exists, an INSERT of the same data finds out
+    /// that the part of such a block is removed, see `isPartRemovedFromCommonSet`. But the parts around a removed range
+    /// can be merged when its marker is removed, and the merged part covers the block numbers of the removed parts,
+    /// so a remaining block would look like a block of the data that is inside the merged part,
+    /// and an INSERT of the same data would be skipped as a duplicate.
+    ///
+    /// The blocks that refer to the parts inside a removed range cannot appear after the range is removed:
+    /// the parts that are added later have greater block numbers. So if there are no such blocks now, there will be none.
+    if (!removeBlocksOfRemovedParts(zookeeper, processed_marker_infos))
+        return;
+
+    for (const auto & marker : processed_markers)
+    {
+        auto code = zookeeper->tryRemove(marker.path, marker.version);
         if (code == Coordination::Error::ZOK)
-            LOG_DEBUG(log, "Removed the marker of the removed range {}, because it is processed by all replicas", part_name);
+            LOG_DEBUG(log, "Removed the marker of the removed range {}, because it is processed by all replicas", marker.part_name);
     }
 }
 

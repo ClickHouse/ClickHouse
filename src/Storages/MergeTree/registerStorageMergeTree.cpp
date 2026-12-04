@@ -4940,7 +4940,8 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
   A merge that deduplicates the rows (`OPTIMIZE ... DEDUPLICATE`) is not assigned for such parts until the mutation is applied to them
   (`OPTIMIZE ... FINAL` waits for it).
 - `DROP PARTITION`, `DETACH PARTITION`, `DROP PART`, and `TRUNCATE` replace the nodes of the removed parts with a marker of the removed range of blocks.
-  Every replica removes the local parts inside the range. The marker is removed when all replicas have done it.
+  Every replica removes the local parts inside the range. The marker is removed when all replicas have done it
+  and the identifiers of the inserted blocks of the removed parts are removed, so the removed data can be inserted again.
 
 Block numbers are common for all partitions of a table, as in a non-replicated `MergeTree` table.
 A block number is allocated in the same transaction that adds the data it is allocated for, by a compare-and-swap of a single node.
@@ -5033,8 +5034,9 @@ The following is not supported yet:
   The `convert_to_replicated` flag does not change a table with this engine.
 - The `system.replication_queue` table does not show tables with this engine.
   There is no replication queue and no replication log. `SYSTEM STOP REPLICATION QUEUES` keeps the replica from obtaining the parts
-  of the common set, but the changes of the structure of the table are applied. The settings that limit the replication queue
-  are used only with the zero values: `max_replicated_merges_in_queue = 0` keeps the replica from assigning merges and mutations,
+  of the common set and from assigning merges and mutations in background, but the changes of the structure of the table are applied.
+  The settings that limit the replication queue are used only with the zero values:
+  `max_replicated_merges_in_queue = 0` keeps the replica from assigning merges and mutations,
   and `max_replicated_mutations_in_queue = 0` keeps it from assigning mutations.
 - Mutations in backups: the mutations that are not finished are not written to a backup, so they are not applied to the restored data.
 
