@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Core/Block.h>
 #include <Common/CacheBase.h>
+#include <absl/container/flat_hash_set.h>
 #include <boost/core/noncopyable.hpp>
 
 namespace DB
@@ -75,8 +76,21 @@ public:
     /// in range and we shouldn't remove it until reading of range is finished.
     bool needOldPatch(const ReadResult &, const PatchReadResult &, const Block &) const override { return true; }
 
+    /// Tracks `PatchJoinCache::Entry` pointers already emitted into the current
+    /// `MergeTreeReadersChain`. Cleared whenever `last_read_patch == nullptr`
+    /// (a fresh chain, including reader reuse across tasks).
+    struct ReturnedEntriesTracker
+    {
+        PatchReadResultPtr collectNewEntries(PatchJoinCache::Entries entries, const PatchReadResult * last_read_patch);
+        void reset() { returned_entries.clear(); }
+
+    private:
+        absl::flat_hash_set<const PatchJoinCache::Entry *> returned_entries;
+    };
+
 private:
     PatchJoinCache * patch_join_cache;
+    ReturnedEntriesTracker returned_entries;
 };
 
 /// V2 reader. Streams the patch part mark-range by mark-range in sort-key order.

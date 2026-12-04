@@ -46,7 +46,6 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
-    extern const SettingsNonZeroUInt64 apply_patch_parts_join_cache_buckets;
     extern const SettingsNonZeroUInt64 filesystem_prefetch_max_memory_usage;
     extern const SettingsUInt64 filesystem_prefetches_limit;
 }
@@ -162,8 +161,22 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
         ranges_in_patch_parts.optimize();
 
         patch_ranges = ranges_in_patch_parts.getRanges(data_part, read_task_info->patch_parts, mark_ranges);
-        patch_join_cache = std::make_shared<PatchJoinCache>(storage.getContext()->getSettingsRef()[Setting::apply_patch_parts_join_cache_buckets]);
-        patch_join_cache->init(ranges_in_patch_parts);
+
+        bool has_join_patches = std::ranges::any_of(
+            read_task_info->patch_parts,
+            [](const auto & patch) { return patch.mode == PatchMode::Join; });
+
+        if (has_join_patches)
+        {
+            /// `MergeTreeSequentialSource` reads sequentially in a single thread for merges and
+            /// mutations, so there is no cross-thread lock contention on cache entries. A single
+            /// bucket avoids probing multiple hash tables per block; each entry still supports up
+            /// to `UInt32::max()` blocks, though a single `addBlock` call is capped at
+            /// `UInt32::max()` rows (`PatchJoinCache::Entry::addBlock`), which is far above
+            /// practical single-patch range batch sizes.
+            patch_join_cache = std::make_shared<PatchJoinCache>(/*num_buckets_=*/ 1);
+            patch_join_cache->init(ranges_in_patch_parts);
+        }
     }
 
     const auto & context = storage.getContext();

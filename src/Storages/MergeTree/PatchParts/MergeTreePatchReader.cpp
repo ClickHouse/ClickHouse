@@ -201,12 +201,40 @@ static void filterReadRanges(MarkRanges & all_ranges, const MarkRanges & read_ra
     }
 }
 
+PatchReadResultPtr MergeTreePatchReaderJoin::ReturnedEntriesTracker::collectNewEntries(
+    PatchJoinCache::Entries entries,
+    const PatchReadResult * last_read_patch)
+{
+    if (!last_read_patch)
+        returned_entries.clear();
+
+    std::shared_ptr<PatchJoinReadResult> patch_read_result;
+
+    for (auto & entry : entries)
+    {
+        if (returned_entries.emplace(entry.get()).second)
+        {
+            if (!patch_read_result)
+            {
+                patch_read_result = std::make_shared<PatchJoinReadResult>();
+                patch_read_result->entries.reserve(entries.size());
+            }
+            patch_read_result->entries.push_back(std::move(entry));
+        }
+    }
+
+    return patch_read_result;
+}
+
 std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
     MarkRanges & ranges,
     const ReadResult & /*main_result*/,
     const Block & main_block,
-    const PatchReadResult * /*last_read_patch*/)
+    const PatchReadResult * last_read_patch)
 {
+    if (!last_read_patch)
+        returned_entries.reset();
+
     std::vector<PatchReadResultPtr> results;
     const auto & sample_block = range_reader.getSampleBlock();
 
@@ -214,10 +242,10 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
         return results;
 
     MarkRanges ranges_to_read = ranges;
-    auto patch_read_result = std::make_shared<PatchJoinReadResult>();
 
     if (!patch_join_cache)
     {
+        auto patch_read_result = std::make_shared<PatchJoinReadResult>();
         ranges.clear();
         auto read_result = readPatchRanges(ranges_to_read);
         auto & entry = patch_read_result->entries.emplace_back(std::make_shared<PatchJoinCache::Entry>());
@@ -258,8 +286,14 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
     };
 
     filterReadRanges(ranges, ranges_to_read);
-    patch_read_result->entries = patch_join_cache->getEntries(patch_part.part->getPartName(), ranges_to_read, std::move(block_reader));
-    results.push_back(std::move(patch_read_result));
+    auto entries = patch_join_cache->getEntries(patch_part.part->getPartName(), ranges_to_read, std::move(block_reader));
+
+    /// Multiple mark ranges map to the same bucket entry in `PatchJoinCache`.
+    /// `getEntries` populates newly requested ranges into those entries in place,
+    /// so only entries not yet attached to this readers chain should be returned.
+    if (auto patch_read_result = returned_entries.collectNewEntries(std::move(entries), last_read_patch))
+        results.push_back(std::move(patch_read_result));
+
     return results;
 }
 

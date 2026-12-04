@@ -363,13 +363,6 @@ PatchIndicesPtr applyPatchJoin(const Block & result_block, const PatchJoinCache:
     std::shared_lock lock(join_entry.mutex);
 
     auto patch_indices = std::make_shared<PatchIndices>();
-    patch_indices->patch_blocks.reserve(join_entry.blocks.size());
-
-    for (const auto & block : join_entry.blocks)
-    {
-        if (block->rows() != 0)
-            patch_indices->patch_blocks.push_back(*block);
-    }
 
     size_t num_rows = result_block.rows();
     if (num_rows == 0 || join_entry.hash_map.empty())
@@ -382,11 +375,6 @@ PatchIndicesPtr applyPatchJoin(const Block & result_block, const PatchJoinCache:
 
     const auto & result_block_number = assert_cast<const ColumnUInt64 &>(*block_number_column).getData();
     const auto & result_block_offset = assert_cast<const ColumnUInt64 &>(*block_offset_column).getData();
-
-    size_t size_to_reserve = std::min(num_rows, join_entry.hash_map.size());
-    patch_indices->result_row_indices.reserve(size_to_reserve);
-    patch_indices->patch_block_indices.reserve(size_to_reserve);
-    patch_indices->patch_row_indices.reserve(size_to_reserve);
 
     struct IteratorsPair
     {
@@ -455,12 +443,30 @@ PatchIndicesPtr applyPatchJoin(const Block & result_block, const PatchJoinCache:
 
             if (iterators.it != iterators.end && iterators.it->first == result_block_offset[row])
             {
+                if (patch_indices->result_row_indices.empty())
+                {
+                    size_t size_to_reserve = std::min(num_rows - row, join_entry.hash_map.size());
+                    patch_indices->result_row_indices.reserve(size_to_reserve);
+                    patch_indices->patch_block_indices.reserve(size_to_reserve);
+                    patch_indices->patch_row_indices.reserve(size_to_reserve);
+                }
+
                 const auto & [patch_block_index, patch_row_index] = iterators.it->second;
 
                 patch_indices->result_row_indices.push_back(row);
                 patch_indices->patch_block_indices.push_back(patch_block_index);
                 patch_indices->patch_row_indices.push_back(patch_row_index);
             }
+        }
+    }
+
+    if (!patch_indices->result_row_indices.empty())
+    {
+        patch_indices->patch_blocks.reserve(join_entry.blocks.size());
+        for (const auto & block : join_entry.blocks)
+        {
+            if (block->rows() != 0)
+                patch_indices->patch_blocks.push_back(*block);
         }
     }
 
