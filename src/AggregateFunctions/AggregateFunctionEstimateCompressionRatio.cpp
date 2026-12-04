@@ -43,6 +43,11 @@ extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 namespace
 {
 
+ASTPtr parseCodec(const String & codec)
+{
+    ParserCodec codec_parser;
+    return parseQuery(codec_parser, "(" + codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+}
 
 struct AggregationFunctionEstimateCompressionRatioData
 {
@@ -99,9 +104,7 @@ private:
     {
         if (codec.has_value())
         {
-            ParserCodec codec_parser;
-            auto ast
-                = parseQuery(codec_parser, "(" + codec.value() + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            auto ast = parseCodec(codec.value());
             /// The aggregate compresses the serialized values directly, so a declarative codec would measure nothing.
             CompressionCodecFactory::instance().checkCodecChainIsNotDeclarative(ast);
             return CompressionCodecFactory::instance().get(ast, argument_types[0]);
@@ -230,7 +233,7 @@ public:
 }
 
 static AggregateFunctionPtr createAggregateFunctionEstimateCompressionRatio(
-    const std::string & name, const DataTypes & arguments, const Array & parameters, const Settings *)
+    const std::string & name, const DataTypes & arguments, const Array & parameters, const Settings * settings)
 {
     if (arguments.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires exactly one argument", name);
@@ -280,6 +283,9 @@ static AggregateFunctionPtr createAggregateFunctionEstimateCompressionRatio(
                 name);
         }
     }
+
+    if (codec.has_value() && settings)
+        CompressionCodecFactory::checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(*settings));
 
     return std::make_shared<AggregateFunctionEstimateCompressionRatio>(arguments, parameters, codec, block_size_bytes);
 }

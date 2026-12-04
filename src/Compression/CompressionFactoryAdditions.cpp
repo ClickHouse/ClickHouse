@@ -108,6 +108,14 @@ void CompressionCodecFactory::checkCodecChainIsNotDeclarative(const ASTPtr & ast
     });
 }
 
+void CompressionCodecFactory::checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings)
+{
+    forEachCodecFamilyNameInChain(ast, [&](const String & family_name)
+    {
+        checkCodecIsEnabled(family_name, validation_settings.settings);
+    });
+}
+
 void CompressionCodecFactory::validateCodec(
     const String & family_name, std::optional<int> level, const CodecValidationSettings & validation_settings) const
 {
