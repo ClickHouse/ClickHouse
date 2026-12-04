@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <optional>
-#include <numeric>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
 #include <Common/CurrentThread.h>
@@ -77,6 +76,7 @@
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
@@ -1438,7 +1438,7 @@ SkipIndexOrder MergeTreeDataSelectExecutor::computeSkipIndexOrder(
     std::vector<size_t> & index_sizes_scratch)
 {
     auto index_order = std::make_shared<VectorWithMemoryTracking<size_t>>(useful_indices.size());
-    std::iota(index_order->begin(), index_order->end(), 0);
+    iota(index_order->data(), index_order->size(), size_t{0});
 
     index_sizes_scratch.clear();
 

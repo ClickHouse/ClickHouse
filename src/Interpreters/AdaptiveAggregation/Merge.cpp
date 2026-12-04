@@ -15,6 +15,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/iota.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
@@ -1835,7 +1836,7 @@ void Aggregator::mergeSourceStates(
         if (!ordered)
         {
             order.resize(merges);
-            std::iota(order.begin(), order.end(), 0);
+            iota(order.data(), order.size(), UInt32{0});
             std::ranges::stable_sort(order, [&](UInt32 lhs, UInt32 rhs) { return std::less<AggregateDataPtr>{}(places[lhs], places[rhs]); });
             ordered = true;
         }

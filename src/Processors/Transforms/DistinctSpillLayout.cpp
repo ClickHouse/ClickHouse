@@ -1,7 +1,6 @@
 #include <Processors/Transforms/DistinctSpillLayout.h>
 
 #include <algorithm>
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -10,6 +9,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Common/ColumnsHashing.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -146,7 +146,7 @@ Chunk DistinctSpillLayout::prepareInputChunk(Chunk chunk, UInt64 first_arrival_n
     if (arrival_number_column_pos)
     {
         auto arrival_numbers = ColumnUInt64::create(num_rows);
-        std::iota(arrival_numbers->getData().begin(), arrival_numbers->getData().end(), first_arrival_number);
+        iota(arrival_numbers->getData().data(), arrival_numbers->getData().size(), first_arrival_number);
         columns.emplace_back(std::move(arrival_numbers));
     }
 
