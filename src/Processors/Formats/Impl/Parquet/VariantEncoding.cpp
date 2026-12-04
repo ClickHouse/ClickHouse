@@ -1101,7 +1101,10 @@ const ColumnString & unwrapLeaf(const IColumn & column, const NullMap *& out_nul
         out_null_map = &nullable->getNullMapData();
         inner = &nullable->getNestedColumn();
     }
-    return assert_cast<const ColumnString &>(*inner);
+    const auto * string = typeid_cast<const ColumnString *>(inner);
+    if (!string)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed Parquet variant: metadata and value leaves must be binary strings");
+    return *string;
 }
 
 struct JSONNode
@@ -1450,7 +1453,7 @@ private:
             ReadBufferFromMemory buf(dynamic.getSharedVariant().getDataAt(variant.offsetAt(row)));
             const DataTypePtr value_type = decodeDataType(buf);
             auto value_column = value_type->createColumn();
-            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, FormatSettings{});
+            value_type->getDefaultSerialization()->deserializeBinary(*value_column, buf, getDefaultFormatSettings());
             encode(*value_column, *value_type, 0, out);
             return;
         }

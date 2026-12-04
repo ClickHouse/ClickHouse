@@ -36,6 +36,8 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
@@ -83,9 +85,11 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Compaction.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestListPruning.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Mutations.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteTransform.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
@@ -131,6 +135,7 @@ extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int TABLE_ALREADY_EXISTS;
 extern const int SUPPORT_IS_DISABLED;
+extern const int LIMIT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -170,6 +175,7 @@ extern const SettingsUInt64 iceberg_data_file_size_lower_threshold_compaction;
 extern const SettingsUInt64 iceberg_compaction_max_bytes_to_merge;
 extern const SettingsUInt64 iceberg_compaction_max_rows_to_merge;
 extern const SettingsBool use_iceberg_table_statistics_ndv;
+extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
 namespace
@@ -229,6 +235,24 @@ std::vector<Int32> getSourceIdsWithMismatchedNullOrder(const Poco::JSON::Object:
         return result;
     }
     return {};
+}
+
+/// Source ids of the default sort order's `truncate` fields over a `long` column of `schema`.
+VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
+    auto sort_fields = getDefaultSortOrderFields(metadata_object);
+    VectorWithMemoryTracking<Int32> result;
+    for (UInt32 i = 0; sort_fields && i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = parseTransformAndArgument(field->getValue<String>(f_transform));
+        auto type = types.find(field->getValue<Int64>(f_source_id));
+        if (transform && transform->transform_name == "icebergTruncate" && type != types.end()
+            && (type->second == f_long || type->second == f_bigint))
+            result.push_back(field->getValue<Int32>(f_source_id));
+    }
+    return result;
 }
 
 }
@@ -416,7 +440,8 @@ void IcebergMetadata::backgroundMetadataPrefetcherThread()
             {
                 /// second, we fetch, parse and cache each manifest file
                 auto manifest_file_ptr = getManifestFileEntriesHandle(
-                    object_storage, persistent_components, ctx, log, entry, actual_table_state_snapshot.schema_id);
+                    object_storage, persistent_components, ctx, log, entry, actual_table_state_snapshot.schema_id,
+                    actual_data_snapshot->legacy_schema_scope);
             }
         }
 
@@ -444,14 +469,7 @@ Int32 IcebergMetadata::parseTableSchema(const Poco::JSON::Object::Ptr & metadata
             "Iceberg format version {} is not supported, only versions 1, 2 and 3 are supported",
             format_version);
 
-    /// `schema` is deprecated and may be stale (a writer that evolved the schema only via `schemas`), so `schemas` wins when present.
-    if (format_version >= 2 || metadata_object->has(f_schemas))
-    {
-        auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
-        schema_processor.addIcebergTableSchema(schema);
-        return current_schema_id;
-    }
-    auto [schema, current_schema_id] = parseTableSchemaV1Method(metadata_object);
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
     schema_processor.addIcebergTableSchema(schema);
     return current_schema_id;
 }
@@ -461,24 +479,17 @@ static Poco::JSON::Object::Ptr traverseMetadataAndFindNecessarySnapshotObject(
 {
     if (!metadata_object->has(f_snapshots))
         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No snapshot set found in metadata for iceberg file");
-    auto schemas = metadata_object->get(f_schemas).extract<Poco::JSON::Array::Ptr>();
-    for (UInt32 j = 0; j < schemas->size(); ++j)
-    {
-        auto schema = schemas->getObject(j);
-        schema_processor->addIcebergTableSchema(schema);
-    }
+    /// `schemas` is optional in format version 1, the table then has only the legacy `schema`.
+    if (!metadata_object->has(f_schemas))
+        schema_processor->addIcebergTableSchema(parseCurrentTableSchema(metadata_object).first);
+    schema_processor->registerMetadata(metadata_object);
     Poco::JSON::Object::Ptr current_snapshot = nullptr;
     auto snapshots = metadata_object->get(f_snapshots).extract<Poco::JSON::Array::Ptr>();
     for (size_t i = 0; i < snapshots->size(); ++i)
     {
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        auto current_snapshot_id = snapshot->getValue<Int64>(f_metadata_snapshot_id);
-        auto current_schema_id = snapshot->getValue<Int32>(f_schema_id);
-        schema_processor->registerSnapshotWithSchemaId(current_snapshot_id, current_schema_id);
         if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-        {
             current_snapshot = snapshot;
-        }
     }
     return current_snapshot;
 }
@@ -519,9 +530,10 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
             refresh_cursor = summary_object->getValue<String>(f_refresh_cursor);
     }
 
-    if (!snapshot_object->has(f_schema_id))
-        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No schema id found for snapshot id `{}`", snapshot_id);
-    Int32 schema_id = snapshot_object->getValue<Int32>(f_schema_id);
+    /// `schema-id` of a snapshot is optional: the snapshot then has the current schema, as in Java.
+    const Int32 schema_id = snapshot_object->has(f_schema_id) && !snapshot_object->isNull(f_schema_id)
+        ? snapshot_object->getValue<Int32>(f_schema_id)
+        : parseCurrentTableSchema(metadata_object).second;
 
 
     return std::make_shared<IcebergDataSnapshot>(
@@ -534,7 +546,8 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
         total_equality_deletes,
         refresh_cursor,
         metadata_object->has(f_partition_specs) ? metadata_object->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>() : nullptr,
-        metadata_object->getArray(f_statistics));
+        metadata_object->getArray(f_statistics),
+        IcebergSchemaProcessor::makeLegacySchemaScope(metadata_object));
 }
 
 std::optional<String> IcebergMetadata::getRefreshCursor(ContextPtr local_context) const
@@ -758,11 +771,25 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
     return {data_snapshot, table_state_snapshot};
 }
 
-std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr, ObjectInfoPtr object_info) const
+void IcebergMetadata::registerManifestSchemaIfUnknown(const ContextPtr & local_context, Int32 schema_id) const
+{
+    if (schema_id >= 0 || persistent_components.schema_processor->hasClickHouseTableSchemaById(schema_id))
+        return;
+    auto [data_snapshot, table_state_snapshot] = getRelevantState(local_context);
+    if (!data_snapshot)
+        return;
+    for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
+        getManifestFileEntriesHandle(
+            object_storage, persistent_components, local_context, log, manifest_list_entry, table_state_snapshot.schema_id,
+            data_snapshot->legacy_schema_scope);
+}
+
+std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const
 {
     IcebergDataObjectInfo * iceberg_object_info = dynamic_cast<IcebergDataObjectInfo *>(object_info.get());
     if (!iceberg_object_info)
         return nullptr;
+    registerManifestSchemaIfUnknown(local_context, iceberg_object_info->info.underlying_format_read_schema_id);
     /// if we need schema evolution or have equality deletes files, we need to read all the columns.
     return (iceberg_object_info->info.underlying_format_read_schema_id != iceberg_object_info->info.schema_id_relevant_to_iterator
             || (!iceberg_object_info->info.equality_deletes_objects.empty()))
@@ -770,11 +797,12 @@ std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(Conte
         : nullptr;
 }
 
-std::shared_ptr<const ActionsDAG> IcebergMetadata::getSchemaTransformer(ContextPtr, ObjectInfoPtr object_info) const
+std::shared_ptr<const ActionsDAG> IcebergMetadata::getSchemaTransformer(ContextPtr local_context, ObjectInfoPtr object_info) const
 {
     IcebergDataObjectInfo * iceberg_object_info = dynamic_cast<IcebergDataObjectInfo *>(object_info.get());
     if (!iceberg_object_info)
         return nullptr;
+    registerManifestSchemaIfUnknown(local_context, iceberg_object_info->info.underlying_format_read_schema_id);
     return (iceberg_object_info->info.underlying_format_read_schema_id != iceberg_object_info->info.schema_id_relevant_to_iterator)
         ? persistent_components.schema_processor->getSchemaTransformationDagByIds(
               iceberg_object_info->info.underlying_format_read_schema_id, iceberg_object_info->info.schema_id_relevant_to_iterator)
@@ -815,6 +843,154 @@ void IcebergMetadata::mutate(
         write_format,
         format_settings,
         catalog);
+}
+
+void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, const StorageID & storage_id)
+{
+    if (!context->getSettingsRef()[Setting::allow_insert_into_iceberg].value)
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Iceberg truncate is experimental. "
+            "To allow its usage, enable setting allow_insert_into_iceberg");
+
+    checkTableRootIsQueriedPath("TRUNCATE");
+
+    /// A table pinned with `iceberg_metadata_file_path` never reads the new metadata file.
+    if (!catalog && (*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Cannot truncate Iceberg table {} with iceberg_metadata_file_path set. Remove iceberg_metadata_file_path from the table configuration to truncate", persistent_components.table_path);
+
+    const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
+
+    /// Iceberg commits are optimistic. A concurrent writer makes the commit fail, and each retry builds on the latest metadata.
+    constexpr size_t max_transaction_retries = 100;
+    for (size_t attempt = 0; attempt < max_transaction_retries; ++attempt)
+    {
+        const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location]
+            = getLatestMetadataFileAndVersionWithCatalog(
+                object_storage,
+                catalog,
+                storage_id.getTableName(),
+                persistent_components.table_path,
+                *data_lake_settings,
+                persistent_components.metadata_cache,
+                context,
+                log.get(),
+                persistent_components.table_uuid,
+                persistent_components.metadata_compression_method,
+                /* ignore_metadata_pointer_overrides */ true);
+
+        auto metadata_object = deepCopy(getMetadataJSONObject(
+            metadata_file_path,
+            object_storage,
+            persistent_components.metadata_cache,
+            context,
+            log,
+            compression_method,
+            persistent_components.table_uuid));
+
+        /// -1 means that the table has no snapshot yet.
+        Int64 parent_snapshot_id = -1;
+        if (metadata_object->has(Iceberg::f_current_snapshot_id) && !metadata_object->isNull(Iceberg::f_current_snapshot_id))
+            parent_snapshot_id = metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
+
+        FileNamesGenerator filename_generator(
+            persistent_components.path_resolver.getTableLocation(),
+            /* use_uuid_in_metadata */ catalog != nullptr,
+            compression_method,
+            write_format);
+        filename_generator.setVersion(last_version + 1);
+
+        auto metadata_info = filename_generator.generateMetadataPathWithInfo();
+
+        auto result = MetadataGenerator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
+            filename_generator, metadata_info.path, parent_snapshot_id,
+            /* added_files */ 0, /* added_records */ 0, /* added_files_size */ 0,
+            /* num_partitions */ 0, /* added_delete_files */ 0, /* num_deleted_rows */ 0,
+            std::nullopt, std::nullopt, MetadataGenerator::SnapshotOperation::Delete);
+
+        auto storage_manifest_list_name = persistent_components.path_resolver.resolve(result.manifest_list_path);
+
+        /// The next attempt must read the latest metadata, so the cache is dropped even when the objects stay.
+        auto cleanup = [&](bool remove_objects)
+        {
+            try
+            {
+                if (remove_objects)
+                    object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
+                persistent_components.invalidateMetadataCache();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Iceberg truncate cleanup failed");
+            }
+        };
+
+        /// True while a metadata file write or a catalog commit is in flight. A live snapshot can reference the written objects then.
+        bool commit_result_unknown = false;
+        try
+        {
+            /// The new snapshot references no manifests, so the table is empty.
+            Iceberg::Snapshot snapshot(metadata_object, result.snapshot, result.manifest_list_path);
+            snapshot.writeManifestListToObjectStorage(object_storage, persistent_components.path_resolver, context);
+
+            if (!catalog_writes_metadata_file)
+            {
+                String metadata_content = dumpMetadataObjectToString(metadata_object);
+                auto hint_path = filename_generator.generateVersionHint();
+
+                /// Without a transactional catalog, the conditional write of the metadata file is the commit.
+                commit_result_unknown = true;
+                /// TODO: a shared helper must handle a lost response of `writeMetadataFileAndVersionHint` for all its callers.
+                if (!writeMetadataFileAndVersionHint(
+                        persistent_components.path_resolver,
+                        metadata_info,
+                        metadata_content,
+                        hint_path,
+                        object_storage,
+                        context,
+                        (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint]))
+                {
+                    commit_result_unknown = false;
+                    cleanup(/* remove_objects */ true);
+                    continue;
+                }
+            }
+
+            if (catalog)
+            {
+                /// The catalog needs the full URI of the metadata file.
+                auto catalog_filename = persistent_components.path_resolver.resolveForCatalog(metadata_info.path);
+                const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
+                commit_result_unknown = true;
+                if (!catalog->updateMetadata(
+                        namespace_name, table_name, catalog_filename, base_catalog_metadata_location, result.snapshot, metadata_object))
+                {
+                    /// `false` is a proven conflict, so the snapshot is not live.
+                    commit_result_unknown = false;
+                    /// The conditional write above created this file, so no other writer owns it.
+                    if (!catalog_writes_metadata_file)
+                        removeRejectedMetadataFile(persistent_components.path_resolver, metadata_info, object_storage);
+                    cleanup(/* remove_objects */ true);
+                    continue;
+                }
+                commit_result_unknown = false;
+            }
+        }
+        catch (...)
+        {
+            cleanup(/* remove_objects */ !commit_result_unknown);
+            throw;
+        }
+
+        /// Later queries must see the empty snapshot.
+        persistent_components.invalidateMetadataCache();
+        return;
+    }
+
+    throw Exception(
+        ErrorCodes::LIMIT_EXCEEDED,
+        "Too many unsuccessful retries to commit Iceberg truncate due to concurrent modifications");
 }
 
 void IcebergMetadata::checkTableRootIsQueriedPath(std::string_view operation) const
@@ -919,6 +1095,13 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Modifying column '{}' without changing its type is not supported by Iceberg storage", command.column_name);
+
+        if ((command.type == AlterCommand::Type::ADD_COLUMN || command.type == AlterCommand::Type::MODIFY_COLUMN)
+            && command.default_kind != ColumnDefaultKind::Default)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column '{}' cannot be {}: special columns like MATERIALIZED, ALIAS or EPHEMERAL are not supported by Iceberg storage",
+                command.column_name, toString(command.default_kind));
     }
 }
 
@@ -1415,7 +1598,7 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
             return;
 
         const auto & snapshot = snapshot_it->second;
-        if (snapshot->has(f_schema_id))
+        if (snapshot->has(f_schema_id) && !snapshot->isNull(f_schema_id))
             record.latest_schema_id = snapshot->getValue<Int32>(f_schema_id);
         if (snapshot->has(f_metadata_sequence_number))
             record.latest_sequence_number = snapshot->getValue<Int64>(f_metadata_sequence_number);
@@ -1487,7 +1670,8 @@ IcebergFileRecord buildIcebergFileRecord(
     record.record_count = parsed.record_count;
     record.file_size_in_bytes = parsed.file_size_in_bytes;
     record.partition = formatPartitionKeyValue(processed->normalized_partition_key_value);
-    record.schema_id = processed->resolved_schema_id;
+    /// A negative id is an internal one of a manifest schema without `schema-id`, which is 0 by default.
+    record.schema_id = std::max(processed->resolved_schema_id, 0);
     record.sequence_number = processed->sequence_number;
     record.sort_order_id = parsed.sort_order_id;
     record.first_row_id = processed->first_row_id;
@@ -1520,7 +1704,8 @@ IcebergMetadata::IcebergFiles IcebergMetadata::getFilesForManifest(
 
     const auto & manifest_list_entry = data_snapshot->manifest_list_entries[manifest_index];
     auto handle = getManifestFileEntriesHandle(
-        object_storage, persistent_components, local_context, log, manifest_list_entry, table_state.schema_id);
+        object_storage, persistent_components, local_context, log, manifest_list_entry, table_state.schema_id,
+        data_snapshot->legacy_schema_scope);
 
     IcebergFiles result;
     for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
@@ -1560,21 +1745,51 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
+    const auto & schema_processor = *persistent_components.schema_processor;
+    UnorderedSetWithMemoryTracking<Int32> ordered_schema_ids;
+    /// Iceberg truncates an `int` in 32 bits, so a file written before its column was promoted to `long` is in another order.
+    /// Its bounds keep the width of the type it was written with: 8 bytes for a `long`, 4 for an `int`.
+    const auto truncate_over_long_source_ids
+        = getSourceIdsOfTruncateOverLong(metadata_object, schema_processor.getIcebergTableSchemaById(table_state_snapshot->schema_id));
 
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id);
+            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
+            data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
             return false;
 
         for (const auto & file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
+            /// The sort order is kept by field ids, and the file may be matched by names that are not known to be the names
+            /// of those fields in it.
+            if (file->matched_by_unconfirmed_names)
+                return false;
+
+            /// A tagged file is in Iceberg's order of the sort key over the types it was written with, which is ClickHouse's order only for some types and transforms.
+            if (!ordered_schema_ids.contains(file->resolved_schema_id))
+            {
+                if (!schema_processor.hasClickHouseTableSchemaById(file->resolved_schema_id)
+                    || !isDefaultSortOrderOrderedAsInIceberg(metadata_object, schema_processor.getIcebergTableSchemaById(file->resolved_schema_id)))
+                    return false;
+                ordered_schema_ids.insert(file->resolved_schema_id);
+            }
+
             for (Int32 source_id : mismatched_null_order_source_ids)
             {
                 auto info = file->parsed_entry->columns_infos.find(source_id);
                 if (info == file->parsed_entry->columns_infos.end() || info->second.nulls_count.value_or(1) != 0)
+                    return false;
+            }
+
+            for (Int32 source_id : truncate_over_long_source_ids)
+            {
+                auto bounds = file->parsed_entry->value_bounds.find(source_id);
+                String lower_bound;
+                if (bounds == file->parsed_entry->value_bounds.end() || !bounds->second.first.tryGet(lower_bound)
+                    || lower_bound.size() != sizeof(Int64))
                     return false;
             }
         }
@@ -1605,7 +1820,8 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
     {
         auto files_handle = getManifestFileEntriesHandle(
-            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id);
+            object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
+            data_snapshot->legacy_schema_scope);
 
         if (!files_handle.areAllDataFilesEligibleForLazyMaterialization(table_state_snapshot->schema_id))
             return false;
@@ -1621,12 +1837,13 @@ namespace
 std::optional<UInt64> countDeletedRows(
     const std::vector<ProcessedManifestFileEntryPtr> & data_files,
     const std::vector<ProcessedManifestFileEntryPtr> & position_deletes,
+    const IcebergPathResolver & path_resolver,
     LoggerPtr log)
 {
-    auto grouped = groupPositionDeletesByDataFile(position_deletes);
+    auto grouped = groupPositionDeletesByDataFile(position_deletes, path_resolver);
     if (!grouped.other.empty())
         LOG_DEBUG(
-            log, "The row estimate does not subtract {} position delete files that cover several data files", grouped.other.size());
+            log, "The row estimate does not subtract {} position delete files not scoped to one resolvable data file", grouped.other.size());
 
     UInt64 deleted_rows = 0;
     if (grouped.single_data_file.empty())
@@ -1638,7 +1855,10 @@ std::optional<UInt64> countDeletedRows(
 
     for (const auto & data_file : data_files)
     {
-        const auto it = grouped.single_data_file.find(data_file->parsed_entry->file_path_key);
+        const auto data_file_identity = path_resolver.tryStorageIdentity(data_file->parsed_entry->file_path_key);
+        if (!data_file_identity)
+            continue;
+        const auto it = grouped.single_data_file.find(*data_file_identity);
         if (it == grouped.single_data_file.end())
             continue;
 
@@ -1777,12 +1997,15 @@ IcebergMetadata::estimateRead(
     const ActionsDAG * pruning_filter = settings[Setting::use_iceberg_partition_pruning] ? filter : nullptr;
 
     std::unique_ptr<ManifestListPruner> manifest_list_pruner;
-    if (pruning_filter && data_snapshot->partition_specs && settings[Setting::use_iceberg_manifest_list_partition_pruning])
+    /// As in `IcebergIterator`: a manifest is not skipped when its data files may be matched by unconfirmed names.
+    if (pruning_filter && data_snapshot->partition_specs && settings[Setting::use_iceberg_manifest_list_partition_pruning]
+        && !(data_snapshot->legacy_schema_scope && !data_snapshot->legacy_schema_scope->namesAreConfirmedByMapping()))
         manifest_list_pruner = std::make_unique<ManifestListPruner>(
             *persistent_components.schema_processor,
             table_state_snapshot->schema_id,
             data_snapshot->schema_id_on_snapshot_commit,
             data_snapshot->partition_specs,
+            data_snapshot->manifest_list_entries,
             pruning_filter,
             context,
             /* require_ready_sets */ true);
@@ -1812,7 +2035,8 @@ IcebergMetadata::estimateRead(
 
         const auto & manifest_list_entry = fetch->key();
         const auto files_handle = getManifestFileEntriesHandle(
-            fetch->get(), persistent_components, context, manifest_list_entry, table_state_snapshot->schema_id);
+            fetch->get(), persistent_components, context, manifest_list_entry, table_state_snapshot->schema_id,
+            data_snapshot->legacy_schema_scope);
 
         const auto & manifest_position_deletes = files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE);
         position_deletes.insert(position_deletes.end(), manifest_position_deletes.begin(), manifest_position_deletes.end());
@@ -1863,7 +2087,7 @@ IcebergMetadata::estimateRead(
         }
     }
 
-    const auto deleted_rows = countDeletedRows(remaining_data_files, position_deletes, log);
+    const auto deleted_rows = countDeletedRows(remaining_data_files, position_deletes, persistent_components.path_resolver, log);
     if (!deleted_rows)
         return estimate;
     column_statistics.subtractDeletedRows(*deleted_rows);
@@ -1903,7 +2127,8 @@ std::optional<size_t> IcebergMetadata::totalRows(ContextPtr local_context, const
         object_storage, persistent_components, local_context, log, actual_data_snapshot->manifest_list_entries);
     while (auto fetch = manifests.take())
     {
-        auto manifest_file_ptr = getManifestFileEntriesHandle(fetch->get(), persistent_components, local_context, fetch->key(), schema_id);
+        auto manifest_file_ptr = getManifestFileEntriesHandle(
+            fetch->get(), persistent_components, local_context, fetch->key(), schema_id, actual_data_snapshot->legacy_schema_scope);
 
         if (!manifest_file_ptr.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
             || !manifest_file_ptr.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
@@ -1935,7 +2160,8 @@ std::optional<size_t> IcebergMetadata::totalBytes(ContextPtr local_context) cons
     for (const auto & manifest_list_entry : actual_data_snapshot->manifest_list_entries)
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
-            object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id);
+            object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id,
+            actual_data_snapshot->legacy_schema_scope);
         auto count = manifest_file_ptr.getBytesCountInAllDataFilesExcludingDeleted();
         if (!count.has_value())
             return {};
@@ -2057,7 +2283,10 @@ void IcebergMetadata::addDeleteTransformers(
     {
         builder.addSimpleTransform(
             [&](const SharedHeader & header)
-            { return iceberg_object_info->getPositionDeleteTransformer(object_storage, header, format_settings, parser_shared_resources, local_context); });
+            {
+                return iceberg_object_info->getPositionDeleteTransformer(
+                    object_storage, persistent_components.path_resolver, header, format_settings, parser_shared_resources, local_context);
+            });
     }
     const auto & delete_files = iceberg_object_info->info.equality_deletes_objects;
     LOG_DEBUG(log, "Constructing filter transform for equality delete, there are {} delete files", delete_files.size());
@@ -2075,7 +2304,11 @@ void IcebergMetadata::addDeleteTransformers(
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(delete_file.file_format, local_context);
             {
                 auto schema_read_buffer = createReadBuffer(delete_file_object, object_storage, local_context, log, read_settings);
-                auto schema_reader = FormatFactory::instance().getSchemaReader(delete_file.file_format, *schema_read_buffer, local_context);
+                /// The set below must keep the delete file's NULLs, so take nullability from the file whatever the query settings say.
+                FormatSettings delete_schema_format_settings = getFormatSettings(local_context);
+                delete_schema_format_settings.schema_inference_make_columns_nullable = 3;
+                auto schema_reader = FormatFactory::instance().getSchemaReader(
+                    delete_file.file_format, *schema_read_buffer, local_context, delete_schema_format_settings);
                 auto columns_with_names = schema_reader->readSchema();
                 ColumnsWithTypeAndName initial_header_data;
                 for (const auto & elem : columns_with_names)
@@ -2189,7 +2422,7 @@ void IcebergMetadata::addDeleteTransformers(
     }
 }
 
-SinkToStoragePtr IcebergMetadata::write(
+StorageWriteSessionPtr IcebergMetadata::beginWrite(
     SharedHeader sample_block,
     StorageMetadataPtr metadata_snapshot,
     const StorageID & table_id,
@@ -2199,24 +2432,26 @@ SinkToStoragePtr IcebergMetadata::write(
     ContextPtr context,
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
-    if (context->getSettingsRef()[Setting::allow_insert_into_iceberg])
-    {
-        checkTableRootIsQueriedPath("INSERT");
-        /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
-        std::optional<Int32> planned_schema_id;
-        if (metadata_snapshot && metadata_snapshot->datalake_table_state)
-            planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
-        return std::make_shared<IcebergStorageSink>(
-            object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
-    }
-    else
+    if (!context->getSettingsRef()[Setting::allow_insert_into_iceberg])
     {
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Insert into iceberg is in beta. "
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
+
+    checkTableRootIsQueriedPath("INSERT");
+    if (catalog && !catalog->supportsMetadataUpdates())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support Iceberg inserts");
+
+    /// The schema the query planned the inserted columns with, pinned in the metadata snapshot like for a read.
+    std::optional<Int32> planned_schema_id;
+    if (metadata_snapshot && metadata_snapshot->datalake_table_state)
+        planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
+    return std::make_shared<IcebergWriteSession>(
+        object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
 }
+
 
 void IcebergMetadata::drop(ContextPtr context)
 {
@@ -2249,7 +2484,7 @@ ColumnMapperPtr IcebergMetadata::getColumnMapperForObject(ObjectInfoPtr object_i
     chassert(object_info->getFileFormat().has_value());
     /// Only these readers resolve columns through a mapper: `Parquet` and `Avro` for the columns they read
     /// (and `Parquet` for its filters), `Vortex` for the filters it pushes into the scan, `ORC` for the columns
-    /// absent from the file.
+    /// it reads.
     const auto file_format = Poco::toLower(*object_info->getFileFormat());
     if (file_format != "parquet" && file_format != "avro" && file_format != "vortex" && file_format != "orc")
         return nullptr;
@@ -2294,7 +2529,10 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableSta
         persistent_components.metadata_compression_method,
         persistent_components.table_uuid);
 
-    auto [schema, current_schema_id] = parseTableSchemaV2Method(metadata_object);
+    if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)
+        return {};
+
+    auto [schema, current_schema_id] = parseCurrentTableSchema(metadata_object);
     auto result = getSortingKeyDescriptionFromMetadata(metadata_object, *persistent_components.schema_processor->getClickHouseTableSchemaById(current_schema_id), local_context);
     auto sort_order_id = metadata_object->getValue<Int64>(f_default_sort_order_id);
     result.sort_order_id = sort_order_id;
