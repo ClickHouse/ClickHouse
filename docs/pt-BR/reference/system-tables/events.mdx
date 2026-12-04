@@ -3342,6 +3342,14 @@ Tempo total gasto na execução do algoritmo de reordenação de JOIN.
 
 Número total de linhas no resultado de uma operação de JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Número de buckets das tabelas hash de um hash join que foram reconstruídos no modo Robin Hood com metade de suas células quando a junção atingiu o limiar de spill. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Número de vezes em que um bucket da tabela hash de um hash join passou para o modo Robin Hood in-place em vez de crescer, ou já foi dimensionado desde o início nesse modo. A mudança ocorre quando o crescimento faria a junção realizar spill ou exceder o limite de memória, ou depois que a junção reduziu suas tabelas hash pela metade. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Número de vezes em que um HashJoin foi alterado para GraceHashJoin devido ao limite de memória no SpillingHashJoin.

@@ -688,7 +688,21 @@ Valores posibles:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste. En 26.10, las tablas hash de la unión `parallel_hash` usaban el modo Robin Hood cuando crecían, lo que ahorra memoria pero puede ralentizar las uniones grandes."}]}]} />
 
-Permite que las tablas hash de una unión hash que divide su tabla hash en partes (consulte `hash_join_layout`) pasen al modo Robin Hood cuando crecen, tal como hacen las tablas hash de agregación. Así, una tabla derecha con más de unos 8 millones de claves ocupa hasta la mitad de memoria para su tabla hash, aunque las búsquedas de la unión pueden ser más lentas, según las claves.
+Hace que las tablas hash de una unión hash que divide su tabla hash en partes (consulte `hash_join_layout`) pasen al modo Robin Hood cuando crecen, tal como hacen las tablas hash de agregación. Así, una tabla derecha con más de unos 8 millones de claves ocupa hasta la mitad de memoria para su tabla hash, aunque las búsquedas de la unión pueden ser más lentas, según las claves.
+
+Cuando está habilitado, `enable_robin_hood_hash_under_memory_pressure` no tiene efecto. En ese caso, una unión con una tabla derecha más pequeña vuelca a disco o falla, tal como lo haría sin el modo Robin Hood.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nuevo ajuste. Una unión hash cambia sus tablas hash al modo Robin Hood cuando hacerlas crecer provocaría un volcado a disco o superaría el memory limit. Al alcanzar su umbral de volcado a disco, las reconstruye en ese modo ocupando la mitad de memoria."}]}]} />
+
+Permite que una unión hash permanezca en memoria en los casos en que, de lo contrario, se volcaría a disco o fallaría con `MEMORY_LIMIT_EXCEEDED`, y que devuelva el mismo resultado. Se aplica a las uniones hash que dividen su tabla hash en partes (consulte `hash_join_layout`). Para ello, la unión cambia las partes al modo Robin Hood. En ese modo, una parte admite hasta aproximadamente 1.8 veces más claves en la misma memoria, aunque sus búsquedas pueden ser más lentas.
+
+Una parte cambia de modo en lugar de crecer cuando su crecimiento provocaría que la unión se volcara a disco (consulte `max_bytes_before_external_join` y `max_bytes_ratio_before_external_join`) o que superara el memory limit de la consulta (`max_memory_usage`, o el límite del usuario o del servidor). Si, aun así, la unión alcanza su umbral de volcado a disco, primero reconstruye sus partes en el modo Robin Hood ocupando la mitad de memoria, siempre que eso baste para permanecer en memoria. Las partes que no se reconstruyeron cambian de modo la próxima vez que crecen.
+
+No tiene efecto cuando `enable_robin_hood_hash_for_joins` está habilitado. Si ambos ajustes están deshabilitados, las partes nunca cambian al modo Robin Hood.
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 

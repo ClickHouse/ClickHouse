@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Рендерер Mintlify в продакшене вычисляет экспортируемый компонент, не
+  // Продакшн-рендерер Mintlify вычисляет экспортируемый компонент, не
   // сохраняя привязки на уровне модуля. Ленивая инициализация состояния удерживает сгенерированные данные в
-  // этой области вычисления и создаёт их только один раз при монтировании.
+  // этой области вычисления и создаёт их лишь один раз при монтировании.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -773,7 +773,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 80,
+      count: 81,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -829,6 +829,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_reads_from_query_cache", path: "/enable#enable_reads_from_query_cache", default: "1" },
         { name: "enable_reads_from_query_cache_on_disk", path: "/enable#enable_reads_from_query_cache_on_disk", default: "1" },
         { name: "enable_robin_hood_hash_for_joins", path: "/enable#enable_robin_hood_hash_for_joins", default: "0" },
+        { name: "enable_robin_hood_hash_under_memory_pressure", path: "/enable#enable_robin_hood_hash_under_memory_pressure", default: "1" },
         { name: "enable_s3_requests_logging", path: "/enable#enable_s3_requests_logging", default: "0" },
         { name: "enable_scalar_subquery_optimization", path: "/enable#enable_scalar_subquery_optimization", default: "1" },
         { name: "enable_scopes_for_with_statement", path: "/enable#enable_scopes_for_with_statement", default: "1" },
@@ -1217,7 +1218,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "iceberg_insert_*",
-      count: 8,
+      count: 9,
       settings: [
         { name: "iceberg_insert_commit_retry_initial_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_initial_backoff_ms", default: "10" },
         { name: "iceberg_insert_commit_retry_max_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_max_backoff_ms", default: "5000" },
@@ -1226,7 +1227,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "iceberg_insert_max_partitions", path: "/iceberg-insert#iceberg_insert_max_partitions", default: "100" },
         { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "1000000" },
         { name: "iceberg_insert_max_sort_buffer_bytes", path: "/iceberg-insert#iceberg_insert_max_sort_buffer_bytes", default: "1073741824" },
-        { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" }
+        { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" },
+        { name: "iceberg_insert_snapshot_interval_minutes", path: "/iceberg-insert#iceberg_insert_snapshot_interval_minutes", default: "0" }
       ],
       children: []
     },
@@ -3514,7 +3516,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     const key = [...path, entry.label].join("/")
     const isOpen = isSearching || expandedGroups.has(key)
     const items = [...entry.settings.map((setting) => ({ type: "setting", value: setting })), ...entry.children.map((child) => ({ type: "group", value: child }))]
-    const countLabel = `${entry.count} ${entry.count % 10 === 1 && entry.count % 100 !== 11 ? "настройка" : [2, 3, 4].includes(entry.count % 10) && ![12, 13, 14].includes(entry.count % 100) ? "настройки" : "настроек"}`
+    const countLabel = `${entry.count} ${entry.count === 1 ? "настройка" : "настроек"}`
 
     return (
       <div key={key} className="min-w-max">
@@ -3629,7 +3631,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         {filteredEntries.length > 0 ? (
           filteredEntries.map((entry, index) => renderGroup(entry, [], index === filteredEntries.length - 1))
         ) : (
-          <div className="py-2 text-gray-500 dark:text-gray-400">Нет подходящих настроек</div>
+          <div className="py-2 text-gray-500 dark:text-gray-400">Настройки не найдены</div>
         )}
       </div>
     </div>

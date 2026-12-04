@@ -542,10 +542,11 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "min_bytes_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "min_bytes_for_compact_part", path: "/min-bytes#min_bytes_for_compact_part", default: "0" },
         { name: "min_bytes_for_full_part_storage", path: "/min-bytes#min_bytes_for_full_part_storage", default: "0" },
+        { name: "min_bytes_for_full_part_storage_on_object_storage", path: "/min-bytes#min_bytes_for_full_part_storage_on_object_storage", default: "1073741824" },
         { name: "min_bytes_for_object_shared_data_main_serialization_version", path: "/min-bytes#min_bytes_for_object_shared_data_main_serialization_version", default: "0" },
         { name: "min_bytes_for_wide_part", path: "/min-bytes#min_bytes_for_wide_part", default: "10485760" },
         { name: "min_bytes_to_prewarm_caches", path: "/min-bytes#min_bytes_to_prewarm_caches", default: "0" },

@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
-  // export된 컴포넌트를 평가합니다. 지연 상태(lazy state)는 생성된 데이터를
-  // 해당 평가 스코프 내에 유지하면서 마운트당 한 번만 생성합니다.
+  // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않은 채
+  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)를 사용하면 생성된 데이터를
+  // 해당 평가 스코프 안에 유지하면서도 마운트당 한 번만 생성합니다.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -773,7 +773,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 80,
+      count: 81,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -829,6 +829,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_reads_from_query_cache", path: "/enable#enable_reads_from_query_cache", default: "1" },
         { name: "enable_reads_from_query_cache_on_disk", path: "/enable#enable_reads_from_query_cache_on_disk", default: "1" },
         { name: "enable_robin_hood_hash_for_joins", path: "/enable#enable_robin_hood_hash_for_joins", default: "0" },
+        { name: "enable_robin_hood_hash_under_memory_pressure", path: "/enable#enable_robin_hood_hash_under_memory_pressure", default: "1" },
         { name: "enable_s3_requests_logging", path: "/enable#enable_s3_requests_logging", default: "0" },
         { name: "enable_scalar_subquery_optimization", path: "/enable#enable_scalar_subquery_optimization", default: "1" },
         { name: "enable_scopes_for_with_statement", path: "/enable#enable_scopes_for_with_statement", default: "1" },
@@ -1217,7 +1218,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "iceberg_insert_*",
-      count: 8,
+      count: 9,
       settings: [
         { name: "iceberg_insert_commit_retry_initial_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_initial_backoff_ms", default: "10" },
         { name: "iceberg_insert_commit_retry_max_backoff_ms", path: "/iceberg-insert#iceberg_insert_commit_retry_max_backoff_ms", default: "5000" },
@@ -1226,7 +1227,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "iceberg_insert_max_partitions", path: "/iceberg-insert#iceberg_insert_max_partitions", default: "100" },
         { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "1000000" },
         { name: "iceberg_insert_max_sort_buffer_bytes", path: "/iceberg-insert#iceberg_insert_max_sort_buffer_bytes", default: "1073741824" },
-        { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" }
+        { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" },
+        { name: "iceberg_insert_snapshot_interval_minutes", path: "/iceberg-insert#iceberg_insert_snapshot_interval_minutes", default: "0" }
       ],
       children: []
     },

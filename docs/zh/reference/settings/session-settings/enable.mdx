@@ -677,7 +677,21 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置。在 26.10 中，`parallel_hash` 连接的哈希表在变大时会使用 Robin Hood 模式，这样可以节省内存，但可能会拖慢大型连接。"}]}]} />
 
-对于将哈希表拆分为多个部分的哈希连接 (参见 `hash_join_layout`) ，允许其哈希表在变大时切换到 Robin Hood 模式，与聚合所用哈希表的做法相同。启用后，键数量超过约 800 万的右表，其哈希表占用的内存最多可减少一半，但连接的查找速度可能会变慢，具体取决于键本身。
+对于将哈希表拆分为多个 parts 的哈希连接 (参见 `hash_join_layout`) ，使其哈希表在变大时切换到 Robin Hood 模式，与聚合所用哈希表的做法相同。启用后，键数量超过约 800 万的右表，其哈希表占用的内存最多可减少一半，但连接的查找速度可能会变慢，具体取决于键本身。
+
+启用此设置后，`enable_robin_hood_hash_under_memory_pressure` 将不再生效。此时，右表较小的连接会像未使用 Robin Hood 模式时一样溢写到磁盘或失败。
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置。当哈希表扩容会导致哈希连接落盘或超出内存限制时，哈希连接会将其哈希表切换为 Robin Hood 模式。达到落盘阈值时，它会以该模式重建哈希表，所占内存减半。"}]}]} />
+
+使哈希连接在原本会落盘或因 `MEMORY_LIMIT_EXCEEDED` 而失败的情况下仍能保留在内存中，并返回相同的结果。该设置适用于将哈希表拆分为多个 parts 的哈希连接 (参见 `hash_join_layout`) 。具体做法是由连接将这些 parts 切换为 Robin Hood 模式。处于该模式的 part 在相同内存下最多可容纳约 1.8 倍的键，但查找速度可能更慢。
+
+如果扩容某个 part 会导致连接落盘 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) 或超出查询的内存限制 (`max_memory_usage`，或用户级、服务器级的内存限制) ，该 part 会切换模式，而不是扩容。如果连接仍然达到落盘阈值，且以 Robin Hood 模式重建 parts 足以使其保留在内存中，连接会先以该模式重建 parts，所占内存减半。未重建的 parts 会在下次扩容时切换模式。
+
+当 `enable_robin_hood_hash_for_joins` 已启用时，该设置不起作用。当这两个设置均已禁用时，parts 永远不会切换到 Robin Hood 模式。
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 

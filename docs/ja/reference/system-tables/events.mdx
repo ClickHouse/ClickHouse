@@ -3341,6 +3341,14 @@ JOIN の並べ替えアルゴリズムの実行に要した合計時間。
 
 JOIN演算の結果の行総数。
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+結合がスピル threshold に達した際に、Robin Hood モードでセル数を半分にして再構築された、ハッシュ結合のハッシュテーブルのバケット数です。`enable_robin_hood_hash_under_memory_pressure` を参照してください。
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+ハッシュ結合のハッシュテーブルのバケットが、拡張せずにその場で Robin Hood モードに切り替わった回数、または最初からそのモードでサイズが決定された回数です。この切り替えは、拡張によって結合がスピルする、またはメモリ制限を超える場合や、結合がハッシュテーブルを半分に縮小した後に発生します。`enable_robin_hood_hash_under_memory_pressure` を参照してください。
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 SpillingHashJoin で、メモリ制限により HashJoin から GraceHashJoin に切り替わった回数。

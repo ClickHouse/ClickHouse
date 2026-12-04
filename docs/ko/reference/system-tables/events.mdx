@@ -3341,6 +3341,14 @@ JOIN 재정렬 알고리즘을 실행하는 데 소요된 총 시간입니다.
 
 JOIN 연산 결과의 총 행 수입니다.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+조인이 디스크 유출 임계값(spill threshold)에 도달했을 때 셀 수를 절반으로 줄여 Robin Hood 모드로 재구축된 해시 조인의 해시 테이블(hash tables) 버킷 수입니다. `enable_robin_hood_hash_under_memory_pressure`를 참조하십시오.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+해시 조인의 해시 테이블 버킷이 크기를 늘리는 대신 제자리에서 Robin Hood 모드로 전환되었거나, 처음부터 해당 모드로 크기가 할당된 횟수입니다. 크기를 늘리면 조인에서 디스크 유출(spill)이 발생하거나 메모리 제한을 초과하게 되는 경우, 또는 조인이 해시 테이블(hash tables)의 크기를 절반으로 줄인 후에 전환됩니다. `enable_robin_hood_hash_under_memory_pressure`를 참조하십시오.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 SpillingHashJoin에서 메모리 제한에 도달해 HashJoin이 GraceHashJoin으로 전환된 횟수입니다.

@@ -3342,6 +3342,14 @@ Tiempo total dedicado a ejecutar el algoritmo de reordenación de JOIN.
 
 Número total de filas en el resultado de una operación JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Número de buckets de las tablas hash de una unión hash que se reconstruyeron en modo Robin Hood con la mitad de sus celdas cuando la unión alcanzó su umbral de volcado a disco. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Número de veces que un bucket de la tabla hash de una unión hash cambió in situ al modo Robin Hood en lugar de crecer, o se dimensionó de antemano en ese modo. El cambio se produce cuando el crecimiento obligaría a la unión a realizar un volcado a disco o a superar el límite de memoria, o después de que la unión haya reducido a la mitad sus tablas hash. Consulte `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Número de veces que un HashJoin se sustituyó por GraceHashJoin debido al límite de memoria en SpillingHashJoin.

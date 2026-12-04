@@ -976,7 +976,7 @@ Antes da pesquisa, a função tokeniza o `input` e, quando ela for uma `String`,
 Se a coluna não tiver nenhum índice de texto definido, o tokenizador `splitByNonAlpha` será usado — a menos que um tokenizador seja fornecido como terceiro argumento opcional.
 O argumento `tokenizer` deve ser um de `splitByNonAlpha`, `splitByString`, `splitByRegexp`, `array`, `ngrams`, `asciiCJK` ou `icu`.
 
-Se `input` for um [Array(String)](/pt-BR/reference/data-types/array), seus elementos são tokenizados como qualquer outra entrada, e uma phrase deve estar contida em um único elemento. Com o tokenizador `array`, cada elemento é um token e uma phrase abrange elementos consecutivos; é assim que se faz a busca em uma coluna de valores já tokenizados.
+Se `input` for um [Array(String)](/pt-BR/reference/data-types/array), seus elementos são tokenizados como qualquer outra entrada, e uma phrase deve estar contida em um único elemento. Com o tokenizador `array`, cada elemento é um token; portanto, só há correspondência com uma phrase de um único token igual a um elemento.
 Se `phrase` for um [Array(String)](/pt-BR/reference/data-types/array), seus elementos são os tokens a serem buscados, em ordem e
 incluindo duplicatas. Elementos vazios da phrase são ignorados, pois nenhum tokenizador produz um token vazio.
 
@@ -1033,19 +1033,19 @@ SELECT hasPhrase('the quick brown fox jumps', 'quick fox')
 └─────────────────────────────────────────────────────┘
 ```
 
-**Valores já tokenizados com o tokenizador `array`**
+**Cada elemento é um token com o tokenizador `array`**
 
 ```sql title=Query
-SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'], 'array')
+SELECT hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')
 ```
 
 ```response title=Response
-┌─hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'], 'array')─┐
-│                                                                        1 │
-└──────────────────────────────────────────────────────────────────────────┘
+┌─hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')─┐
+│                                                         1 │
+└───────────────────────────────────────────────────────────┘
 ```
 
-**Uma phrase não se estende por dois elementos**
+**Uma phrase não abrange dois elementos**
 
 ```sql title=Query
 SELECT hasPhrase(['the quick', 'brown fox'], 'quick brown')

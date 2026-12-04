@@ -30,6 +30,31 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 패킹 대신 데이터 파트(data part)에
 full 타입의 저장소를 사용하기 위한 최소 압축되지 않은 크기(바이트)입니다.
 
+## min_bytes_for_full_part_storage_on_object_storage {#min_bytes_for_full_part_storage_on_object_storage}
+
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "새 설정입니다. 새 데이터 파트를 객체 스토리지에 기록하는 테이블은 기본적으로 1 GiB보다 작은 파트를 패킹 스토리지(Packed storage)에 보관합니다. 이전 값(0)에서는 이러한 테이블에 `min_bytes_for_full_part_storage`가 그대로 적용되므로, 이전 `compatibility` 모드에서는 기존 동작이 유지됩니다."}]}]} />
+
+새 데이터 파트를 객체 스토리지에 기록하는 테이블, 즉 삽입이 이루어지는 첫 번째 볼륨에 원격 디스크(S3, Azure blob storage, GCS, HDFS 등)가 포함된 스토리지 정책을 사용하는 테이블에 적용되는
+`min_bytes_for_full_part_storage` 값입니다.
+
+객체 스토리지에서는 데이터 파트의 각 파일이 별도의 객체이므로, 파일을 읽거나 쓸 때마다 별도의
+요청이 필요합니다. 패킹 스토리지의 파트는 대부분의 파일을 하나의 객체에 보관하므로, 이러한 테이블은 기본적으로
+1 GiB보다 작은 파트를 패킹 스토리지에 보관합니다.
+
+이러한 테이블에서는 `min_bytes_for_full_part_storage` 대신 이 설정이 사용됩니다. 단,
+`min_bytes_for_full_part_storage`가 (테이블의 `SETTINGS` 또는
+서버 구성의 `merge_tree` 섹션에) 명시적으로 지정되어 있고 이 설정은 지정되어 있지 않으면 예외입니다.
+`0`은 객체 스토리지에 별도의 임계값을 두지 않음을 의미합니다.
+
+패킹 스토리지의 파트에 뮤테이션을 수행하면 모든 컬럼이 재작성됩니다. 이러한 파트의 파일은 새 파트와
+파일 단위로 공유할 수 없기 때문입니다.
+
+패킹 스토리지에 있는 파트의 데이터는 파트가 완전히 기록될 때까지 메모리에 유지됩니다. 따라서 이러한 파트를 기록하는
+삽입, 머지, 뮤테이션은 최대 파트의 압축된 크기만큼 메모리를 더 사용합니다.
+`max_bytes_to_buffer_for_packed_part` 설정은 데이터를 임시 파일로 옮겨 이 메모리 사용량을 제한합니다.
+
 ## min_bytes_for_object_shared_data_main_serialization_version {#min_bytes_for_object_shared_data_main_serialization_version}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

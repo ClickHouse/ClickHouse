@@ -26,6 +26,31 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 以字节为单位的最小未压缩大小，
 用于让数据分区片段使用 Full 存储格式，而不是 packed
 
+## min_bytes_for_full_part_storage_on_object_storage {#min_bytes_for_full_part_storage_on_object_storage}
+
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "新增设置。对于将新数据分片写入对象存储的表，默认会以打包式存储方式保存小于 1 GiB 的数据分片。旧值 (0) 会让 `min_bytes_for_full_part_storage` 继续对此类表生效，因此较早的 `compatibility` 模式会保留原有行为。"}]}]} />
+
+对于将新数据分片写入对象存储的表，此设置即为其 `min_bytes_for_full_part_storage` 的取值；
+这类表是指存储策略的第一个卷 (即插入操作写入的卷) 中包含远程磁盘 (例如 S3、Azure Blob Storage、GCS 或 HDFS) 的表。
+
+在对象存储上，一个数据分片的每个文件都是一个独立的对象，每读取或写入一个文件都需要发起一次
+单独的请求。采用打包式存储的一个数据分片会将大部分文件保存在同一个对象中，因此默认情况下，
+此类表会以打包式存储方式保存小于 1 GiB 的数据分片。
+
+对于此类表，将使用此设置代替 `min_bytes_for_full_part_storage`，除非
+显式设置了 `min_bytes_for_full_part_storage` (在表的 `SETTINGS` 中或服务器配置的
+`merge_tree` 部分中) ，而此设置未被显式设置。
+`0` 表示不为对象存储单独设置阈值。
+
+对采用打包式存储的一个数据分片执行变更时，会重写其所有列，因为此类数据分片的文件
+无法逐个与新数据分片共享。
+
+采用打包式存储的一个数据分片在完整写入之前，其数据会一直保存在内存中，因此
+写入此类数据分片的插入、合并或变更操作会占用更多内存，最多可达该数据分片的压缩后大小。
+设置 `max_bytes_to_buffer_for_packed_part` 可通过将数据移至临时文件来限制这部分内存占用。
+
 ## min_bytes_for_object_shared_data_main_serialization_version {#min_bytes_for_object_shared_data_main_serialization_version}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

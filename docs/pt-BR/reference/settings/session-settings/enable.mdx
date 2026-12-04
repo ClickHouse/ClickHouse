@@ -688,7 +688,21 @@ Valores possíveis:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração. Na versão 26.10, as tabelas hash da junção `parallel_hash` usavam o modo Robin Hood quando ficavam grandes, o que economiza memória, mas pode deixar junções grandes mais lentas."}]}]} />
 
-Permite que as tabelas hash de uma junção hash que divide sua tabela hash em partes (consulte `hash_join_layout`) passem a usar o modo Robin Hood quando ficam grandes, assim como ocorre com as tabelas hash da agregação. Com isso, uma right table com mais de cerca de 8 milhões de chaves ocupa até metade da memória para sua tabela hash, mas as consultas da junção podem ficar mais lentas, dependendo das chaves.
+Faz com que as tabelas hash de uma junção hash que divide sua tabela hash em partes (consulte `hash_join_layout`) passem a usar o modo Robin Hood quando ficam grandes, assim como ocorre com as tabelas hash da agregação. Com isso, uma right table com mais de cerca de 8 milhões de chaves ocupa até metade da memória para sua tabela hash, mas as consultas da junção podem ficar mais lentas, dependendo das chaves.
+
+Quando esta configuração está habilitada, `enable_robin_hood_hash_under_memory_pressure` não tem efeito. Nesse caso, uma junção com uma right table menor realiza spill para o disco ou falha, como aconteceria sem o modo Robin Hood.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração. Uma junção hash passa suas tabelas hash para o modo Robin Hood quando aumentá-las faria com que ela realizasse spill para disco ou excedesse o limite de memória. Ao atingir seu limiar de spill, ela as reconstrói nesse modo usando metade da memória."}]}]} />
+
+Permite que uma junção hash permaneça em memória quando, de outra forma, realizaria spill para disco ou falharia com `MEMORY_LIMIT_EXCEEDED`, retornando o mesmo resultado. Aplica-se a uma junção hash que divide sua tabela hash em partes (consulte `hash_join_layout`). Para isso, a junção passa as partes para o modo Robin Hood. Nesse modo, uma parte armazena até cerca de 1.8 vezes mais chaves na mesma memória, mas suas consultas podem ser mais lentas.
+
+Uma parte muda de modo em vez de crescer quando o crescimento faria a junção realizar spill para disco (consulte `max_bytes_before_external_join` e `max_bytes_ratio_before_external_join`) ou exceder o limite de memória da consulta (`max_memory_usage` ou o limite do usuário ou do servidor). Se, ainda assim, a junção atingir seu limiar de spill, ela primeiro reconstrói suas partes no modo Robin Hood usando metade da memória, desde que isso seja suficiente para permanecer em memória. As partes que não foram reconstruídas mudam de modo na próxima vez que crescerem.
+
+Esta configuração não tem efeito quando `enable_robin_hood_hash_for_joins` está habilitada. Quando ambas as configurações estão desabilitadas, as partes nunca passam para o modo Robin Hood.
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 

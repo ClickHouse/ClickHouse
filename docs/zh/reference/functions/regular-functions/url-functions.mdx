@@ -1458,18 +1458,39 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 
 引入版本：v26.12.0
 
-移除值看起来像随机标记的 URL 参数，例如会话 ID、签名、哈希值和 JWT。
+移除值看起来像随机标记 (例如会话 ID、签名、哈希值和 JWT) 的 URL 参数，以及值以访问密钥或知名格式标记开头的 URL 参数。
 
-当以下两个条件同时满足时，该值会被移除：
+当以下两个条件同时满足时，值被视为随机标记：
 
-* 该值是至少 16 个数字位的十六进制串，或不含填充且至少 11 个字符的 base64 串。仅由十六进制数字位组成的值按十六进制检查。base64 可以使用标准字符集或 URL 安全字符集，末尾最多可带两个 `=` 作为填充。它可以按 `.` 拆分为若干段，每段至少 11 个字符 (如 JWT) ，且最后一段可以为空。
-* 其字符直方图接近均匀分布，即字母、数字位和其他字符的出现比例与随机字符串相当，且没有任何字符的重复频率明显高于随机字符串。
+* 它是至少 16 个数字位的十六进制值，或不含填充、至少 11 个字符的 base64 值。仅由十六进制数字位组成的值按十六进制检查。Base64 可以使用标准字符集或 URL 安全字符集，最多带两个 `=` 填充。它可以用 `.` 分隔为若干段，每段至少 11 个字符 (如 JWT) ，最后一段可以为空。
+* 其字符直方图接近均匀分布。字母、数字和其他字符的出现比例与随机字符串相当，且没有任何字符的重复次数明显高于随机字符串。
 
-被移除的参数会连同其相邻的一个 `&` 一并移除。`?` 和 `#` 分隔符会保留，这一点与 `cutURLParameter` 相同。
+此外，只要值以访问密钥或下列格式之一的标记开头 (即前缀后跟足够多该标记字符集中的字符) ，无论其直方图如何，都会被移除。标记之后的内容不影响判断。
 
-不含 `=` 的参数会被保留。值不会被解码，因此 `%2B`、`%2F` 和 `%3D` 不算作 base64 字符。
+| 厂商             | 前缀                                                    |
+| -------------- | ----------------------------------------------------- |
+| AWS (访问密钥 ID)  | `AKIA`, `ASIA`                                        |
+| OpenAI         | `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`         |
+| Anthropic      | `sk-ant-`                                             |
+| GitHub         | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
+| Cloudflare     | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_`          |
+| Google         | `AIza`                                                |
+| GitLab         | `glpat-`                                              |
+| Slack          | `xoxb-`, `xoxp-`                                      |
+| Stripe         | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`        |
+| Hugging Face   | `hf_`                                                 |
+| npm            | `npm_`                                                |
+| PyPI           | `pypi-AgEIcHlwaS5vcmc`                                |
 
-混合字母和数字位的短值 (例如 `BlackFriday2024`) 可能被视为随机值而被移除。
+签名请求的凭证同样会被移除：即以 `/aws4_request` 或 `/goog4_request` 结尾的值，例如预签名 URL 中的 `X-Amz-Credential` 和 `X-Goog-Credential`。此类值由访问密钥 ID 或服务账号加上签名的作用域组成。
+
+检查前会先对值进行百分号解码，因此 `%2B`、`%2F` 和 `%3D` 会被视为 base64 字符。`+` 不会被解析为空格。
+
+参数被移除时，会连同其相邻的一个 `&` 一并移除。`?` 和 `#` 分隔符则会保留，与 `cutURLParameter` 的行为一致。
+
+不含 `=` 的参数会被保留。
+
+字母与数字混合的短值 (例如 `BlackFriday2024` 或 `Mozilla%2F537`) 可能被判定为随机值而被移除。
 
 **语法**
 
@@ -1483,7 +1504,7 @@ removeGarbageParametersFromURL(url)
 
 **返回值**
 
-返回移除了取值看似随机的参数后的 URL。[`String`](/zh/reference/data-types/string)
+返回移除了值看似随机的参数后的 URL。[`String`](/zh/reference/data-types/string)
 
 **示例**
 
@@ -1497,6 +1518,18 @@ SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204
 ┌─url───────────────────────────────────────────┐
 │ https://example.com/?lang=en&ts=1458904227333 │
 └───────────────────────────────────────────────┘
+```
+
+**预签名 URL**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404') AS url;
+```
+
+```response title=Response
+┌─url──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## topLevelDomain {#topLevelDomain}

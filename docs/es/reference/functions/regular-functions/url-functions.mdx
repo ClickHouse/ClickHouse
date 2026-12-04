@@ -1458,18 +1458,39 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 
 Introducido en: v26.12.0
 
-Elimina los parámetros de URL cuyos valores parecen tokens aleatorios, como ID de sesión, firmas, hashes y JWT.
+Elimina los parámetros de URL cuyos valores parecen tokens aleatorios, como ID de sesión, firmas, hash y JWT, o que comienzan con una clave de acceso o un token de un formato conocido.
 
-Un valor se elimina cuando se cumplen ambas condiciones:
+Un valor parece un token aleatorio cuando se cumplen ambas condiciones:
 
-* Es hexadecimal de al menos 16 dígitos, o base64 de al menos 11 caracteres sin relleno. Un valor compuesto únicamente por dígitos hexadecimales se evalúa como hexadecimal. Base64 puede usar el alfabeto estándar o el seguro para URL, con hasta dos `=` de relleno. Puede dividirse por `.` en partes de al menos 11 caracteres cada una, como en JWT, y la última parte puede estar vacía.
-* Su histograma de símbolos se aproxima a una distribución uniforme. Las letras, los dígitos y los demás símbolos aparecen en las proporciones propias de una cadena aleatoria, y ningún símbolo se repite con mucha más frecuencia que en ella.
+* Es hexadecimal de al menos 16 dígitos, o base64 de al menos 11 caracteres sin relleno. Un valor compuesto solo por dígitos hexadecimales se comprueba como hexadecimal. Base64 puede usar el alfabeto estándar o el seguro para URL, con hasta dos `=` de relleno. Puede dividirse con `.` en partes de al menos 11 caracteres cada una, como en JWT, y la última parte puede estar vacía.
+* Su histograma de símbolos es casi uniforme. Las letras, los dígitos y otros símbolos aparecen en las proporciones propias de una cadena aleatoria, y ningún símbolo se repite mucho más a menudo que en ella.
 
-Al eliminar un parámetro, también se elimina uno de los `&` adyacentes. Los delimitadores `?` y `#` se conservan, igual que con `cutURLParameter`.
+Un valor también se elimina, sea cual sea su histograma, cuando comienza con una clave de acceso o un token de uno de los formatos siguientes: el prefijo, seguido de suficientes caracteres del alfabeto del token. Lo que venga después del token es irrelevante.
 
-Los parámetros sin `=` se conservan. Los valores no se decodifican, por lo que `%2B`, `%2F` y `%3D` no se consideran símbolos base64.
+| Proveedor                   | Prefijos                                              |
+| --------------------------- | ----------------------------------------------------- |
+| AWS (ID de clave de acceso) | `AKIA`, `ASIA`                                        |
+| OpenAI                      | `sk-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`         |
+| Anthropic                   | `sk-ant-`                                             |
+| GitHub                      | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
+| Cloudflare                  | `cfk_`, `cfut_`, `cfat_`, `cfoat_`, `cfast_`          |
+| Google                      | `AIza`                                                |
+| GitLab                      | `glpat-`                                              |
+| Slack                       | `xoxb-`, `xoxp-`                                      |
+| Stripe                      | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_`        |
+| Hugging Face                | `hf_`                                                 |
+| npm                         | `npm_`                                                |
+| PyPI                        | `pypi-AgEIcHlwaS5vcmc`                                |
 
-Los valores cortos que combinan letras y dígitos, como `BlackFriday2024`, pueden parecer aleatorios y acabar eliminándose.
+También se elimina la credencial de una solicitud firmada: un valor que termina en `/aws4_request` o `/goog4_request`, como ocurre con `X-Amz-Credential` y `X-Goog-Credential` en las URL prefirmadas. Se trata del ID de la clave de acceso o de la cuenta de servicio, seguido del alcance de la firma.
+
+Para la comprobación, los valores se decodifican de la codificación porcentual, por lo que `%2B`, `%2F` y `%3D` se consideran símbolos de base64. Un `+` no se interpreta como un espacio.
+
+Al eliminar un parámetro, también se elimina un `&` adyacente. Los delimitadores `?` y `#` se conservan, igual que con `cutURLParameter`.
+
+Los parámetros sin `=` se conservan.
+
+Los valores cortos que mezclan letras y dígitos, como `BlackFriday2024` o `Mozilla%2F537`, pueden parecer aleatorios y eliminarse.
 
 **Sintaxis**
 
@@ -1497,6 +1518,18 @@ SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204
 ┌─url───────────────────────────────────────────┐
 │ https://example.com/?lang=en&ts=1458904227333 │
 └───────────────────────────────────────────────┘
+```
+
+**URL prefirmada**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404') AS url;
+```
+
+```response title=Response
+┌─url──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ https://bucket.s3.example.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## topLevelDomain {#topLevelDomain}

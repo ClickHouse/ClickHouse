@@ -687,7 +687,21 @@ Valeurs possibles :
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre. Dans la version 26.10, les tables de hachage de la jointure `parallel_hash` passaient en mode Robin Hood lorsqu'elles devenaient volumineuses, ce qui économise de la mémoire mais peut ralentir les jointures de grande taille."}]}]} />
 
-Permet aux tables de hachage d&#39;une jointure de hachage qui découpe sa table de hachage en plusieurs parties (voir `hash_join_layout`) de basculer en mode Robin Hood lorsqu&#39;elles deviennent volumineuses, comme le font les tables de hachage utilisées pour l&#39;agrégation. La table de hachage d&#39;une table de droite comportant plus de 8 millions de clés environ occupe alors jusqu&#39;à deux fois moins de mémoire, mais les recherches de la jointure peuvent être plus lentes, selon les clés.
+Fait basculer en mode Robin Hood les tables de hachage d&#39;une jointure de hachage qui découpe sa table de hachage en plusieurs parts (voir `hash_join_layout`) lorsqu&#39;elles deviennent volumineuses, comme le font les tables de hachage utilisées pour l&#39;agrégation. La table de hachage d&#39;une table de droite comportant plus de 8 millions de clés environ occupe alors jusqu&#39;à deux fois moins de mémoire, mais les recherches de la jointure peuvent être plus lentes, selon les clés.
+
+Lorsque ce paramètre est activé, `enable_robin_hood_hash_under_memory_pressure` n&#39;a aucun effet. Une jointure dont la table de droite est plus petite déverse alors sur disque ou échoue, comme elle le ferait sans le mode Robin Hood.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre. Une jointure de hachage bascule ses tables de hachage en mode Robin Hood lorsque leur agrandissement entraînerait un déversement sur disque ou un dépassement de la limite de mémoire. Lorsqu'elle atteint son seuil de déversement sur disque, elle les reconstruit dans ce mode en divisant par deux leur empreinte mémoire."}]}]} />
+
+Permet à une jointure de hachage de rester en mémoire là où elle serait sinon déversée sur disque ou échouerait avec `MEMORY_LIMIT_EXCEEDED`, tout en renvoyant le même ensemble de résultats. Ce paramètre s&#39;applique aux jointures de hachage qui divisent leur table de hachage en parts (voir `hash_join_layout`). Pour ce faire, la jointure bascule ces parts en mode Robin Hood. Une part dans ce mode peut contenir environ 1,8 fois plus de clés pour la même quantité de mémoire, mais les recherches y sont parfois plus lentes.
+
+Une part bascule au lieu de s&#39;agrandir lorsque son agrandissement entraînerait un déversement de la jointure sur disque (voir `max_bytes_before_external_join` et `max_bytes_ratio_before_external_join`) ou un dépassement de la limite de mémoire de la requête (`max_memory_usage`, ou la limite de l&#39;utilisateur ou du serveur). Si la jointure atteint malgré tout son seuil de déversement sur disque, elle reconstruit d&#39;abord ses parts en mode Robin Hood en divisant par deux leur empreinte mémoire, lorsque cela suffit pour rester en mémoire. Les parts qui n&#39;ont pas été reconstruites basculent lors de leur prochain agrandissement.
+
+Ce paramètre n&#39;a aucun effet lorsque `enable_robin_hood_hash_for_joins` est activé. Lorsque les deux paramètres sont désactivés, les parts ne basculent jamais en mode Robin Hood.
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 

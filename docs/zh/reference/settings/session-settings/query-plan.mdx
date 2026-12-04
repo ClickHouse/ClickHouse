@@ -220,7 +220,9 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 分区最多被拆分为 `max_threads` 个分组，每个分组由一个线程负责读取和连接。因此，如果表中待读取的分区数少于 `max_threads`，连接所用的线程数会比通常情况少。
 
-适用于 `hash` 和 `parallel_hash` 算法，以及仅包含单个由等值条件构成的析取项的 `INNER`、`LEFT`、`RIGHT` 和 `FULL` 连接。分区键的每个元素都必须是单个列的函数，且该列为连接键。以下情况不会应用此优化：分区键依赖于浮点列或未显式指定时区的 `DateTime`，或对 `Int8` 或 `Int16` 列应用了函数 (写入 parts 时该列可能是 `Enum`) ；连接可能落盘 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) ；表中存在某个 part，其所在分区与当前分区键根据该 part 中的值计算出的分区不一致——在对分区键列执行 `ALTER TABLE ... MODIFY COLUMN` 之后可能出现这种情况。
+可能落盘的连接 (参见 `max_bytes_before_external_join` 和 `max_bytes_ratio_before_external_join`) 会按分组落盘：阈值在各分组之间平均分配，当某个分组自身的右侧达到其分配份额时，该分组即切换为外部连接，其他分组仍保留在内存中。每个分组的份额至少为 1 MiB；如果整个阈值小于 1 MiB，则为整个阈值。
+
+适用于 `hash` 和 `parallel_hash` 算法，以及仅包含单个由等值条件构成的析取项的 `INNER`、`LEFT`、`RIGHT` 和 `FULL` 连接。分区键的每个元素都必须是单个列的函数，且该列为连接键。以下情况不会应用此优化：分区键依赖于浮点列或未显式指定时区的 `DateTime`，或对 `Int8` 或 `Int16` 列应用了函数 (写入 parts 时该列可能是 `Enum`) ；表中存在某个 part，其所在分区与当前分区键根据该 part 中的值计算出的分区不一致——在对分区键列执行 `ALTER TABLE ... MODIFY COLUMN` 之后可能出现这种情况。
 
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 

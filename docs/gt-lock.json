@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T09:48:38.569Z",
+          "updatedAt": "2026-12-04T10:19:09.269Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "es": {
-          "updatedAt": "2026-12-04T09:48:38.022Z",
+          "updatedAt": "2026-12-04T10:19:08.665Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "zh": {
-          "updatedAt": "2026-12-04T09:48:38.414Z",
+          "updatedAt": "2026-12-04T10:19:09.108Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T09:48:38.262Z",
+          "updatedAt": "2026-12-04T10:19:08.938Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ja": {
-          "updatedAt": "2026-12-04T09:48:38.101Z",
+          "updatedAt": "2026-12-04T10:19:08.762Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ru": {
-          "updatedAt": "2026-12-04T09:48:38.338Z",
+          "updatedAt": "2026-12-04T10:19:09.024Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ar": {
-          "updatedAt": "2026-12-04T09:48:38.492Z",
+          "updatedAt": "2026-12-04T10:19:09.190Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ko": {
-          "updatedAt": "2026-12-04T09:48:38.185Z",
+          "updatedAt": "2026-12-04T10:19:08.854Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         }
@@ -16277,51 +16277,50 @@
     },
     {
       "fileId": "9081c06606c5921dc5e339807ca8846867627f1259e47f657b92929d11ad180b",
-      "versionId": "8c9aec32e3b721acbd22c3c8c5b316805f449f1347b5f3b2cd5226d39cf2e5c5",
+      "versionId": "d5475e579edf7588a9804bca01ef3abed534d7fab4ca1d9304921c0f3a441831",
       "translations": {
         "es": {
-          "updatedAt": "2026-08-14T10:41:06.021Z",
+          "updatedAt": "2026-12-04T10:19:11.116Z",
           "fileName": "es/reference/formats/DWARF.mdx",
-          "postProcessHash": "6d7d6069ac3378f3439be2a4d44a4bc342ecef75c1b04803d833940ea86cb9e7"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.021Z",
-          "fileName": "ja/reference/formats/DWARF.mdx",
-          "postProcessHash": "4dc12aac29275b549f05a5ee683b8d96923c20180631eb498c2a0d6d46ab5917"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:06.021Z",
-          "fileName": "ko/reference/formats/DWARF.mdx",
-          "postProcessHash": "b24ba80873ea420ca73fef81079c33e6172f1a75f091124013e049c15a54c386"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.021Z",
-          "fileName": "pt-BR/reference/formats/DWARF.mdx",
-          "postProcessHash": "54b1d7e3df361fa75658dc3b5d012cdf8ffcfc25a4cf36fca46fec61d231092b"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.022Z",
-          "fileName": "ru/reference/formats/DWARF.mdx",
-          "postProcessHash": "446658d0d47884c940c7f21483b7752b1af1e9663ef60d88100812e8d150ee6c"
+          "postProcessHash": "0894172df4f3bf85f027261b2f59ae4f0688020d22d07bcadfcba7efeb6e392b"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:06.022Z",
+          "updatedAt": "2026-12-04T10:19:11.124Z",
           "fileName": "zh/reference/formats/DWARF.mdx",
-          "postProcessHash": "e485ca9e5964edef3d49139f38fb2ecb74d8c9af041d2ec26453ad1864edfa62"
+          "postProcessHash": "fa5848cc81d287e3e79dc6966713397ca9fda72c98ae2e765c65cb7ac3a09d8a"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.134Z",
+          "fileName": "ru/reference/formats/DWARF.mdx",
+          "postProcessHash": "60fd3e21e526cf7eaff353a32e5c9fae257ced939606781da3e8fb632c192435"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.136Z",
+          "fileName": "pt-BR/reference/formats/DWARF.mdx",
+          "postProcessHash": "93c755088a6751da4e56198213ffcddf59cca747e45476a90d2f93f0542eb395"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.139Z",
+          "fileName": "ja/reference/formats/DWARF.mdx",
+          "postProcessHash": "ba390205eb6843ce3b31c7e709c3f9df1e53883994b0c5c178ed6f154fff8db9"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.148Z",
+          "fileName": "ko/reference/formats/DWARF.mdx",
+          "postProcessHash": "af2edef29b59ceb993b3a6a996a4ab3db9f644c877599967e7a7900a6e7293c1"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:06.022Z",
+          "updatedAt": "2026-12-04T10:19:11.152Z",
           "fileName": "ar/reference/formats/DWARF.mdx",
-          "postProcessHash": "4eef33744f9c2ee04dacfba4f6be1a639da71405a0c5b26a165dbe11b5401b15"
+          "postProcessHash": "f9d84a09a033b1a490cbc2c4ba0bdfd80f33ca7133c6633a1d6c79ebc9a567dd"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.022Z",
+          "updatedAt": "2026-12-04T10:19:11.161Z",
           "fileName": "fr/reference/formats/DWARF.mdx",
-          "postProcessHash": "6e7587de5a713a25ed37324b4503b2905131e1109972b3e89bbd2999e8a6880a"
+          "postProcessHash": "3aa76a356680b8ca8b0649173b1e5768c37a31cfdeacf8e920cfc19233584fc7"
         }
       },
-      "fileName": "reference/formats/DWARF.mdx",
-      "staged": false
+      "fileName": "reference/formats/DWARF.mdx"
     },
     {
       "fileId": "5cc883aeaedb1d1a771bbede991635be4668791b326a94c1cf703dbbbe86ae26",
@@ -19641,47 +19640,47 @@
     },
     {
       "fileId": "d5672757dcd1b589d3b406b8a74357aedc5793da32a62fd310d3703bfce4599b",
-      "versionId": "cf9744858198937751cb5c8d5af5d57a91ab48ad0726fe3f1082392111680ca8",
+      "versionId": "18cd94ea326b2ad2fee82aef5f7c7258d85a57a59c4bc2f8cbbffc612559e645",
       "translations": {
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.115Z",
+          "fileName": "pt-BR/reference/system-tables/asynchronous_metrics.mdx",
+          "postProcessHash": "e680955a6e29f5908243a677d66094b97ade510f9bc0befbeb7a39a2979bd3b6"
+        },
         "ja": {
-          "updatedAt": "2026-12-01T18:29:10.205Z",
+          "updatedAt": "2026-12-04T10:19:11.139Z",
           "fileName": "ja/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "a91662246c958481f8a342107771ec9c98d53635baa0d8d917273bb4fb9cfcf0"
-        },
-        "ar": {
-          "updatedAt": "2026-12-01T18:29:10.207Z",
-          "fileName": "ar/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "fd9d66c40ecb89b29a8e25b759b2ce5b1d345f4288bb8401e252bd324053adec"
-        },
-        "ko": {
-          "updatedAt": "2026-12-01T18:29:10.219Z",
-          "fileName": "ko/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "9d42118e31910b2df4ebabffd7dcb682994d7419a5c2eaa4eaedf9b95925c441"
-        },
-        "es": {
-          "updatedAt": "2026-12-01T18:29:10.227Z",
-          "fileName": "es/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "8bb93b579716763f29d2d3c7e83a280384d7ecae2d7b3db95c424edbd159f43f"
-        },
-        "ru": {
-          "updatedAt": "2026-12-01T18:29:10.230Z",
-          "fileName": "ru/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "ddfe11fcf74c87f1ae155f78bf89493b07986a8d718366f7fb97d6099ca3981c"
+          "postProcessHash": "2ad88a7df7400a62e787c027b817bc9ab9df6fd0674ed50b7acaa42f9c2cf402"
         },
         "fr": {
-          "updatedAt": "2026-12-01T18:29:10.251Z",
+          "updatedAt": "2026-12-04T10:19:11.150Z",
           "fileName": "fr/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "84523f194550d05c647a8014194d247dbed98938643456ee96bf41bb447e5046"
+          "postProcessHash": "d566d76cba769091fa0c64de27780c0697325a3894870a449ccf74fed8a872b8"
         },
-        "pt-BR": {
-          "updatedAt": "2026-12-01T18:29:10.265Z",
-          "fileName": "pt-BR/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "32e536883c5db4bfced9bd24eb628a077cf4c464f1c6ff11098bdacfb0397e8f"
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.153Z",
+          "fileName": "es/reference/system-tables/asynchronous_metrics.mdx",
+          "postProcessHash": "c1f2740930fd3c49a1837c9e3b8427f16d5e0b72b41a0f50c078fc296ad8f936"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.155Z",
+          "fileName": "ko/reference/system-tables/asynchronous_metrics.mdx",
+          "postProcessHash": "8b4f0ddd23946c7f01939667f34f815e3716212cca355ca8a26b26251a72e301"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.159Z",
+          "fileName": "ru/reference/system-tables/asynchronous_metrics.mdx",
+          "postProcessHash": "ac534cf32bb47112fecd3284869e9a5eb83feadcc260875095d1ce81b8c5337c"
         },
         "zh": {
-          "updatedAt": "2026-12-01T18:29:10.273Z",
+          "updatedAt": "2026-12-04T10:19:11.160Z",
           "fileName": "zh/reference/system-tables/asynchronous_metrics.mdx",
-          "postProcessHash": "725493fcca633925713fad99ed8828a7a46528e15004a2253c998b55bdec65a2"
+          "postProcessHash": "e58d1ce8ddc0182eab2043bbe4ed42c496426f9f562cb0c03910e06e8b0b4d8f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.163Z",
+          "fileName": "ar/reference/system-tables/asynchronous_metrics.mdx",
+          "postProcessHash": "6b55628e6fdcc0faf2ddf9d200b70bd226cd45dbbc21983562c06737b292f77c"
         }
       },
       "fileName": "reference/system-tables/asynchronous_metrics.mdx"
@@ -21803,47 +21802,47 @@
     },
     {
       "fileId": "a26e7091edcc76178a9f80e8dc0129128aabe8b9b1d1675141ab8fd472bea0f4",
-      "versionId": "8f34e84b108553b91fe4681f4c3f6eb6f47725f8e8c242a4f7f4360210616560",
+      "versionId": "8e981f1f0d578d31689cd40cfacc27773437670cdd5a935c932617f38bbf2b6f",
       "translations": {
         "ja": {
-          "updatedAt": "2026-12-03T09:01:18.573Z",
+          "updatedAt": "2026-12-04T10:19:11.112Z",
           "fileName": "ja/reference/system-tables/events.mdx",
-          "postProcessHash": "09440497c4d1dd000feef29fe626691a3a9bbe01250c3c6603550320addd6e7d"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T09:01:18.580Z",
-          "fileName": "es/reference/system-tables/events.mdx",
-          "postProcessHash": "a4104a54e49d7a29d6763a7b481d1efe858a3ef8bf9f0f04c2994172d1ed5c5b"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T09:01:18.591Z",
-          "fileName": "zh/reference/system-tables/events.mdx",
-          "postProcessHash": "5fed90028fa2001068e5f74ec68ab0775a72315b8ee5524d9012eba84af1bca9"
+          "postProcessHash": "43b069f211d6b00c6d3431a283831947b20077fd097bd8e5e1c1b5cc173a5d20"
         },
         "ko": {
-          "updatedAt": "2026-12-03T09:01:18.599Z",
+          "updatedAt": "2026-12-04T10:19:11.114Z",
           "fileName": "ko/reference/system-tables/events.mdx",
-          "postProcessHash": "034809d4f4b018138c05c2edc24a9af5a8334b4a0244f53c07413e9098d42478"
+          "postProcessHash": "3c7a5217a7d7fb77f27eb94454d13a024aa058fafda58a50878edd04c88a6de6"
         },
-        "fr": {
-          "updatedAt": "2026-12-03T09:01:18.602Z",
-          "fileName": "fr/reference/system-tables/events.mdx",
-          "postProcessHash": "f885eb12c95647ca92d635fa28794dd35f9c9c9a0091899ffa6fabea0ca1c7d3"
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.117Z",
+          "fileName": "zh/reference/system-tables/events.mdx",
+          "postProcessHash": "24fd54c4cc6306dd83a3bfd73f3266c0e5d52c9d803547b6fb05b29cf4f01827"
         },
-        "ru": {
-          "updatedAt": "2026-12-03T09:01:18.610Z",
-          "fileName": "ru/reference/system-tables/events.mdx",
-          "postProcessHash": "b8317b77e611bc1e20bfc7cbfbfa33c4274e449836fd83c856de047fc56e4d57"
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.143Z",
+          "fileName": "es/reference/system-tables/events.mdx",
+          "postProcessHash": "5bb1a8526ca9cb6265f48bcc8ae5ecaa65442af7546e6d143559772670b53f0b"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.615Z",
+          "updatedAt": "2026-12-04T10:19:11.144Z",
           "fileName": "pt-BR/reference/system-tables/events.mdx",
-          "postProcessHash": "8ae92bd04fbf3df6963ede1fdb7e7caef14036b058dc40e8d92d0682eb162ef3"
+          "postProcessHash": "8a421e786c67d94f2fca692ec24af9e4383efedc73c5dfe8709983b91aadafc4"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.146Z",
+          "fileName": "fr/reference/system-tables/events.mdx",
+          "postProcessHash": "0f418e11524c7d652e3abba7f3b7d9bae098c5dfccbfee8caad43934c5741760"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.150Z",
+          "fileName": "ru/reference/system-tables/events.mdx",
+          "postProcessHash": "3997d16efc1f49bd29a28cb3dda32f3cd093f8a733ace3ae8123fb0691c605ac"
         },
         "ar": {
-          "updatedAt": "2026-12-03T09:01:18.618Z",
+          "updatedAt": "2026-12-04T10:19:11.156Z",
           "fileName": "ar/reference/system-tables/events.mdx",
-          "postProcessHash": "73ba47642e62507ddc540c38fc1a4e41a8738c29f544e4ab48e100f1d2c1785b"
+          "postProcessHash": "9423c859df390d93899bab0c403ce5a42d34709b62641961d8bea40f15497947"
         }
       },
       "fileName": "reference/system-tables/events.mdx"
@@ -23262,47 +23261,47 @@
     },
     {
       "fileId": "07b9c931cb0bc49cbd4b434afea2b73f81e3868cbbabad90b5fa814f39c0bc1d",
-      "versionId": "8019a4c86d3fd18471583cfaf7800b77d6ca56cb8fb439443de03e615df920a0",
+      "versionId": "0297aecc0b10f480e557913175af5cac2692faddfd2e4a00cadb1fd6cbb8255f",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-03T09:01:18.630Z",
-          "fileName": "ru/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "a8b2347c30f8b643179eaf5b05eaf6492787127e3ed845fec98db439d76ccbce"
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.268Z",
+          "fileName": "fr/reference/system-tables/metric_log.mdx",
+          "postProcessHash": "def4833b670d54a4c2bb090838f1db15e8855596675816dc54ba29f103bacd11"
         },
-        "zh": {
-          "updatedAt": "2026-12-03T09:01:18.631Z",
-          "fileName": "zh/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "de66c2310267022381950796a7db8e0ea0334bf39f36cd85ebaac81d0a0ae204"
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.273Z",
+          "fileName": "ru/reference/system-tables/metric_log.mdx",
+          "postProcessHash": "25991ea7760a0164e132133411d01a94f91862e41a269b0683f743e20b3e9c59"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.633Z",
+          "updatedAt": "2026-12-04T10:19:11.276Z",
           "fileName": "pt-BR/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "1ad3e764ef47bd390c6b6dcab34ad4310c8b05a3ad5354bef9bc2eba5a4db44d"
+          "postProcessHash": "56fac52a03ab04b749acc31fdf6cebe285dc08b39cb28a510c26f569df82cf46"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.278Z",
+          "fileName": "zh/reference/system-tables/metric_log.mdx",
+          "postProcessHash": "17f498de162636b91948acc246bc904b4e76e46c4a7fed1b4125c4bc50f41633"
         },
         "es": {
-          "updatedAt": "2026-12-03T09:01:18.634Z",
+          "updatedAt": "2026-12-04T10:19:11.311Z",
           "fileName": "es/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "016069a35aa67b27d0ab2d928faec9a0aaf5d3af5ffdd735d431193fd8d9c66e"
+          "postProcessHash": "9dece203f6c5d6b147f223844734ec2f7e8c1a90be151bde8e22bf08a1cfaefb"
         },
         "ja": {
-          "updatedAt": "2026-12-03T09:01:18.635Z",
+          "updatedAt": "2026-12-04T10:19:11.314Z",
           "fileName": "ja/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "76ac2751655fc77783399cb5c36ec800941fb4e671a9ddcf6aecf1fe720606f0"
-        },
-        "fr": {
-          "updatedAt": "2026-12-03T09:01:18.637Z",
-          "fileName": "fr/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "4a6ba6e1a6765606e0f07b7bfba478042585aae3953d9a3d3623536692fbb1c5"
+          "postProcessHash": "a2c2f356c8c8a9bab59ddd0585171fffdcc256913a2bc38996571d6e15d73198"
         },
         "ko": {
-          "updatedAt": "2026-12-03T09:01:18.638Z",
+          "updatedAt": "2026-12-04T10:19:11.316Z",
           "fileName": "ko/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "16f1b2a527837e8f9698933bc856dffa72a0b4e03e3c4e7e6a5fd29a2f66b147"
+          "postProcessHash": "d96d1184dd68618ff647a982f480a94852471d1a32d5035b830d329c6859eb47"
         },
         "ar": {
-          "updatedAt": "2026-12-03T09:01:18.640Z",
+          "updatedAt": "2026-12-04T10:19:11.318Z",
           "fileName": "ar/reference/system-tables/metric_log.mdx",
-          "postProcessHash": "70569fdaf788e5cc18911cff41ec856913a7b85603ca646c6e42c818dbddc24e"
+          "postProcessHash": "4408e06dbda7ad40ec436f5ca57c85812698813a3f9cd9f979664dc22d7dd2e8"
         }
       },
       "fileName": "reference/system-tables/metric_log.mdx"
@@ -24484,47 +24483,47 @@
     },
     {
       "fileId": "84696ce5107f4200a1d4cdfe5f31fe207f1441fe2b7526e7ee2ee66cf902afce",
-      "versionId": "2476eb7ec4ea140c7eb739090902696d1793187a24820ba7236ea3656f197f0f",
+      "versionId": "41f8639d34ca61c29b58c8c6aa4bc066b96c1698f27b26f66a111546a42c8f0b",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.620Z",
+          "updatedAt": "2026-12-04T10:19:11.180Z",
           "fileName": "pt-BR/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "0ee09c23167f2ae8e58e200a8f3072c8e41963b8fb1bd7c15189303abc957866"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T09:01:18.621Z",
-          "fileName": "es/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "c4b9f7a90f6994ae07c8bd8cc8157c3ef54e799464febd4d889bb20553862a06"
+          "postProcessHash": "41f393a91306631bb8814441c12a8b59c48ec32a51f487534b49818defdea824"
         },
         "ru": {
-          "updatedAt": "2026-12-03T09:01:18.623Z",
+          "updatedAt": "2026-12-04T10:19:11.182Z",
           "fileName": "ru/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "884960426aa39909a8cf40f58ea6194554c6acf2e898ba0892bf63a1591cfa90"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T09:01:18.623Z",
-          "fileName": "zh/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "50cf940f24362f0e2fa47bc6e44b020e50d831224d2d452b042ebb47ee20e47f"
-        },
-        "ja": {
-          "updatedAt": "2026-12-03T09:01:18.624Z",
-          "fileName": "ja/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "3ceb8096d1d5b2fe17100ceeb8b7fbb19322e9fdbd041ab963c153f8d57eb713"
+          "postProcessHash": "a1047b179406eeb2a4102b2e9c6f14d6a6e38c3b3f602937a0718d9a4373e71a"
         },
         "fr": {
-          "updatedAt": "2026-12-03T09:01:18.625Z",
+          "updatedAt": "2026-12-04T10:19:11.184Z",
           "fileName": "fr/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "b53f471232cc2eeadb18213c448e58e589f0c83f8ed119851a8dbabf1594183b"
+          "postProcessHash": "fb4eaa746ad4a72076992956d437bd0c0fc1b54fbcd9a56c656f03f71acb1ef4"
         },
-        "ar": {
-          "updatedAt": "2026-12-03T09:01:18.627Z",
-          "fileName": "ar/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "e5a2a534e57edf22f02bd333e1c3cb3dce04e94305aee25ab7f01ffb84750c8c"
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.211Z",
+          "fileName": "zh/reference/system-tables/query_metric_log.mdx",
+          "postProcessHash": "32ff86544b09092eb225a4c0b63daba116a26a1732673fa39e791d9c95068966"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.232Z",
+          "fileName": "ja/reference/system-tables/query_metric_log.mdx",
+          "postProcessHash": "bd4b90d2320ddf1fa34db94f107ca2443a0af541e07b473e66e21b09eb1af7d8"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.250Z",
+          "fileName": "es/reference/system-tables/query_metric_log.mdx",
+          "postProcessHash": "fda9e0ac579b4088355cf3f51f226df42012837b5902dd5e3027cb532c0a6b18"
         },
         "ko": {
-          "updatedAt": "2026-12-03T09:01:18.628Z",
+          "updatedAt": "2026-12-04T10:19:11.252Z",
           "fileName": "ko/reference/system-tables/query_metric_log.mdx",
-          "postProcessHash": "702c5cfcdff883e0190344d0d58d9da2906f2ad44b5cf044fb6c11c7c24635a0"
+          "postProcessHash": "fb9ab4b6099c31a2daa79486291e2c960abde860934f7e5871b3ae79d9eb4019"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.270Z",
+          "fileName": "ar/reference/system-tables/query_metric_log.mdx",
+          "postProcessHash": "796516d15bd5323038522e989e5b46c70cb6fbcfc9b8c5dea818c42c9ac1a821"
         }
       },
       "fileName": "reference/system-tables/query_metric_log.mdx"
@@ -49124,47 +49123,47 @@
     },
     {
       "fileId": "73cc4f163032cc6d31cbc9ec493375b26ff6f9fe2260b94ef6ce218228d133f8",
-      "versionId": "ab4fed62d1cecee52d9bd1ed82926a14d91befb64d9f5098acf20b0b0ff4cdce",
+      "versionId": "963ecf6313fe6fb2b19fd85822a007c4a521ef25affba2b8ed847504214511a7",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.230Z",
-          "fileName": "es/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "64ff22e771877079f3132f18306982c19e95b7f7f85729359a4143cd7210a6fe"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:08.230Z",
-          "fileName": "ja/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "0da8abbb7131fb0f54d773604ad117b8a2354d494fbe4c23af34e71504392dee"
-        },
         "ko": {
-          "updatedAt": "2026-11-17T19:23:08.230Z",
+          "updatedAt": "2026-12-04T10:19:11.121Z",
           "fileName": "ko/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "b8340e861b450bad67699f18b6f29346c4dbc45ed2f37b7da30b2c6e7d85fe40"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.231Z",
-          "fileName": "pt-BR/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "3532b31bb718e1a0fe6fdc3b8ccee0d43f32e09ca47aaed51ecf5bf4274bc4e6"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.231Z",
-          "fileName": "ru/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "2e7a77d6c3229c78a92ce70bd056bd72fd904666b5f69ec840ddfe22279698f8"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.231Z",
-          "fileName": "zh/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "6160a463c598c9a35e873e7c7be8204e27081c4a0af6a7e49aa0b311c28ead80"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.231Z",
-          "fileName": "ar/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "9588ab757795411142dcaec4c49545fb901c4aff4f0464fd678930199ed666b3"
+          "postProcessHash": "5b586f7e2caf03307a0e2110ba336a05c4779f837f263c823c94d952f88b9643"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.232Z",
+          "updatedAt": "2026-12-04T10:19:11.122Z",
           "fileName": "fr/reference/engines/database-engines/mysql.mdx",
-          "postProcessHash": "cf0c58e927a20a73ac06381717b37aef6d973457ab96fe1120ed96be982f6f87"
+          "postProcessHash": "71abe85d8095e8a59aab69f405b36fa1545b6f1b8fc90c1cd747357f68e2141d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.127Z",
+          "fileName": "ar/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "f2faaf6d74d5c8c39a95a7f7429f15f769673ba809cb8cfa36c92b61fad6fb8e"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.130Z",
+          "fileName": "ru/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "ef44b08874ab6761afb19a84481026ae45ea850cc928dbb8a7567e2063e916ae"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.133Z",
+          "fileName": "pt-BR/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "391c2b5afe25ffd99c1c745c875841211ec17f9445e764717f4cf4b8e18fec2d"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.138Z",
+          "fileName": "zh/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "4f9872979f4651df2f9bc4b953266fd8ee63a97790baaf459dd01455b0b661e6"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.142Z",
+          "fileName": "es/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "5a5d465ba19b19865cf7723682ef48cc5c1521631c5a91ce289924b950edd0a9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.156Z",
+          "fileName": "ja/reference/engines/database-engines/mysql.mdx",
+          "postProcessHash": "1da1953ab9794e6f9a3b8a54c7fa394257df9c89907f33da352dc827fd53a9b0"
         }
       },
       "fileName": "reference/engines/database-engines/mysql.mdx"
@@ -61520,47 +61519,47 @@
     },
     {
       "fileId": "a2f2db7377cd255615398cd3d64c732ec6922182dec4747dc513e2674f0a4c51",
-      "versionId": "4c71378cc9dbef47ef97103bec43ae59b9f34b75d2452174b4edca0d486e59a3",
+      "versionId": "6fb57a2008beda777f271b1c70e4f85d6374906321f4af20c42f01c1d171bfa9",
       "translations": {
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.116Z",
+          "fileName": "es/reference/functions/regular-functions/string-search-functions.mdx",
+          "postProcessHash": "54483ada5e81da43f33e8b0ab0dc88e705acb49cb154bf9bca3b1dccd288407b"
+        },
         "ja": {
-          "updatedAt": "2026-11-27T09:13:56.119Z",
+          "updatedAt": "2026-12-04T10:19:11.118Z",
           "fileName": "ja/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "d0e58bc18dae7d0b000d17b50fb631883477fd4edb32c5787dd817bc729817d6"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-27T09:13:56.123Z",
-          "fileName": "pt-BR/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "56a850eddbc7d5f78b134e44270f1f357c45fb2102a92d8dd74649d5dbcc75ad"
-        },
-        "ru": {
-          "updatedAt": "2026-11-27T09:13:56.125Z",
-          "fileName": "ru/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "1ec33358b2440b5bb20465b3d4cc95ad1ced88865667be4636398940fe8a7e05"
-        },
-        "fr": {
-          "updatedAt": "2026-11-27T09:13:56.132Z",
-          "fileName": "fr/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "bfa33a6924bfa4684ae20efa1eee07ee6239399c0ad131275758033bef1740b8"
+          "postProcessHash": "869d49520e07248d533ab512267792d05b529238c34cf02c949ee5779f40528f"
         },
         "zh": {
-          "updatedAt": "2026-11-27T09:13:56.139Z",
+          "updatedAt": "2026-12-04T10:19:11.125Z",
           "fileName": "zh/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "8f4eb152c36a7dc30e3005c86dc098a3bc78d392ff0bcb8b1c1626f15f01fec5"
+          "postProcessHash": "b9d48a525e73cf78a20ae9712fe532f686e68b40038ec60fd16a1aa0b21b6a18"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.134Z",
+          "fileName": "pt-BR/reference/functions/regular-functions/string-search-functions.mdx",
+          "postProcessHash": "a8ac3144509f5054e80590f4af5753dfa4a3448fe655e525eb622296d215037b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.137Z",
+          "fileName": "ru/reference/functions/regular-functions/string-search-functions.mdx",
+          "postProcessHash": "de470d704501eef3cded376e701dab3624b32b32cce34f5c8a4a220ce6ff6950"
         },
         "ko": {
-          "updatedAt": "2026-11-27T09:13:56.140Z",
+          "updatedAt": "2026-12-04T10:19:11.153Z",
           "fileName": "ko/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "9e6a8c756ea50768f4ede9b3ce63c28a437656d37c7b494dee110425bab03fb8"
+          "postProcessHash": "4db08172af2da290d1bdbcb7aa8c10172cd731e9df5dd2b556aaae1044e550ce"
         },
-        "es": {
-          "updatedAt": "2026-11-27T09:13:56.142Z",
-          "fileName": "es/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "65d497c44a34161cc9772186aa2bb7c01d843bc474b8ac832b2bb4d08c6665b3"
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.157Z",
+          "fileName": "fr/reference/functions/regular-functions/string-search-functions.mdx",
+          "postProcessHash": "c507dad8f1daea723688734c2a261156c54d4cb406ad63712523c0c5cd5d4409"
         },
         "ar": {
-          "updatedAt": "2026-11-27T09:13:56.163Z",
+          "updatedAt": "2026-12-04T10:19:11.164Z",
           "fileName": "ar/reference/functions/regular-functions/string-search-functions.mdx",
-          "postProcessHash": "c6eea0caf48eb7664bbafe31c6add1a1868ab8e65e38a5d9c26f983487746ab4"
+          "postProcessHash": "44b96e9e7d71c33d2f1f8b2f0fa0f749fc474be2e0bb5f1a278e30a80d28c269"
         }
       },
       "fileName": "reference/functions/regular-functions/string-search-functions.mdx"
@@ -61945,47 +61944,47 @@
     },
     {
       "fileId": "20357b172e3724e867dc901774acfb87cf89481f781e5785892a97ee308e9bb5",
-      "versionId": "8444221a517afd3363cda046edeef4547e43ff984f4a5d0d43da4162221c097a",
+      "versionId": "2ad09fc85a1f33fb170f7bda9c071a141e64a401bbd8b2615a8fe355af541d7c",
       "translations": {
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.123Z",
+          "fileName": "ko/reference/functions/regular-functions/url-functions.mdx",
+          "postProcessHash": "3148a15a71bcfa9a9ff40d1b4d10de74395989b585b045d2dd5586c77401396b"
+        },
         "es": {
-          "updatedAt": "2026-11-30T09:52:19.938Z",
+          "updatedAt": "2026-12-04T10:19:11.124Z",
           "fileName": "es/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "02db25447ca0453a2fd8b0f07942208478cee3cf989bd20a9856ab594e295d1c"
-        },
-        "ja": {
-          "updatedAt": "2026-11-30T09:52:19.956Z",
-          "fileName": "ja/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "7b08faf7f4aad55bea74179d96841dd0eba2b11fa303f0b1dfa515cd6d08f92a"
-        },
-        "fr": {
-          "updatedAt": "2026-11-30T09:52:19.962Z",
-          "fileName": "fr/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "b1da2dca5ee077a8a251e7e8a97e4012b107be623f6f598d6dabb8dbde0992fb"
-        },
-        "ar": {
-          "updatedAt": "2026-11-30T09:52:19.971Z",
-          "fileName": "ar/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "dcff7de5e1ebdbeaf339b8168b80a4f504bd908ae17fef80088180454bc7aef2"
-        },
-        "ru": {
-          "updatedAt": "2026-11-30T09:52:19.973Z",
-          "fileName": "ru/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "c840baba129f14750eb76dd37f02e49e8ea56911e54ef9273e6ad1456eebcb97"
+          "postProcessHash": "412e950fff54433f325aa5890ba2a185df78d5f6513189f3904ca4bea90eb3f5"
         },
         "zh": {
-          "updatedAt": "2026-11-30T09:52:19.982Z",
+          "updatedAt": "2026-12-04T10:19:11.134Z",
           "fileName": "zh/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "64939879333f686f012e20d00869457ec44ad9e4e9798ed7bc3e1918d0b6cfc6"
-        },
-        "ko": {
-          "updatedAt": "2026-11-30T09:52:19.985Z",
-          "fileName": "ko/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "43add401976f2a9d4d872a3df8985371e48aa6c1fefcd82ac7ae1ee16d4d52f2"
+          "postProcessHash": "a4ee5962bd1027c67a26f907cd97573d9320c0904315e00cedd0de46b0f52217"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-30T09:52:20.013Z",
+          "updatedAt": "2026-12-04T10:19:11.138Z",
           "fileName": "pt-BR/reference/functions/regular-functions/url-functions.mdx",
-          "postProcessHash": "170a1e1874782aa2c8b61da7311c4ee510592342137802635ae22531bc0b0f29"
+          "postProcessHash": "f3728e274bdd3db26322352ce9f2638a463bb2ff0229cab89a9bedcb158e2a52"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.140Z",
+          "fileName": "ru/reference/functions/regular-functions/url-functions.mdx",
+          "postProcessHash": "5438d1c4deae74a593f3b8c15a0d07a31ce22b63d826de0a543692a24e8264c0"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.154Z",
+          "fileName": "fr/reference/functions/regular-functions/url-functions.mdx",
+          "postProcessHash": "b316ce03dfa0146baec8a8b0de466c40e868872415d60991115c5879ea6ceba2"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.163Z",
+          "fileName": "ja/reference/functions/regular-functions/url-functions.mdx",
+          "postProcessHash": "a8deae95c208aa765ccf8c460a85243b3613f45a9edeab44a1405a7eec9185c8"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.164Z",
+          "fileName": "ar/reference/functions/regular-functions/url-functions.mdx",
+          "postProcessHash": "ec0f2858a993a421d93bf74b7ff1f805ddd668600938ea8afe9bcc06668bcaa2"
         }
       },
       "fileName": "reference/functions/regular-functions/url-functions.mdx"
@@ -63601,47 +63600,47 @@
     },
     {
       "fileId": "8ac62f2cecd268d7e6695900792cda2ee2684b759751d97d86162a66c6c2e747",
-      "versionId": "fdd29b232ab79ef94f73b9956820389eed7fd1bcfad09059f30b48cf0132f564",
+      "versionId": "99a8328d2e595b795caeeaeddaf931042f973cb01f6907b478aad56aea50d65a",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.518Z",
-          "fileName": "es/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "0b5c61fb607b962e632fdbf8e9e803a60bc78cbef74496540d621cca1f21e088"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:08.518Z",
-          "fileName": "ja/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "8ef53a14d635962102033dbce50ad5c0be216a28704e441ee2a7f79218a7096f"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.518Z",
-          "fileName": "ko/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "9427147e7702d04747eda4efae9d17f70a1a1a7c58ec115c8676957281da3b2e"
-        },
         "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.518Z",
+          "updatedAt": "2026-12-04T10:19:11.115Z",
           "fileName": "pt-BR/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "3fa81e2d5b9caf985f1a070246ad2d73c438f7acda87c87ca2db11ff0c3f9a6d"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:08.519Z",
-          "fileName": "ru/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "aebbf3c2f8258b979d95c0a6e0ab0ebe2c844d3351755e1649dd0835bd31182a"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:08.519Z",
-          "fileName": "zh/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "ca46b039d623f467ccc7854ef88b5505ac6e9a3783fdc344711ad76b99baaa9a"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:08.519Z",
-          "fileName": "ar/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "6905f8821e9a288c09e0a0df6f4d6b31e5263a30cbd0b8e26118e7d44c9a5128"
+          "postProcessHash": "9261a073a0b5b186b96537e2a4a76885f6f2206819811cb9cfacbe1175e62b87"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.519Z",
+          "updatedAt": "2026-12-04T10:19:11.135Z",
           "fileName": "fr/reference/functions/table-functions/mysql.mdx",
-          "postProcessHash": "67222f76af98ed0c28a0e1920497e862ce23863ff9b304bd410bd3c78be1fee0"
+          "postProcessHash": "78570c5b53085a5886d29762a2a3fba42ce88b14466bd8b245466ec5ece514c3"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.147Z",
+          "fileName": "zh/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "c655f5eda4e087e7d25dd5b6a5bb735dbd1368951f6dbff72c2fa78c0351bec4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.147Z",
+          "fileName": "ru/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "75415e849b669648a5563e21855a799d59af97b2dce8df5eeeff28229d3979b4"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.148Z",
+          "fileName": "ar/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "6479a89ff7bba726bf3c4732d2852e8bff220874f744ec130f79437a4693355e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.148Z",
+          "fileName": "ko/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "363f762fbf0999039415ee88fd5e3b4bd40e469c5349876b575a79fbd54c6de6"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.150Z",
+          "fileName": "ja/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "73ae0e1d5044e6522fe24ecf6a45cb5eae46518a77b63961e7a42ef9a209658f"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.161Z",
+          "fileName": "es/reference/functions/table-functions/mysql.mdx",
+          "postProcessHash": "ebe770469faf44fbe765dff989fe647df908618b4b99849e8f0cb24c150ee17a"
         }
       },
       "fileName": "reference/functions/table-functions/mysql.mdx"
@@ -63981,47 +63980,47 @@
     },
     {
       "fileId": "0a82d86fcbf4d2263ee9d4e5251698e9e12d9aeb418a590d4159ef94da6d022c",
-      "versionId": "b5da0c551a118efc0a0ca5887bcd8584f41a162e9190278eabdefbd04986bb3e",
+      "versionId": "9603d9ff9052739997a70dbf90e090dd0133340c6fbf899667f1c5b13c7f0d71",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-12-03T09:01:18.552Z",
-          "fileName": "ko/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "814b9c7cb416a08e027bc91ab7d2f23043e667d644f4e27eb777cf71fbe3dd27"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.569Z",
-          "fileName": "pt-BR/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "e90d356a1b24801c0690d7964e7d978fd8696c58bd851207050f433821a7a529"
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.110Z",
+          "fileName": "zh/reference/functions/table-functions/prometheusQuery.mdx",
+          "postProcessHash": "c7a704981a2a4c0211a07abdc03c929f94967521a4b29fb4bbc3ab4b5b638692"
         },
         "ru": {
-          "updatedAt": "2026-12-03T09:01:18.575Z",
+          "updatedAt": "2026-12-04T10:19:11.118Z",
           "fileName": "ru/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "4de3a8b77d0c87fbe649dce4b7a8fdca653b18429239da4ccd14853daabc1c75"
+          "postProcessHash": "f2a8db4b271dd9e9ffb0605ab47d5690c5e2ce8dfaeb77904d56dc10da157441"
         },
-        "ja": {
-          "updatedAt": "2026-12-03T09:01:18.585Z",
-          "fileName": "ja/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "5a6c83c3c500042061199c7b6c7a511c00cca7b4b8a736d34c29a4263e08830a"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T09:01:18.586Z",
-          "fileName": "ar/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "6c3c695d00504b93b421fc4356c4fe32834aef7e71ff93bcdb3b9e1fffb05673"
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.123Z",
+          "fileName": "ko/reference/functions/table-functions/prometheusQuery.mdx",
+          "postProcessHash": "8516d5caccef96954b197acbee3de4400160a7df22f2de34a070571bc4941f15"
         },
         "es": {
-          "updatedAt": "2026-12-03T09:01:18.593Z",
+          "updatedAt": "2026-12-04T10:19:11.127Z",
           "fileName": "es/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "98d7558aaf0f7406bb16507b88be7795a3e471c2fca0af259d62148e2d9312c4"
+          "postProcessHash": "baf109505559f139c4b68dc6fadf6ee10546cf931ceb4262d9a913e492748e0d"
         },
-        "zh": {
-          "updatedAt": "2026-12-03T09:01:18.593Z",
-          "fileName": "zh/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "b0ad5e018661ba5a78f836f5e073b88bc82477696831aa3c66e51b076fda8ba0"
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.143Z",
+          "fileName": "pt-BR/reference/functions/table-functions/prometheusQuery.mdx",
+          "postProcessHash": "6a80291c8b0fe33313cd330fbdcf3c7a51308ba4e92a114b707babfff39debde"
         },
         "fr": {
-          "updatedAt": "2026-12-03T09:01:18.606Z",
+          "updatedAt": "2026-12-04T10:19:11.157Z",
           "fileName": "fr/reference/functions/table-functions/prometheusQuery.mdx",
-          "postProcessHash": "4ac4cde69e7a630b131ef60f28ff0d196f0d7358571b1175bfb9a192dbdd1646"
+          "postProcessHash": "9dba64a138470c3292f0274eb1321f50af97a478d91f7fcc90a8ef924dc433b9"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.158Z",
+          "fileName": "ja/reference/functions/table-functions/prometheusQuery.mdx",
+          "postProcessHash": "1d42c71b8ce6ea5ba5c7ec6765a21f8fb493255450faa283274b54c77a94bbfb"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.160Z",
+          "fileName": "ar/reference/functions/table-functions/prometheusQuery.mdx",
+          "postProcessHash": "9f4a8d7f3221cfee28d6e25b0b4e4411b4005e6a9a1035cc73181a9c391623ee"
         }
       },
       "fileName": "reference/functions/table-functions/prometheusQuery.mdx"
@@ -68316,47 +68315,47 @@
     },
     {
       "fileId": "90d9736f414942231b9e3b1696b34299a48e48ddc7903ebd60174ab2d22e1ffc",
-      "versionId": "044b173c2253e806c60934ec76d8ddf8b2c0ee25054d8e4825f3c1fc16219095",
+      "versionId": "934e3afb04080fed0b98369c839ceabe5884c7e4e319edf65b265e78389813d7",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-26T08:10:29.765Z",
-          "fileName": "es/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "2d8afe2418f652d94e7a2b4a27daa06fc6eff588c43dd05a9382a4af5136e8c6"
-        },
-        "ja": {
-          "updatedAt": "2026-08-26T08:10:29.766Z",
-          "fileName": "ja/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "14f8734a1860e21408a80398bfee19a0785249fc54a33d4aeb140ab849322f62"
-        },
-        "ko": {
-          "updatedAt": "2026-08-26T08:10:29.767Z",
-          "fileName": "ko/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "6272415bbc5c9b96e6f18ad0a6cd2d317b4e9b64c974da2b669f49b2c87925ec"
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.113Z",
+          "fileName": "zh/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "aae369bb38d750bee802fe5fd3de17718d3d9e1bade9482aec4eb009c2421eda"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-26T08:10:29.768Z",
+          "updatedAt": "2026-12-04T10:19:11.120Z",
           "fileName": "pt-BR/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "5bd799291582fe9b5b44067044a0854938368c9d07a26e9596ef5bbe28fb2435"
-        },
-        "ru": {
-          "updatedAt": "2026-08-26T08:10:29.769Z",
-          "fileName": "ru/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "a51387c2bcb565c086ec7b91327d66b9061ae58c5197af49cb076cc18b2191c7"
-        },
-        "zh": {
-          "updatedAt": "2026-08-26T08:10:29.770Z",
-          "fileName": "zh/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "aeffb3fc1349c6bdbbc34533903369e890aad66909dbc453331f6838385ca261"
-        },
-        "ar": {
-          "updatedAt": "2026-08-26T08:10:29.771Z",
-          "fileName": "ar/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "fe82ca3f1968a54e32cf73ad48eb103cf9bcc82ee69f9a9f024470efa54986b5"
+          "postProcessHash": "773c13571f38878272b8beb0d31d544aca34865de8ce70e62a47e741afca2c52"
         },
         "fr": {
-          "updatedAt": "2026-08-26T08:10:29.772Z",
+          "updatedAt": "2026-12-04T10:19:11.129Z",
           "fileName": "fr/reference/statements/select/prewhere.mdx",
-          "postProcessHash": "89fd99dd79f8f1ec6ee26a9dcf72f37eb6d22571e9cb0eba04fc1896d046c122"
+          "postProcessHash": "a377368ff9641b2783192e04349b6a04d99865196ddd03f2f6879a273bd8425b"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.130Z",
+          "fileName": "ko/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "c927e56f03b3264beece5fa27e77d7c6f9f6ef01198ced30f78aefaf27814b15"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.131Z",
+          "fileName": "ar/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "47d1836358c7a8185cfb0e426c4512b6e024991dcd6888513c45f11a8af51a1f"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.138Z",
+          "fileName": "es/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "fcf78ba58ba79add2ce18250affd8f0dd2ccfdd8180a477f421870f60f3562d9"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.139Z",
+          "fileName": "ru/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "8a4e8590213fc58d556649b561e34c752b2881802b68a31a3512bde4a62e17ce"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.151Z",
+          "fileName": "ja/reference/statements/select/prewhere.mdx",
+          "postProcessHash": "015ab7a9467e669811736204c0db79f21b7155646cff10560d7ec66ca8216148"
         }
       },
       "fileName": "reference/statements/select/prewhere.mdx"
@@ -68787,47 +68786,47 @@
     },
     {
       "fileId": "ebfcb2ae41a78fe48a2df43069560a1b612021ffdc85eab8646ab49e5f1ac4df",
-      "versionId": "70add9669a4f5957293839eedeb1b5ecd81896415c4bdb9a8ebbe449f3502ea2",
+      "versionId": "6280dec35b184225a7f8eaaa0c75e4aa9a6c7c97b922bf990e06c9578cd8b341",
       "translations": {
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.780Z",
+          "updatedAt": "2026-12-04T10:19:11.115Z",
           "fileName": "ja/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "c1322ea07abe33525586908aa746ec66bc38a944802edf7966b6a02d8632be50"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.811Z",
-          "fileName": "ko/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "bc9a812a525c4a5d13da530e9ace4c1f8affb086d5313dfef1f1e573a94e72f4"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.813Z",
-          "fileName": "fr/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "6d56b55de69c7fa859df3d97a5440e9f3244aa1421769db5cc2c1fe5b1b9d996"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.814Z",
-          "fileName": "ru/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "20ce36109dddefa351078c1cfd92d82ea0bea8469f95caa4151a7cd30b267a56"
+          "postProcessHash": "aad23ed3a591033463aaedcdcc76bce8ede79bdc4503324ff0e258faa6b7a279"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.815Z",
+          "updatedAt": "2026-12-04T10:19:11.118Z",
           "fileName": "zh/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "7bbc4521e91726e377235d2e252f305bed689383d171ed84c3495bc83eeab5b8"
+          "postProcessHash": "12bd158044603c59f2af3c737bebe5291a1b138a3f9e045ede4ff474802bb6cb"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.131Z",
+          "fileName": "ko/resources/changelogs/cloud/release-status.mdx",
+          "postProcessHash": "fc51eae47faee0e1170694fb12329bfcb22d656af3f67a6d591477233a789233"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.819Z",
+          "updatedAt": "2026-12-04T10:19:11.141Z",
           "fileName": "ar/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "247efe4c4f67e44ddad7583c5404bb9416ab2902d2eac0fc997b0ff0f73a6299"
+          "postProcessHash": "7a041ce17741e2bd7fcddaa2e26bc731c4a4279ceeacff7aff3d5f380b7972b2"
         },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.851Z",
-          "fileName": "pt-BR/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "1302fc4a00b379cdf138dc75797cc2df686cea537bacc89c3e4ef73e5d13e66d"
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.147Z",
+          "fileName": "fr/resources/changelogs/cloud/release-status.mdx",
+          "postProcessHash": "c84d3868191b48df535901d61236b86190878eb074d06262c706ed8cdc6f0de8"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.154Z",
+          "fileName": "ru/resources/changelogs/cloud/release-status.mdx",
+          "postProcessHash": "a3f4e6171fbb643f247e836a84161952c0ae7c57dcae56f2a5ec3cf81eb5653b"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.861Z",
+          "updatedAt": "2026-12-04T10:19:11.162Z",
           "fileName": "es/resources/changelogs/cloud/release-status.mdx",
-          "postProcessHash": "dc7f2bb20aa691bea4bed71f16854e898467a37dd681382efe0f73255353691e"
+          "postProcessHash": "6eb183f2898cec479cdee8a1b4e04eefb7107d66c25a862aae881ad82982e5a8"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.163Z",
+          "fileName": "pt-BR/resources/changelogs/cloud/release-status.mdx",
+          "postProcessHash": "19c23bb8ea75d71f9147c6492410f358a4218a25d9f91f960d5736d3de00af0e"
         }
       },
       "fileName": "resources/changelogs/cloud/release-status.mdx"
@@ -69262,47 +69261,47 @@
     },
     {
       "fileId": "e8979a71f738bd93536a8e75543357c5b786077e74ba46da77b43728ef5d8c0a",
-      "versionId": "a9830f21d357578e3c4bcb7751f7595e04000a960e6fc8e9570905f8573182d6",
+      "versionId": "f06897bef9e333839a5963b463c3198123846736b0f7a371aa971acae918e894",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-30T17:12:35.889Z",
-          "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "9163e4d5d144207ded1139fa54c98f56d79d6c078422f2d49bed25ee6d3ce51d"
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.178Z",
+          "fileName": "ru/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "f1ac82ea29a75f171b5d37fd47a06272101e3cd1a8810c4936289f2a48e885af"
         },
         "zh": {
-          "updatedAt": "2026-11-30T17:12:35.898Z",
+          "updatedAt": "2026-12-04T10:19:11.192Z",
           "fileName": "zh/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "a1868c9147757bfdd8c1e9a1a3d523747cb7951d36fd335ca22f221103e3276f"
+          "postProcessHash": "14ae3c8301d6db6cf7e32aaaac460838ec0bee1f2c2fa5e7b5727c00fba56d43"
         },
         "es": {
-          "updatedAt": "2026-11-30T17:12:35.908Z",
+          "updatedAt": "2026-12-04T10:19:11.201Z",
           "fileName": "es/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "c444df087065b18981a7e8588bf7aa6125f3212a7ba7a5931057ee55c3de5e68"
+          "postProcessHash": "588c554a0bc3974c68014a79331207ce2e2f5acfcbb2b203cdbfac7ab3ffa112"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.210Z",
+          "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "b5ddaeb28c8a6c98a8c73a02cec84f99cd58356a6791769ed1e9d4d63187b725"
         },
         "ja": {
-          "updatedAt": "2026-11-30T17:12:35.919Z",
+          "updatedAt": "2026-12-04T10:19:11.220Z",
           "fileName": "ja/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "79b73e1f17b2c71101d8e5fb41c12284c171e1c27b864ca5055b4da387014d2d"
-        },
-        "ko": {
-          "updatedAt": "2026-11-30T17:12:35.932Z",
-          "fileName": "ko/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "c3042b813d988ecd45ea813d1d28d46e002a11db6761d102dfa950ee2ba14df7"
-        },
-        "ru": {
-          "updatedAt": "2026-11-30T17:12:35.948Z",
-          "fileName": "ru/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "7bded89df08ab0475d8017263f4995ecb40e9f2ef9d27be72da82d9e23f845f0"
+          "postProcessHash": "98f01661710abdccb7cc02873d9438b828038010dcc467f71148a30558567929"
         },
         "fr": {
-          "updatedAt": "2026-11-30T17:12:35.960Z",
+          "updatedAt": "2026-12-04T10:19:11.230Z",
           "fileName": "fr/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "3bb54da4ee6795f5e024bea9563b21f8ca3bbd722433f86abdc59e90606c1034"
+          "postProcessHash": "3acaa0b5ef2d990f7ffbb08be2bf038494429dd27ffb2903fc3a50d670107237"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.248Z",
+          "fileName": "ko/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "6e7c5bead476d41156a99cd2cfd377d2a7f93b3b22cfa4124a3ebe8d7c63dce6"
         },
         "ar": {
-          "updatedAt": "2026-11-30T17:12:35.976Z",
+          "updatedAt": "2026-12-04T10:19:11.265Z",
           "fileName": "ar/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "043843cbe97faba1b6c738a1c8255ff3c9a70c85547c1ca55150375fc441e2a3"
+          "postProcessHash": "44d369a27d8b9823de4a8574e1362b18c22e6152bc4f477804092194f58dc9fd"
         }
       },
       "fileName": "resources/changelogs/oss/2026.mdx"
@@ -85081,47 +85080,47 @@
     },
     {
       "fileId": "8024e7c6e5d508a70d5b2a96da23085799b082d29ed0347923c5a5bafdefef04",
-      "versionId": "3e06930bdd0f7c9a9f4b4f8e017a61bb023e26b4be1a46d8a1ccd2ba3f8116da",
+      "versionId": "94108f7da8da2f4fdfaff8c32ce4f533a95f74e48b3ba8419a009f127edf4e15",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.639Z",
-          "fileName": "es/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "46894775c696edd37708664a8288677e3b849e5ec92f9183c6e04b426bedd878"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.639Z",
-          "fileName": "ja/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "9748287985ce4383ea995f65c502338fa37ed8cbe937685620c531cd8a7742bd"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.639Z",
-          "fileName": "ko/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "346e82c37e70555303788de42779ed6b49c639c109dc448c27c70606bd9f9b2b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.640Z",
-          "fileName": "pt-BR/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "22cf7296680d734ea12604741dd109e842c062a912028679914fbd6b448a0397"
-        },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.640Z",
+          "updatedAt": "2026-12-04T10:19:11.122Z",
           "fileName": "ru/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "77d09d4e7f06b26e44afd3e920d1e2437fb441a6393fe17feb8870843c0ef14d"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.640Z",
-          "fileName": "zh/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "235af77ab7575e7630f7685edcf077bd4b42fce172499de1eb05dcf45d25cf1f"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.641Z",
-          "fileName": "ar/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "286f1cd9bf376b72e7c08ea40b3f51fdc4764f4baa0105c5610aaa3291ae8d08"
+          "postProcessHash": "54e9a60ca3b6eae443335556fa9bf6d457ecd56d662307028a62377cb7a57fb9"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.641Z",
+          "updatedAt": "2026-12-04T10:19:11.125Z",
           "fileName": "fr/reference/engines/table-engines/integrations/mysql.mdx",
-          "postProcessHash": "4de37b18aafe8ca326896e726b163e878a31c11ecf0240a107c6760c31e512f4"
+          "postProcessHash": "63b1d9802fea7ef74166aa7367b6f813f6eb4dddce154f95b425821a0cd28047"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.131Z",
+          "fileName": "ko/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "92b9f38fcf33982c2687923bd799c1ca67a555b2b42107813097f89e0395e71d"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.135Z",
+          "fileName": "ja/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "15e0cdb53f0938fb2c39349c4cfa5ed22758ede48fc564f07b28399608d51642"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.139Z",
+          "fileName": "pt-BR/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "61ee18a60d3d8c9d78ccf2b9bbb7bf5b97039ef68ba1a2cbb254d6b391f622e1"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.152Z",
+          "fileName": "zh/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "7500e3f5a35fd8e07db9510937a43db99f43c46e6afc7e8ea0e1b57e255da1a1"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.162Z",
+          "fileName": "es/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "545f7c732a0e694b4ebca48886ea6722bdc16be88b0e5571e7b73e60ab7cf571"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.162Z",
+          "fileName": "ar/reference/engines/table-engines/integrations/mysql.mdx",
+          "postProcessHash": "18bb67b0d24766127de89c35e061e09b41350d1c41cc6c05d333849489d54147"
         }
       },
       "fileName": "reference/engines/table-engines/integrations/mysql.mdx"
@@ -100385,47 +100384,47 @@
     },
     {
       "fileId": "d8fced086b618c858a872244a98fcae6ef48f3e4daeaee44528633f81aeee88e",
-      "versionId": "44409c5bdf88a4d0ddb8fac6e50c42e0acbbe67211079a948ef53e8e8ea3aaf3",
+      "versionId": "fb2cbc586e96782fe7b40913d1bfffcc261c2cae0e4ba298ef2c5e3a2c84c71c",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.116Z",
-          "fileName": "es/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "df18b84112c66c96b8d8e1a8646312bced3b0cedddecffb2984a51dd11830b39"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:10.116Z",
-          "fileName": "ja/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "23c7b71974b1344974850fa82a521e758e493a085d6135cf7285e7b458c6f499"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.117Z",
-          "fileName": "ko/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "4925b12cd3bd1afe879f67e13f94258dd9b6dc8ae3c94c0a190e379719449add"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.117Z",
-          "fileName": "pt-BR/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "508c9dc0a3d556d62092609ba3d708384720e89dfe71e50a62385eeed2eff9ea"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.117Z",
-          "fileName": "ru/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "546f98bc620a9a46c20dc910ba49798f50d4471863c7d6c0675222fc2cba0cfb"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:10.117Z",
-          "fileName": "zh/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "9a691d2e837beb833657b9cb5c0b236b2cd6e5022aaf523de5e42e63471b9742"
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.122Z",
+          "fileName": "fr/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "e0cad9a474fe2bd899d859ed235ef59c405faf5dac99fade7e0f97ebff0b4bcd"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.118Z",
+          "updatedAt": "2026-12-04T10:19:11.123Z",
           "fileName": "ar/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "456fac8f36f65ef268c0bc9e2ce0c94d0b0723e3918de54ea36be6a5d190250c"
+          "postProcessHash": "2a452f61b04756a7b5d117b073b25cb8ad7f918f087ee3bd75d8db1fd03f3d1a"
         },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:10.118Z",
-          "fileName": "fr/reference/statements/create/dictionary/sources/mysql.mdx",
-          "postProcessHash": "b38055e729d1bba4be50f7d28866e00d2496dbb9e20f1addb6fd768574b04ac3"
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.125Z",
+          "fileName": "es/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "bafb702d990a8ea0e43563b409dcce9b841dfaf56b1601bbc0558d800e88fd77"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.151Z",
+          "fileName": "pt-BR/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "189dfcf93dcd390c887eaa6ed6fc43b037603db06b495b184e10906634afe506"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.151Z",
+          "fileName": "zh/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "349c69133800c9d288398ae21157f21d48a97cdbf03db6cc6386df8a569e897e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.158Z",
+          "fileName": "ja/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "958c850d66fe7603eed51d44ed83c0ad51b35b0dec8c6ba0fb59e2de492dc662"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.158Z",
+          "fileName": "ru/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "1a9486cbf49d51542c95aa9bb30efab637785d9c6598dd00a1984633a53a4dd4"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.161Z",
+          "fileName": "ko/reference/statements/create/dictionary/sources/mysql.mdx",
+          "postProcessHash": "711603a8dd83716583b6e58368f3f99cb3b43051c9b406f31b8cb6510f00ebf5"
         }
       },
       "fileName": "reference/statements/create/dictionary/sources/mysql.mdx"
@@ -110675,47 +110674,47 @@
     },
     {
       "fileId": "89e4a1344fa70bcfe9fe81d4fb84271db5a21a8301af14943cb194ab1e3eb4e1",
-      "versionId": "d385fad787dd63c812cb6f3bb8d4185556e592111dc0b74a359683e1e86ee8d2",
+      "versionId": "d7ccf276826631b2ce99b60d988d7486c109f1645655915eba54646e5bea5493",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-11-26T21:30:51.680Z",
-          "fileName": "ru/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "5830108334851ff04d9187d856d42e979a127493c27cc31da759b6d906270ff4"
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.115Z",
+          "fileName": "ko/reference/settings/merge-tree-settings/min-bytes.mdx",
+          "postProcessHash": "f1927711a8dde25ef56d1e9d8c47e773f28c58354fcc0703755f1fc1c15dfd6e"
         },
-        "zh": {
-          "updatedAt": "2026-11-26T21:30:51.706Z",
-          "fileName": "zh/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "73f27ec088c2131b1bab89871d1362a87890a3fa1af19f5ea6dc04ea91da66ea"
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.121Z",
+          "fileName": "ru/reference/settings/merge-tree-settings/min-bytes.mdx",
+          "postProcessHash": "48100341ba921b0195de71bafa54504461c7d269483ba76dd808638bb14158b7"
         },
         "ja": {
-          "updatedAt": "2026-11-26T21:30:51.708Z",
+          "updatedAt": "2026-12-04T10:19:11.125Z",
           "fileName": "ja/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "fb5ede3b000e9539beffb3d98fb073b06149c8d30686ca8221c8d9adf9dc6d01"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-26T21:30:51.709Z",
-          "fileName": "pt-BR/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "640541365d7f31f25fe6695d1e4b576abbca716d6dd98993e1fee96404a64c09"
+          "postProcessHash": "527d9cd6ec0488b33e9e5ffb00093a3e73bdd1c9b2cdac512cbb21897c410315"
         },
         "es": {
-          "updatedAt": "2026-11-26T21:30:51.725Z",
+          "updatedAt": "2026-12-04T10:19:11.127Z",
           "fileName": "es/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "97a4a42b0cad262ced3fd457f765aa37c4faf69b9e2ae346b64ff761c0b274e9"
+          "postProcessHash": "2bfd286a29f2dd87498de948aee5daa9b0d34d0af3f99a6d26473b5c715f9945"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.128Z",
+          "fileName": "zh/reference/settings/merge-tree-settings/min-bytes.mdx",
+          "postProcessHash": "53432efcaa019c45ec8feb265b7dc81148f75a66c699fd85236b8b4b4dfe3ac9"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.131Z",
+          "fileName": "pt-BR/reference/settings/merge-tree-settings/min-bytes.mdx",
+          "postProcessHash": "938b856b9e34637dba3c37c4745524b4c3ce5c8fe38169ceb4d3cefa537d7d6f"
         },
         "fr": {
-          "updatedAt": "2026-11-26T21:30:51.727Z",
+          "updatedAt": "2026-12-04T10:19:11.138Z",
           "fileName": "fr/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "f9765fb7eed6dcf7a150c44f7294f2cecfd054d598ccba2c7d846684a0d04694"
-        },
-        "ko": {
-          "updatedAt": "2026-11-26T21:30:51.735Z",
-          "fileName": "ko/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "468a01d104e25d4f3eac6a0be59354aff3c7576c4ceabfa4995ce6469fce8f1e"
+          "postProcessHash": "7ad49be13fa611ed93c0b5ec15b1088b54a86ad69e48973ab8ed19f9f42febf7"
         },
         "ar": {
-          "updatedAt": "2026-11-26T21:30:51.741Z",
+          "updatedAt": "2026-12-04T10:19:11.157Z",
           "fileName": "ar/reference/settings/merge-tree-settings/min-bytes.mdx",
-          "postProcessHash": "970a721e51d08051c9c7f04308e80f6d4f1dcf9dbfbcfd4358268ecf36e31442"
+          "postProcessHash": "df32adff0ea431ba666cbcdad7ef79e245d212ba645dc89474b3739b4c131463"
         }
       },
       "fileName": "reference/settings/merge-tree-settings/min-bytes.mdx"
@@ -115277,47 +115276,47 @@
     },
     {
       "fileId": "bdb0c0e3ef326b0e56c5c4af6a03dcc3cf7ceec95ead68fee71979356cc2bcaf",
-      "versionId": "89afc15cb804082496ce86931ee62a9afcc9ec1a5aacce166fdcffb596a49e55",
+      "versionId": "8fc8dba7762075f67ca82233dc229eeb8e0cc6efd8fe977b370d0cd926ec8b41",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-02T10:15:38.593Z",
-          "fileName": "es/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "8a7a4f19c76cf909527c694d74aab03f8ad4ecbfda4a5bdc2595c932e274199e"
-        },
-        "ja": {
-          "updatedAt": "2026-12-02T10:15:38.594Z",
-          "fileName": "ja/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "a9591ae75caad4a52c3a7175b0380dd901cf1e4281bedf429113ebf2872836b8"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-02T10:15:38.597Z",
-          "fileName": "pt-BR/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "61837de59fad4e7a3ce57c516fa2624263b426406a644a2684df582f05de40de"
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.126Z",
+          "fileName": "ar/reference/settings/session-settings/enable.mdx",
+          "postProcessHash": "00562d7b70d5f6e2e32d5c3a7d466aa877bbc382d9581dcf9a0216eb90ce0add"
         },
         "ko": {
-          "updatedAt": "2026-12-02T10:15:38.605Z",
+          "updatedAt": "2026-12-04T10:19:11.130Z",
           "fileName": "ko/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "371451bbf5d8bc3fc628a0f071f2befd44d40f3598c60e4c798d9de12d0f1ec5"
+          "postProcessHash": "dc4c117609c031217e416b0d105daf7363d83c76e75e34b06634cfd609d96f86"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.137Z",
+          "fileName": "es/reference/settings/session-settings/enable.mdx",
+          "postProcessHash": "48eaf8e7aae8e269589a1ee203c88e8b0e46cff379c16cfca4b07b9ecd4b6116"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.151Z",
+          "fileName": "ja/reference/settings/session-settings/enable.mdx",
+          "postProcessHash": "7650f21728f294a3c11d0db3baa2d40b312b58b9c1a3f91620d2e0032876fe7c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.152Z",
+          "fileName": "pt-BR/reference/settings/session-settings/enable.mdx",
+          "postProcessHash": "6160abbfb111dad4c068990fcc31fe5a54d3c41130fdb84cb84f938226ed2102"
         },
         "fr": {
-          "updatedAt": "2026-12-02T10:15:38.609Z",
+          "updatedAt": "2026-12-04T10:19:11.154Z",
           "fileName": "fr/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "a03e298aa999f800680c03d4b6fa26b36da78f1da2efc22753f93633f4622986"
-        },
-        "ru": {
-          "updatedAt": "2026-12-02T10:15:38.612Z",
-          "fileName": "ru/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "0ddd46b260fd763438b500847001e7d7b4c0ad6bcc2c6d4fd53a1ea5cbfd7392"
+          "postProcessHash": "0bfccb6326ee47e930c049acd2cadeb832f9486a495f0f57020c13f020efbd9d"
         },
         "zh": {
-          "updatedAt": "2026-12-02T10:15:38.615Z",
+          "updatedAt": "2026-12-04T10:19:11.157Z",
           "fileName": "zh/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "952eb6bd8b78ef3aa3609c8697a9e44021b98a787dc522e891162dcd38337aa6"
+          "postProcessHash": "df367e0ddd81ca103d27224252f20ed6b208f6acff70442618093c316c0b0726"
         },
-        "ar": {
-          "updatedAt": "2026-12-02T10:15:38.628Z",
-          "fileName": "ar/reference/settings/session-settings/enable.mdx",
-          "postProcessHash": "64d0736879fa1b218ebc3dc50ed6d52efa4ffce1316a97e7ce9529686b27027c"
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.159Z",
+          "fileName": "ru/reference/settings/session-settings/enable.mdx",
+          "postProcessHash": "ec986c995b0f33cc35019aff3f6fa27c78e94cfa185d437f2630dee22b5bd8fe"
         }
       },
       "fileName": "reference/settings/session-settings/enable.mdx"
@@ -116365,47 +116364,47 @@
     },
     {
       "fileId": "3bf615eecfd56f09498b20471c0d9505f664e15c4d0154a68e7ed28ed451c355",
-      "versionId": "0d39ed57ac1bde3ba8b132484e13e7371738e3bb1a5823feb67ffb86714d84dd",
+      "versionId": "0f25c66d45d7a3a3287c2d3710b7c4507708cbebdb6a950f6c40fbb0ae0f526f",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.751Z",
-          "fileName": "ja/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "ff04c895e8457f19700ef58d3efdfea41c0f28c7470049b2a0b29e43b2214003"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.755Z",
-          "fileName": "fr/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "f098b105662267c7a5731ff4c0e0d50220f7c0e3b4a82867d14502afcf2bc4ff"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.766Z",
-          "fileName": "ko/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "4524fd2d0b87bde815644f53f8d0769c4b1754208275a4b74ce0f7e3431218c4"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.768Z",
-          "fileName": "zh/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "dfd8b45f14fb248c6b1108b24d7732384ce9fe5012fbf75f0ac1ea4cf819fa63"
-        },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.781Z",
+          "updatedAt": "2026-12-04T10:19:11.121Z",
           "fileName": "es/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "e389f3b4f1ad3f0f55b1bde97bab423b41b5e764613e76a97407193055646de1"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.784Z",
-          "fileName": "ar/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "0bed116ae2d94159e3ab8f6f74c52e2adf7cf54f46578cd13204bd9e3164a1b9"
+          "postProcessHash": "68cbee266113076857cde5289fb245a463176f67e4456c99317acbba7a7cf588"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.798Z",
+          "updatedAt": "2026-12-04T10:19:11.130Z",
           "fileName": "pt-BR/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "900af5961af3eeceebc072d5617c70984eb819b0058b68e02e3502ac764a26b7"
+          "postProcessHash": "41c957c78dd2c1bebef55f1a7f2df402fdbb87e2dc397d0e3e8857dcc12124cc"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.131Z",
+          "fileName": "zh/reference/settings/session-settings/iceberg-insert.mdx",
+          "postProcessHash": "78877b03e52b7ca6c76bb33fc1bb3407a42e3ec0f73666543b219021113e17ee"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.133Z",
+          "fileName": "ko/reference/settings/session-settings/iceberg-insert.mdx",
+          "postProcessHash": "6de935f8c2724870f083ed5bc9f91f5cfe9b64714439f34fdcbcf8627ab6b43a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.133Z",
+          "fileName": "ja/reference/settings/session-settings/iceberg-insert.mdx",
+          "postProcessHash": "32834f80a0412728ec2e638a4a34c06407d1a05782b4a78336814ef90fae4880"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.814Z",
+          "updatedAt": "2026-12-04T10:19:11.140Z",
           "fileName": "ru/reference/settings/session-settings/iceberg-insert.mdx",
-          "postProcessHash": "055e5be31fc48fdfcd512ca5e5b9202af14eba65970d81f85332a29cb5fdd989"
+          "postProcessHash": "c0ceee13d9d405955d4fd0f1b3f60146b6712e6e376f64f87f36ed5c975b2a5a"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.141Z",
+          "fileName": "fr/reference/settings/session-settings/iceberg-insert.mdx",
+          "postProcessHash": "9e2491f9c65b697370a3adbfaa0523aa9e97010ef9cad867e5a87450f31c876b"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.142Z",
+          "fileName": "ar/reference/settings/session-settings/iceberg-insert.mdx",
+          "postProcessHash": "c738be6be62760f4e2f65e1cb2f1f752446b54bfa5171ae64df643e351ea2d2c"
         }
       },
       "fileName": "reference/settings/session-settings/iceberg-insert.mdx"
@@ -121165,47 +121164,47 @@
     },
     {
       "fileId": "f542fa239ae2666d3ebe88a6c6bd6a9fce43bfc4f4efb62f5ef3e51b882554e7",
-      "versionId": "f42333b25d271a9996c42d37c473fe7ae523db36712e1aadf556ffd2856fb305",
+      "versionId": "5d29713be4937cc38bda0818d7ef664c9c00df16b0144b7737932be9812b0394",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-12-02T10:15:38.590Z",
-          "fileName": "pt-BR/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "ec71ca4b50b37c5e1a5bdc207c9e87ff5a4fe5b9cedfd56aa18bf04d09a5291c"
-        },
         "ko": {
-          "updatedAt": "2026-12-02T10:15:38.635Z",
+          "updatedAt": "2026-12-04T10:19:11.119Z",
           "fileName": "ko/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "f27d564b2e7a42b74fff66600584cc0406799c9aa26e2d07cfc228544f75f20a"
-        },
-        "es": {
-          "updatedAt": "2026-12-02T10:15:38.636Z",
-          "fileName": "es/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "e2d3a5fb5301664c88ce1f9a432820fe71558d1d9dfa1b1fcafbf0aec0412b91"
-        },
-        "ja": {
-          "updatedAt": "2026-12-02T10:15:38.640Z",
-          "fileName": "ja/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "760068fd94ea5b1233dfea04eae6978990958295f6a69aa7f1d6a526310d4ce7"
-        },
-        "ar": {
-          "updatedAt": "2026-12-02T10:15:38.644Z",
-          "fileName": "ar/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "67823cf14dbb48499a104becf1b04ecebbe0ede1a7988a6b9456896934f29835"
-        },
-        "fr": {
-          "updatedAt": "2026-12-02T10:15:38.645Z",
-          "fileName": "fr/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "c3a7e92b8a64cb4fdcdf4e24be5e6150379b1dbcfb0bada6bdd13c659e8d5767"
-        },
-        "ru": {
-          "updatedAt": "2026-12-02T10:15:38.653Z",
-          "fileName": "ru/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "b50238e13fb87204888ff763b0b7e38ef59903e38c7cd728741da7a731fbcf0b"
+          "postProcessHash": "49396db663c5cfb64b178aa7a08a3820b54320e2392614cd64a5aee63b805a2b"
         },
         "zh": {
-          "updatedAt": "2026-12-02T10:15:38.655Z",
+          "updatedAt": "2026-12-04T10:19:11.140Z",
           "fileName": "zh/reference/settings/session-settings/query-plan.mdx",
-          "postProcessHash": "af08c8c88ebf03f26dbb7d2318369e58b354c04d5460ab681816c6d2becd7e03"
+          "postProcessHash": "c2a42fdade117409056ba3ce2f19abe5fbd151d28e22ead8c0b454b2bd73bd7e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T10:19:11.141Z",
+          "fileName": "ja/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "b55cf2d4bc2beceeb1157a0494fb663f155ea72bccf7db200d1a24e10378f129"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.141Z",
+          "fileName": "pt-BR/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "121587231f0ee440c300c53f9b78f8ee49791d27535b1f52dca3a776518bb335"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T10:19:11.145Z",
+          "fileName": "fr/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "2ae2231a4d4c21fc4d90f3dcad6e5c616028d710a8eebd60e0e36fc44111dbcd"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T10:19:11.160Z",
+          "fileName": "ru/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "575c3a1a66864a929cb0b426b525da0bd694b0c0ac7d3e8aa9dc38ea4e48286d"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.161Z",
+          "fileName": "es/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "394d47ecda9ef98ce105441d2bc78235a0edd479051db51faf7c9741c756c445"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.162Z",
+          "fileName": "ar/reference/settings/session-settings/query-plan.mdx",
+          "postProcessHash": "410965c213404444ad15fb57a16d89b28298f029fd95deecd8b85b3b364dd7df"
         }
       },
       "fileName": "reference/settings/session-settings/query-plan.mdx"
@@ -131050,47 +131049,47 @@
     },
     {
       "fileId": "947c1b428867ba271468892d501f7ea5e7ab8b869ff107369c746aca139471a5",
-      "versionId": "d4d04bd74916cd145d9ed79719dd1c46ce0144ca88568aaf7a3492e8ed550d2f",
+      "versionId": "602ad58cde62bd08734689f5d3824a5a8a820a9ebd2f7e26a06e2788c0132e3d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-03T09:01:18.553Z",
+          "updatedAt": "2026-12-04T10:19:11.112Z",
           "fileName": "snippets/fr/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "87fd4e4837015d61c79d64599fa69e6e9c8feac6ee4029b89059acd60419fb36"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T09:01:18.554Z",
-          "fileName": "snippets/ko/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "4342e88ef217641c1c72bcd2a0a386e66515a6e00b2439e1c46b2d09520647b6"
-        },
-        "zh": {
-          "updatedAt": "2026-12-03T09:01:18.557Z",
-          "fileName": "snippets/zh/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "795bc77105b00259bcc9377c7dbae29d97a82a5d91ca6fe58a75926a13bef2bc"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.560Z",
-          "fileName": "snippets/pt-BR/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "72db8b1b9ae962f1d01d66c1518d8d47d5741652d561136e25cd2d7fff5a1890"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T09:01:18.564Z",
-          "fileName": "snippets/es/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "49ce730c422fefd6a7cd276110f2fd3fe1ff4ac84fdeb1e997b3f9208a584208"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T09:01:18.565Z",
-          "fileName": "snippets/ar/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "bdcd2bf1e1eff7b2fc7dfc224eac069fc9366e60fa86bb2962ae2f9298afb494"
+          "postProcessHash": "66d4edc889de4f620d80ef56fbdee4bd4503d5600bf6211626659d520e4a7b24"
         },
         "ja": {
-          "updatedAt": "2026-12-03T09:01:18.567Z",
+          "updatedAt": "2026-12-04T10:19:11.119Z",
           "fileName": "snippets/ja/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "a9183c96207aaa81e7b1595b2fd19d9841568abbd1f0e5086b5bf444d7d51008"
+          "postProcessHash": "5faf9ef0305f70c1342ef026e3e4e42f3959f682603cdbf8f87b12ea224d15cc"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.121Z",
+          "fileName": "snippets/pt-BR/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
+          "postProcessHash": "c3ffd3b7e337dbff23cdd9ff05efc3ff5e4cfef0eab1bd1d2403c3e4217654c6"
         },
         "ru": {
-          "updatedAt": "2026-12-03T09:01:18.568Z",
+          "updatedAt": "2026-12-04T10:19:11.124Z",
           "fileName": "snippets/ru/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
-          "postProcessHash": "809540d10e1f835211fad955fe677c1eb32b1d96c5f8ce5ab7101af38953305e"
+          "postProcessHash": "f0bb929f636b1192ab757d495bc811d1d773fb169235aff3b9e4314ea17125f1"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T10:19:11.126Z",
+          "fileName": "snippets/ko/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
+          "postProcessHash": "0d5239335c0d3c3961cb5af14e18f5abf4ee3275b8580940831a52c5a3031659"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.127Z",
+          "fileName": "snippets/ar/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
+          "postProcessHash": "7da271dfecd016a4f94cf4b4b0beae3d51e66fec647b787e3cd990db7f42c929"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.128Z",
+          "fileName": "snippets/es/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
+          "postProcessHash": "1a4cf6a94fccc422e99913540e2cc40e88806cbd13b6b17c62057d4705fc7ed4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T10:19:11.128Z",
+          "fileName": "snippets/zh/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx",
+          "postProcessHash": "0dd2662513eda1951c5125962e94ba9bc52e101f2e67eaa396d10643a8a6e594"
         }
       },
       "fileName": "snippets/components/MergeTreeSettingsExplorer/MergeTreeSettingsExplorer.jsx"
@@ -131238,47 +131237,47 @@
     },
     {
       "fileId": "beae25d2c914e80cd3eabd20c69372fe24307f3a61a21998e7dbaeca9fd7a5c1",
-      "versionId": "22f6edb507e1362bd34e92e943fc389e1b104a7b7c06c606da9a9c3d4c6bff82",
+      "versionId": "921a82bafb6c7ac3ee75611a61a89e126b7e84f1500bfbf1bf1fe21a785e5f0f",
       "translations": {
         "ru": {
-          "updatedAt": "2026-12-03T09:01:18.550Z",
+          "updatedAt": "2026-12-04T10:19:11.113Z",
           "fileName": "snippets/ru/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "c2a191f6319705ce2b7713a6ef358e71a3968083751a3eb02bc2fb4e5dc3cae3"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T09:01:18.558Z",
-          "fileName": "snippets/ar/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "1cc6301ee4d771a7aa31387e6de8c1592b5fe58c56e6f0ada19ea6c3928caf5c"
+          "postProcessHash": "1ede01f3753236ad13873fc50ba854b3eadb96f7c6f10450c31cde873710fc86"
         },
         "zh": {
-          "updatedAt": "2026-12-03T09:01:18.562Z",
+          "updatedAt": "2026-12-04T10:19:11.120Z",
           "fileName": "snippets/zh/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "69410a2a4a8e1f2dc451b6852e525fe1e797d621b5003cecce4830ceeb0a5134"
-        },
-        "es": {
-          "updatedAt": "2026-12-03T09:01:18.566Z",
-          "fileName": "snippets/es/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "ddedf6178b3ee279c8411ba76dd7177f5970c8fc58074756592c6b9a08a5a634"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-03T09:01:18.567Z",
-          "fileName": "snippets/pt-BR/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "aed8eb8c8eb241776213f906bd42ff569a0a8c1a9c937f31bf9d8b5c8214ed89"
+          "postProcessHash": "2f5402f852d751ae9593b0e4085baef2c0eea12c16ea845856951fe08a3c075d"
         },
         "ko": {
-          "updatedAt": "2026-12-03T09:01:18.571Z",
+          "updatedAt": "2026-12-04T10:19:11.123Z",
           "fileName": "snippets/ko/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "a0a00b6bf57f860d82342828e4aec50f02f9bf9ccbcd247e01885f8b71e02736"
+          "postProcessHash": "6fad13d295d28f1d621b023de6c26c40e1dcc596c75ec48811a53f523bb601b6"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T10:19:11.129Z",
+          "fileName": "snippets/es/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
+          "postProcessHash": "0ed54c02c8a0473700c63b6923a6ef7c92f22a08d28f78fae035f82810511717"
         },
         "fr": {
-          "updatedAt": "2026-12-03T09:01:18.576Z",
+          "updatedAt": "2026-12-04T10:19:11.132Z",
           "fileName": "snippets/fr/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "714a1801fc8c05c17dde8916ba3fe3cf78af2b2bb33b4501955e1b7d36cd72b6"
+          "postProcessHash": "140aa6bf9ba83e4208e9eafbc1cf5abcd598adf5d06c2b391b2c33c97cac21d3"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T10:19:11.133Z",
+          "fileName": "snippets/ar/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
+          "postProcessHash": "01f399adc44243028d53cc4889b5c4c64866161b78a740a1757aff96e2ab1295"
         },
         "ja": {
-          "updatedAt": "2026-12-03T09:01:18.588Z",
+          "updatedAt": "2026-12-04T10:19:11.136Z",
           "fileName": "snippets/ja/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
-          "postProcessHash": "426ca300f6b4cafc833cfa34e88308bc10ef7185e1675d88cf92d517157c3c44"
+          "postProcessHash": "e30285a171b4f783cb03068ef2be6a51dc8011f6e04b67058f32288f5c3c0347"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T10:19:11.147Z",
+          "fileName": "snippets/pt-BR/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx",
+          "postProcessHash": "8e4869e697c165e0e781866312bbef203e8cd27a482b85d1c4aa24316feb44fd"
         }
       },
       "fileName": "snippets/components/SessionSettingsExplorer/SessionSettingsExplorer.jsx"

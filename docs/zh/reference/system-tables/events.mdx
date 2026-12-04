@@ -3341,6 +3341,14 @@ JOIN 操作中探测表中的总行数。
 
 JOIN 操作结果的总行数。
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+当连接达到落盘阈值时，哈希连接的哈希表中以 Robin Hood 模式重建、单元数减半的桶数量。参见 `enable_robin_hood_hash_under_memory_pressure`。
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+哈希连接的哈希表中某个桶就地切换为 Robin Hood 模式 (而非扩容) ，或在初始时即按该模式预先确定大小的次数。当扩容会导致连接落盘或超出内存限制时，或在连接将其哈希表减半之后，会触发此切换。参见 `enable_robin_hood_hash_under_memory_pressure`。
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 在 SpillingHashJoin 中因达到内存限制而从 HashJoin 切换为 GraceHashJoin 的次数。

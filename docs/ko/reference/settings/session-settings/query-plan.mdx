@@ -220,7 +220,9 @@ JOIN 이후의 필터가 일치하지 않는 행 또는 일치하는 행에 대�
 
 파티션은 최대 `max_threads`개의 그룹으로 분할되며, 각 그룹은 하나의 스레드가 읽고 조인합니다. 따라서 읽어야 할 파티션 수가 `max_threads`보다 적으면 조인에 평소보다 적은 수의 스레드가 사용됩니다.
 
-`hash` 및 `parallel_hash` 알고리즘과, 동등 조건으로 이루어진 단일 논리합 항을 갖는 `INNER`, `LEFT`, `RIGHT`, `FULL` 조인에서 지원됩니다. 파티션 키의 모든 원소는 조인 키인 단일 컬럼에 대한 함수여야 합니다. 다음과 같은 경우에는 적용되지 않습니다. 파티션 키가 floating-point 컬럼이나 시간대가 명시되지 않은 `DateTime`에 의존하거나 `Int8` 또는 `Int16` 컬럼에 함수를 적용하는 경우(파트가 기록된 시점에 해당 컬럼이 `Enum`이었을 수 있음), 디스크로 유출(spill)될 수 있는 조인(`max_bytes_before_external_join` 및 `max_bytes_ratio_before_external_join` 참조), 그리고 파트에 할당된 파티션이 해당 파트의 값에 대해 현재 파티션 키가 산출하는 파티션과 일치하지 않는 파트를 포함한 테이블입니다. 이러한 상황은 파티션 키 열(Partition Key Column)에 대해 `ALTER TABLE ... MODIFY COLUMN`을 수행한 후 발생할 수 있습니다.
+디스크로 유출(spill)될 수 있는 조인(`max_bytes_before_external_join` 및 `max_bytes_ratio_before_external_join` 참조)은 그룹 단위로 디스크 유출을 수행합니다. 임계값은 그룹 간에 균등하게 분배되며, 각 그룹은 자신의 오른쪽 입력이 할당된 몫에 도달하면 외부 조인으로 전환하고, 나머지 그룹은 계속 메모리에서 처리됩니다. 그룹의 몫은 최소 1 MiB이며, 전체 임계값이 이보다 작으면 전체 임계값이 할당됩니다.
+
+`hash` 및 `parallel_hash` 알고리즘과, 동등 조건으로 이루어진 단일 논리합 항을 갖는 `INNER`, `LEFT`, `RIGHT`, `FULL` 조인에서 지원됩니다. 파티션 키의 모든 원소는 조인 키인 단일 컬럼에 대한 함수여야 합니다. 다음과 같은 경우에는 적용되지 않습니다. 파티션 키가 floating-point 컬럼이나 시간대가 명시되지 않은 `DateTime`에 의존하거나 `Int8` 또는 `Int16` 컬럼에 함수를 적용하는 경우(파트가 기록된 시점에 해당 컬럼이 `Enum`이었을 수 있음), 그리고 파트에 할당된 파티션이 해당 파트의 값에 대해 현재 파티션 키가 산출하는 파티션과 일치하지 않는 파트를 포함한 테이블입니다. 이러한 상황은 파티션 키 열(Partition Key Column)에 대해 `ALTER TABLE ... MODIFY COLUMN`을 수행한 후 발생할 수 있습니다.
 
 ## query_plan_join_shard_by_pk_ranges {#query_plan_join_shard_by_pk_ranges}
 

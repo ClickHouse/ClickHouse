@@ -58,7 +58,7 @@ TimeSeries テーブル内の値の型にかかわらず、返される値の型
 | 型        | `scalar`, `vector`                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ヒストグラム   | `histogram_quantile`                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ソート      | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc`                                                                                                                                                                                                                                                                                                                                                                                        |
-| その他      | `time`, `step`, `range`, `pi`, `absent`, `timestamp`                                                                                                                                                                                                                                                                                                                                                                                              |
+| その他      | `time`, `step`, `range`, `start`, `end`, `pi`, `absent`, `timestamp`                                                                                                                                                                                                                                                                                                                                                                              |
 
 **注記**: `histogram_quantile` は、従来のヒストグラムのバケット (`le` ラベルで識別) に対して線形補間を使用します。ネイティブヒストグラムはサポートされていません。PromQL クエリは、選択された時系列の浮動小数点サンプルのみを評価し、ネイティブヒストグラムのサンプルは無視します。`phi` (分位点レベル) 引数は定数スカラーである必要があります。`histogram_quantile(time() / 1000, ...)` のようにステップごとに変化する式は、`NOT_IMPLEMENTED` 例外で拒否されます。
 
@@ -71,7 +71,7 @@ TimeSeries テーブル内の値の型にかかわらず、返される値の型
 
 この順序は、次の 3 つの場合に Prometheus と異なります。先頭のゼロのみが異なる数値 (`7` と `007`) は等しいものとして扱われます。数値は長さにかかわらず数値として比較されます (Prometheus は `Int64` の範囲を超える数値をテキストとして比較します)。また、指定したラベルを持たない系列は、常にそのラベルを持つ系列より前になります (Prometheus では、その位置は入力の順序に依存します)。
 
-**注記**: `step`、`range`、`min_of`、`max_of`、`ts_of_min_over_time`、`ts_of_max_over_time`、`ts_of_last_over_time`、`ts_of_first_over_time`、`mad_over_time`、`sort_by_label`、`sort_by_label_desc` は Prometheus では実験的な関数であり (Prometheus では `--enable-feature=promql-experimental-functions` で有効化します)、ClickHouse はそのフラグを必要とせずにこれらを評価します。
+**注記**: `step`、`range`、`start`、`end`、`min_of`、`max_of`、`ts_of_min_over_time`、`ts_of_max_over_time`、`ts_of_last_over_time`、`ts_of_first_over_time`、`mad_over_time`、`sort_by_label`、`sort_by_label_desc` は Prometheus では実験的な関数であり (Prometheus では `--enable-feature=promql-experimental-functions` で有効化します)、ClickHouse はそのフラグを必要とせずにこれらを評価します。
 
 ### 演算子 {#operators}
 

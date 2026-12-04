@@ -3342,6 +3342,14 @@ Temps total consacré à l’exécution de l’algorithme de réorganisation des
 
 Nombre total de lignes du résultat d&#39;une opération JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Nombre de buckets des tables de hachage d&#39;une jointure par hachage qui ont été reconstruits en mode Robin Hood avec la moitié de leurs cellules lorsque la jointure a atteint son seuil de déversement sur disque. Voir `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Nombre de fois où un bucket de la table de hachage d&#39;une jointure par hachage est passé sur place en mode Robin Hood au lieu de s&#39;agrandir, ou a été dimensionné d&#39;emblée dans ce mode. Le basculement se produit lorsque l&#39;agrandissement entraînerait un déversement de la jointure ou un dépassement de la limite de mémoire, ou après que la jointure a réduit de moitié ses tables de hachage. Voir `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Nombre de fois où un HashJoin a basculé vers un GraceHashJoin en raison d’une limite de mémoire dans SpillingHashJoin.

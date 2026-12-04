@@ -970,14 +970,14 @@ SELECT count() FROM log WHERE hasAnyTokens(mapValues(attributes), ['192.0.0.1', 
 
 <Note>
   يجب أن يكون للعمود `input` [فهرس نصي](/ar/reference/engines/table-engines/mergetree-family/textindexes) مُعرّف للحصول على أفضل أداء.
-  إذا لم يكن هناك فهرس نصي مُعرّف، فستُجري الدالة مسحًا كاملًا للعمود بالقوة الغاشمة، وهو أبطأ بعدة مراتب من البحث عبر الفهرس.
+  إذا لم يكن هناك فهرس نصي مُعرّف، فستُجري الدالة مسحًا كاملًا للعمود بالقوة الغاشمة، وهو أبطأ بعدة مراتب من البحث باستخدام الفهرس.
 </Note>
 
 قبل البحث، تُجزِّئ الدالة الوسيطة `input`، وكذلك الوسيطة `phrase` عندما يكون من النوع `String`، إلى رموز باستخدام مُقسِّم الرموز المحدد للفهرس النصي.
 إذا لم يكن للعمود فهرس نصي مُعرّف، فسيُستخدم بدلًا من ذلك مُقسِّم الرموز `splitByNonAlpha` — ما لم يتم تمرير مُقسِّم رموز باعتباره الوسيطة الثالثة الاختيارية.
 يجب أن تكون وسيطة مُقسِّم الرموز واحدةً من `splitByNonAlpha` أو `splitByString` أو `splitByRegexp` أو `array` أو `ngrams` أو `asciiCJK` أو `icu`.
 
-إذا كان `input` من النوع [Array(String)](/ar/reference/data-types/array)، فتُجزَّأ عناصره إلى رموز كأي إدخال آخر، ويجب أن تقع العبارة ضمن عنصر واحد. ومع مُقسِّم الرموز `array` يكون كل عنصر رمزًا واحدًا وتمتد العبارة عبر عناصر متتالية، وبهذه الطريقة يُبحث في عمود يحتوي على قيم مُجزَّأة إلى رموز مسبقًا.
+إذا كان `input` من النوع [Array(String)](/ar/reference/data-types/array)، فتُجزَّأ عناصره إلى رموز كأي إدخال آخر، ويجب أن تقع العبارة ضمن عنصر واحد. ومع مُقسِّم الرموز `array` يكون كل عنصر رمزًا واحدًا، لذا لا تتطابق إلا العبارة المكوّنة من رمز واحد يساوي أحد العناصر.
 إذا كان `phrase` من النوع [Array(String)](/ar/reference/data-types/array)، فإن عناصره هي الرموز المراد البحث عنها، بالترتيب ومع
 احتساب العناصر المكررة. تُتجاهل عناصر العبارة الفارغة، لأنه لا يوجد مُقسِّم رموز يُنتج رمزًا فارغًا.
 
@@ -998,7 +998,7 @@ hasPhrase(input, phrase[, tokenizer])
 
 **الأسماء المستعارة**: `matchPhrase`
 
-**وسيطات الدالة**
+**وسيطات**
 
 * `input` — عمود الإدخال. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`Nullable(String)`](/ar/reference/data-types/nullable) أو [`Nullable(FixedString)`](/ar/reference/data-types/nullable) أو [`Array(String)`](/ar/reference/data-types/array) أو [`Array(FixedString)`](/ar/reference/data-types/array) أو [`Array(Nullable(String))`](/ar/reference/data-types/array) أو [`Array(Nullable(FixedString))`](/ar/reference/data-types/array)
 * `phrase` — العبارة المراد البحث عنها. [`const String`](/ar/reference/data-types/string) أو [`const Array(String)`](/ar/reference/data-types/array)
@@ -1034,16 +1034,16 @@ SELECT hasPhrase('the quick brown fox jumps', 'quick fox')
 └─────────────────────────────────────────────────────┘
 ```
 
-**قيم مُجزَّأة إلى رموز مسبقًا باستخدام مُقسِّم الرموز `array`**
+**مع مُقسِّم الرموز `array` يكون كل عنصر رمزًا واحدًا**
 
 ```sql title=Query
-SELECT hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'], 'array')
+SELECT hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')
 ```
 
 ```response title=Response
-┌─hasPhrase(['the', 'quick', 'brown', 'fox'], ['quick', 'brown'], 'array')─┐
-│                                                                        1 │
-└──────────────────────────────────────────────────────────────────────────┘
+┌─hasPhrase(['quick brown', 'fox'], 'quick brown', 'array')─┐
+│                                                         1 │
+└───────────────────────────────────────────────────────────┘
 ```
 
 **لا يمكن أن تمتد العبارة عبر عنصرين**

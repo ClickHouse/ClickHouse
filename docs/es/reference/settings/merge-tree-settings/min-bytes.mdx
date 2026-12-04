@@ -26,6 +26,33 @@ Configuración obsoleta, no tiene efecto.
 Tamaño mínimo sin comprimir en bytes para
 usar el tipo de almacenamiento Full para la data parte en lugar de packed
 
+## min_bytes_for_full_part_storage_on_object_storage {#min_bytes_for_full_part_storage_on_object_storage}
+
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "Nuevo ajuste. Una tabla que escribe nuevas partes de datos en el almacenamiento de objetos mantiene por defecto en almacenamiento empaquetado las partes de menos de 1 GiB. El valor anterior (0) mantiene vigente `min_bytes_for_full_part_storage` para estas tablas, de modo que los modos `compatibility` anteriores conservan el comportamiento previo."}]}]} />
+
+Valor de `min_bytes_for_full_part_storage` para una tabla que escribe nuevas partes de datos en el almacenamiento de objetos,
+es decir, una tabla cuya política de almacenamiento tiene un disco remoto (como S3, Azure Blob Storage, GCS o HDFS)
+en su primer volumen, que es donde se realizan las inserciones.
+
+En el almacenamiento de objetos, cada archivo de una parte de datos es un objeto independiente, y leerlo o escribirlo requiere una
+solicitud aparte. Una parte en almacenamiento empaquetado guarda la mayoría de sus archivos en un único objeto, por lo que, por defecto,
+estas tablas mantienen en almacenamiento empaquetado las partes de menos de 1 GiB.
+
+En estas tablas, este parámetro de configuración se utiliza en lugar de `min_bytes_for_full_part_storage`, salvo que
+`min_bytes_for_full_part_storage` se haya establecido explícitamente (en los `SETTINGS` de la tabla o en la
+sección `merge_tree` de la configuración del servidor) y este parámetro de configuración no.
+`0` significa que no hay un umbral específico para el almacenamiento de objetos.
+
+Una mutación de una parte en almacenamiento empaquetado reescribe todas sus columnas, ya que los archivos de este tipo de parte
+no pueden compartirse uno a uno con la nueva parte.
+
+Los datos de una parte en almacenamiento empaquetado se mantienen en memoria hasta que la parte se termina de escribir, por lo que una
+inserción, una fusión o una mutación que escribe una parte de este tipo consume más memoria, hasta el tamaño comprimido de
+la parte. El parámetro de configuración `max_bytes_to_buffer_for_packed_part` limita esta memoria trasladando los datos a
+archivos temporales.
+
 ## min_bytes_for_object_shared_data_main_serialization_version {#min_bytes_for_object_shared_data_main_serialization_version}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

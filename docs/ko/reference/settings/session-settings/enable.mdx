@@ -683,7 +683,21 @@ SQL의 대안인 PRQL을 활성화합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "새 설정입니다. 26.10에서는 `parallel_hash` 조인의 해시 테이블이 커지면 Robin Hood 모드를 사용했습니다. 이 방식은 메모리를 절약하지만 대규모 조인이 느려질 수 있습니다."}]}]} />
 
-해시 테이블을 여러 파트로 분할하는 해시 조인(`hash_join_layout` 참조)에서, 집계의 해시 테이블과 마찬가지로 해시 테이블이 커지면 Robin Hood 모드로 전환할 수 있도록 허용합니다. 이 경우 키가 약 800만 개를 초과하는 오른쪽 테이블(right table)의 해시 테이블은 메모리 사용량이 최대 절반까지 줄어들지만, 키에 따라 조인 조회가 느려질 수 있습니다.
+해시 테이블을 여러 파트로 분할하는 해시 조인(`hash_join_layout` 참조)에서, 집계의 해시 테이블과 마찬가지로 해시 테이블이 커지면 Robin Hood 모드로 전환하도록 합니다. 이 경우 키가 약 800만 개를 초과하는 오른쪽 테이블(right table)의 해시 테이블은 메모리 사용량이 최대 절반까지 줄어들지만, 키에 따라 조인 조회가 느려질 수 있습니다.
+
+이 설정이 활성화되어 있으면 `enable_robin_hood_hash_under_memory_pressure`는 적용되지 않습니다. 따라서 오른쪽 테이블이 더 작은 조인은 Robin Hood 모드를 사용하지 않을 때와 마찬가지로 데이터를 디스크로 내보내거나 실패합니다.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새 설정입니다. 해시 조인은 해시 테이블을 확장하면 디스크 유출(spill)이 발생하거나 메모리 제한을 초과하게 될 경우 해시 테이블을 Robin Hood 모드로 전환합니다. 디스크 유출 임계값에 도달하면 해시 테이블을 해당 모드로 재구성하여 메모리 사용량을 절반으로 줄입니다."}]}]} />
+
+해시 조인(Hash join)이 원래라면 디스크로 유출(spill)되거나 `MEMORY_LIMIT_EXCEEDED`로 실패할 상황에서도 메모리 내에서 처리를 계속하여 동일한 결과(result)를 반환할 수 있도록 합니다. 이 설정은 해시 테이블을 여러 파트로 분할하는 해시 조인에 적용됩니다(`hash_join_layout` 참조). 이를 위해 조인은 파트를 Robin Hood 모드로 전환합니다. 이 모드의 파트는 동일한 메모리에 최대 약 1.8배 더 많은 키를 저장할 수 있지만, 조회 속도는 느려질 수 있습니다.
+
+파트를 확장하면 조인이 디스크로 유출되거나(`max_bytes_before_external_join` 및 `max_bytes_ratio_before_external_join` 참조) 쿼리의 메모리 제한(`max_memory_usage` 또는 사용자나 서버의 제한)을 초과하게 되는 경우, 파트는 확장하는 대신 Robin Hood 모드로 전환됩니다. 그럼에도 조인이 디스크 유출 임계값(spill threshold)에 도달하면, 그것만으로 메모리 내에서 처리를 계속할 수 있는 경우 먼저 파트를 Robin Hood 모드로 재구성하여 메모리 사용량을 절반으로 줄입니다. 재구성되지 않은 파트는 다음에 확장될 때 전환됩니다.
+
+`enable_robin_hood_hash_for_joins`가 활성화되어 있으면 이 설정은 아무런 효과가 없습니다. 두 설정이 모두 비활성화되어 있으면 파트는 Robin Hood 모드로 전환되지 않습니다.
 
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 
