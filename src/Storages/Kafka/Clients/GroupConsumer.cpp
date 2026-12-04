@@ -994,9 +994,11 @@ void GroupConsumer::sendFetches(Clock::time_point now)
     struct Draft
     {
         BrokerAddress address;
-        /// Topic -> the partitions of it to fetch.
-        std::map<String, Protocol::FetchTopic> topics;
+        /// The partitions to fetch, in the order of `partitions`: by the topic and by the number.
         std::vector<FetchedPartition> fetched;
+        /// What to ask about each of them, and the id of its topic.
+        std::vector<Protocol::FetchPartition> asked;
+        std::vector<TopicID> topic_ids;
     };
     std::map<Int32, Draft> drafts;
 
@@ -1036,15 +1038,13 @@ void GroupConsumer::sendFetches(Clock::time_point now)
 
         auto & draft = drafts[source];
         draft.address = partition.read_replica ? partition.read_replica->address : partition.leader->address;
-        auto & topic = draft.topics[tp.topic];
-        topic.name = tp.topic;
-        topic.topic_id = partition.leader->topic_id;
         Protocol::FetchPartition fetch_partition;
         fetch_partition.partition = tp.partition;
         fetch_partition.current_leader_epoch = partition.leader->leader_epoch;
         fetch_partition.fetch_offset = partition.fetch_offset;
         fetch_partition.partition_max_bytes = config.max_partition_fetch_bytes;
-        topic.partitions.push_back(fetch_partition);
+        draft.asked.push_back(fetch_partition);
+        draft.topic_ids.push_back(partition.leader->topic_id);
         draft.fetched.push_back({tp, partition.fetch_offset, partition.seek_epoch});
     }
 
@@ -1066,31 +1066,42 @@ void GroupConsumer::sendFetches(Clock::time_point now)
             request.max_bytes = config.fetch_max_bytes;
             request.isolation_level = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted ? 1 : 0;
             request.rack_id = config.client_rack;
-            for (auto & [name, topic] : draft.topics)
-            {
-                if (Protocol::FetchRequest::usesTopicIds(version) && topic.topic_id.isZero())
-                    throw Exception(ErrorKind::Protocol, "The broker wants topic ids in fetch requests, but the metadata has none for '{}'", name);
-                request.topics.push_back(std::move(topic));
-            }
 
             /// A broker fills the partitions of a request in their order until the size of the fetch is used up,
             /// and it returns a batch that is larger than the size for a partition only to the first partition
-            /// that has data. So a request starts with another topic and with another partition of a topic than
-            /// the previous one, as in librdkafka. Otherwise the partitions at the end of the order would wait
-            /// until the ones at the start have nothing to return, and under a constant load it is forever.
-            const size_t rotation = fetcher.rotation++;
-            std::rotate(
-                request.topics.begin(),
-                request.topics.begin() + static_cast<std::ptrdiff_t>(rotation % request.topics.size()),
-                request.topics.end());
-            for (auto & topic : request.topics)
-                std::rotate(
-                    topic.partitions.begin(),
-                    topic.partitions.begin() + static_cast<std::ptrdiff_t>(rotation % topic.partitions.size()),
-                    topic.partitions.end());
+            /// that has data. So a request starts with the partition after the one that the previous request
+            /// started with, and goes around all of them, as in librdkafka: every partition is the first one in
+            /// its turn, whatever the topics and the numbers of their partitions are. Otherwise the partitions
+            /// at the end of the order would wait until the ones at the start have nothing to return, and under
+            /// a constant load it is forever.
+            size_t start = 0;
+            if (fetcher.last_start)
+            {
+                const auto next = std::find_if(draft.fetched.begin(), draft.fetched.end(),
+                    [&](const FetchedPartition & fetched) { return fetched.partition > *fetcher.last_start; });
+                if (next != draft.fetched.end())
+                    start = static_cast<size_t>(next - draft.fetched.begin());
+            }
+
+            /// The partitions of a topic that the start divides are two entries of the request.
+            for (size_t i = 0; i < draft.fetched.size(); ++i)
+            {
+                const size_t index = (start + i) % draft.fetched.size();
+                const String & name = draft.fetched[index].partition.topic;
+                if (request.topics.empty() || request.topics.back().name != name)
+                {
+                    if (Protocol::FetchRequest::usesTopicIds(version) && draft.topic_ids[index].isZero())
+                        throw Exception(ErrorKind::Protocol, "The broker wants topic ids in fetch requests, but the metadata has none for '{}'", name);
+                    auto & topic = request.topics.emplace_back();
+                    topic.name = name;
+                    topic.topic_id = draft.topic_ids[index];
+                }
+                request.topics.back().partitions.push_back(draft.asked[index]);
+            }
 
             fetcher.pending = connection.sendRequest(request, requestDeadline());
             fetcher.sent_at = Clock::now();
+            fetcher.last_start = draft.fetched[start].partition;
             fetcher.fetched = std::move(draft.fetched);
             for (const auto & fetched : fetcher.fetched)
                 partitions.at(fetched.partition).fetch_in_flight = true;

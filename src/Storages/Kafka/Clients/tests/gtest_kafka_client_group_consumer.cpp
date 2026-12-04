@@ -30,6 +30,7 @@
 #include <map>
 #include <memory>
 #include <thread>
+#include <utility>
 
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
@@ -1090,7 +1091,7 @@ TEST(KafkaClientGroupConsumer, ReturnsBufferedRecordsInTurnsBetweenThePartitions
     EXPECT_EQ(fetches[1].request.topics[0].partitions[1].fetch_offset, 3);
 }
 
-TEST(KafkaClientGroupConsumer, AFetchStartsWithAnotherPartitionThanThePreviousOne)
+TEST(KafkaClientGroupConsumer, AFetchStartsWithThePartitionAfterTheStartOfThePreviousOne)
 {
     /// A broker fills the partitions in the order of the request until the size of the fetch is used up, and
     /// only the first partition with data gets a batch that is larger than the size for a partition.
@@ -1099,35 +1100,91 @@ TEST(KafkaClientGroupConsumer, AFetchStartsWithAnotherPartitionThanThePreviousOn
     rig.brokers.topics["u"] = {1, 1};
     rig.expectJoin(1, {{"t", {0, 1, 2}}, {"u", {0, 1}}});
 
-    /// Three answers without data, and the fourth request stays without an answer.
+    /// Five answers without data, and the sixth request stays without an answer.
     const std::vector<FetchedData> nothing{
         fetchError("t", 0, BrokerError::NONE),
         fetchError("t", 1, BrokerError::NONE),
         fetchError("t", 2, BrokerError::NONE),
         fetchError("u", 0, BrokerError::NONE),
         fetchError("u", 1, BrokerError::NONE)};
-    for (size_t i = 0; i < 3; ++i)
+    for (size_t i = 0; i < 5; ++i)
         rig.brokers.replyFetch(nothing);
-    for (size_t i = 0; i < 8; ++i)
+    for (size_t i = 0; i < 20; ++i)
         EXPECT_TRUE(rig.poll().empty());
 
+    /// The entries of a request: a topic with its partitions.
     auto order = [](const FetchRequest & request)
     {
         String res;
         for (const auto & topic : request.topics)
         {
             const String name = !topic.name.empty() ? topic.name : (topic.topic_id == topicID("t") ? "t" : "u");
+            String numbers;
             for (const auto & partition : topic.partitions)
-                res += fmt::format("{}{}[{}]", res.empty() ? "" : " ", name, partition.partition);
+                numbers += fmt::format("{}{}", numbers.empty() ? "" : ",", partition.partition);
+            res += fmt::format("{}{}[{}]", res.empty() ? "" : " ", name, numbers);
         }
         return res;
     };
+    /// Every partition is the first one in its turn. The partitions of a topic that the start divides are two
+    /// entries of the request, as in librdkafka.
     const auto fetches = rig.brokers.sent<FetchRequest>();
-    ASSERT_EQ(fetches.size(), 4);
-    EXPECT_EQ(order(fetches[0].request), "t[0] t[1] t[2] u[0] u[1]");
-    EXPECT_EQ(order(fetches[1].request), "u[1] u[0] t[1] t[2] t[0]");
-    EXPECT_EQ(order(fetches[2].request), "t[2] t[0] t[1] u[0] u[1]");
-    EXPECT_EQ(order(fetches[3].request), "u[1] u[0] t[0] t[1] t[2]");
+    ASSERT_EQ(fetches.size(), 6);
+    EXPECT_EQ(order(fetches[0].request), "t[0,1,2] u[0,1]");
+    EXPECT_EQ(order(fetches[1].request), "t[1,2] u[0,1] t[0]");
+    EXPECT_EQ(order(fetches[2].request), "t[2] u[0,1] t[0,1]");
+    EXPECT_EQ(order(fetches[3].request), "u[0,1] t[0,1,2]");
+    EXPECT_EQ(order(fetches[4].request), "u[1] t[0,1,2] u[0]");
+    EXPECT_EQ(order(fetches[5].request), "t[0,1,2] u[0,1]");
+    EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, EveryPartitionIsReadWhenAResponseHasRoomForOnePartition)
+{
+    /// Two topics of two partitions on one broker, all of them with more data than a fetch takes: the broker
+    /// returns a record of the first partition of a request, and nothing of the other ones.
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1};
+    rig.brokers.topics["u"] = {1, 1};
+    rig.expectJoin(1, {{"t", {0, 1}}, {"u", {0, 1}}});
+
+    /// The response refers to the records that the closure owns.
+    rig.brokers.always<FetchRequest>([records = std::make_shared<String>()](const FetchRequest & request)
+    {
+        FetchResponse response;
+        bool has_room = true;
+        for (const auto & asked_topic : request.topics)
+        {
+            auto & topic = response.responses.emplace_back();
+            topic.name = asked_topic.name;
+            topic.topic_id = asked_topic.topic_id;
+            for (const auto & asked : asked_topic.partitions)
+            {
+                FetchPartitionResponse partition;
+                partition.partition_index = asked.partition;
+                partition.high_watermark = asked.fetch_offset + 100;
+                partition.last_stable_offset = partition.high_watermark;
+                partition.log_start_offset = 0;
+                if (std::exchange(has_room, false))
+                {
+                    *records = recordsBlob(asked.fetch_offset, {"x"});
+                    partition.records = *records;
+                }
+                topic.partitions.push_back(partition);
+            }
+        }
+        return response;
+    });
+
+    Strings read;
+    for (size_t i = 0; i < 100 && read.size() < 8; ++i)
+    {
+        const auto polled = rig.poll();
+        read.insert(read.end(), polled.begin(), polled.end());
+    }
+    EXPECT_EQ(read, (Strings{
+        "t[0]@0=x", "t[1]@0=x", "u[0]@0=x", "u[1]@0=x",
+        "t[0]@1=x", "t[1]@1=x", "u[0]@1=x", "u[1]@1=x"}));
     EXPECT_TRUE(rig.errors.empty());
 }
 
