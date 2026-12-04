@@ -6817,8 +6817,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 /// Resolve array join node in scope
 void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
 {
+    /// The table expression of the ARRAY JOIN is already resolved, see `resolveQueryJoinTreeNode`.
     auto & array_join_node_typed = array_join_node->as<ArrayJoinNode &>();
-    resolveQueryJoinTreeNode(array_join_node_typed.getTableExpressionNode(), scope, expressions_visitor);
 
     std::unordered_set<String> array_join_column_names;
 
@@ -7204,7 +7204,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
     auto & join_node_typed = join_node->as<JoinNode &>();
 
-    resolveQueryJoinTreeNode(join_node_typed.getLeftTableExpressionNode(), scope, expressions_visitor);
+    /// The left table expression is already resolved, see `resolveQueryJoinTreeNode`.
     resolveQueryJoinTreeNode(join_node_typed.getRightTableExpressionNode(), scope, expressions_visitor);
 
     if (isCorrelatedQueryOrUnionNode(join_node_typed.getLeftTableExpressionNode()))
@@ -7890,6 +7890,53 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
 {
     checkStackSize();
 
+    auto is_join_or_array_join = [](const QueryTreeNodePtr & node)
+    {
+        auto node_type = node->getNodeType();
+        return node_type == QueryTreeNodeType::JOIN || node_type == QueryTreeNodeType::ARRAY_JOIN;
+    };
+
+    if (!is_join_or_array_join(join_tree_node))
+    {
+        resolveQueryJoinTreeNodeImpl(join_tree_node, scope, expressions_visitor);
+        return;
+    }
+
+    /** A chain of JOINs is a left-deep tree: `t1 JOIN t2 JOIN t3` is `JOIN(JOIN(t1, t2), t3)`,
+      * and the same holds for ARRAY JOIN, whose table expression is its input.
+      * The input of such a node is resolved before anything else is done with the node, so instead of
+      * recursing into it, walk down the left side of the tree and resolve the nodes from the deepest one upwards.
+      * The order of resolution is the same as with the recursion, but the stack depth does not depend
+      * on the number of JOINs in the chain. Otherwise a query with about a thousand of JOINs fails
+      * with `TOO_DEEP_RECURSION`.
+      *
+      * The pointers remain valid: resolving a node can replace the node itself in the tree,
+      * but it does not replace the nodes above it.
+      */
+    VectorWithMemoryTracking<QueryTreeNodePtr *> nodes_to_resolve;
+    for (auto * node = &join_tree_node;;)
+    {
+        nodes_to_resolve.push_back(node);
+
+        if (auto * join_node = (*node)->as<JoinNode>())
+            node = &join_node->getLeftTableExpressionNode();
+        else if (auto * array_join_node = (*node)->as<ArrayJoinNode>())
+            node = &array_join_node->getTableExpressionNode();
+        else
+            break;
+    }
+
+    for (auto it = nodes_to_resolve.rbegin(); it != nodes_to_resolve.rend(); ++it)
+        resolveQueryJoinTreeNodeImpl(**it, scope, expressions_visitor);
+}
+
+/** Resolve a single node of the query join tree.
+  *
+  * If the node is a JOIN or an ARRAY JOIN, its left table expression (the table expression of an ARRAY JOIN)
+  * must be already resolved, see `resolveQueryJoinTreeNode`.
+  */
+void QueryAnalyzer::resolveQueryJoinTreeNodeImpl(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
+{
     auto from_node_type = join_tree_node->getNodeType();
 
     auto try_get_original_cte_node = [this](const QueryTreeNodePtr & node) -> QueryTreeNodePtr
