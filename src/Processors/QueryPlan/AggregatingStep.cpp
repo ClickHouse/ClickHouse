@@ -1004,7 +1004,7 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 for (size_t stream = 0; stream < num_streams; ++stream)
                 {
                     auto scatter_transform = std::make_shared<BufferedShardByHashTransform>(
-                        stream_header, num_shards, key_columns, sorting_columns);
+                        stream_header, num_shards, key_columns, sorting_columns, max_block_size);
                     connect(*ports[stream], scatter_transform->getInputs().front());
                     for (auto & output : scatter_transform->getOutputs())
                         scatter_outputs.push_back(&output);

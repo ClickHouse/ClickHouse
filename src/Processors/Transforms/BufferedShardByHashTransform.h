@@ -23,6 +23,12 @@ namespace DB
 /// `max_pending_pieces`. So a scatter holds at most `max_pending_pieces` input chunks, plus the chunk parked in
 /// each output port.
 ///
+/// An input chunk with more than `max_block_size` rows is split in slices of at most `max_block_size` rows, and
+/// every slice is treated as a separate input chunk (its last row is a bound as well, because the stream is
+/// sorted). This matters for chunks that are much larger than they look, such as the output of `ARRAY JOIN` with
+/// lazily replicated columns: the merges materialize the replicated sort columns of every piece they consume, so
+/// without slicing, one compact input chunk could expand into a piece of arbitrary size there.
+///
 /// Back-pressure alone would deadlock here, because a sorted merge is a selective consumer: it cannot emit
 /// anything until it has a head row from every input, so it can stop pulling from one scatter while it waits
 /// for another. Example: stream 1 is in a long run of a key of shard A, so scatter 1 blocks on A's full port;
@@ -53,7 +59,8 @@ public:
         SharedHeader header,
         size_t num_shards_,
         ColumnNumbers key_columns_,
-        ColumnNumbers sorting_columns_);
+        ColumnNumbers sorting_columns_,
+        size_t max_block_size_);
 
     String getName() const override { return "BufferedShardByHashTransform"; }
 
@@ -61,15 +68,20 @@ public:
     void work() override;
 
 private:
-    void splitInputChunk();
+    void splitNextSlice();
+    void dropInputChunk();
+    bool allOutputsFinished() const;
     Chunk makeMarker() const;
 
     size_t num_shards;
     ColumnNumbers key_columns;
     ColumnNumbers sorting_columns;
+    size_t max_block_size;
 
-    /// Input chunk that was pulled in prepare() and will be split in work().
+    /// Input chunk that was pulled in prepare() and is split in work(), one slice of at most `max_block_size`
+    /// rows at a time, starting at `input_chunk_offset`.
     Chunk input_chunk;
+    size_t input_chunk_offset = 0;
     bool has_input_chunk = false;
 
     /// Pieces of the input chunks that are not pushed yet, for each shard, at most one per input chunk. A new input
@@ -85,7 +97,7 @@ private:
     /// larger value costs little memory in practice: on parts with a single key each, 16 was as fast as 64 and ten
     /// times faster than 1, with the same peak memory.
     static constexpr size_t max_pending_pieces = 16;
-    /// The number of the last input chunk that was split.
+    /// The number of the last input slice that was split. Below, "the current input chunk" means that slice.
     size_t current_chunk_number = 0;
     /// Whether the shard got rows from the current input chunk.
     VectorWithMemoryTracking<char> has_rows_in_current_chunk;

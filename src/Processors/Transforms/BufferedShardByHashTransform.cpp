@@ -5,6 +5,8 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/MapToRange.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -12,17 +14,34 @@ BufferedShardByHashTransform::BufferedShardByHashTransform(
     SharedHeader header,
     size_t num_shards_,
     ColumnNumbers key_columns_,
-    ColumnNumbers sorting_columns_)
+    ColumnNumbers sorting_columns_,
+    size_t max_block_size_)
     : IProcessor(InputPorts{header}, OutputPorts{num_shards_, header})
     , num_shards(num_shards_)
     , key_columns(std::move(key_columns_))
     , sorting_columns(std::move(sorting_columns_))
+    , max_block_size(std::max<size_t>(max_block_size_, 1))
     , queues(num_shards)
     , has_rows_in_current_chunk(num_shards, 0)
     , bound_sent(num_shards, 0)
 {
     chassert(num_shards > 0);
     chassert(!sorting_columns.empty());
+}
+
+bool BufferedShardByHashTransform::allOutputsFinished() const
+{
+    for (const auto & output : outputs)
+        if (!output.isFinished())
+            return false;
+    return true;
+}
+
+void BufferedShardByHashTransform::dropInputChunk()
+{
+    input_chunk = {};
+    input_chunk_offset = 0;
+    has_input_chunk = false;
 }
 
 Chunk BufferedShardByHashTransform::makeMarker() const
@@ -51,14 +70,10 @@ IProcessor::Status BufferedShardByHashTransform::prepare()
 
     if (all_finished)
     {
-        input_chunk = {};
-        has_input_chunk = false;
+        dropInputChunk();
         input.close();
         return Status::Finished;
     }
-
-    if (has_input_chunk)
-        return Status::Ready;
 
     /// Push the oldest pending piece of every shard whose port can take it.
     shard = 0;
@@ -75,7 +90,7 @@ IProcessor::Status BufferedShardByHashTransform::prepare()
         ++shard;
     }
 
-    if (input.isFinished())
+    if (!has_input_chunk && input.isFinished())
     {
         /// Finishing an output tells its merge that nothing smaller will come from this stream, so it does not
         /// need markers any more. A chunk parked in the port is still pulled by the merge before it sees the end.
@@ -125,8 +140,9 @@ IProcessor::Status BufferedShardByHashTransform::prepare()
     if (blocked)
         return Status::PortFull;
 
-    /// Read the next chunk if some shard can take data now.
-    input.setNeeded();
+    /// Split the next slice of the current input chunk, or read the next chunk, if some shard can take data now.
+    if (!has_input_chunk)
+        input.setNeeded();
 
     bool any_output_can_push = false;
     for (const auto & output : outputs)
@@ -142,29 +158,55 @@ IProcessor::Status BufferedShardByHashTransform::prepare()
     if (!any_output_can_push)
         return Status::PortFull;
 
+    if (has_input_chunk)
+        return Status::Ready;
+
     if (!input.hasData())
         return Status::NeedData;
 
     input_chunk = input.pull();
+    input_chunk_offset = 0;
     has_input_chunk = true;
     return Status::Ready;
 }
 
 void BufferedShardByHashTransform::work()
 {
-    splitInputChunk();
-    input_chunk = {};
-    has_input_chunk = false;
+    /// A downstream `LIMIT` or a cancellation can finish every output between `prepare` and `work`. Do not hash and
+    /// scatter a chunk that nobody will consume; the next `prepare` finishes the processor.
+    if (allOutputsFinished())
+    {
+        dropInputChunk();
+        return;
+    }
+
+    splitNextSlice();
+    if (input_chunk_offset >= input_chunk.getNumRows())
+        dropInputChunk();
 }
 
-void BufferedShardByHashTransform::splitInputChunk()
+void BufferedShardByHashTransform::splitNextSlice()
 {
-    const size_t num_rows = input_chunk.getNumRows();
-    if (num_rows == 0)
+    const size_t chunk_rows = input_chunk.getNumRows();
+    if (input_chunk_offset >= chunk_rows)
         return;
 
+    const size_t offset = input_chunk_offset;
+    const size_t num_rows = std::min(max_block_size, chunk_rows - offset);
+    input_chunk_offset += num_rows;
+
     const auto & header = getInputs().front().getHeader();
-    auto columns = input_chunk.detachColumns();
+    Columns columns;
+    if (offset == 0 && num_rows == chunk_rows)
+    {
+        columns = input_chunk.detachColumns();
+    }
+    else
+    {
+        columns.reserve(input_chunk.getNumColumns());
+        for (const auto & column : input_chunk.getColumns())
+            columns.push_back(column->cut(offset, num_rows));
+    }
 
     /// Compute a composite 32-bit hash over all key columns into a reusable buffer.
     hash_buffer.assign(num_rows, WEAK_HASH32_INITIAL_VALUE);
