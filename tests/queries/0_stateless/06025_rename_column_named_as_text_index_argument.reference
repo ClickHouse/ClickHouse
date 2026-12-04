@@ -1,0 +1,6 @@
+s	text(tokenizer = \'splitByNonAlpha\')
+1	1
+tokenizer	text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(tokenizer), postprocessor = upper(tokenizer))
+1	a
+s	text(tokenizer = \'splitByNonAlpha\', preprocessor = p)
+1

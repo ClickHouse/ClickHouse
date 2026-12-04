@@ -38,6 +38,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -1429,7 +1430,25 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_visitor.visit(index.definition_ast);
+            {
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                ASTPtr expression = declaration.getExpression();
+                rename_visitor.visit(expression);
+
+                /// The name of a named argument of the index type, such as `tokenizer` of a `text` index, is not a column.
+                auto index_type = declaration.getType();
+                if (index_type && index_type->arguments)
+                {
+                    for (auto argument : index_type->arguments->children)
+                    {
+                        const auto * function = argument->as<ASTFunction>();
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2
+                            && function->arguments->children[0]->as<ASTIdentifier>())
+                            argument = function->arguments->children[1];
+                        rename_visitor.visit(argument);
+                    }
+                }
+            }
         }
     }
     else if (type == MODIFY_SQL_SECURITY)

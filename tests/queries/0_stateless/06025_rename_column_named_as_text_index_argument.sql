@@ -1,0 +1,31 @@
+-- `RENAME COLUMN` renames the column in the values of the arguments of a `text` index, but not the names of the arguments.
+
+SET enable_full_text_index = 1;
+
+DROP TABLE IF EXISTS tab;
+
+CREATE TABLE tab (id UInt64, s String, tokenizer UInt64, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha')) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab VALUES (1, 'foo bar', 1), (2, 'baz', 2);
+ALTER TABLE tab RENAME COLUMN tokenizer TO tk;
+DETACH TABLE tab;
+ATTACH TABLE tab;
+SELECT expr, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
+SELECT id, tk FROM tab WHERE hasToken(s, 'foo');
+DROP TABLE tab;
+
+CREATE TABLE tab (id UInt64, s String, preprocessor String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s), postprocessor = upper(s))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab VALUES (1, 'Foo Bar', 'a'), (2, 'Baz', 'b');
+ALTER TABLE tab RENAME COLUMN preprocessor TO p;
+ALTER TABLE tab RENAME COLUMN s TO tokenizer;
+DETACH TABLE tab;
+ATTACH TABLE tab;
+SELECT expr, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
+SELECT id, p FROM tab WHERE hasToken(tokenizer, 'Foo');
+DROP TABLE tab;
+
+CREATE TABLE tab (id UInt64, s String, preprocessor String ALIAS lower(s), INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = preprocessor)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO tab VALUES (1, 'Foo Bar'), (2, 'Baz');
+ALTER TABLE tab RENAME COLUMN preprocessor TO p;
+SELECT expr, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
+SELECT id FROM tab WHERE hasToken(s, 'foo');
+DROP TABLE tab;
