@@ -1738,6 +1738,7 @@ ContextData::ContextData(const ContextData &o) :
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
     totals_without_storage_access(o.totals_without_storage_access),
+    allow_expressions_in_input_data(o.allow_expressions_in_input_data),
     temp_data_on_disk(o.temp_data_on_disk),
     classifier(o.classifier),
     is_metadata_query(o.is_metadata_query),
@@ -3433,6 +3434,12 @@ std::shared_ptr<ContextTimeSeriesTagsCollector> Context::getTimeSeriesTagsCollec
 std::shared_ptr<const ContextTimeSeriesTagsCollector> Context::getTimeSeriesTagsCollector() const
 {
     return const_cast<Context *>(this)->getTimeSeriesTagsCollector();
+}
+
+bool Context::hasTimeSeriesTagsCollector() const
+{
+    SharedLockGuard lock(mutex);
+    return time_series_tags_collector != nullptr;
 }
 
 
