@@ -263,10 +263,9 @@ public:
 private:
     /// How many samples `deserialize` reserves before reading the data. Bigger buffers grow while they are read.
     static constexpr size_t MAX_SAMPLES_TO_RESERVE = compacting ? 65536 : 4096;
-    /// A buffer of at most this many sorted runs is sorted by merging them into another buffer, a buffer of more runs in place.
+    /// A buffer of at most this many sorted runs, or of runs `MIN_AVERAGE_RUN_LENGTH` long on average, is sorted by merging them into another buffer.
+    /// More runs that alternate in short stretches are sorted in place, because merging them in pairs takes memory for another copy.
     static constexpr size_t MAX_RUNS_TO_MERGE_INTO = 16;
-    /// More runs than this are merged in pairs, because taking the runs one stretch at a time costs time linear in their number.
-    static constexpr size_t MAX_RUNS_TO_MERGE_BY_STRETCHES = 64;
     /// Runs that alternate in stretches shorter than this on average are merged in pairs; checked every `STRETCHES_PER_CHECK` stretches.
     static constexpr size_t MIN_AVERAGE_STRETCH_LENGTH = 4;
     static constexpr size_t STRETCHES_PER_CHECK = 64;
@@ -561,12 +560,13 @@ private:
     };
     using Runs = absl::InlinedVector<Run, MAX_RUNS_TO_MERGE_INTO>;
 
-    /// Collects the sorted part and the sorted runs of the tail; returns false if there are more than `MAX_RUNS_TO_MERGE_INTO` runs.
+    /// Collects the sorted part and the sorted runs of the tail; returns false if there are more than `MAX_RUNS_TO_MERGE_INTO` runs
+    /// and they are shorter than `MIN_AVERAGE_RUN_LENGTH` on average.
     bool findRuns(Runs & runs, bool & has_duplicates) const
     {
         runs.clear();
         has_duplicates = false;
-        return appendRuns(runs, has_duplicates, MAX_RUNS_TO_MERGE_INTO + 1);
+        return appendRuns(runs, has_duplicates, std::max(MAX_RUNS_TO_MERGE_INTO + 1, buffer.size() / MIN_AVERAGE_RUN_LENGTH + 1));
     }
 
     /// Appends the sorted part and the sorted runs of the tail to `runs`; returns false if that makes more than `max_runs` runs.
@@ -626,7 +626,8 @@ private:
 
     /// Writes the samples of the runs to the empty `dst` sorted and deduplicated. The run with the smallest next timestamp gives its samples
     /// up to the next timestamp of the other runs at once; runs that alternate in short stretches (e.g. with shared timestamps) are merged in pairs.
-    static void mergeRunsInto(Runs & runs, Buffer & dst, bool has_duplicates)
+    /// Without `in_pairs` such runs are left to the caller: false is returned and `dst` holds no result.
+    static bool mergeRunsInto(Runs & runs, Buffer & dst, bool has_duplicates, bool in_pairs = true)
     {
         size_t total = 0;
         for (const auto & run : runs)
@@ -635,14 +636,17 @@ private:
         Sample * const out_begin = dst.data();
         Sample * out = out_begin;
 
+        /// The runs are kept in a heap with the smallest next timestamp on top, so a stretch costs time logarithmic in the number of runs.
         auto earlier = [](const Run & lhs, const Run & rhs) { return lhs.begin->first < rhs.begin->first; };
-        ::sort(runs.begin(), runs.end(), earlier);
+        auto later = [&](const Run & lhs, const Run & rhs) { return earlier(rhs, lhs); };
+        std::make_heap(runs.begin(), runs.end(), later);
         size_t stretches = 0;
         const Sample * window_begin = out;
-        while (runs.size() > 2 && runs.size() <= MAX_RUNS_TO_MERGE_BY_STRETCHES)
+        while (runs.size() > 2)
         {
-            Run run = runs.front();
-            const TimestampType next = runs[1].begin->first;
+            std::pop_heap(runs.begin(), runs.end(), later);
+            Run & run = runs.back();
+            const TimestampType next = runs.front().begin->first;
             const Sample * stop = run.begin + 1;
             if (stop != run.end && stop->first <= next)
                 stop = gallop(stop, run.end, [&](const Sample & sample) { return sample.first <= next; });
@@ -655,23 +659,24 @@ private:
             out = std::copy(run.begin, stop, out);
             run.begin = stop;
             if (run.begin == run.end)
-                runs.erase(runs.begin());
+                runs.pop_back();
             else
-            {
-                size_t pos = 0;
-                for (; pos + 1 < runs.size() && !earlier(run, runs[pos + 1]); ++pos)
-                    runs[pos] = runs[pos + 1];
-                runs[pos] = run;
-            }
+                std::push_heap(runs.begin(), runs.end(), later);
             if (++stretches % STRETCHES_PER_CHECK == 0)
             {
                 if (static_cast<size_t>(out - window_begin) < STRETCHES_PER_CHECK * MIN_AVERAGE_STRETCH_LENGTH)
+                {
+                    if (!in_pairs)
+                        return false;
                     break;
+                }
                 window_begin = out;
             }
         }
 
         /// The rest is merged without looking at the samples written so far, so its first sample may repeat the last one.
+        /// The runs are merged in the order of their next timestamps, so the stretches grow from level to level.
+        ::sort(runs.begin(), runs.end(), earlier);
         Sample * const rest_begin = out;
         out = runs.size() == 1 ? std::copy(runs.front().begin, runs.front().end, out) : mergeInPairs(runs, out);
         if (rest_begin != out_begin && rest_begin != out && rest_begin[-1].first == rest_begin->first)
@@ -679,6 +684,7 @@ private:
         dst.resize(out - out_begin);
         if (has_duplicates)
             deduplicateSorted(dst);
+        return true;
     }
 
     /// Writes the samples of the runs to `out` sorted, merging adjacent runs in pairs level by level between `out` and a temporary buffer.
@@ -806,8 +812,8 @@ private:
             if (findRuns(runs, has_duplicates))
             {
                 sorted_buffer.reserve(buffer.size());
-                mergeRunsInto(runs, sorted_buffer, has_duplicates);
-                return sorted_buffer;
+                if (mergeRunsInto(runs, sorted_buffer, has_duplicates, /* in_pairs = */ runs.size() <= MAX_RUNS_TO_MERGE_INTO + 1))
+                    return sorted_buffer;
             }
         }
         sorted_buffer = buffer;
@@ -857,17 +863,22 @@ private:
 
     void NO_INLINE compact(size_t count)
     {
-        /// When the sorted part alone needs a bigger buffer, a few runs are merged right into it, which costs about as much as growing.
-        Runs runs;
-        bool has_duplicates = false;
-        if (unsorted_begin + count > buffer.capacity() / 2 && findRuns(runs, has_duplicates))
+        /// When the sorted part alone needs a bigger buffer, a few runs or long runs are merged right into it, which costs about as much as growing.
+        if (unsorted_begin + count > buffer.capacity() / 2)
         {
-            Buffer merged;
-            merged.reserve(std::max(buffer.capacity() * 2, buffer.size() + count));
-            mergeRunsInto(runs, merged, has_duplicates);
-            buffer = std::move(merged);
-            unsorted_begin = NO_UNSORTED;
-            return;
+            Runs runs;
+            bool has_duplicates = false;
+            if (findRuns(runs, has_duplicates))
+            {
+                Buffer merged;
+                merged.reserve(std::max(buffer.capacity() * 2, buffer.size() + count));
+                if (mergeRunsInto(runs, merged, has_duplicates, /* in_pairs = */ runs.size() <= MAX_RUNS_TO_MERGE_INTO + 1))
+                {
+                    buffer = std::move(merged);
+                    unsorted_begin = NO_UNSORTED;
+                    return;
+                }
+            }
         }
 
         sort();
