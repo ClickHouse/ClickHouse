@@ -213,6 +213,25 @@ namespace
                 quoteString(file_name));
     }
 
+    /// Reads a member from a downloaded pack. The read outlives `readPackedMember` and can outlive the pack's release,
+    /// so the buffer holds a reference to the file.
+    class ReadBufferFromPackDownload final : public ReadBufferFromFileDecorator
+    {
+    public:
+        ReadBufferFromPackDownload(
+            std::shared_ptr<const TemporaryDataRawFile> file_, std::unique_ptr<SeekableReadBuffer> impl_, const String & file_name_)
+            : ReadBufferFromFileDecorator(std::move(impl_), file_name_)
+            , file(std::move(file_))
+        {
+        }
+
+        /// Members are destroyed before the base class: close the reader before `file` can remove the temporary file under it.
+        ~ReadBufferFromPackDownload() override { impl.reset(); }
+
+    private:
+        std::shared_ptr<const TemporaryDataRawFile> file;
+    };
+
     void writeDataFileAndCopiesToArchive(
         IArchiveWriter & archive_writer, const IBackupWriter & writer, const BackupFileInfo & info, const BackupEntryPtr & entry)
     {
@@ -1098,6 +1117,24 @@ void BackupImpl::readBackupMetadata()
                 params.download_packs ? "there is no temporary data" : "downloading is off for this reader");
         loadPackIndexes();
         checkPacksMatchManifest(declared_packed_files);
+
+        /// Restore reads each file name once, and byte-identical files share one member, so a pack's expected reads
+        /// are counted by file name, not by member.
+        if (!pack_downloads.slots.empty())
+        {
+            for (const auto & [_, size_and_checksum] : file_names)
+            {
+                auto info_it = file_infos.find(size_and_checksum);
+                if (info_it == file_infos.end())
+                    continue;
+                auto member_it = packs.member_locations.find(info_it->second.data_file_name);
+                if (member_it == packs.member_locations.end())
+                    continue;
+                auto & pack_download = pack_downloads.slots[member_it->second.pack_id];
+                std::lock_guard pack_lock{pack_download.mutex};
+                ++pack_download.reads_left;
+            }
+        }
     }
 
     uncompressed_size = size_of_entries + metadata_in.count();
@@ -1623,17 +1660,23 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
     const String pack_object = getBackupPackObjectName(member.pack_id);
 
     /// On object storage a request costs more than its bytes: the first reader downloads the whole pack under its mutex
-    /// (concurrent readers wait), and every member is read from the temporary file. A failed download is not retried.
-    const TemporaryDataRawFile * file = nullptr;
+    /// (concurrent readers wait), and every member is read from the temporary file. The file is released after the
+    /// pack's last expected read; a failed download is not retried, and a read after the release is not downloaded again.
+    std::shared_ptr<const TemporaryDataRawFile> file;
     if (pack_download)
     {
         std::lock_guard pack_lock{pack_download->mutex};
-        if (!pack_download->file && !pack_download->failed)
+        if (!pack_download->file && !pack_download->failed && !pack_download->released)
         {
             pack_download->file = downloadPack(pack_object, *pack_download);
             pack_download->failed = !pack_download->file;
         }
-        file = pack_download->file.get();
+        file = pack_download->file;
+        if (pack_download->reads_left > 0 && --pack_download->reads_left == 0)
+        {
+            pack_download->file.reset();
+            pack_download->released = true;
+        }
     }
 
     if (!file)
@@ -1642,7 +1685,7 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
     /// The decorator does not forward `viewMember`'s bound; without it a remote temporary file gets an open-ended read.
     auto raw = file->read(member.size);
     raw->setReadUntilPosition(member.offset + member.size);
-    auto in = std::make_unique<ReadBufferFromFileDecorator>(std::move(raw), pack_object);
+    auto in = std::make_unique<ReadBufferFromPackDownload>(std::move(file), std::move(raw), pack_object);
     return PackedFilesReader::viewMember(std::move(in), pack_object, member.offset, member.size);
 }
 

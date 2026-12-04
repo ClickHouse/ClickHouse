@@ -179,13 +179,15 @@ private:
         UInt64 size = 0;
     };
 
-    /// A pack object downloaded whole on its first read, kept until the backup is destroyed.
+    /// A pack object downloaded whole on its first read, kept until its last expected read.
     struct PackDownload
     {
         UInt64 size = 0; /// Of the pack object, set when the pack indexes are loaded.
         std::mutex mutex;
-        std::unique_ptr<TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
+        std::shared_ptr<const TemporaryDataRawFile> file TSA_GUARDED_BY(mutex); /// Null until a download succeeds.
         bool failed TSA_GUARDED_BY(mutex) = false; /// The download failed: the pack's members are read from the backup.
+        size_t reads_left TSA_GUARDED_BY(mutex) = 0; /// Reads expected before `file` is released.
+        bool released TSA_GUARDED_BY(mutex) = false; /// `file` was released: later reads go to the backup.
     };
 
     /// Pack objects of a packed backup. Empty for other layouts.

@@ -21,3 +21,7 @@ object-storage disk downloads packs	1
 RESTORED
 over the limit identical
 over the limit downloads packs	0
+BACKUP_CREATED
+RESTORED
+released packs identical
+released packs all downloaded	1	1
