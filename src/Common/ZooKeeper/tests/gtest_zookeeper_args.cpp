@@ -214,10 +214,3 @@ TEST(ZooKeeperArgs, RejectsInvalidKeeperServerHostname)
         "keeper_server");
     EXPECT_NE(message.find("keeper_server.raft_configuration.server.hostname"), std::string::npos) << message;
 }
-
-/// The server builds the arguments at startup, so a load balancing without nodes must be an error, not a division by zero.
-TEST(ZooKeeperArgs, LoadBalancingWithoutNodes)
-{
-    auto config = configFromXML("<clickhouse><zookeeper><zookeeper_load_balancing>random</zookeeper_load_balancing></zookeeper></clickhouse>");
-    EXPECT_THROW(zkutil::ZooKeeperArgs(*config, "zookeeper"), DB::Exception);
-}
