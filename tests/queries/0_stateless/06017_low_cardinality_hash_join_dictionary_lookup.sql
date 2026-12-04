@@ -49,6 +49,7 @@ SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_
 SELECT 'packed_all_inner', (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_lc ALL INNER JOIN lcd_r_lc USING (k)) = (SELECT (count(), sum(cityHash64(toString(k))), sum(v), sum(w)) FROM lcd_l_pl ALL INNER JOIN lcd_r_pl USING (k));
 SELECT 'packed_all_right', (SELECT (count(), sum(cityHash64(toString(k))), sum(ifNull(v, 0)), sum(ifNull(w, 0))) FROM lcd_l_lc ALL RIGHT JOIN lcd_r_lc USING (k)) = (SELECT (count(), sum(cityHash64(toString(k))), sum(ifNull(v, 0)), sum(ifNull(w, 0))) FROM lcd_l_pl ALL RIGHT JOIN lcd_r_pl USING (k));
 SELECT 'packed_anti_left', (SELECT (count(), sum(cityHash64(toString(k))), sum(v)) FROM lcd_l_lc ANTI LEFT JOIN lcd_r_lc USING (k) SETTINGS enable_join_runtime_filters = 0) = (SELECT (count(), sum(cityHash64(toString(k))), sum(v)) FROM lcd_l_pl ANTI LEFT JOIN lcd_r_pl USING (k) SETTINGS enable_join_runtime_filters = 0);
+SELECT 'packed_skipped_rows', (SELECT (count(), sum(cityHash64(toString(l.k))), sum(l.v), sum(r.w)) FROM lcd_l_lc AS l ALL LEFT JOIN lcd_r_lc AS r ON l.k = r.k AND l.v % 3 = 0) = (SELECT (count(), sum(cityHash64(toString(l.k))), sum(l.v), sum(r.w)) FROM lcd_l_pl AS l ALL LEFT JOIN lcd_r_pl AS r ON l.k = r.k AND l.v % 3 = 0);
 
 -- C: 40 left keys, so the indexes take one byte, and ASOF joins. The right times are distinct, so each left row has one closest
 -- match.
