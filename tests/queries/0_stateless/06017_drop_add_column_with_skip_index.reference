@@ -2,9 +2,16 @@ wide part, packed index on a JSON subcolumn
 64
 64
 0
+1
 64
 compact part
 10
 10
 0
+1
 10
+wide part, packed index on a JSON subcolumn, CLEAR COLUMN
+64
+64
+0
+1
