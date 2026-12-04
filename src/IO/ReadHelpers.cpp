@@ -763,7 +763,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
 
 
 template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
-void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
+NO_INLINE static void readEscapedStringIntoImplSlow(Vector & s, ReadBuffer & buf)
 {
     while (!buf.eof())
     {
@@ -816,6 +816,30 @@ void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
             }
         }
     }
+}
+
+/// Most fields are short: find their end without calling `find_first_symbols`. The rest is a tail call, so this
+/// function needs no stack frame - with pointer authentication, no return address to sign for every field.
+template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
+void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData())
+    {
+        char * end = buf.position() + std::min<size_t>(buf.available(), 16);
+        for (char * pos = buf.position(); pos < end; ++pos)
+        {
+            if (*pos == '\t' || *pos == '\n')
+            {
+                appendToStringOrVector(s, buf, pos);
+                buf.position() = pos;
+                return;
+            }
+            if (*pos == '\\' || (support_crlf && *pos == '\r'))
+                break;
+        }
+    }
+
+    readEscapedStringIntoImplSlow<Vector, parse_complex_escape_sequence, support_crlf>(s, buf);
 }
 
 template <typename Vector, bool support_crlf>
@@ -2341,13 +2365,8 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();
@@ -2809,5 +2828,13 @@ void readDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { re
 bool tryReadDateTime64AsNumber(DateTime64 & x, UInt32 scale, ReadBuffer & buf) { return readDateTime64AsNumberImpl<bool>(x, scale, buf); }
 void readDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { readDateTime64AsRawValueImpl<void>(x, buf); }
 bool tryReadDateTime64AsRawValue(DateTime64 & x, ReadBuffer & buf) { return readDateTime64AsRawValueImpl<bool>(x, buf); }
+
+bool isDateTimeText(std::string_view text)
+{
+    ReadBufferFromMemory buf(text);
+    DateTime64 value;
+    /// The scale does not change which text is accepted: extra fractional digits are skipped.
+    return tryReadDateTime64Text(value, /* scale */ 0, buf, DateLUT::instance("UTC")) && buf.eof();
+}
 
 }
