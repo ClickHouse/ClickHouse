@@ -247,6 +247,7 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
+        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
         postponed_by_throttler = False
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
