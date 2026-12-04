@@ -54,12 +54,17 @@ StorageSystemReplicas::StorageSystemReplicas(const StorageID & table_id_)
         { "is_leader",                            std::make_shared<DataTypeUInt8>(),    "Whether the replica is the leader. Multiple replicas can be leaders at the same time. "
                                                                                           "A replica can be prevented from becoming a leader using the merge_tree setting replicated_can_become_leader. "
                                                                                           "The leaders are responsible for scheduling background merges. "
-                                                                                          "Note that writes can be performed to any replica that is available and has a session in ZK, regardless of whether it is a leader."},
-        { "can_become_leader",                    std::make_shared<DataTypeUInt8>(),    "Whether the replica can be a leader."},
+                                                                                          "Note that writes can be performed to any replica that is not in read-only mode (see `is_readonly`), regardless of whether it is a leader. "
+                                                                                          "A `SimpleReplicatedMergeTree` replica on read-only disks is not a leader: it does not assign merges and mutations."},
+        { "can_become_leader",                    std::make_shared<DataTypeUInt8>(),    "Whether the replica can be a leader. It cannot if the merge_tree setting replicated_can_become_leader is disabled, "
+                                                                                          "or if it is a `SimpleReplicatedMergeTree` replica on read-only disks."},
         { "is_readonly",                          std::make_shared<DataTypeUInt8>(),    "Whether the replica is in read-only mode. This mode is turned on if the config does not have sections with ClickHouse Keeper, "
-                                                                                          "if an unknown error occurred when reinitializing sessions in ClickHouse Keeper, and during session reinitialization in ClickHouse Keeper."},
+                                                                                          "if an unknown error occurred when reinitializing sessions in ClickHouse Keeper, and during session reinitialization in ClickHouse Keeper. "
+                                                                                          "A `SimpleReplicatedMergeTree` replica is also in read-only mode if its disks are read-only: such a replica has a session with ClickHouse Keeper "
+                                                                                          "and it shows the data that another replica writes to the same storage, but it does not accept writes."},
         { "readonly_start_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The timestamp when the replica transitioned into readonly mode. Null if the replica is not in readonly mode." },
-        { "is_session_expired",                   std::make_shared<DataTypeUInt8>(),    "Whether the session with ClickHouse Keeper has expired. Basically the same as `is_readonly`."},
+        { "is_session_expired",                   std::make_shared<DataTypeUInt8>(),    "Whether the session with ClickHouse Keeper has expired. A replica with an expired session is in read-only mode until the session is reinitialized. "
+                                                                                          "The opposite is not true: a replica can be in read-only mode while its session is valid, see `is_readonly`."},
         { "future_parts",                         std::make_shared<DataTypeUInt32>(),   "The number of data parts that will appear as the result of INSERTs or merges that haven't been done yet."},
         { "parts_to_check",                       std::make_shared<DataTypeUInt32>(),   "The number of data parts in the queue for verification. A part is put in the verification queue if there is suspicion that it might be damaged."},
         { "zookeeper_name",                       std::make_shared<DataTypeString>(),   "The name of the [Zoo]Keeper cluster (possibly auxiliary one) where the table's metadata is stored"},

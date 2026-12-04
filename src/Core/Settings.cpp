@@ -5248,6 +5248,7 @@ The maximum read speed in bytes per second for particular backup on server. Zero
 )", 0) \
     DECLARE(Bool, restore_replicated_merge_tree_to_shared_merge_tree, false, R"(
 Replace table engine from Replicated*MergeTree -> Shared*MergeTree during RESTORE.
+The engines of the `SimpleReplicatedMergeTree` family are not replaced: such a table is restored with its engine.
 
 Cloud default value: `1`.
 )", 0, \

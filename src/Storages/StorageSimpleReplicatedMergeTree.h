@@ -639,8 +639,10 @@ private:
     bool prepareReplacementOfSourceParts(
         const zkutil::ZooKeeperPtr & zookeeper, const String & partition_id, PartEntry & entry, Coordination::Requests & ops) const;
 
-    /// Removes an inserted part that no replica has from the common set of parts along with its blocks for deduplication,
-    /// and increments the `lost_part_count` node, by one transaction.
+    /// Removes an inserted part that no replica is registered as having from the common set of parts along with its blocks
+    /// for deduplication, and increments the `lost_part_count` node, by one transaction. The node of the part is replaced
+    /// with a marker of its range, as `DROP PART` does it: a replica that has fetched the part and has not registered itself yet
+    /// removes the part from its working set and keeps a copy of it in the `detached` directory, see `processDropMarkers`.
     /// Returns false if the node of the part was changed in the meantime (`version` is its version).
     bool removeLostInsertedPart(
         const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, const PartEntry & entry, Int32 version);

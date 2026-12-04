@@ -112,6 +112,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
+    extern const char simple_replicated_merge_tree_pause_before_registering_fetched_part[];
     extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
@@ -1899,6 +1900,23 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
 {
     const String lost_part_count_path = fs::path(zookeeper_path) / "lost_part_count";
 
+    /// The node of the part is replaced with a marker of its range, as `DROP PART` does it. No replica is registered as having the part,
+    /// but a replica can have it nevertheless: it has fetched the part from a replica that was removed afterwards (or that has lost
+    /// the part afterwards), and it has not registered itself yet. Such a replica adds the part to its working set according to
+    /// the common set of parts in memory, which can be obsolete, and nothing but a marker makes a replica remove a part
+    /// that is in its working set, see `processDropMarkers`. Otherwise the replica would show the rows of a part that is not in the table.
+    /// The part is counted as lost, and the data can be inserted again, so the replica does not return the part to the common set.
+    /// But it does not delete the data: it keeps a copy of the part in the `detached` directory.
+    const MergeTreePartInfo marker_info(
+        info.getPartitionId(), info.min_block, info.max_block, MergeTreePartInfo::MAX_LEVEL, MergeTreePartInfo::MAX_BLOCK_NUMBER);
+    const String marker = getDropMarkerName(marker_info);
+
+    PartEntry marker_entry;
+    marker_entry.type = PartEntry::Type::Drop;
+    marker_entry.create_time = time(nullptr);
+    marker_entry.creator = replica_name;
+    marker_entry.detach = true;
+
     /// The lost parts are counted by the transactions that remove them, so every lost part is counted exactly once.
     /// If another lost part is removed at the same time, the counter is read again.
     constexpr size_t max_tries = 10;
@@ -1915,6 +1933,7 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeSetRequest(lost_part_count_path, toString(parse<UInt64>(lost_part_count_str) + 1), lost_part_count_stat.version));
         ops.emplace_back(zkutil::makeRemoveRequest(getPartPath(info, part_name), version));
+        ops.emplace_back(zkutil::makeCreateRequest(getPartPath(marker_info, marker), marker_entry.toString(), zkutil::CreateMode::Persistent));
 
         if (!entry.block_ids.empty())
         {
@@ -1942,11 +1961,22 @@ bool StorageSimpleReplicatedMergeTree::removeLostInsertedPart(
 
         zkutil::KeeperMultiException::check(code, ops, responses);
 
-        std::lock_guard lock(state_mutex);
-        removeCommonPart(part_name);
-        auto it = missing_parts.find(part_name);
-        if (it != missing_parts.end() && !it->second.is_processing)
-            missing_parts.erase(it);
+        {
+            /// The marker takes the place of the part at once: the parts around it must not look adjacent, see `areAdjacentInCommonSet`.
+            std::lock_guard lock(state_mutex);
+            removeCommonPart(part_name);
+            addCommonPart(marker);
+            auto it = missing_parts.find(part_name);
+            if (it != missing_parts.end() && !it->second.is_processing)
+                missing_parts.erase(it);
+        }
+
+        /// This replica processes the marker as every other replica does, see `reconcileParts`.
+        {
+            std::lock_guard lock(changes_in_keeper->mutex);
+            changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+        }
+        sync_task->schedule();
 
         return true;
     }
@@ -2905,6 +2935,10 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
             throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
                 "Injected fault: the connection with Keeper is lost after the fetched part was added to the working set");
         });
+
+        /// At this moment the replica has the part, and nobody knows about it: if the replicas that are registered as having the part
+        /// are removed, the part is removed from the common set as lost, see `removeLostInsertedPart`.
+        FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_registering_fetched_part);
 
         registerReplicaForObtainedPart(zookeeper, part_info, part_name);
 

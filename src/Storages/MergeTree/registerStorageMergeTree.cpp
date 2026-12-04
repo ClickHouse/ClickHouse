@@ -5053,6 +5053,8 @@ If a replica is lost, remove it from ClickHouse Keeper with `SYSTEM DROP REPLICA
 otherwise the markers of the removed ranges will wait for it. The parts that existed only on the lost replica are removed from the table after that,
 and they are counted in the `lost_part_count` column of the `system.replicas` table. A part that was inserted by a replica and lost by it
 before another replica has fetched it (for example, if the server has failed before the data was written to the disk) is removed and counted in the same way.
+Such a part is replaced with a marker of its range, as by `DROP PART`. If a replica was fetching the part at that moment and it has the part after all,
+it removes the part from the table and keeps a copy of it in the `detached` directory, so the data can be attached or inserted again.
 If the lost replica has assigned a merge of parts and no other replica has all source parts of this merge, the merge cannot be finished:
 remove its result part with `ALTER TABLE ... DROP PART`.
 

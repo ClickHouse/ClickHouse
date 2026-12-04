@@ -31,6 +31,7 @@ namespace DB
     ONCE(simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum) \
     ONCE(simple_replicated_merge_tree_keeper_error_after_adding_fetched_part) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_fetched_part) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_registering_fetched_part) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_removing_blocks) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_processing_removed_ranges) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_mutations_snapshot) \

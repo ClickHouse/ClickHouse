@@ -1227,13 +1227,12 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         {
             LOG_INFO(log, "`restore_replicated_merge_tree_to_shared_merge_tree` enabled, will try to replace Replicated engine with Shared");
 
-            /// The engines of the `SimpleReplicatedMergeTree` family have the same arguments, and they are replaced as well.
+            /// The setting is about the engines of the `ReplicatedMergeTree` family. The engines of the `SimpleReplicatedMergeTree` family
+            /// are not replaced: such a table is restored with its engine. Their names contain `Replicated` as well,
+            /// and the replacement would make a name of an engine that does not exist.
             auto replace_engine_name = [](String & engine_name)
             {
-                static constexpr std::string_view simple_replicated_engine_prefix = "SimpleReplicated";
-                if (engine_name.starts_with(simple_replicated_engine_prefix))
-                    engine_name.replace(0, simple_replicated_engine_prefix.size(), "Shared");
-                else
+                if (!engine_name.starts_with("SimpleReplicated"))
                     boost::replace_first(engine_name, "Replicated", "Shared");
             };
 
