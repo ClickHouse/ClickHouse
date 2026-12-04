@@ -154,3 +154,41 @@ TEST(DataTypesCache, InvalidatedOnSessionTimezoneChangeWithinOneContext)
 
     ASSERT_EQ(cachedDateTimeTimezone(), "Europe/Amsterdam");
 }
+
+TEST(DataTypesCache, InvalidatedOnSettingsReplacedWithinOneContext)
+{
+    ResetCurrentThreadGuard reset_current_thread;
+    ThreadStatus thread_status;
+
+    auto other_context = makeQueryContext("data_types_cache_test_other_settings", "Europe/Amsterdam");
+    auto client_context = makeQueryContext("data_types_cache_test_replaced_settings", "Asia/Tokyo");
+    auto query_scope = QueryScope::create(client_context);
+
+    ASSERT_EQ(cachedDateTimeTimezone(), "Asia/Tokyo");
+
+    /// Replaces all settings of the attached context, including `session_timezone`, by copy assignment.
+    client_context->setSettings(other_context->getSettingsRef());
+
+    ASSERT_EQ(cachedDateTimeTimezone(), "Europe/Amsterdam");
+}
+
+TEST(DataTypesCache, InvalidatedOnQueryContextChangeWithoutSettingsChanges)
+{
+    ResetCurrentThreadGuard reset_current_thread;
+    ThreadStatus thread_status;
+
+    /// Both contexts are created before the first query, so no setting changes between the two queries.
+    auto first_context = makeQueryContext("data_types_cache_test_same_settings_query_1", "UTC");
+    auto second_context = makeQueryContext("data_types_cache_test_same_settings_query_2", "UTC");
+
+    SerializationPtr first_serialization;
+    {
+        auto query_scope = QueryScope::create(first_context);
+        first_serialization = getDataTypesCache().getSerialization("JSON");
+    }
+
+    {
+        auto query_scope = QueryScope::create(second_context);
+        ASSERT_NE(getDataTypesCache().getSerialization("JSON").get(), first_serialization.get());
+    }
+}

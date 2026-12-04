@@ -1,8 +1,10 @@
 #include <DataTypes/DataTypesCache.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Core/Settings.h>
+#include <Core/SettingsFields.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 
 namespace DB
 {
@@ -156,6 +158,17 @@ SerializationPtr DataTypesCache::getSerialization(const String & type_name, cons
 
 void DataTypesCache::clearIfQueryContextChanged()
 {
+    /// Checks that nothing changed without the lock below, which writes a reference counter shared by all threads of the query.
+    const UInt64 current_timezone_value_version = SettingFieldTimezone::getValueVersion();
+    if (current_thread && current_timezone_value_version == timezone_value_version && !query_context.expired())
+    {
+        const ContextWeakPtr & thread_query_context = current_thread->getQueryContextWeakPtr();
+        if (!query_context.owner_before(thread_query_context) && !thread_query_context.owner_before(query_context))
+            return;
+    }
+
+    timezone_value_version = current_timezone_value_version;
+
     ContextPtr current_query_context = CurrentThread::tryGetQueryContext();
 
     /// Owner-based identity comparison. It does not lock the weak_ptr, and since we hold
