@@ -42,6 +42,8 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         has_destructor = true;
     }
 
+    /// A tuple with `Variant`, `Dynamic` or `Object` inside has no element of kind `Field` (see `Kind::Generic`).
+    const bool can_use_field = canUseFieldForValueData(tuple_type);
     for (const auto & element_type : type.getElements())
     {
         const DataTypePtr nested_type = removeNullable(element_type);
@@ -68,7 +70,7 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
             slot_size = sizeof(StringSlot);
             alignment = alignof(StringSlot);
         }
-        else if (canUseFieldForValueData(element_type))
+        else if (can_use_field)
         {
             element.kind = Kind::Field;
             slot_size = sizeof(Field);
@@ -309,8 +311,10 @@ void SingleValueDataTuple::insertResultInto(IColumn & to, const DataTypePtr & ty
     tuple_column.addSize(1);
 }
 
-/// The bytes of `SerializationTuple::serializeBinary` for a `Field`: the binary serialization of every
-/// element, which is a null flag and then the nested value for a `Nullable` element.
+/// The bytes of `SerializationTuple::serializeBinary`: the binary serialization of every element, which is a
+/// null flag and then the nested value for a `Nullable` element. The kinds `Fixed` and `String` give the bytes
+/// of both its overloads. The kind `Field` uses the `Field` overload and `Generic` the column overload, as the
+/// replaced storage of their tuples does (see `Kind::Generic`).
 void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & buf) const
 {
     if (element.nullable)

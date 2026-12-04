@@ -1,12 +1,13 @@
 -- `argMin` and `argMax` keep a `Tuple` value typed: a fixed-size element as its bytes, a `String` in a buffer of the
--- state, a `Nullable` one of these with a null flag, another type as a `Field`, and a `Variant` as its single-value
--- data. The orderings have no ties, so the selected rows do not depend on the order in which rows arrive.
+-- state, a `Nullable` one of these with a null flag, and another type as a `Field`. In a tuple with a `Variant`, the
+-- other types keep the single-value data with a column, as the whole tuple does on older versions. The orderings have
+-- no ties, so the selected rows do not depend on the order in which rows arrive.
 
 -- Every kind of element, with `NULL` and other values in the `Nullable` ones.
 SELECT
     k,
-    argMax((x, toString(x), nullIf(x % 3, 0), nullIf(toString(x % 3), '0'), [x], x::Variant(UInt64, String)), v),
-    argAndMin((x, toString(x), nullIf(x % 3, 0), nullIf(toString(x % 3), '0'), [x], x::Variant(UInt64, String)), v)
+    argMax((x, toString(x), nullIf(x % 3, 0), nullIf(toString(x % 3), '0'), [x]), v),
+    argAndMin((x, toString(x), [x], x::Variant(UInt64, String)), v)
 FROM (SELECT number % 4 AS k, number AS x, intHash64(number) AS v FROM numbers(100))
 GROUP BY k
 ORDER BY k;
@@ -15,11 +16,11 @@ ORDER BY k;
 SELECT length(t.1), length(t.2)
 FROM (SELECT argMax((repeat('a', number), repeat('b', number * 3)), number) AS t FROM numbers(50));
 
--- The state has the format that other versions write and read: a flag, then the binary value of every element.
-SELECT hex(argMaxState(
-    (toUInt16(number), toString(number), nullIf(number, 1), nullIf(toString(number), '1'), [number], number::Variant(UInt64, String)),
-    number))
+-- The state has the format that other versions write and read: a flag, then the binary value of every element. A
+-- tuple with a `Variant` writes its elements as columns, so an `AggregateFunction` state has no size prefix there.
+SELECT hex(argMaxState((toUInt16(number), toString(number), nullIf(number, 1), nullIf(toString(number), '1'), [number]), number))
 FROM numbers(2);
+SELECT hex(argMaxState((s, toUInt64(7)::Variant(UInt64, String)), toUInt64(1))) FROM (SELECT sumState(toUInt64(42)) AS s);
 
 -- States written to a table, read back and merged into new states: the second string of a state grows its buffer while
 -- it is read, and the state of `k = 0` holds a `NULL`.

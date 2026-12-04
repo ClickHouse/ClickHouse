@@ -25,10 +25,14 @@ public:
         Fixed,
         /// A `String`, whose bytes are in the strings buffer of the state (see `Strings`).
         String,
-        /// Any other type that a `Field` holds, as a `Field`.
+        /// Any other type, as a `Field`, in a tuple without `Variant`, `Dynamic` or `Object` inside.
         Field,
-        /// A type with `Variant`, `Dynamic` or `Object` inside, which a `Field` does not hold, as
-        /// `SingleValueDataGenericWithColumn`.
+        /// Any other type, as `SingleValueDataGenericWithColumn`, in a tuple with `Variant`, `Dynamic` or
+        /// `Object` inside. A `Field` does not hold these types, so the storage that `SingleValueDataTuple`
+        /// replaces keeps such a tuple as a column and writes every element with the column overload of its
+        /// serialization. That overload can differ from the `Field` one: an `AggregateFunction` state has no
+        /// size prefix as a column. A `Field` also does not hold every value of a column: an array of more than
+        /// a million elements does not fit.
         Generic,
     };
 
