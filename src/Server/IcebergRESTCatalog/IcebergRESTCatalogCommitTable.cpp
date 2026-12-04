@@ -315,12 +315,8 @@ SchemaColumns getSchemaColumns(const Poco::JSON::Object & schema)
 }
 
 /// Validates a column that current schema does not have.
-void validateNewColumn(Int64 id, const SchemaColumn & column, const SchemaColumns & current_columns, Int64 last_column_id)
+void validateNewColumn(Int64 id, const SchemaColumn & column, const SchemaColumns & current_columns)
 {
-    /// Field id must be new. Lower ids belonged to earlier columns, and data files can still have their values.
-    if (id <= last_column_id)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Field id {} of a new column must be greater than last-column-id {}", id, last_column_id);
-
     const bool is_inside_current_column = column.parent_id && current_columns.contains(*column.parent_id);
 
     /// Data files store list elements, map keys and map values by field id, so these keep their field ids.
@@ -367,19 +363,43 @@ void validateExistingColumn(Int64 id, const SchemaColumn & current_column, const
 
 /// Validates that data files written with current schema stay readable with new schema.
 /// Data files store values by field id, so a field id always means same column.
-void validateSchemaEvolution(const Poco::JSON::Object & metadata, const Poco::JSON::Object & new_schema)
+/// `is_stored` is true when table already has `new_schema`, and commit selects it by its id.
+void validateSchemaEvolution(const Poco::JSON::Object & metadata, const Poco::JSON::Object & new_schema, bool is_stored)
 {
     const auto current_columns = getSchemaColumns(*getCurrentElement(metadata, f_schemas, f_schema_id, f_current_schema_id));
     const auto new_columns = getSchemaColumns(new_schema);
     const auto last_column_id = getInteger(metadata, f_last_column_id);
 
+    VectorWithMemoryTracking<SchemaColumns> stored_schemas;
+    if (is_stored)
+    {
+        for (const auto & schema : *getArray(metadata, f_schemas))
+            stored_schemas.push_back(getSchemaColumns(*schema.extract<Poco::JSON::Object::Ptr>()));
+    }
+
     for (const auto & [id, new_column] : new_columns)
     {
         const auto current = current_columns.find(id);
-        if (current == current_columns.end())
-            validateNewColumn(id, new_column, current_columns, last_column_id);
-        else
+        if (current != current_columns.end())
+        {
             validateExistingColumn(id, current->second, new_column);
+            continue;
+        }
+
+        /// Field id of a new schema must be new. Lower ids belonged to earlier columns, and data files can still have their values.
+        if (!is_stored && id <= last_column_id)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Field id {} of a new column must be greater than last-column-id {}", id, last_column_id);
+
+        validateNewColumn(id, new_column, current_columns);
+
+        /// A stored schema already owns its field ids, and `last-column-id` covers them.
+        /// Data files can have this column as any stored schema describes it, so it must be compatible with each of them.
+        for (const auto & stored_columns : stored_schemas)
+        {
+            const auto stored = stored_columns.find(id);
+            if (stored != stored_columns.end())
+                validateExistingColumn(id, stored->second, new_column);
+        }
     }
 }
 
@@ -587,7 +607,7 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
         return;
     }
 
-    validateSchemaEvolution(metadata, *new_schema);
+    validateSchemaEvolution(metadata, *new_schema, /*is_stored=*/ false);
 
     /// Add schema with next free id.
     const Int64 new_schema_id = max_schema_id + 1;
@@ -625,7 +645,7 @@ void TableUpdater::setCurrentSchema(const Poco::JSON::Object & update)
     /// `addSchema` validated schema added in this commit. An older schema can be incompatible with current one.
     /// For example, it has a required column that is optional now, and data files have nulls in it.
     if (schema_id != last_added_schema_id)
-        validateSchemaEvolution(metadata, *selected_schema);
+        validateSchemaEvolution(metadata, *selected_schema, /*is_stored=*/ true);
 
     metadata.set(f_current_schema_id, schema_id);
 }
