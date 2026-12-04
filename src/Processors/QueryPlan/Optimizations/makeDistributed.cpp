@@ -1216,6 +1216,18 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
         return;
 
     QueryPlan::Node * gather_node = node.children[0];
+    QueryPlan::Node * lifted_expression_node = nullptr;
+    if (const auto * expression_step = typeid_cast<const ExpressionStep *>(gather_node->step.get());
+        expression_step && gather_node->children.size() == 1)
+    {
+        for (const auto & sort_column : full_sort_description)
+            if (!isSortColumnPreserved(expression_step->getExpression(), sort_column.column_name))
+                return;
+
+        lifted_expression_node = gather_node;
+        gather_node = gather_node->children[0];
+    }
+
     auto * gather_step = typeid_cast<GatherExchangeStep *>(gather_node->step.get());
     if (!gather_step || gather_node->children.size() != 1)
         return;
@@ -1275,15 +1287,16 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & node, const QueryPl
     /// exists to re-parallelize downstream work on a single node; in the distributed shape that
     /// parallelism comes from the buckets themselves.
     auto bucket_window = std::make_unique<WindowStep>(
-        sorting_node->step->getOutputHeader(), window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
+        node.children[0]->step->getOutputHeader(), window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
 
     /// Move the gather above the window; the children links already form the target chain.
     node.step = std::move(gather_node->step);
-    QueryPlan::Node * window_node = gather_node;
-    window_node->step = std::move(bucket_window);
-    node.step->updateInputHeader(window_node->step->getOutputHeader());
+    if (lifted_expression_node)
+        gather_node->step = std::move(lifted_expression_node->step);
+    node.children[0]->step = std::move(bucket_window);
+    node.step->updateInputHeader(node.children[0]->step->getOutputHeader());
 
     auto keyed_scatter = std::make_unique<ScatterExchangeStep>(
         scatter_node->children[0]->step->getOutputHeader(), partition_names, bucket_count);
