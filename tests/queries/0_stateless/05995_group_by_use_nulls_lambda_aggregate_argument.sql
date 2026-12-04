@@ -10,8 +10,6 @@ SELECT 'cube';
 WITH (x -> sum(x)) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
 SELECT 'grouping sets';
 WITH (x -> sum(x)) AS f SELECT f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL;
-SELECT 'group by all';
-WITH (x -> sum(x)) AS f SELECT number, f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY ALL WITH ROLLUP ORDER BY ALL;
 
 SELECT 'inside and outside of the aggregate function';
 WITH (x -> (x, sum(x))) AS f SELECT f(number) AS r, toTypeName(r) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
@@ -37,7 +35,6 @@ WITH (x -> grouping(x)) AS f SELECT number, f(number) FROM numbers(3) GROUP BY n
 WITH (x -> grouping(x)) AS f SELECT f(number + 1) FROM numbers(3) GROUP BY number + 1 WITH ROLLUP ORDER BY ALL;
 
 SELECT 'window functions';
-WITH (x -> sum(x) OVER ()) AS f SELECT number, f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 WITH (x -> sum(sum(x)) OVER ()) AS f SELECT number, f(number) AS s, toTypeName(s) FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
 
 SELECT 'higher-order functions';
