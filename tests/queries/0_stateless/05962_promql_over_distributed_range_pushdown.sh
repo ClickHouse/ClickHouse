@@ -78,6 +78,8 @@ equal+=("$($CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_pushdown_${#equ
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
+# The queries to the shards run in the databases shard_0 and shard_1, not in $CLICKHOUSE_DATABASE,
+# so they are found by the initial query id, which starts with the name of the test database.
 echo "--- table, query, equal to one local table, its series, queries to the shards, the shards evaluated the function ---"
 for i in "${!cases[@]}"; do
     echo -n "${cases[$i]}	${equal[$i]}	"
