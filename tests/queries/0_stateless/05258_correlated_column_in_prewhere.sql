@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_prewhere_outer_final;
 DROP TABLE IF EXISTS t_prewhere_outer_clash;
 DROP TABLE IF EXISTS t_prewhere_outer_ab;
 DROP TABLE IF EXISTS t_prewhere_outer_clash3;
+DROP VIEW IF EXISTS v_prewhere_outer;
 
 CREATE TABLE t_prewhere_outer (value UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_prewhere_outer VALUES (10), (11);
@@ -46,8 +47,17 @@ SELECT value FROM t_prewhere_outer AS t1
 WHERE exists(SELECT 1 FROM merge(currentDatabase(), '^t_prewhere_outer$') AS t2 PREWHERE arrayMap(x -> x + t1.value, [1])[1] = 12)
 ORDER BY value;
 
--- Refused instead of ignored: a table without PREWHERE support, FINAL, a JOIN, a column named like the generated name of the outer column.
+-- Refused instead of ignored: a table without PREWHERE support, a view, FINAL, a JOIN, a column named like the generated name of the outer column.
 SELECT count() FROM t_prewhere_outer AS t1 WHERE exists(SELECT 1 PREWHERE t1.value = 12); -- { serverError ILLEGAL_PREWHERE }
+
+CREATE VIEW v_prewhere_outer AS SELECT value FROM t_prewhere_outer;
+SELECT count() FROM t_prewhere_outer AS t1
+WHERE exists(SELECT 1 FROM v_prewhere_outer AS t2 PREWHERE t1.value + 1 = 12); -- { serverError ILLEGAL_PREWHERE }
+SELECT count() FROM t_prewhere_outer AS t1
+WHERE exists(SELECT 1 FROM v_prewhere_outer AS t2 PREWHERE arrayMap(x -> x + t1.value, [1])[1] = 12); -- { serverError ILLEGAL_PREWHERE }
+SELECT value FROM t_prewhere_outer AS t1
+WHERE exists(SELECT 1 FROM v_prewhere_outer AS t2 PREWHERE t2.value > 10 WHERE t2.value = t1.value)
+ORDER BY value;
 
 CREATE TABLE t_prewhere_outer_final (value UInt64) ENGINE = ReplacingMergeTree ORDER BY value;
 INSERT INTO t_prewhere_outer_final VALUES (10);
@@ -81,6 +91,7 @@ SELECT value, (SELECT t2.`__table3.value` FROM t_prewhere_outer_clash3 AS t2 PRE
 FROM t_prewhere_outer AS t1 ORDER BY value; -- { serverError NOT_IMPLEMENTED }
 
 DROP TABLE t_prewhere_outer_clash3;
+DROP VIEW v_prewhere_outer;
 DROP TABLE t_prewhere_outer_ab;
 DROP TABLE t_prewhere_outer_clash;
 DROP TABLE t_prewhere_outer_final;
