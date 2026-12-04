@@ -892,15 +892,15 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
     {
         if (state.is_processed)
         {
-            if (path < *state.last_processed_path)
+            if (path <= *state.last_processed_path)
             {
                 if (commit_rows_persisted)
                 {
-                    /// The other committer's rows were durable (e.g. in a materialized view): the data is not
-                    /// lost, so treat the file as processed without moving the pointer.
+                    /// The other committer's rows were durable (the pointer at or past this file proves it persisted them), so the
+                    /// data is not lost: treat the file as processed without moving the pointer (also covers the shared-max case).
                     LOG_WARNING(
                         log,
-                        "File {} was strictly overtaken by the processed pointer (current max processed file: {}): "
+                        "File {} was overtaken by the processed pointer (current max processed file: {}): "
                         "the data was already inserted and the file is treated as processed without moving the pointer",
                         path, *state.last_processed_path);
                     /// No pointer update is needed, but this committer's claim on the file (its processing node)
@@ -910,10 +910,10 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
                     return;
                 }
                 /// The reader had no destination (no views): its rows were consumed and discarded, so mark the
-                /// file Failed to make the loss visible; the pointer is past it, so it will not be reprocessed.
+                /// file Failed to make the loss visible; the pointer is at or past it, so it will not be reprocessed.
                 LOG_WARNING(
                     log,
-                    "File {} was strictly overtaken by the processed pointer (current max processed file: {}) while "
+                    "File {} was overtaken by the processed pointer (current max processed file: {}) while "
                     "its reader had no destination: the rows were not persisted anywhere, marking the file Failed",
                     path, *state.last_processed_path);
                 markOvertakenWithoutPersistence();
@@ -928,7 +928,7 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             if (ignore_if_exists)
                 return;
 
-            /// Someone committed this exact file while it was held here: a double-commit, which must not happen.
+            /// The file is strictly ahead of the pointer yet already marked processed: an inconsistent state, which must not happen.
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "File ({}) is already processed, while expected it not to be (path: {})",
@@ -1050,10 +1050,10 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(
             Coordination::Stat stat;
             const bool processed_path_exists =
                 ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryGet(partition_processed_path, current_value, &stat);
-            if (processed_path_exists && current_value > node_metadata.file_path)
+            if (processed_path_exists && current_value >= node_metadata.file_path)
             {
-                /// The pointer is strictly ahead of this file (overtaken by another committer):
-                /// leave the node untouched — writing the batch's max back would regress it.
+                /// The pointer is at or past this file (overtaken by another committer; the equal case is a shared max,
+                /// where the node already holds the value to write): leave the node untouched.
                 last_processed_file_per_partition.emplace(
                     partition_processed_path,
                     PartitionLastProcessedFileInfo({

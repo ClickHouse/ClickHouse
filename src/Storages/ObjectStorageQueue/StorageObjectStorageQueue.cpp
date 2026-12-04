@@ -768,8 +768,11 @@ public:
     static bool isLocked(const ObjectStorageQueueMetadata * metadata);
 
     /// Wait until no committing SELECT locks the queue, so a background commit cannot move the processed pointer
-    /// past a file a SELECT still reads. `shutdown_called` is polled by reference: a later shutdown aborts the wait.
-    static void waitUnlocked(const ObjectStorageQueueMetadata * metadata, const std::atomic<bool> & shutdown_called);
+    /// past a file a SELECT still reads. When `abort_on_shutdown` is set, a later shutdown aborts the wait with `TABLE_IS_DROPPED`.
+    static void waitUnlocked(
+        const ObjectStorageQueueMetadata * metadata,
+        const std::atomic<bool> & shutdown_called,
+        bool abort_on_shutdown);
 
 private:
     class Reading;
@@ -1315,7 +1318,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         {
             try
             {
-                CommittingSelectLocks::waitUnlocked(metadata.get(), shutdown_called);
+                CommittingSelectLocks::waitUnlocked(
+                    metadata.get(), shutdown_called, /* abort_on_shutdown */ true);
             }
             catch (Exception & e)
             {
@@ -1570,24 +1574,10 @@ void StorageObjectStorageQueue::commit(
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedRows, inserted_rows);
 
-    /// A committing SELECT may still hold the queue's locks; wait for its release, then commit normally: files its
-    /// commit overtook are marked processed by the strict commit without moving the pointer.
+    /// A committing SELECT may still hold the queue's locks; wait for its release, then commit normally (its commit marks overtaken files
+    /// processed without moving the pointer). Never bypass the wait on shutdown: committing now would race the SELECT's own commit; it ends on shutdown, so this is bounded.
     if (CommittingSelectLocks::isLocked(&metadata))
-    {
-        try
-        {
-            CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called);
-        }
-        catch (...)
-        {
-            if (!(insert_succeeded && inserted_rows > 0))
-                throw;
-            /// The batch's rows are already in its views (the durable boundary was crossed), so finish the commit:
-            /// abandoning it would leave the files available for reprocessing and their rows inserted again.
-            LOG_WARNING(log, "Shutting down while waiting for a committing SELECT to release the queue; finishing "
-                        "the commit anyway because {} rows of this batch are already persisted", inserted_rows);
-        }
-    }
+        CommittingSelectLocks::waitUnlocked(&metadata, shutdown_called, /* abort_on_shutdown */ false);
 
     Coordination::Requests requests;
     StoredObjects successful_objects;
@@ -2676,13 +2666,16 @@ bool StorageObjectStorageQueue::CommittingSelectLocks::isLocked(const ObjectStor
     return locked_queues.contains(metadata);
 }
 
-void StorageObjectStorageQueue::CommittingSelectLocks::waitUnlocked(const ObjectStorageQueueMetadata * metadata, const std::atomic<bool> & shutdown_called)
+void StorageObjectStorageQueue::CommittingSelectLocks::waitUnlocked(
+    const ObjectStorageQueueMetadata * metadata,
+    const std::atomic<bool> & shutdown_called,
+    bool abort_on_shutdown)
 {
     /// Blocks while a committing SELECT holds the queue's locks; returns once released (or the table is dropped).
     std::unique_lock guard(mutex);
     while (locked_queues.contains(metadata))
     {
-        if (shutdown_called)
+        if (abort_on_shutdown && shutdown_called)
             throw Exception(ErrorCodes::TABLE_IS_DROPPED,
                 "Table is shutting down while waiting for a committing SELECT to release the queue");
         cv.wait_for(guard, std::chrono::milliseconds(100));
