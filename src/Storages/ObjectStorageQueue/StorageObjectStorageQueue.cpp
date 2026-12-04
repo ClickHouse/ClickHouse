@@ -24,9 +24,11 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/ISink.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Sources/NullSource.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -1328,8 +1330,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         setLastPollTimestamp(table_id);
 
         /// Pausable point after the yield above and before the insert pipeline build (and the
-        /// `getDependencies()` capture of the batch's destination below), so a test can drop the
-        /// attached view while parked and make this batch commit destination-less.
+        /// capture of the batch's destination from it below), so a test can drop the attached
+        /// view while parked and make this batch commit destination-less.
         FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_background);
 
         /// All tasks share a single batch size override so that the halving
@@ -1349,9 +1351,20 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
-        /// The batch's destination is fixed when the insert pipeline is built above; capture it now because the
-        /// table's ready-view count can change while this batch is still reading, and commit must use this batch's own.
-        const bool batch_rows_persisted = getDependencies() > 0;
+        /// The batch's destination is fixed when the insert pipeline is built above: derive whether
+        /// its rows are durable from the pipeline's own sinks. A fresh ready-view lookup taken after
+        /// the build can differ from the views the pipeline actually attached (a view attached or
+        /// detached in the gap), which would take the wrong commit branch. The only non-durable
+        /// terminal sink this route produces is `NullSinkToStorage` (no views: rows discarded); any
+        /// other sink (a dependent view, an alias) consumes them durably.
+        bool batch_rows_persisted = false;
+        for (const auto & processor : block_io.pipeline.getProcessors())
+        {
+            if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                batch_rows_persisted = batch_rows_persisted || dynamic_cast<NullSinkToStorage *>(sink) == nullptr;
+            else if (dynamic_cast<ISink *>(processor.get()))
+                batch_rows_persisted = true;
+        }
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
