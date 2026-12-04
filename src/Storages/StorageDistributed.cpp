@@ -197,6 +197,7 @@ namespace Setting
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -813,9 +814,13 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
     /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
-    /// the session's user, or of the server.
+    /// the session's user, or of the server, unless it gets a serialized plan, which names the table in the current database.
+    const auto & settings = local_context->getSettingsRef();
+    const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge];
     const auto session_default_database = [&](const Cluster::Address & replica)
     {
+        if (serialized_plan)
+            return local_context->getCurrentDatabase();
         const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
         if (auto user = local_context->getAccessControl().tryRead<User>(user_name); user && !user->default_database.empty())
             return user->default_database;
@@ -830,7 +835,7 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
         const Cluster::Addresses no_replicas;
         const auto & replicas = shard_index < shards_addresses.size() ? shards_addresses[shard_index] : no_replicas;
         const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas();
-        const bool use_local_plan = shards_info[shard_index].isLocal() && local_context->getSettingsRef()[Setting::prefer_localhost_replica]
+        const bool use_local_plan = shards_info[shard_index].isLocal() && settings[Setting::prefer_localhost_replica]
             && !parallel_replicas_enabled;
         if (use_local_plan)
             remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
