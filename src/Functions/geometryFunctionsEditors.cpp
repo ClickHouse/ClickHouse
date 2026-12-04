@@ -161,7 +161,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forcePolygonCW('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"}}),
-        withScaling(values_same_type));
+        withScalingOfAreas(values_same_type));
     registerPostGISAliases(factory, "forcePolygonCW", {"ST_ForcePolygonCW"});
 
     registerGeometryFunction<&Geo::forcePolygonCCW>(
@@ -182,7 +182,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forcePolygonCCW('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 0,10 10,0 0),(2 1,8 7,8 1,2 1))"}}),
-        withScaling(values_same_type));
+        withScalingOfAreas(values_same_type));
     registerPostGISAliases(factory, "forcePolygonCCW", {"ST_ForcePolygonCCW"});
 
     registerGeometryFunction<&Geo::forceRHR>(
@@ -203,7 +203,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forceRHR('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"}}),
-        withScaling(values_same_type));
+        withScalingOfAreas(values_same_type));
     registerPostGISAliases(factory, "forceRHR", {"ST_ForceRHR"});
 
     registerGeometryFunction<&Geo::multi>(
@@ -297,8 +297,12 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(geometryNormalize('POLYGON((10 10,0 0,10 0,10 10),(2 1,8 7,8 1,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"},
              {"A multi-point", "SELECT asText(geometryNormalize('MULTIPOINT(1 2,3 4,0 5)'))", "MULTIPOINT((3 4),(1 2),(0 5))"}}),
-        withScaling(closed_same_type));
+        withScalingOfLinesAndAreas(closed_same_type));
     registerPostGISAliases(factory, "geometryNormalize", {"ST_Normalize"});
+
+    /// Without a positive tolerance the points are only compared with each other.
+    GeometryFunctionOptions without_repeated_points = withScaling(closed_same_type, {1});
+    without_repeated_points.scaling->only_with_positive_length = true;
 
     registerGeometryFunction<&Geo::removeRepeatedPoints, &Geo::removeRepeatedPointsWithTolerance>(
         factory,
@@ -310,6 +314,8 @@ Returns a geometry without repeated points, the same as `ST_RemoveRepeatedPoints
 In the lines and the rings, the points that are equal to the previous point are removed. With a positive `tolerance`, the points that are within this distance of the last point that is kept are removed too. The first and the last points of a line or of a ring are always kept. A line keeps at least 2 points and a ring at least 4: the points are not removed if that would leave less.
 
 In a `MultiPoint`, the points that are equal to another point of it, or are within the tolerance of a point that is kept, are removed. If a point is removed, the rest are returned sorted by X, then by Y; otherwise the order is kept.
+
+Without a positive tolerance the points are only compared with each other, so the points that are kept have their coordinates as they are, whatever numbers they are. PostGIS compares the square of the distance with zero for a `MultiPoint`, so it also removes a point that is closer than 1e-162 to another one.
 
 The empty lines of a `MultiLineString` are removed. A `Point` and an empty geometry are returned as they are.
 
@@ -325,7 +331,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(removeRepeatedPoints('LINESTRING(0 0,0.5 0,1 0,5 0,5.5 0,10 0)', 1))",
               "LINESTRING(0 0,5 0,10 0)"},
              {"A multi-point", "SELECT asText(removeRepeatedPoints('MULTIPOINT(3 3,1 1,3 3,2 2)'))", "MULTIPOINT((1 1),(2 2),(3 3))"}}),
-        withScaling(closed_same_type, {1}));
+        without_repeated_points);
     registerPostGISAliases(factory, "removeRepeatedPoints", {"ST_RemoveRepeatedPoints"});
 
     registerGeometryFunction<&Geo::segmentize>(
@@ -350,7 +356,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"A polygon",
               "SELECT asText(segmentizeCartesian('POLYGON((0 0,8 0,8 6,0 0))', 5))",
               "POLYGON((0 0,4 0,8 0,8 3,8 6,4 3,0 0))"}}),
-        withScaling(closed_same_type, {1}));
+        withScalingOfLinesAndAreas(closed_same_type, {1}));
     registerPostGISAliases(factory, "segmentizeCartesian", {"ST_Segmentize"});
 
     registerGeometryFunction<&Geo::snapToGrid, &Geo::snapToGridXY, &Geo::snapToGridWithOrigin, &Geo::snapToGridWithOriginPoint>(

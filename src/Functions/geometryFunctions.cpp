@@ -1126,6 +1126,59 @@ private:
     }
 };
 
+/// Whether a row of extreme magnitude is one that the function does not multiply the coordinates of:
+/// see `GeometryFunctionScaling::multiplies_from` and `GeometryFunctionScaling::only_with_positive_length`.
+bool isComputedAsItIs(
+    const GeometryFunctionScaling & scaling,
+    const GeometryFunctionOverload & overload,
+    const VectorWithMemoryTracking<size_t> & geometry_positions,
+    const VectorWithMemoryTracking<size_t> & array_positions,
+    const VectorWithMemoryTracking<Geo::GeometryView> & views,
+    const VectorWithMemoryTracking<std::span<const Geo::GeometryView>> & arrays,
+    const VectorWithMemoryTracking<const IColumn *> & columns,
+    size_t row)
+{
+    if (scaling.multiplies_from)
+    {
+        const Geo::Dimension from = *scaling.multiplies_from;
+        auto is_multiplied = [&](size_t position) { return position < 8 && (scaling.multiplied_positions >> position) & 1; };
+
+        bool is_below = true;
+        for (size_t j = 0; is_below && j < geometry_positions.size(); ++j)
+        {
+            const size_t position = geometry_positions[j];
+            is_below = !is_multiplied(position) || views[position].dimension < from;
+        }
+        for (size_t j = 0; is_below && j < array_positions.size(); ++j)
+        {
+            const size_t position = array_positions[j];
+            if (!is_multiplied(position))
+                continue;
+            for (const Geo::GeometryView & element : arrays[position])
+            {
+                Geo::checkInterrupt();
+                is_below = is_below && element.dimension < from;
+            }
+        }
+        if (is_below)
+            return true;
+    }
+
+    if (scaling.only_with_positive_length)
+    {
+        for (size_t position = 0; position < overload.arguments.size() && position < scaling.arguments.size(); ++position)
+        {
+            if (overload.arguments[position] == GeometryFunctionArgument::Float64
+                && scaling.arguments[position] != GeometryQuantity::Other
+                && columns[position]->getFloat64(row) > 0)
+                return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
 class FunctionGeometryGeneric final : public IFunction
 {
 public:
@@ -1427,7 +1480,10 @@ public:
 
                 int shift = 0;
                 if (has_scaling && !isOfUsualMagnitude(magnitude)) [[unlikely]]
-                    shift = Geo::TopologyDetail::extremeShiftOfTwo(std::bit_cast<Float64>(magnitude));
+                {
+                    if (!isComputedAsItIs(*options.scaling, overload, geometry_positions, array_positions, views, arrays, columns, i))
+                        shift = Geo::TopologyDetail::extremeShiftOfTwo(std::bit_cast<Float64>(magnitude));
+                }
 
                 if (shift == 0) [[likely]]
                 {

@@ -401,7 +401,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(simplifyPreserveTopology('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS preserved, "
               "asText(simplify('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS simplified",
               "POLYGON((10 0,0 10,10 10,10 0))\t\\N"}}),
-        withScaling(same_type, {1}));
+        withScalingOfLinesAndAreas(same_type, {1}));
     registerPostGISAliases(factory, "simplifyPreserveTopology", {"ST_SimplifyPreserveTopology"});
 }
 

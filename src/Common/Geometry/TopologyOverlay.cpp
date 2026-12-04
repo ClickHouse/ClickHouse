@@ -1399,10 +1399,15 @@ bool OverlayEngine::Impl::windingAttempt(const SegmentStrings & input, WindingRu
 void OverlayEngine::Impl::unionAllOfAnyMagnitude(std::span<const GeometryView> geometries, Float64 grid_size, Geometry & result)
 {
     Float64 magnitude = 0;
+    /// See `overlay`.
+    bool only_compares_points = scaleOfGrid(grid_size) == 0;
     for (const GeometryView & geometry : geometries)
+    {
         magnitude = std::max(magnitude, checkCoordinates(geometry));
+        only_compares_points = only_compares_points && geometry.dimension == Dimension::Pointlike;
+    }
 
-    if (const int shift = extremeShift(magnitude); shift != 0)
+    if (const int shift = only_compares_points ? 0 : extremeShift(magnitude); shift != 0)
     {
         shifted.assign(geometries, shift);
         unionAll(shifted.all(), scaleOfGrid(shiftGridSize(grid_size, shift)), result);
@@ -1485,7 +1490,12 @@ void OverlayEngine::overlay(
     const GeometryView & a, const GeometryView & b, OverlayOperation operation, Float64 grid_size, Geometry & result)
 {
     const Float64 magnitude = std::max(checkCoordinates(a), checkCoordinates(b));
-    if (const int shift = extremeShift(magnitude); shift != 0)
+    /// Two sets of points without a precision grid are only compared with each other, which is done with
+    /// the coordinates as they are: in another unit a coordinate that is hundreds of orders of magnitude less than
+    /// the largest one is lost, and two different points would be one point of the result.
+    const bool only_compares_points
+        = a.dimension == Dimension::Pointlike && b.dimension == Dimension::Pointlike && scaleOfGrid(grid_size) == 0;
+    if (const int shift = only_compares_points ? 0 : extremeShift(magnitude); shift != 0)
     {
         /// The coordinates of extreme magnitudes are moved to the usual ones and back (`TopologyScaling.h`).
         const GeometryView arguments[2] = {a, b};

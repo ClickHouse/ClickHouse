@@ -701,9 +701,10 @@ void MakeValidWorkspace::Impl::run(const GeometryView & geometry, const MakeVali
 {
     const GeometryView input = normalize(geometry);
 
-    /// A valid geometry is returned as it is; the check of validity looks at the magnitude of the coordinates itself.
-    if (options.method == MakeValidMethod::Linework
-        && (input.dimension == Dimension::Pointlike || checkValidity(input, false, validity).valid))
+    /// Points are always valid, and a valid geometry is returned as it is by `method=linework`; the check of validity
+    /// looks at the magnitude of the coordinates itself.
+    if (input.dimension == Dimension::Pointlike
+        || (options.method == MakeValidMethod::Linework && checkValidity(input, false, validity).valid))
     {
         result.assign(input);
         return;

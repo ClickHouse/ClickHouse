@@ -259,10 +259,15 @@ The aggregate function `ST_ClusterIntersecting` of PostGIS returns the clusters 
               "GROUP BY cluster\n"
               "ORDER BY cluster",
               "0\t['LINESTRING(0 0,2 2)','LINESTRING(0 2,2 0)','POINT(1 1)']\n1\t['LINESTRING(5 5,6 6)']"}}),
-        withScaling(cluster_numbers));
+        /// Not with `withScaling`: every two geometries are compared in the unit of the two of them, by the kernel.
+        cluster_numbers);
     registerPostGISAliases(factory, "clusterIntersecting", {"ST_ClusterIntersectingWin"});
 
     const FunctionDocumentation::Argument geometry_argument{"geometry", "A geometry.", {"Geometry", "String"}};
+
+    /// The points are only compared with the bounds, and the geometry of the box gives nothing but its bounds.
+    GeometryFunctionOptions clipped_by_box = withScalingOfLinesAndAreas({}, {1, 2, 3, 4});
+    clipped_by_box.scaling->multiplied_positions = 1;
 
     registerGeometryFunction<&Geo::clipByBoxOfGeometry, &Geo::clipByBox>(
         factory,
@@ -300,7 +305,7 @@ Differences from PostGIS:
              {"A polygon that the rectangle divides",
               "SELECT asText(clipByBox2D('POLYGON((0 0,0 10,3 10,3 3,7 3,7 10,10 10,10 0,0 0))', -1, 5, 11, 11))",
               "MULTIPOLYGON(((0 5,0 10,3 10,3 5,0 5)),((7 5,7 10,10 10,10 5,7 5)))"}}),
-        withScaling({}, {1, 2, 3, 4}));
+        clipped_by_box);
     registerPostGISAliases(factory, "clipByBox2D", {"ST_ClipByBox2D"});
 
     registerGeometryFunction<&Geo::subdivide, &subdivideByDefault>(
@@ -341,7 +346,7 @@ Differences from PostGIS:
              {"A geometry that is small enough",
               "SELECT arrayMap(piece -> asText(piece), subdivide('POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))'))",
               "['POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))']"}}),
-        withScaling({}));
+        withScalingOfLinesAndAreas({}));
     registerPostGISAliases(factory, "subdivide", {"ST_Subdivide"});
 }
 

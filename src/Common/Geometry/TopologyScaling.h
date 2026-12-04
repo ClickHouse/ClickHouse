@@ -41,6 +41,11 @@
   * geometries with such coordinates (and only for them) a result is not what the operations promise in the rest:
   * a ring or a line can have repeated points, a ring can have no area, and polygons can touch along a line.
   * The crossing of the diagonals of a square with the side 5e-324, the smallest number, is one of its corners.
+  *
+  * It is so only where coordinates are multiplied. What is a comparison of the coordinates of points with each other
+  * is done with the coordinates as they are, whatever they are: the relation of two sets of points, their union,
+  * intersection and difference, the clusters of points that intersect. Two points are equal only if their
+  * coordinates are equal, and no other coordinate of the call can change it.
   */
 
 namespace DB::Geo::TopologyDetail

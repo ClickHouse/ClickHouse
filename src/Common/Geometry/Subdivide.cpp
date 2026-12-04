@@ -621,7 +621,15 @@ private:
         if (!(min_x <= max_x))
             return false;
 
-        cut.is_vertical = max_x - min_x > max_y - min_y;
+        Float64 width = max_x - min_x;
+        Float64 height = max_y - min_y;
+        if (std::isinf(width) && std::isinf(height))
+        {
+            /// Both are above the largest number: their halves are compared.
+            width = max_x / 2 - min_x / 2;
+            height = max_y / 2 - min_y / 2;
+        }
+        cut.is_vertical = width > height;
         low = cut.is_vertical ? min_x : min_y;
         high = cut.is_vertical ? max_x : max_y;
         return true;

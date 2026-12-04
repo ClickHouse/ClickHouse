@@ -169,7 +169,7 @@ void registerPredicate(
             {{"a", "The first geometry.", {"Geometry", "String"}}, {"b", "The second geometry.", {"Geometry", "String"}}},
             std::move(returned_value),
             std::move(examples)),
-        withScaling({}));
+        withScalingOfLinesAndAreas({}));
     registerPostGISAliases(factory, name, {alias});
 }
 
@@ -221,7 +221,7 @@ If one of the geometries is a constant, it is prepared once for the query: after
               "SELECT relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)') AS by_default, "
               "relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)', 2) AS every_end",
               "0F1FFFFF2\tFF10FFFF2"}}),
-        withScaling({}));
+        withScalingOfLinesAndAreas({}));
     registerPostGISAliases(factory, "relateCartesian", {"ST_Relate"});
 
     registerGeometryFunction<&Geo::Relation::relateMatch>(
@@ -466,7 +466,7 @@ The intersections are found exactly; PostGIS can differ where the result depends
              {"Points",
               "SELECT geometryIsSimple('MULTIPOINT((1 1),(2 2))') AS simple, geometryIsSimple('MULTIPOINT((1 1),(2 2),(1 1))') AS repeated",
               "1\t0"}}),
-        withScaling({}));
+        withScalingOfLinesAndAreas({}));
     registerPostGISAliases(factory, "geometryIsSimple", {"ST_IsSimple"});
 
     registerGeometryFunction<&isRing>(

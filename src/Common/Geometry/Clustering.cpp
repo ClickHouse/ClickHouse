@@ -7,6 +7,7 @@
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Relation.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <algorithm>
 #include <bit>
@@ -62,6 +63,12 @@ inline Float64 maxBoxDistance(const Box & a, const Box & b)
     const Float64 dx = std::max(a.max_corner.x - b.min_corner.x, b.max_corner.x - a.min_corner.x);
     const Float64 dy = std::max(a.max_corner.y - b.min_corner.y, b.max_corner.y - a.min_corner.y);
     return std::sqrt(dx * dx + dy * dy);
+}
+
+/// The largest absolute value of a coordinate of a box.
+inline Float64 magnitudeOfBox(const Box & box)
+{
+    return std::max({std::abs(box.min_corner.x), std::abs(box.max_corner.x), std::abs(box.min_corner.y), std::abs(box.max_corner.y)});
 }
 
 /// A geometry with points.
@@ -165,6 +172,22 @@ public:
     [[nodiscard]] size_t size() const { return elements.size(); }
     [[nodiscard]] const Element & operator[](size_t index) const { return elements[index]; }
 
+    /// Whether the largest coordinate of a geometry is outside of the usual magnitudes (`TopologyScaling.h`).
+    [[nodiscard]] bool hasUnusualMagnitudes() const
+    {
+        Float64 largest = 0;
+        Float64 least = std::numeric_limits<Float64>::infinity();
+        forEachWithInterrupt(elements, [&](const Element & element)
+        {
+            const Float64 magnitude = magnitudeOfBox(element.box);
+            largest = std::max(largest, magnitude);
+            /// A geometry in the point (0, 0) is of every magnitude.
+            if (magnitude > 0)
+                least = std::min(least, magnitude);
+        });
+        return TopologyDetail::extremeShiftOfTwo(largest) != 0 || TopologyDetail::extremeShiftOfTwo(least) != 0;
+    }
+
 private:
     Vector<Element> elements;
     Vector<Part> parts;
@@ -253,8 +276,9 @@ void selectWithInterrupt(Iterator begin, Iterator nth, Iterator end, Less less)
 class NeighbourClustering
 {
 public:
-    NeighbourClustering(const Elements & elements_, Float64 eps_, Proximity proximity_)
-        : elements(elements_), eps(eps_), proximity(proximity_)
+    /// `pairs_in_own_units_`: see `clusterIntersecting`.
+    NeighbourClustering(const Elements & elements_, Float64 eps_, Proximity proximity_, bool pairs_in_own_units_ = false)
+        : elements(elements_), eps(eps_), proximity(proximity_), pairs_in_own_units(pairs_in_own_units_)
     {
         const size_t count = elements.size();
         order.resize(count);
@@ -354,6 +378,8 @@ private:
     const Elements & elements;
     const Float64 eps;
     const Proximity proximity;
+    const bool pairs_in_own_units;
+    mutable TopologyDetail::ShiftedGeometries shifted_pair;
 
     Vector<UInt32> order;
     Vector<Node> nodes;
@@ -480,6 +506,12 @@ private:
 
         if (proximity == Proximity::Intersects)
         {
+            if (pairs_in_own_units) [[unlikely]]
+            {
+                if (const int shift = shiftOfPair(larger, smaller); shift != 0)
+                    return intersectInOtherUnit(larger, smaller, shift);
+            }
+
             if (larger.point_count < min_points_to_prepare)
                 return Relation::test(RelationPredicate::Intersects, larger.view, smaller.view, relation_workspace);
 
@@ -507,6 +539,24 @@ private:
             prepared->keep(larger.view, 0);
         }
         return prepared->isWithinDistance(larger.view, smaller.view, eps);
+    }
+
+    /// The unit of two geometries (`TopologyScaling.h`), by the largest coordinate of the two of them: what the other
+    /// geometries of the array are does not matter for it. Two sets of points are compared as they are, whatever
+    /// their coordinates are: only the coordinates of the points are compared with each other.
+    [[nodiscard]] static int shiftOfPair(const Element & larger, const Element & smaller)
+    {
+        if (larger.view.dimension == Dimension::Pointlike && smaller.view.dimension == Dimension::Pointlike)
+            return 0;
+        return TopologyDetail::extremeShiftOfTwo(std::max(magnitudeOfBox(larger.box), magnitudeOfBox(smaller.box)));
+    }
+
+    /// Whether two geometries intersect, in the unit of the two of them.
+    [[nodiscard]] bool intersectInOtherUnit(const Element & larger, const Element & smaller, int shift) const
+    {
+        const GeometryView pair[2] = {larger.view, smaller.view};
+        shifted_pair.assign(pair, shift);
+        return Relation::test(RelationPredicate::Intersects, shifted_pair.views[0], shifted_pair.views[1], relation_workspace);
     }
 
     /// Everything in the node is near the geometry, as the boxes tell.
@@ -1017,7 +1067,19 @@ void clusterWithin(std::span<const GeometryView> geometries, Float64 distance, V
 
 void clusterIntersecting(std::span<const GeometryView> geometries, Vector<Int64> & clusters)
 {
-    clusterNeighbours(geometries, 0, 1, Proximity::Intersects, clusters);
+    checkGeometryCount(geometries.size());
+    assignWithInterrupt(clusters, geometries.size(), -1);
+    const Elements elements(geometries);
+
+    /// The test of the intersection of lines and areas multiplies two coordinates, so geometries of extreme
+    /// magnitudes are compared in another unit (`TopologyScaling.h`). The SQL function does not do it for the array
+    /// as a whole, as it does for the other functions: whether two geometries intersect must not depend on the other
+    /// geometries of the array. In the unit of a coordinate of 1e308 the points (0, 0) and (1e-170, 0) would be one
+    /// point, and in the unit of a coordinate of 1 two lines of the size 1e-180 would have no products.
+    /// So if a geometry of the array is of an unusual magnitude, every two geometries are compared in the unit
+    /// of the two of them, as `intersectsCartesian` compares them.
+    const bool pairs_in_own_units = elements.hasUnusualMagnitudes();
+    NeighbourClustering(elements, 0, Proximity::Intersects, pairs_in_own_units).run(1, clusters);
 }
 
 void clusterKMeans(std::span<const GeometryView> geometries, Int64 k, Vector<Int64> & clusters)

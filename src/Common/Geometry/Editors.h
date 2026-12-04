@@ -103,8 +103,8 @@ void normalize(const GeometryView & geometry, Geometry & result);
 
 /// `ST_RemoveRepeatedPoints(geometry)`: the lines and the rings without the points that are equal to the previous one,
 /// and a `MultiPoint` without the points that are equal to another one (it is `removeRepeatedPointsWithTolerance`
-/// with a tolerance of zero, see there what "equal" is for a `MultiPoint`). A line keeps at least 2 points and a ring
-/// at least 4: the points are not removed if that would leave less.
+/// with a tolerance of zero). A line keeps at least 2 points and a ring at least 4: the points are not removed
+/// if that would leave less. Only the coordinates of the points are compared: the coordinates can be any numbers.
 ///
 /// If a point of a `MultiPoint` is removed, the rest are sorted by `x`, then by `y` (PostGIS does that); if nothing
 /// is removed, the order is kept. The empty elements of a `MultiLineString` are removed; the empty elements of
@@ -119,8 +119,9 @@ void removeRepeatedPoints(const GeometryView & geometry, Geometry & result);
 /// In a `MultiPoint`, the points are taken in the order of `y` (the ones with equal `y` in the order they are in),
 /// and a point is removed if it is within the tolerance of a point that is kept and whose `y` is less by no more than
 /// the tolerance; then the same is done with the rest in the order of `x`, as in PostGIS. The distances are compared
-/// by their squares, so with a tolerance of zero the points that are equal in one coordinate and differ by less than
-/// 1e-162 in the other one are removed too. A `MultiPoint` is returned as it is if the tolerance is negative or NaN.
+/// by their squares. With a tolerance of zero only the points that are equal to another one are removed, while
+/// PostGIS removes a point that is closer than 1e-162 to another one too: the square of such a distance is zero.
+/// A `MultiPoint` is returned as it is if the tolerance is negative or NaN.
 /// A point with a coordinate that is not finite is not near any other point.
 void removeRepeatedPointsWithTolerance(const GeometryView & geometry, Float64 tolerance, Geometry & result);
 

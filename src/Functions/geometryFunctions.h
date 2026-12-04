@@ -212,6 +212,21 @@ struct GeometryFunctionScaling
     std::array<GeometryQuantity, 8> arguments{};
     /// What a `Float64` result is.
     GeometryQuantity result = GeometryQuantity::Other;
+
+    /// The function multiplies coordinates only for the geometries of this dimension and above: `Linear` if it does so
+    /// for lines and areas, and what it does with points and sets of points is a comparison of their coordinates
+    /// (two points intersect if they are equal) or nothing (they are returned as they are); `Areal` if it does so
+    /// only for areas. A row whose geometries are all below it is computed as it is, whatever its coordinates are.
+    /// In another unit a coordinate that is hundreds of orders of magnitude less than the largest one of the row
+    /// has no number, so two different points would be one point, and a point would be returned with a zero.
+    std::optional<Geo::Dimension> multiplies_from;
+    /// The arguments of the SQL function that `multiplies_from` is about, a bit for every position. A geometry
+    /// at another position is only compared with, whatever it is: the rectangle of `clipByBox2D`.
+    UInt8 multiplied_positions = 0xFF;
+
+    /// The function multiplies coordinates only if an argument that is a length is positive: without a tolerance
+    /// it only compares the points with each other. A row without a positive length is computed as it is.
+    bool only_with_positive_length = false;
 };
 
 struct GeometryFunctionOptions
@@ -275,6 +290,23 @@ inline GeometryFunctionOptions withScaling(
         scaling.arguments.at(position) = GeometryQuantity::Length;
     scaling.result = result;
     options.scaling = scaling;
+    return options;
+}
+
+/// The same for a function that multiplies coordinates for lines and areas, and only compares the coordinates of points
+/// with each other or returns the points as they are: see `GeometryFunctionScaling::multiplies_from`.
+inline GeometryFunctionOptions withScalingOfLinesAndAreas(GeometryFunctionOptions options, std::initializer_list<size_t> lengths = {})
+{
+    options = withScaling(std::move(options), lengths);
+    options.scaling->multiplies_from = Geo::Dimension::Linear;
+    return options;
+}
+
+/// The same for a function that multiplies coordinates only for areas.
+inline GeometryFunctionOptions withScalingOfAreas(GeometryFunctionOptions options)
+{
+    options = withScaling(std::move(options));
+    options.scaling->multiplies_from = Geo::Dimension::Areal;
     return options;
 }
 

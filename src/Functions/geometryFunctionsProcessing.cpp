@@ -63,7 +63,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
         same_type);
     registerPostGISAliases(factory, "simplify", {"ST_Simplify"});
 
-    GeometryFunctionOptions of_area_tolerance = withScaling(same_type);
+    GeometryFunctionOptions of_area_tolerance = withScalingOfLinesAndAreas(same_type);
     of_area_tolerance.scaling->arguments[1] = GeometryQuantity::Area;
 
     registerGeometryFunction<&Geo::simplifyVW>(

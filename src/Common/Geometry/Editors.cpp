@@ -543,9 +543,12 @@ void markNearPoints(
 /// if it is within the tolerance of a point that is kept and whose `y` is less by no more than the tolerance. Then it
 /// does the same in the order of `x`, and what is left is written in this order: by `x`, then by `y`.
 /// The second sweep finds something only if the first one misses a pair of near points, which happens if the square
-/// of the tolerance or of a difference of coordinates is zero or infinite (a tolerance of zero is such a case:
-/// the points that differ by less than 1e-162 in one coordinate and are equal in the other one are removed).
+/// of the tolerance or of a difference of coordinates is zero or infinite.
 /// The points with a coordinate that is not finite are not near any point here.
+///
+/// With a tolerance of zero only the points that are equal to another one are removed: the coordinates are compared,
+/// and no distance is calculated. PostGIS compares the square of the distance with zero, so it also removes a point
+/// that is closer than 1e-162 to another one.
 void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tolerance, Geometry & result)
 {
     result.assign(geometry);
@@ -571,27 +574,49 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
     }
 
     /// No two elements are equivalent in the sorts here, so their results do not depend on how the sort is done.
-    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+    if (tolerance == 0)
     {
-        return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
-    });
-    markNearPoints(points, order, true, tolerance, scratch, removed, removed_count);
-
-    size_t kept_count = 0;
-    for (size_t i = 0; i < order.size(); ++i)
-    {
-        checkInterruptAtStep(i);
-        if (!removed[order[i]])
-            order[kept_count++] = order[i];
+        /// The first one of the equal points stays.
+        interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+        {
+            if (points[a].x != points[b].x)
+                return points[a].x < points[b].x;
+            return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
+        });
+        for (size_t i = 1; i < order.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            if (points[order[i]] == points[order[i - 1]])
+            {
+                removed[order[i]] = 1;
+                ++removed_count;
+            }
+        }
     }
-    order.resize(kept_count);
-    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+    else
     {
-        if (points[a].x != points[b].x)
-            return points[a].x < points[b].x;
-        return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
-    });
-    markNearPoints(points, order, false, tolerance, scratch, removed, removed_count);
+        interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+        {
+            return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
+        });
+        markNearPoints(points, order, true, tolerance, scratch, removed, removed_count);
+
+        size_t kept_count = 0;
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            if (!removed[order[i]])
+                order[kept_count++] = order[i];
+        }
+        order.resize(kept_count);
+        interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+        {
+            if (points[a].x != points[b].x)
+                return points[a].x < points[b].x;
+            return points[a].y != points[b].y ? points[a].y < points[b].y : a < b;
+        });
+        markNearPoints(points, order, false, tolerance, scratch, removed, removed_count);
+    }
 
     if (removed_count == 0)
         return;
