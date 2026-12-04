@@ -85,8 +85,11 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
     StackWithMemoryTracking<SubcolumnsFrame> stack;
     const auto visit = [&](QueryPlan::Node & node, ColumnsToSubcolumns needed)
     {
+        /// a step that takes nothing says nothing: its node may have fewer children than the step has inputs
         auto needed_of_children = node.step->getNeededSubcolumns(needed);
-        if (needed_of_children.size() != node.children.size())
+        if (needed_of_children.empty())
+            needed_of_children.resize(node.children.size());
+        else if (needed_of_children.size() != node.children.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Step {} needs subcolumns of {} children, it has {}", node.step->getName(), needed_of_children.size(), node.children.size());
 

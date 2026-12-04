@@ -228,11 +228,8 @@ public:
     /// old header position -> subcolumn -> name of the new column, unique in the new header
     using ReplacedColumns = MapWithMemoryTracking<size_t, MapWithMemoryTracking<String, String>>;
 
-    /// per child: what this step can take as subcolumns, if the step above takes needed from it
-    [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const
-    {
-        return VectorWithMemoryTracking<ColumnsToSubcolumns>(input_headers.size());
-    }
+    /// per child: what this step can take as subcolumns, if the step above takes needed from it; empty if nothing
+    [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const { return {}; }
 
     /// replaced is what each child really replaced, returns what this step replaced in its own output
     /// by default passes on the only child's answer, for steps that keep the header as is
