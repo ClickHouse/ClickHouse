@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -46,6 +47,19 @@ ASTPtr withTypeBracket(const std::string & field, ConstantCategory category, AST
   * category `Other`, which is not restricted.
   */
 ASTPtr makeFieldOfAnotherCategory(const std::string & field, ConstantCategory category);
+
+/** The representations of a number constant to look for in `field`: the constant itself, and, for a
+  * `Dynamic` field, the constant as an `Int64` and as a `Float64`, the types a `Dynamic` stores the
+  * numbers of a document inserted as JSON with. Membership in an array of `Dynamic` (`has`,
+  * `hasAny`) compares the type of the value as well, and a literal such as `7` is a `UInt8`, so it
+  * would never be found in a `Dynamic` holding the `Int64` `7`. For a field of another type, the
+  * other two representations are the constant itself as well, because mixing an `Int64` or a
+  * `Float64` into the comparison would fail for a `Decimal`, a `UInt64` or a `Float32` column; the
+  * type of the field is a constant, so the choice folds when the query is analyzed. The result is
+  * in this order; a representation that would not hold exactly the same value, and both of them
+  * for a constant that is not a number literal, are `nullptr`.
+  */
+std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & field, const ASTPtr & constant);
 
 /** Translates a Mongo constant into a ClickHouse expression.
   *

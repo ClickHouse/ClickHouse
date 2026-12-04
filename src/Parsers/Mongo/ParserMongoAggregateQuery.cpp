@@ -1089,32 +1089,8 @@ void translateReplaceRoot(SelectChain & chain, const rapidjson::Value & new_root
     chain.select_list = std::move(select_list);
 }
 
-/** The BSON type categories of the booleans and the numbers a type named by `type_name` holds, as
-  * far as `$unionWith` cares: an array with `1` for every `Bool` and `0` for every number the name
-  * of the type mentions, in order, and nothing for the other types. A SQL `UNION ALL` converts the
-  * values of a column to a common type of its branches, which turns a boolean into a number when
-  * the other branch holds a number, while `$unionWith` appends the documents as they are. The
-  * common type of two composite types is found element by element, so a boolean inside a `Tuple`,
-  * a `Map` or an array of them is converted the same way: `Tuple(flag Bool)` and
-  * `Tuple(flag Int32)` have `[1]` and `[0]`.
-  */
-ASTPtr makeTypeCategory(const ASTPtr & type_name)
-{
-    auto lambda = makeASTFunction(
-        "lambda",
-        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_type")),
-        makeASTFunction("equals", make_intrusive<ASTIdentifier>("__mongo_type"), makeLiteral(Field(String("Bool")))));
-    return makeASTFunction(
-        "arrayMap",
-        std::move(lambda),
-        makeASTFunction(
-            "extractAll", type_name->clone(), makeLiteral(Field(String(R"(\b(?:Bool|U?Int\d+|B?Float\d+|Decimal\d*)\b)")))));
-}
-
-/** Whether two arrays of the categories of `makeTypeCategory`, of the same length, pair a boolean
-  * with a number: the two types of some pair hold the same number of booleans and numbers, and one
-  * of them has a boolean where the other one has a number. Types that hold different numbers of
-  * them do not have the same shape, and have no common type that would convert one into the other.
+/** Whether two arrays of the categories of `makeMongoTypeCategory`, one for each field, pair a
+  * field that holds a boolean with one of another type, see `makeMongoCategoriesConvertBoolean`.
   */
 ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
 {
@@ -1123,14 +1099,11 @@ ASTPtr makePairsBooleanWithNumber(ASTPtr ours, ASTPtr theirs)
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", our_type->clone(), their_type->clone()),
-        makeASTFunction(
-            "and",
-            makeASTFunction("equals", makeASTFunction("length", our_type->clone()), makeASTFunction("length", their_type->clone())),
-            makeASTFunction("notEquals", our_type->clone(), their_type->clone())));
+        makeMongoCategoriesConvertBoolean(our_type, their_type));
     return makeASTFunction("arrayExists", std::move(lambda), std::move(ours), std::move(theirs));
 }
 
-/** The names and the type categories (see `makeTypeCategory`) of the columns a `*` of a collection
+/** The names and the type categories (see `makeMongoTypeCategory`) of the columns a `*` of a collection
   * expands to, in order, as a scalar subquery:
   *
   *     (SELECT arrayMap(c -> (c.2, <category of c.3>), arraySort(groupArray((position, name, type))))
@@ -1146,7 +1119,7 @@ ASTPtr makeCollectionColumns(const std::string & database, const std::string & c
     auto lambda = makeASTFunction(
         "lambda",
         makeASTFunction("tuple", make_intrusive<ASTIdentifier>("__mongo_column")),
-        makeASTFunction("tuple", column_element(2), makeTypeCategory(column_element(3))));
+        makeASTFunction("tuple", column_element(2), makeMongoTypeCategory(column_element(3))));
     auto names = makeASTFunction(
         "arrayMap",
         std::move(lambda),
@@ -1250,7 +1223,7 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
         /** Two different collections may have the same fields, which only the server knows, so the
           * query checks that they do: the names of the columns of both, in order, must be equal, and
           * no column may be a boolean in one of them and a number in the other (see
-          * `makeTypeCategory`).
+          * `makeMongoTypeCategory`).
           */
         if (ours.database != theirs.database || ours.collection != theirs.collection)
         {
@@ -1268,7 +1241,7 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
             auto size = makeASTFunction(
                 "greatest", makeASTFunction("length", our_columns->clone()), makeASTFunction("length", their_columns->clone()));
             auto resized = [&](const ASTPtr & columns)
-            { return makeASTFunction("arrayResize", elements(columns, 2), size->clone(), makeASTFunction("emptyArrayUInt8")); };
+            { return makeASTFunction("arrayResize", elements(columns, 2), size->clone(), makeLiteral(Field(String()))); };
             auto incompatible = makeASTFunction(
                 "or",
                 makeASTFunction("notEquals", elements(our_columns, 1), elements(their_columns, 1)),
@@ -1328,7 +1301,7 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     auto other_select = other.build();
 
     /** The types of the fields are only known when the query is analyzed, so the query checks that no
-      * field is a boolean on one side and a number on the other (see `makeTypeCategory`). The types
+      * field is a boolean on one side and a number on the other (see `makeMongoTypeCategory`). The types
       * of their fields come from a scalar subquery that reads none of their documents, which yields
       * one row thanks to the aggregation: `(SELECT [<category of toTypeName(any(<field>))>, ...] FROM
       * (<theirs>) WHERE 0)`, and the check is made in our pipeline, where the types of our fields are
@@ -1340,9 +1313,9 @@ void translateUnionWith(SelectChain & chain, const rapidjson::Value & stage, con
     auto their_categories = makeASTFunction("array");
     for (const auto & name : ours.names)
     {
-        our_categories->arguments->children.push_back(makeTypeCategory(makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(name))));
+        our_categories->arguments->children.push_back(makeMongoTypeCategory(makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(name))));
         their_categories->arguments->children.push_back(
-            makeTypeCategory(makeASTFunction("toTypeName", makeASTFunction("any", make_intrusive<ASTIdentifier>(name)))));
+            makeMongoTypeCategory(makeASTFunction("toTypeName", makeASTFunction("any", make_intrusive<ASTIdentifier>(name)))));
     }
     /** The probe is a copy of the other pipeline, which is also kept as the branch of the union. A
       * `$unionWith` nested in the pipeline of another one is thus copied twice, and each level of

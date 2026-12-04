@@ -1670,7 +1670,27 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         requireArgumentCount(name, arguments, 3);
         /// Mongo counts the offset from zero, ClickHouse from one.
         auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
-        return makeASTFunction(name == "$substrCP" ? "substringUTF8" : "substring", arguments[0], offset, arguments[2]);
+        const char * function = name == "$substrCP" ? "substringUTF8" : "substring";
+        /// A negative length means the rest of the string to `$substr` and `$substrBytes`, while to
+        /// `substring` it is the number of characters to leave out at the end.
+        if (name == "$substrCP")
+            return makeASTFunction(function, arguments[0], offset, arguments[2]);
+        const auto * length = arguments[2]->as<ASTLiteral>();
+        if (length && length->value.getType() == Field::Types::Int64 && length->value.safeGet<Int64>() < 0)
+            return makeASTFunction(function, arguments[0], offset);
+        if (length)
+            return makeASTFunction(function, arguments[0], offset, arguments[2]);
+        return withValue(arguments[0], [&](const ASTPtr & string)
+        {
+            return withValue(arguments[2], [&](const ASTPtr & count)
+            {
+                return makeASTFunction(
+                    "if",
+                    makeASTFunction("less", count->clone(), makeLiteral(Field(Int64(0)))),
+                    makeASTFunction(function, string->clone(), offset->clone()),
+                    makeASTFunction(function, string->clone(), offset->clone(), count->clone()));
+            });
+        });
     }
 
     if (name == "$cond")

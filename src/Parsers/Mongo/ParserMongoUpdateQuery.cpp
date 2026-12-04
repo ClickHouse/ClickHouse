@@ -275,7 +275,15 @@ void parseUpdateOperator(std::string_view name, const rapidjson::Value & argumen
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'timestamp' type of '$currentDate' is not supported, only 'date' is");
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, R"(The argument of '$currentDate' must be true or {{"$type": "date"}})");
             }
-            assignments.push_back(makeAssignment(column, makeASTFunction("now64", make_intrusive<ASTLiteral>(Field(UInt64(3))))));
+            /// The mutation converts the value to the type of the column without a check, which would
+            /// store the date as a number of seconds in a numeric column, so a column of a type of
+            /// another category than dates is rejected while the mutation is validated.
+            assignments.push_back(makeAssignment(
+                column,
+                withFoldedCheck(
+                    makeASTFunction("now64", make_intrusive<ASTLiteral>(Field(UInt64(3)))),
+                    makeFieldOfAnotherCategory(column, ConstantCategory::Date),
+                    fmt::format("Cannot apply '$currentDate' to the field '{}', which is not a date", column))));
         }
         else if (name == "$rename")
         {
@@ -462,8 +470,9 @@ namespace
   * around in an `Int32` - and the source is reset to its default by the same mutation, so a value
   * that does not survive the move would be lost. The move is only allowed when the type of the
   * target holds every value of the type of the source: when it is the common type of both, which
-  * the type of an array of the two is of. The type names are constants, so the check fails while
-  * the mutation is validated, before it is submitted.
+  * the type of an array of the two is of, and when no boolean becomes a number or the other way
+  * around, see `makeMongoCategoriesConvertBoolean`. The type names are constants, so the check fails
+  * while the mutation is validated, before it is submitted.
   */
 ASTPtr makeRenamedValue(const std::string & source, const std::string & target)
 {
@@ -474,9 +483,15 @@ ASTPtr makeRenamedValue(const std::string & source, const std::string & target)
         make_intrusive<ASTLiteral>(Field(String("Array("))),
         makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(target)),
         make_intrusive<ASTLiteral>(Field(String(")"))));
+    /// The common type of a `Bool` and a number is the number, so a boolean is checked for separately.
+    auto type_category = [](const std::string & column)
+    { return makeMongoTypeCategory(makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(column))); };
     return withFoldedCheck(
         make_intrusive<ASTIdentifier>(source),
-        makeASTFunction("notEquals", std::move(common_type), std::move(target_array_type)),
+        makeASTFunction(
+            "or",
+            makeASTFunction("notEquals", std::move(common_type), std::move(target_array_type)),
+            makeMongoCategoriesConvertBoolean(type_category(source), type_category(target))),
         fmt::format("'$rename' cannot move the field '{}' to the field '{}', whose type does not hold every value of its type", source, target));
 }
 

@@ -162,6 +162,30 @@ ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & messa
   */
 ASTPtr withFoldedCheck(ASTPtr value, ASTPtr failed, const String & message);
 
+/** The BSON type categories of the booleans and the numbers a type named by `type_name` holds, as
+  * far as `$unionWith` and `$rename` care: a string with `Bool` for every `Bool` and `Number` for
+  * every number the name of the type mentions, in order, and nothing for the other types. A SQL `UNION ALL` converts the
+  * values of a column to a common type of its branches, which turns a boolean into a number when
+  * the other branch holds a number, while `$unionWith` appends the documents as they are. The
+  * common type of two composite types is found element by element, so a boolean inside a `Tuple`,
+  * a `Map` or an array of them is converted the same way: `Tuple(flag Bool)` and
+  * `Tuple(flag Int32)` have `Bool` and `Number`. A `Dynamic` holds the values of the other branch as
+  * they are, so the category of a type that is a `Dynamic` itself starts with `Dynamic`, which
+  * matches anything.
+  */
+ASTPtr makeMongoTypeCategory(const ASTPtr & type_name);
+
+/** Whether a field of the categories `ours` (see `makeMongoTypeCategory`) may have a boolean converted
+  * into a number, or the other way around, when its values are converted to the common type with a
+  * field of the categories `theirs`: the two differ, neither is a `Dynamic`, and one of them holds a
+  * boolean. The common type may convert the boolean at any position, also when the two types hold
+  * different numbers of booleans and numbers: the common type of `Tuple(flag Bool, other Bool)` and
+  * `Tuple(flag Int32, other Dynamic)`, with `BoolBool` and `Number`, holds the `flag` as an `Int32`. This
+  * rejects some conversions that would keep the booleans, such as the one of a `Map(String, Bool)`
+  * into a `Map(String, Dynamic)`, rather than let one of them be lost.
+  */
+ASTPtr makeMongoCategoriesConvertBoolean(const ASTPtr & ours, const ASTPtr & theirs);
+
 /** The most operands an arithmetic operator such as `$add` takes. ClickHouse has only the binary
   * operations, so the operands of one operator become a tree of them. The tree is balanced, so its
   * depth is only the logarithm of the number of operands, but each operand is still repeated in

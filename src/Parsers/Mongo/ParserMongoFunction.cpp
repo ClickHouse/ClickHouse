@@ -15,6 +15,7 @@
 #include <Parsers/Mongo/Utils.h>
 #include <Parsers/ASTExpressionList.h>
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -80,8 +81,19 @@ bool isOnlyRegularExpression(const rapidjson::Value & value)
   */
 ASTPtr makeEqualityCondition(const std::string & field, ASTPtr constant, ConstantCategory category)
 {
-    auto field_elements = makeASTFunction("flatten", makeASTFunction("array", make_intrusive<ASTIdentifier>(field)));
-    return withTypeBracket(field, category, makeASTFunction("has", std::move(field_elements), std::move(constant)));
+    /// `has` on a `Dynamic` compares the types too, so a number is looked for in each of the
+    /// types a `Dynamic` stores numbers of (see `makeNumericConstantRepresentations`).
+    auto representations = makeNumericConstantRepresentations(field, constant);
+    auto conditions = makeASTFunction("or");
+    for (auto & representation : representations)
+    {
+        if (!representation)
+            continue;
+        auto field_elements = makeASTFunction("flatten", makeASTFunction("array", make_intrusive<ASTIdentifier>(field)));
+        conditions->arguments->children.push_back(makeASTFunction("has", std::move(field_elements), std::move(representation)));
+    }
+    ASTPtr condition = conditions->arguments->children.size() == 1 ? conditions->arguments->children.front() : conditions;
+    return withTypeBracket(field, category, std::move(condition));
 }
 
 /** The condition of a regular expression on a field. Mongo applies it element wise on an array
@@ -175,16 +187,25 @@ ASTPtr parseFieldOperator(
 
         /// The candidates are grouped by their type category, and each group is bracketed on its own
         /// (see `withTypeBracket`): `[true, 1]` matches a boolean `true` and a number `1`.
-        std::map<ConstantCategory, ASTPtr> arrays;
+        /// A number is also looked for in each of the types a `Dynamic` stores numbers of (see
+        /// `makeNumericConstantRepresentations`), each of them in an array of its own, so that the
+        /// common type of the array does not convert them back into one type.
+        std::map<ConstantCategory, std::array<ASTPtr, 3>> arrays;
         for (const auto & element : argument.GetArray())
         {
             auto constant = tryParseMongoConstant(element);
             if (!constant)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only constants are supported in the array of '{}'", name);
-            auto & array = arrays[constantCategory(element)];
-            if (!array)
-                array = makeASTFunction("array");
-            array->as<ASTFunction &>().arguments->children.push_back(std::move(constant));
+            auto & category_arrays = arrays[constantCategory(element)];
+            auto representations = makeNumericConstantRepresentations(field, constant);
+            for (size_t i = 0; i < representations.size(); ++i)
+            {
+                if (!representations[i])
+                    continue;
+                if (!category_arrays[i])
+                    category_arrays[i] = makeASTFunction("array");
+                category_arrays[i]->as<ASTFunction &>().arguments->children.push_back(std::move(representations[i]));
+            }
         }
 
         /** Mongo applies `$in` to an array field element wise: the document matches when any
@@ -202,11 +223,20 @@ ASTPtr parseFieldOperator(
         else
         {
             auto conditions = makeASTFunction("or");
-            for (auto & [category, array] : arrays)
+            for (auto & [category, category_arrays] : arrays)
             {
-                auto field_elements = makeASTFunction("flatten", makeASTFunction("array", identifier()));
-                conditions->arguments->children.push_back(
-                    withTypeBracket(field, category, makeASTFunction("hasAny", std::move(array), std::move(field_elements))));
+                auto category_conditions = makeASTFunction("or");
+                for (auto & array : category_arrays)
+                {
+                    if (!array)
+                        continue;
+                    auto field_elements = makeASTFunction("flatten", makeASTFunction("array", identifier()));
+                    category_conditions->arguments->children.push_back(makeASTFunction("hasAny", std::move(array), std::move(field_elements)));
+                }
+                ASTPtr category_condition = category_conditions->arguments->children.size() == 1
+                    ? category_conditions->arguments->children.front()
+                    : category_conditions;
+                conditions->arguments->children.push_back(withTypeBracket(field, category, std::move(category_condition)));
             }
             condition = conditions->arguments->children.size() == 1 ? conditions->arguments->children.front() : conditions;
         }

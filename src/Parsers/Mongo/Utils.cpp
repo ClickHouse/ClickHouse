@@ -417,12 +417,12 @@ ASTPtr makeMongoSortKey(ASTPtr key)
 {
     auto array_prefix = [] { return make_intrusive<ASTLiteral>(Field(String("Array("))); };
     auto type_name = [&] { return makeASTFunction("toTypeName", key->clone()); };
-    /// A `Dynamic` or a `Variant` column can hold an array in some rows, so for them the type of
+    /// A `Dynamic` (with any `max_types`) or a `Variant` column can hold an array in some rows, so for them the type of
     /// every value is checked as well. The constant condition makes `and` fold to `0` for any
     /// other column, so that the conversion to `Dynamic` is not evaluated for them.
     auto may_hold_array = makeASTFunction(
         "or",
-        makeASTFunction("equals", type_name(), make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+        makeASTFunction("startsWith", type_name(), make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
         makeASTFunction("startsWith", type_name(), make_intrusive<ASTLiteral>(Field(String("Variant(")))));
     auto value_is_array = makeASTFunction(
         "startsWith",
@@ -448,7 +448,7 @@ namespace
 ASTPtr makeIsDynamicType(const ASTPtr & value)
 {
     return makeASTFunction(
-        "equals", makeASTFunction("toTypeName", value->clone()), make_intrusive<ASTLiteral>(Field(String("Dynamic"))));
+        "startsWith", makeASTFunction("toTypeName", value->clone()), make_intrusive<ASTLiteral>(Field(String("Dynamic"))));
 }
 
 }
@@ -707,6 +707,34 @@ ASTPtr withFoldedCheck(ASTPtr value, ASTPtr failed, const String & message)
         "tupleElement",
         makeASTFunction("tuple", std::move(value), makeFoldedGuard(std::move(failed), message)),
         make_intrusive<ASTLiteral>(Field(UInt64(1))));
+}
+
+ASTPtr makeMongoTypeCategory(const ASTPtr & type_name)
+{
+    /// No lambda, so that the analyzer folds it also while a mutation is validated, and the type name
+    /// only once, because the checks of consecutive `$unionWith` stages add up to the size of the query.
+    return makeASTFunction(
+        "replaceRegexpAll",
+        makeASTFunction(
+            "arrayStringConcat",
+            makeASTFunction(
+                "extractAll",
+                type_name->clone(),
+                make_intrusive<ASTLiteral>(Field(String(R"(^Dynamic|\b(?:Bool|U?Int\d+|B?Float\d+|Decimal\d*)\b)"))))),
+        make_intrusive<ASTLiteral>(Field(String(R"(\b(?:U?Int\d+|B?Float\d+|Decimal\d*)\b)"))),
+        make_intrusive<ASTLiteral>(Field(String("Number"))));
+}
+
+ASTPtr makeMongoCategoriesConvertBoolean(const ASTPtr & ours, const ASTPtr & theirs)
+{
+    /// Only the category of a `Dynamic` has a `D`.
+    return makeASTFunction(
+        "and",
+        makeASTFunction("notEquals", ours->clone(), theirs->clone()),
+        makeASTFunction(
+            "match",
+            makeASTFunction("concat", ours->clone(), theirs->clone()),
+            make_intrusive<ASTLiteral>(Field(String("^[^D]*Bool[^D]*$")))));
 }
 
 ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & message)

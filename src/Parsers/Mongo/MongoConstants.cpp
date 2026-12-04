@@ -364,6 +364,60 @@ ASTPtr makeFieldOfAnotherCategory(const std::string & field, ConstantCategory ca
     return matches;
 }
 
+std::array<ASTPtr, 3> makeNumericConstantRepresentations(const std::string & field, const ASTPtr & constant)
+{
+    std::array<ASTPtr, 3> result{constant, nullptr, nullptr};
+    const auto * literal = constant->as<ASTLiteral>();
+    if (!literal)
+        return result;
+
+    const auto & value = literal->value;
+    std::optional<Int64> as_integer;
+    std::optional<Float64> as_double;
+    if (value.getType() == Field::Types::Int64)
+    {
+        as_integer = value.safeGet<Int64>();
+        if (static_cast<Int64>(static_cast<Float64>(*as_integer)) == *as_integer
+            && std::abs(static_cast<Float64>(*as_integer)) < 0x1p63)
+            as_double = static_cast<Float64>(*as_integer);
+    }
+    else if (value.getType() == Field::Types::UInt64)
+    {
+        auto number = value.safeGet<UInt64>();
+        if (number <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+            as_integer = static_cast<Int64>(number);
+        if (static_cast<Float64>(number) < 0x1p64 && static_cast<UInt64>(static_cast<Float64>(number)) == number)
+            as_double = static_cast<Float64>(number);
+    }
+    else if (value.getType() == Field::Types::Float64)
+    {
+        auto number = value.safeGet<Float64>();
+        as_double = number;
+        if (std::isfinite(number) && std::trunc(number) == number && number >= -0x1p63 && number < 0x1p63)
+            as_integer = static_cast<Int64>(number);
+    }
+    else
+        return result;
+
+    auto representation = [&](const char * dynamic_type)
+    {
+        auto type = makeASTFunction(
+            "if",
+            makeASTFunction(
+                "startsWith",
+                makeASTFunction("toTypeName", make_intrusive<ASTIdentifier>(field)),
+                make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+            make_intrusive<ASTLiteral>(Field(String(dynamic_type))),
+            makeASTFunction("toTypeName", constant->clone()));
+        return makeASTFunction("CAST", constant->clone(), std::move(type));
+    };
+    if (as_integer)
+        result[1] = representation("Int64");
+    if (as_double)
+        result[2] = representation("Float64");
+    return result;
+}
+
 ASTPtr withTypeBracket(const std::string & field, ConstantCategory category, ASTPtr condition)
 {
     auto of_another_category = makeFieldOfAnotherCategory(field, category);
