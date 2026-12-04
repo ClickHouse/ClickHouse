@@ -735,8 +735,6 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
 {
     Chunks chunks;
     size_t bytes = 0;
-    /// The description that sorts and merges this run, chosen by the first extracted chunk.
-    const SortDescription * run_description = nullptr;
 
     /// Bound working columns to one run while the extractor retains grouping state. A complete
     /// key can exceed the byte target, and sorting needs additional temporary buffers.
@@ -750,18 +748,9 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
         auto chunk = spill_layout->prepareSeenChunk(std::move(seen));
         if (key_counter)
             countKeys(chunk, *spill_layout->getSeenRunHeader());
-        /// The final merge orders the runs by the complete run description. Binary-distinct keys can compare
-        /// equal while carrying different seen counts, so those counts must also participate in sorting.
-        /// Constant counts, such as the 1 of `DISTINCT`, cannot order rows with equal keys: sorting and merging
-        /// by the keys alone produce the same order, and a single key column gets the specialized sort and
-        /// merge cursors. Stable sorting preserves the order of binary representatives with equal keys and counts.
-        const bool constant_seen_rows = isColumnConst(*chunk.getColumns().back());
-        if (!run_description)
-            run_description = constant_seen_rows ? &spill_layout->getKeySortDescription() : &spill_layout->getRunSortDescription();
-        chassert(constant_seen_rows == (run_description == &spill_layout->getKeySortDescription()));
-
         Block block = spill_layout->getSeenRunHeader()->cloneWithColumns(chunk.detachColumns());
-        sortBlock(block, *run_description, /*limit=*/ 0, IColumn::PermutationSortStability::Stable);
+        /// Stable sorting preserves the order of binary representatives with equal keys and counts.
+        sortBlock(block, spill_layout->getSeenRunSortDescription(), /*limit=*/ 0, IColumn::PermutationSortStability::Stable);
         const auto rows = block.rows();
         Chunk sorted(block.detachColumns(), rows);
         bytes += sorted.allocatedBytes();
@@ -781,7 +770,7 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
     }
 
     auto run = prepareRun(spill_layout->getSeenRunHeader(), std::move(chunks), bytes,
-        *run_description, MergeSorter::Mode::PreserveRows);
+        spill_layout->getSeenRunSortDescription(), MergeSorter::Mode::PreserveRows);
     auto extractor = std::move(extracting.extractor);
     auto & connecting = state.template emplace<ConnectingSeenRun>(std::move(run), std::move(extractor));
     FailPointInjection::pauseFailPoint(FailPoints::external_group_limit_seen_run_prepared_pause);
