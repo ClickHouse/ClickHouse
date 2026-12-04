@@ -63,14 +63,19 @@ echo "--- The background streaming to a materialized view does not interpret the
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE dst (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
 
+    -- A record that cannot be parsed would stop the background streaming in this version, so the broken records
+    -- are streamed with an error and filtered out by the view.
     CREATE TABLE file_log_views (k UInt64, v String)
     ENGINE = FileLog('${DATA_DIR}/views/', 'Values')
-    SETTINGS poll_directory_watch_events_backoff_max = 1000;
+    SETTINGS poll_directory_watch_events_backoff_max = 1000, handle_error_mode = 'stream';
 
-    CREATE MATERIALIZED VIEW mv TO dst AS SELECT k, v FROM file_log_views;
+    CREATE TABLE errors (raw String, error String) ENGINE = MergeTree ORDER BY raw;
+
+    CREATE MATERIALIZED VIEW mv TO dst AS SELECT k, v FROM file_log_views WHERE _error IS NULL;
+    CREATE MATERIALIZED VIEW mv_errors TO errors AS SELECT _raw_record AS raw, _error AS error FROM file_log_views WHERE _error IS NOT NULL;
 "
 
-# The records with the expressions are skipped, so the last record tells that all of them were consumed.
+# The records with the expressions are filtered out, so the last record tells that all of them were consumed.
 for _ in $(seq 1 600); do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM dst WHERE k = 31")" -ge 1 ] && break
     sleep 0.5
@@ -78,8 +83,10 @@ done
 
 $CLICKHOUSE_CLIENT -q "
     SELECT * FROM dst ORDER BY k;
+    SELECT count(), countIf(error LIKE '%Only literals are accepted%'), countIf(error LIKE '%top secret%') FROM errors;
 
     DROP TABLE mv SYNC;
+    DROP TABLE mv_errors SYNC;
     DROP TABLE file_log_views SYNC;
     DROP TABLE file_log_direct SYNC;
     DROP USER ${READER};
