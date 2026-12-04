@@ -2847,8 +2847,13 @@ void JoinStepLogical::buildPhysicalJoin(
                 optimization_settings.max_size_to_preallocate_for_joins};
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
             if (auto hint = hash_table_stats.getSizeHint(params))
+            {
+                /// Without a size for this input, a cached size that join reordering took is a reduced one.
                 if (auto rows = hint->rowsForInput(build_input_filtered_from_outside))
                     join_step->join_algorithm_params->rhs_size_estimation = *rows;
+                else if (join_step->right_relation.source == RowEstimateSource::HashTableCache)
+                    join_step->join_algorithm_params->rhs_size_estimation.reset();
+            }
         }
     }
     join_step->join_algorithm_params->build_input_filtered_from_outside = build_input_filtered_from_outside;

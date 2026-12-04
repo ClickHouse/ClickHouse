@@ -1,7 +1,7 @@
 -- Random settings limits: materialize_statistics_on_insert=(1, 1)
 -- `b` is the build side of `a JOIN b`, and the runtime filter of the join with `c` reduces its 250 rows. After a run
 -- with runtime filters, a plan without them must not take that reduced count as the size of `b`; a plan with them
--- still reads it.
+-- still reads it, but a plan in which no runtime filter reduces `b` does not choose the layout of its hash table by it.
 
 SET enable_parallel_replicas = 0;
 SET explain_query_plan_default = 'legacy';
@@ -41,6 +41,15 @@ SET enable_join_runtime_filters = 0;
 SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
+-- Through `LEFT JOIN c` no runtime filter reduces `b`. Each join builds on one thread with one `FillingRightJoinSide`,
+-- so more than 2 means that `b` builds on several, as its 250 rows need with this threshold.
+SELECT 'with runtime filters, b not reduced in this plan: its layout not chosen by the reduced size';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%FillingRightJoinSide%') > 2
+FROM (EXPLAIN PIPELINE
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 LEFT JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS hash_join_layout = 'auto', parallel_hash_join_threshold = 220, max_threads = 4);
 
 SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 0;
