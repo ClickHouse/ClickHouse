@@ -40,7 +40,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -90,7 +89,6 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
-    extern const int BACKUP_DAMAGED;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int CANNOT_RESTORE_DATABASE;
     extern const int LOGICAL_ERROR;
@@ -401,12 +399,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     /// (see `BackupImpl::getBaseBackupUnlocked`). Opening them here, with the user's context, checks those rights.
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
-        UnorderedSetWithMemoryTracking<UUID> opened{backup->getUUID()};
-        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        {
-            if (!opened.insert(base_backup->getUUID()).second)
-                throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup->getNameForLogging());
-        }
+        BackupUtils::openBaseBackups(*backup);
     }
 
     /// Whether the hosts that create the objects replace them by `Null` ones. Only a value in the query reaches the hosts of

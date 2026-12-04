@@ -137,6 +137,13 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
             collectBackupDestination(arguments[1]->as<ASTFunction>(), result);
     }
 
+    /// `ORDER BY`, `PARTITION BY`, `TTL` and the other expressions of the storage.
+    for (const auto & child : storage.children)
+    {
+        if (child.get() != storage.engine && child.get() != storage.settings)
+            collectQuery(child, result);
+    }
+
     if (!storage.settings)
         return;
     for (const auto & change : storage.settings->changes)
@@ -163,6 +170,9 @@ void collectDictionarySource(const ASTCreateQuery & create, NamedCollectionsOfQu
 
 void collectDefinition(const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced, NamedCollectionsOfQuery & result)
 {
+    /// Defaults, constraints, indices and projections.
+    if (create.columns_list)
+        collectQuery(create.columns_list->ptr(), result);
     if (create.storage)
         collectStorage(*create.storage, /*is_database=*/ !create.table, replaced.external_engines, result);
     if (create.targets)
