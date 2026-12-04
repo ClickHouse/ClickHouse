@@ -318,6 +318,10 @@ private:
 
     std::optional<S3::URI> getURIForBucket(const std::string & bucket) const;
 
+    /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
+    template <typename RequestType>
+    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
+
     bool checkIfWrongRegionDefined(const std::string & bucket, const Aws::S3::S3Error & error, std::string & region) const;
     void insertRegionOverride(const std::string & bucket, const std::string & region) const;
 
