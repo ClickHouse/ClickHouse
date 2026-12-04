@@ -621,6 +621,14 @@ protected:
     /// Throws if the failpoint `aggregator_merge_batch_throw` is enabled.
     static void injectMergeBatchFault();
 
+    /// Creates the missing states of `rows` consecutive rows in the lookup table that is used for 8-bit keys (see `addBatchLookupTable8`).
+    /// A missing state is rare, and this code does not depend on the aggregate function, so it is not inlined into the loops that add the rows.
+    static void createPlacesInLookupTable8(
+        const UInt8 * key,
+        size_t rows,
+        AggregateDataPtr * map,
+        const std::function<void(AggregateDataPtr &)> & init);
+
     DataTypes argument_types;
     Array parameters;
     DataTypePtr result_type;
@@ -976,33 +984,59 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
+    }
+
+    /// Adds the rows one by one. This code is generated for every aggregate function, so it is kept small:
+    /// the states are created by `createPlacesInLookupTable8`, and `add` is inlined into the main loop only.
+    /// It takes `init` by reference, so `addBatchLookupTable8` of a derived class can pass its arguments on without a copy.
+    NO_INLINE void addBatchLookupTable8RowByRow(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * map,
+        size_t place_offset,
+        const std::function<void(AggregateDataPtr &)> & init,
+        const UInt8 * key,
+        const IColumn ** columns,
+        Arena * arena) const
+    {
         static constexpr size_t UNROLL_COUNT = 8;
 
         size_t i = row_begin;
 
-        size_t size_unrolled = (row_end - row_begin) / UNROLL_COUNT * UNROLL_COUNT;
-        for (; i < size_unrolled; i += UNROLL_COUNT)
+        size_t unrolled_end = row_begin + (row_end - row_begin) / UNROLL_COUNT * UNROLL_COUNT;
+        for (; i < unrolled_end; i += UNROLL_COUNT)
         {
             AggregateDataPtr places[UNROLL_COUNT];
-            for (size_t j = 0; j < UNROLL_COUNT; ++j)
-            {
-                AggregateDataPtr & place = map[key[i + j]];
-                if (unlikely(!place))
-                    init(place);
 
-                places[j] = place;
+            /// If a state is missing, the states of these rows are created, and all of them are found again.
+            while (true)
+            {
+                bool found = true;
+                for (size_t j = 0; j < UNROLL_COUNT; ++j)
+                {
+                    places[j] = map[key[i + j]];
+                    found &= places[j] != nullptr;
+                }
+
+                if (likely(found))
+                    break;
+
+                IAggregateFunction::createPlacesInLookupTable8(key + i, UNROLL_COUNT, map, init);
             }
 
             for (size_t j = 0; j < UNROLL_COUNT; ++j)
                 static_cast<const Derived *>(this)->add(places[j] + place_offset, columns, i + j, arena);
         }
 
-        for (; i < row_end; ++i)
+        if (i < row_end)
         {
-            AggregateDataPtr & place = map[key[i]];
-            if (unlikely(!place))
-                init(place);
-            static_cast<const Derived *>(this)->add(place + place_offset, columns, i, arena);
+            /// There are less than `UNROLL_COUNT` rows left, so `add` is called as a virtual method
+            /// instead of being inlined for the second time.
+            IAggregateFunction::createPlacesInLookupTable8(key + i, row_end - i, map, init);
+            const IAggregateFunction & function = *this;
+            for (; i < row_end; ++i)
+                function.add(map[key[i]] + place_offset, columns, i, arena);
         }
     }
 
@@ -1125,10 +1159,11 @@ public:
         const Derived & func = *static_cast<const Derived *>(this);
 
         /// If the function is complex or too large, use more generic algorithm.
+        /// The size of the state is checked first: it is known at compile time, so nothing else is generated for large states.
 
-        if (func.allocatesMemoryInArena() || sizeof(Data) > 16 || func.sizeOfData() != sizeof(Data))
+        if (sizeof(Data) > 16 || func.allocatesMemoryInArena() || func.sizeOfData() != sizeof(Data))
         {
-            IAggregateFunctionHelper<Derived>::addBatchLookupTable8(row_begin, row_end, map, place_offset, init, key, columns, arena);
+            this->addBatchLookupTable8RowByRow(row_begin, row_end, map, place_offset, init, key, columns, arena);
             return;
         }
 

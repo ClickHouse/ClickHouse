@@ -600,7 +600,7 @@ struct BackupsWorker::BackupStarter
         if (!on_cluster)
         {
             backup_query->setCurrentDatabase(backup_context->getCurrentDatabase());
-            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections);
+            auto required_access = BackupUtils::getRequiredAccessToBackup(backup_query->elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables);
             query_context->checkAccess(required_access);
         }
 
@@ -850,7 +850,7 @@ void BackupsWorker::doBackup(
         {
             auto elements = backup_query->elements;
             ASTBackupQuery::setCurrentDatabase(elements, effective_database);
-            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections));
+            insertAtEnd(required_access, BackupUtils::getRequiredAccessToBackup(elements, backup_settings.backup_named_collections, backup_settings.backup_create_database_for_tables));
         }
 
         /// Send the BACKUP query to other hosts.

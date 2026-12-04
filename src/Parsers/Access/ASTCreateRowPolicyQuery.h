@@ -56,6 +56,9 @@ public:
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
+    /// The conditions are not in `children`, so they are checked here.
+    bool hasSecretParts() const override;
+
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
