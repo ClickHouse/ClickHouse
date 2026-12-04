@@ -1381,14 +1381,13 @@ void AlterCommand::apply(
         RenameColumnData rename_data{column_name, rename_to};
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
 
-        /// A rename that changes what a name inside a lambda refers to is refused. A replica of a `Replicated` database
-        /// that runs the query again does not check it: the initiator has accepted the query, maybe with a version that
-        /// did not have the check, and the replica has to store the same expressions as the initiator.
-        const auto txn = context->getZooKeeperMetadataTransaction();
-        const bool is_replay_on_another_replica = txn && !txn->isInitialQuery();
+        /// A rename that changes what a name inside a lambda refers to is refused. A query that runs again a DDL that
+        /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
+        /// that did not have the check, and the replica has to store the same expressions as the initiator.
+        const bool is_secondary_replay = isSecondaryDDLReplay(context);
         auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
         {
-            if (is_replay_on_another_replica)
+            if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
                 renameColumnInStoredExpression(expression, data);

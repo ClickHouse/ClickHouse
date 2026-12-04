@@ -47,8 +47,8 @@ using RenameColumnVisitor = InDepthNodeVisitor<RenameColumnMatcher, true>;
 /// the argument. This function throws an exception if a name of the expression refers to another argument of a lambda
 /// after the rename than before it, or to an argument instead of the column, or the other way around.
 ///
-/// It is for the query that decides whether the rename is allowed. A replica of a `Replicated` database that runs the
-/// query again has to make what the initiator has made, and the visitor is what it uses.
+/// It is for the query that decides whether the rename is allowed. A query that runs again a DDL that its initiator has
+/// committed (`isSecondaryDDLReplay`) has to make what the initiator has made, and the visitor is what it uses.
 void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data);
 
 }

@@ -1464,9 +1464,8 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
     /// As `AlterCommand::apply` does, a rename that changes what a name inside a lambda refers to is refused, but not by
-    /// a replica of a `Replicated` database that runs the query again.
-    const auto metadata_transaction = context->getZooKeeperMetadataTransaction();
-    const bool is_replay_on_another_replica = metadata_transaction && !metadata_transaction->isInitialQuery();
+    /// a query that runs again a DDL that its initiator has committed.
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
@@ -1477,7 +1476,7 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
             if (command.type != AlterCommand::RENAME_COLUMN)
                 continue;
             RenameColumnData rename_data{command.column_name, command.rename_to, /*rename_subcolumns=*/true, &new_metadata.columns};
-            if (is_replay_on_another_replica)
+            if (is_secondary_replay)
                 RenameColumnVisitor(rename_data).visit(renamed);
             else
                 renameColumnInStoredExpression(renamed, rename_data);
