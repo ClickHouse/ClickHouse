@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/FormatFactorySettings.h>
@@ -81,6 +82,11 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool short_circuit_function_evaluation_for_nulls;
     extern const SettingsDouble short_circuit_function_evaluation_for_nulls_threshold;
     extern const SettingsTimezone session_timezone;
+}
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
 }
 
 UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
@@ -342,6 +348,12 @@ void QueryConditionCache::write(
 #endif
 
     auto [entry, inserted] = cache.getOrSet(key, load_func);
+
+    /// An entry with another number of marks was written for an earlier part with the same name.
+    if (entry->matching_marks.size() != marks_count)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The query condition cache entry for part {} has {} marks instead of {}",
+            part_name, entry->matching_marks.size(), marks_count);
 
     /// Try to avoid acquiring the RW lock below (*) by early-ing out. Matters for systems with lots of cores.
     {

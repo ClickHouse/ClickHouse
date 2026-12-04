@@ -4808,8 +4808,12 @@
     "source": "/integrations/data-ingestion/etl-tools"
   },
   {
-    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
     "source": "/integrations/data-ingestion/etl-tools/dlt-and-clickhouse"
+  },
+  {
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
+    "source": "/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse"
   },
   {
     "destination": "/integrations/connectors/data-ingestion/streamkap/sql-server-clickhouse",
@@ -4932,7 +4936,7 @@
     "source": "/integrations/deltalake"
   },
   {
-    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
+    "destination": "/integrations/connectors/data-ingestion/etl-tools/dlt",
     "source": "/integrations/dlt"
   },
   {
@@ -57834,5 +57838,13 @@
   {
     "destination": "/zh/products/cloud/guides/deletion-protection",
     "source": "/zh/cloud/manage/deletion-protection"
+  },
+  {
+    "source": "/products/cloud/api-reference/service/replica-aware-routing-get",
+    "destination": "/products/cloud/api-reference/service/get-replica-aware-routing"
+  },
+  {
+    "source": "/products/cloud/api-reference/service/replica-aware-routing-update",
+    "destination": "/products/cloud/api-reference/service/update-replica-aware-routing"
   }
 ]
