@@ -879,6 +879,8 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 
     auto pulsar_context = addSettings(getContext());
     pulsar_context->makeQueryContext();
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    pulsar_context->forbidExpressionsInInputData();
 
     /// Lets a test drop the dependent views in the window between the readiness check
     /// in `streaming` and the resolution of the view chain below.
