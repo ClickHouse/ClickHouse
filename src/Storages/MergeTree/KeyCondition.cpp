@@ -2244,6 +2244,8 @@ static bool applyFunctionChainToColumn(
 
     /// And cast it to the argument type of the first function in the chain
     auto in_argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*functions[0]));
+    if (mayRepresentedFixedStringFaceString(result_type, in_argument_type))
+        return false;
     if (canBeSafelyCast(result_type, in_argument_type))
     {
         result_column = castColumnAccurate({result_column, result_type, ""}, in_argument_type);
@@ -2284,7 +2286,7 @@ static bool applyFunctionChainToColumn(
             return false;
 
         auto argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*func));
-        if (!canBeSafelyCast(result_type, argument_type))
+        if (mayRepresentedFixedStringFaceString(result_type, argument_type) || !canBeSafelyCast(result_type, argument_type))
             return false;
 
         result_column = castColumnAccurate({result_column, result_type, ""}, argument_type);
@@ -3885,6 +3887,11 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             set_column = transformed_set_column;
             set_element_type = transformed_set_type;
         }
+
+        /// A `FixedString(N, 'representation')` element that faces a `String` of the key, also nested in an `Array`, a `Tuple` or a `Map`,
+        /// stands for the several spellings of its bytes as text, and the conversion gives one of them.
+        if (mayRepresentedFixedStringFaceString(set_element_type, key_column_type))
+            return false;
 
         if (canBeSafelyCast(set_element_type, key_column_type))
         {
@@ -6297,6 +6304,17 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
 
     if (!cast_not_needed && !key_expr_type_not_null->equals(*const_type))
     {
+        /// A `FixedString(N, 'representation')` constant that faces a `String` of the key, also nested in an `Array`, a `Tuple` or a `Map`, or carried
+        /// by a `Dynamic` or a `Variant`, stands for the several spellings of its bytes as text. A `Field` keeps the bytes of such a value,
+        /// and the conversion reads them as the text of one value.
+        if (mayRepresentedFixedStringFaceString(const_type, key_expr_type_not_null))
+            return std::nullopt;
+
+        /// The same for a key that holds a `FixedString(N, 'representation')`: a `Dynamic` or a `Variant` element of the constant is
+        /// parsed or compared as its active member, and a `Field` does not keep which one it is.
+        if (typeHasValueCarriers(*const_type) && hasFixedStringWithTextRepresentation(*key_expr_type_not_null))
+            return std::nullopt;
+
         if (const_value.getType() == Field::Types::String)
         {
             /// These functions use the constant as a string pattern or prefix.

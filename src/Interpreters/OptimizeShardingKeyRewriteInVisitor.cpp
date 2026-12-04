@@ -10,6 +10,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/convertFieldToType.h>
@@ -18,6 +19,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST_erase.h>
+#include <Common/typeid_cast.h>
 
 namespace
 {
@@ -217,7 +219,14 @@ public:
         {
             /// The members of the tuple are `Field`s without their types: the bytes of a represented `FixedString` would be read as text again,
             /// and a rebuilt tuple would lose their types. Leave the list as it is: the shard filters it.
-            if (hasFixedStringWithTextRepresentation(*column->getResultType()) || hasFixedStringWithTextRepresentation(*constant->getResultType()))
+            /// A `Dynamic` or a `Variant` can hold such a value too. The members of an `IN` list are the elements of a `Tuple`.
+            const auto constant_type = constant->getResultType();
+            bool member_may_be_represented = mayRepresentedFixedStringFaceString(constant_type, column->getResultType());
+            if (const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get()))
+                for (const auto & element_type : constant_tuple->getElements())
+                    member_may_be_represented |= mayRepresentedFixedStringFaceString(element_type, column->getResultType());
+            if (hasFixedStringWithTextRepresentation(*column->getResultType()) || hasFixedStringWithTextRepresentation(*constant_type)
+                || member_may_be_represented)
                 return;
 
             if (isTuple(constant->getResultType()))

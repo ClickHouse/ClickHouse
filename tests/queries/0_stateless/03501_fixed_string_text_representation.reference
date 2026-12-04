@@ -440,3 +440,21 @@ abcd
 ['abcd']
 ['ABCD']
 ['abcd']
+-- Index, primary key and partition analysis: IN, ORDER BY and carriers with nested Strings
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+1
+1
+-- Distributed IN list of Map keys carried by Dynamic is not rewritten
