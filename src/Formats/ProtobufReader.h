@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
 #   include <Common/PODArray.h>
@@ -69,7 +70,7 @@ private:
     bool root_message_has_length_delimiter = false;
     size_t current_message_level = 0;
     Int64 current_message_end = 0;
-    std::vector<Int64> parent_message_ends;
+    VectorWithMemoryTracking<Int64> parent_message_ends;
     int field_number = 0;
     int next_field_number = 0;
     Int64 field_end = 0;
