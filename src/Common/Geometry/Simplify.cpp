@@ -478,8 +478,33 @@ bool appendSimplifiedPolygonVW(std::span<const Part> rings, Float64 tolerance, E
 
 /// Chaikin.
 
+/// The point at a quarter of the way from `a` to `b`.
+inline Point quarterOfTheWay(const Point & a, const Point & b)
+{
+    return Point(a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y));
+}
+
+/// The same for the coordinates at the two ends of the range of `Float64` (-1e308 and 1e308): their difference
+/// is not a number of it, but the difference of their quarters is one, and it has the same digits.
+inline Float64 quarterOfTheWayBetweenTheEnds(Float64 a, Float64 b)
+{
+    const Float64 difference = b - a;
+    if (std::isfinite(difference))
+        return a + 0.25 * difference;
+    return a + (0.25 * b - 0.25 * a);
+}
+
+inline Point quarterOfTheWayBetweenTheEnds(const Point & a, const Point & b)
+{
+    return Point(quarterOfTheWayBetweenTheEnds(a.x, b.x), quarterOfTheWayBetweenTheEnds(a.y, b.y));
+}
+
+/// The coordinates below it have differences that are numbers of `Float64`.
+constexpr Float64 least_magnitude_of_infinite_differences = 0x1p1023;
+
 /// One iteration on a line: the end points stay.
-void smoothLine(const Vector<Point> & in, Vector<Point> & out)
+template <typename Quarter>
+void smoothLineWith(const Vector<Point> & in, Vector<Point> & out, Quarter && quarter)
 {
     out.clear();
     const size_t n = in.size();
@@ -500,15 +525,16 @@ void smoothLine(const Vector<Point> & in, Vector<Point> & out)
         const Point & a = in[i];
         const Point & b = in[i + 1];
         if (i != 0)
-            out.emplace_back(a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y));
+            out.push_back(quarter(a, b));
         if (i + 2 != n)
-            out.emplace_back(b.x + 0.25 * (a.x - b.x), b.y + 0.25 * (a.y - b.y));
+            out.push_back(quarter(b, a));
     }
     out.push_back(in[n - 1]);
 }
 
 /// One iteration on a closed ring: every vertex is replaced, and the ring is closed with its new first point.
-void smoothRing(const Vector<Point> & in, Vector<Point> & out)
+template <typename Quarter>
+void smoothRingWith(const Vector<Point> & in, Vector<Point> & out, Quarter && quarter)
 {
     out.clear();
     const size_t n = in.size();
@@ -524,10 +550,28 @@ void smoothRing(const Vector<Point> & in, Vector<Point> & out)
         checkInterruptAtStep(i);
         const Point & a = in[i];
         const Point & b = in[i + 1];
-        out.emplace_back(a.x + 0.25 * (b.x - a.x), a.y + 0.25 * (b.y - a.y));
-        out.emplace_back(b.x + 0.25 * (a.x - b.x), b.y + 0.25 * (a.y - b.y));
+        out.push_back(quarter(a, b));
+        out.push_back(quarter(b, a));
     }
     out.push_back(out[0]);
+}
+
+/// `between_the_ends`: the geometry has coordinates whose differences can be not numbers of `Float64`.
+/// The points of an iteration are between the points of the line, so it is known for all iterations at once.
+void smoothLine(const Vector<Point> & in, Vector<Point> & out, bool between_the_ends)
+{
+    if (!between_the_ends) [[likely]]
+        smoothLineWith(in, out, [](const Point & a, const Point & b) { return quarterOfTheWay(a, b); });
+    else
+        smoothLineWith(in, out, [](const Point & a, const Point & b) { return quarterOfTheWayBetweenTheEnds(a, b); });
+}
+
+void smoothRing(const Vector<Point> & in, Vector<Point> & out, bool between_the_ends)
+{
+    if (!between_the_ends) [[likely]]
+        smoothRingWith(in, out, [](const Point & a, const Point & b) { return quarterOfTheWay(a, b); });
+    else
+        smoothRingWith(in, out, [](const Point & a, const Point & b) { return quarterOfTheWayBetweenTheEnds(a, b); });
 }
 
 void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool preserve_end_points, Geometry & result)
@@ -550,6 +594,8 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
     }
 
     const bool is_areal = geometry.dimension == Dimension::Areal;
+    /// One pass over the coordinates instead of a check of every difference of every iteration.
+    const bool between_the_ends = !(TopologyDetail::magnitudeOf(geometry) < least_magnitude_of_infinite_differences);
     Vector<Point> buffer;
     Vector<Point> other_buffer;
     auto append_smoothed = [&](PointsView points)
@@ -559,9 +605,9 @@ void chaikinSmoothingImpl(const GeometryView & geometry, Int64 iterations, bool 
         for (Int64 i = 0; i < iterations; ++i)
         {
             if (is_areal && !preserve_end_points)
-                smoothRing(buffer, other_buffer);
+                smoothRing(buffer, other_buffer, between_the_ends);
             else
-                smoothLine(buffer, other_buffer);
+                smoothLine(buffer, other_buffer, between_the_ends);
             buffer.swap(other_buffer);
         }
         result.add(PointsView(buffer.data(), buffer.size()));

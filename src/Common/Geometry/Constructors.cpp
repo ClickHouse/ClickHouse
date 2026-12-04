@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/Accessors.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/WideExponent.h>
 
 #include <algorithm>
 #include <cmath>
@@ -148,6 +149,15 @@ void collectElement(Geometry & result, const GeometryView & geometry)
 /// The half of the side of the square of Web Mercator: the half of the equator of the sphere of the radius 6378137.
 constexpr Float64 web_mercator_max = 20037508.342789244;
 
+/// The side of a tile that is `steps` tiles away from the side `from` of the bounds, towards their side `to`:
+/// `from + (to - from) / tile_count * steps` with a wide exponent, if it is not a number in `Float64` (`plain`).
+NO_INLINE Float64 tileSideOfAnyMagnitude(Float64 plain, Float64 from, Float64 to, Float64 tile_count, Float64 steps)
+{
+    if (std::isfinite(plain))
+        return plain;
+    return (WideExponent(from) + (WideExponent(to) - WideExponent(from)) / WideExponent(tile_count) * WideExponent(steps)).value();
+}
+
 void tileEnvelopeOfBox(Int64 zoom, Int64 x, Int64 y, const Box & box, Float64 margin, Geometry & result)
 {
     if (zoom < 0 || zoom > 31)
@@ -165,8 +175,9 @@ void tileEnvelopeOfBox(Int64 zoom, Int64 x, Int64 y, const Box & box, Float64 ma
     if (width <= 0 || height <= 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The bounds of the tiles must have a width and a height");
 
-    const Float64 tile_width = width / static_cast<Float64>(tiles);
-    const Float64 tile_height = height / static_cast<Float64>(tiles);
+    const Float64 tile_count = static_cast<Float64>(tiles);
+    const Float64 tile_width = width / tile_count;
+    const Float64 tile_height = height / tile_count;
     const Float64 column = static_cast<Float64>(x);
     const Float64 row = static_cast<Float64>(y);
 
@@ -175,6 +186,17 @@ void tileEnvelopeOfBox(Int64 zoom, Int64 x, Int64 y, const Box & box, Float64 ma
     /// The rows are counted from the top.
     Float64 ymin = box.max_corner.y - tile_height * (row + 1 + margin);
     Float64 ymax = box.max_corner.y - tile_height * (row - margin);
+
+    /// The width of bounds between the two ends of the range of `Float64` (from -1e308 to 1e308) is not a number
+    /// of it, but the sides of all their tiles are. With a width that is a number a side is not finite only if
+    /// the margin is not, or if the side is far outside of the bounds, and it is cut by them below.
+    if (!std::isfinite(width) || !std::isfinite(height)) [[unlikely]]
+    {
+        xmin = tileSideOfAnyMagnitude(xmin, box.min_corner.x, box.max_corner.x, tile_count, column - margin);
+        xmax = tileSideOfAnyMagnitude(xmax, box.min_corner.x, box.max_corner.x, tile_count, column + 1 + margin);
+        ymin = tileSideOfAnyMagnitude(ymin, box.max_corner.y, box.min_corner.y, tile_count, row + 1 + margin);
+        ymax = tileSideOfAnyMagnitude(ymax, box.max_corner.y, box.min_corner.y, tile_count, row - margin);
+    }
 
     /// A tile with its margins that is wider than the bounds takes their whole width.
     if (1 + margin * 2 > static_cast<Float64>(tiles))
@@ -211,6 +233,30 @@ constexpr Float64 hexagon_height_ratio = 0.8660254037844387;
 constexpr Float64 hexagon_x[7] = {-1, -0.5, 0.5, 1, 0.5, -0.5, -1};
 constexpr Float64 hexagon_y[7] = {0, -1, -1, 0, 1, 1, 0};
 
+/// A coordinate of a cell of a grid: `origin + size * steps`. If the origin is at one end of the range of `Float64`,
+/// a cell at the other end is further from it than the largest number, and the product is calculated
+/// with a wide exponent then. A coordinate that is beyond the range is infinite.
+/// It is for the cells that have a coordinate that is not finite in `Float64`: the sum of the least and
+/// of the greatest coordinates of a cell is not finite then, which is one check for a cell.
+NO_INLINE Float64 gridCoordinateOfAnyMagnitude(Float64 origin, Float64 size, Float64 steps)
+{
+    const Float64 plain = origin + size * steps;
+    if (std::isfinite(plain))
+        return plain;
+    return (WideExponent(origin) + WideExponent(size) * WideExponent(steps)).value();
+}
+
+/// The place of a coordinate among the cells of a grid, in cells: `(coordinate + offset) / (size * factor)`.
+/// At the end of the range of `Float64` the sum or the step is not a number of it.
+Float64 gridSteps(Float64 coordinate, Float64 offset, Float64 size, Float64 factor)
+{
+    const Float64 sum = coordinate + offset;
+    const Float64 step = size * factor;
+    if (std::isfinite(sum) && std::isfinite(step)) [[likely]]
+        return sum / step;
+    return ((WideExponent(coordinate) + WideExponent(offset)) / (WideExponent(size) * WideExponent(factor))).value();
+}
+
 void addHexagon(Vector<Point> & points, Float64 size, Int64 cell_i, Int64 cell_j, const Point & origin)
 {
     const Float64 height = size * hexagon_height_ratio;
@@ -219,14 +265,31 @@ void addHexagon(Vector<Point> & points, Float64 size, Int64 cell_i, Int64 cell_j
     const Float64 row = 2 * static_cast<Float64>(cell_j) + (cell_i % 2 != 0 ? 1.0 : 0.0);
     for (size_t k = 0; k < 7; ++k)
         points.emplace_back(origin.x + size * (column + hexagon_x[k]), origin.y + height * (row + hexagon_y[k]));
+
+    /// The left and the right vertices, and one of the lower and one of the upper ones: the others are between them.
+    Point * const cell = points.data() + (points.size() - 7);
+    if (std::isfinite(cell[0].x + cell[3].x + cell[1].y + cell[4].y)) [[likely]]
+        return;
+
+    for (size_t k = 0; k < 7; ++k)
+        cell[k] = Point(
+            gridCoordinateOfAnyMagnitude(origin.x, size, column + hexagon_x[k]),
+            gridCoordinateOfAnyMagnitude(origin.y, height, row + hexagon_y[k]));
 }
 
 void addSquare(Vector<Point> & points, Float64 size, Int64 cell_i, Int64 cell_j, const Point & origin)
 {
-    const Float64 xmin = origin.x + size * static_cast<Float64>(cell_i);
-    const Float64 ymin = origin.y + size * static_cast<Float64>(cell_j);
-    const Float64 xmax = origin.x + size * (static_cast<Float64>(cell_i) + 1);
-    const Float64 ymax = origin.y + size * (static_cast<Float64>(cell_j) + 1);
+    Float64 xmin = origin.x + size * static_cast<Float64>(cell_i);
+    Float64 ymin = origin.y + size * static_cast<Float64>(cell_j);
+    Float64 xmax = origin.x + size * (static_cast<Float64>(cell_i) + 1);
+    Float64 ymax = origin.y + size * (static_cast<Float64>(cell_j) + 1);
+    if (!std::isfinite(xmin + ymin + xmax + ymax)) [[unlikely]]
+    {
+        xmin = gridCoordinateOfAnyMagnitude(origin.x, size, static_cast<Float64>(cell_i));
+        ymin = gridCoordinateOfAnyMagnitude(origin.y, size, static_cast<Float64>(cell_j));
+        xmax = gridCoordinateOfAnyMagnitude(origin.x, size, static_cast<Float64>(cell_i) + 1);
+        ymax = gridCoordinateOfAnyMagnitude(origin.y, size, static_cast<Float64>(cell_j) + 1);
+    }
     points.emplace_back(xmin, ymin);
     points.emplace_back(xmin, ymax);
     points.emplace_back(xmax, ymax);
@@ -468,19 +531,17 @@ void hexagonGrid(Float64 size, const GeometryView & bounds, GridCells & result, 
 
     /// The column `i` takes `x` from `1.5 * size * i - size` to `1.5 * size * i + size`:
     /// the columns that have a common point with the box are taken.
-    const Float64 column_step = 1.5 * size;
-    const Float64 column_min = std::ceil((box.min_corner.x - size) / column_step);
-    const Float64 column_max = std::floor((box.max_corner.x + size) / column_step);
+    const Float64 column_min = std::ceil(gridSteps(box.min_corner.x, -size, size, 1.5));
+    const Float64 column_max = std::floor(gridSteps(box.max_corner.x, size, size, 1.5));
 
     /// The cell `j` of an even column takes `y` from `(2 * j - 1) * height` to `(2 * j + 1) * height`, and the cells
     /// that have a common point with the box are taken. The cell `j` of an odd column takes `y` from `2 * j * height`
     /// to `(2 * j + 2) * height`, and its upper side does not count: this is how PostGIS chooses the cells.
     const Float64 height = size * hexagon_height_ratio;
-    const Float64 row_step = 2 * height;
-    const Float64 even_row_min = std::ceil((box.min_corner.y - height) / row_step);
-    const Float64 even_row_max = std::floor((box.max_corner.y + height) / row_step);
-    const Float64 odd_row_min = std::floor(box.min_corner.y / row_step);
-    const Float64 odd_row_max = std::floor(box.max_corner.y / row_step);
+    const Float64 even_row_min = std::ceil(gridSteps(box.min_corner.y, -height, height, 2));
+    const Float64 even_row_max = std::floor(gridSteps(box.max_corner.y, height, height, 2));
+    const Float64 odd_row_min = std::floor(gridSteps(box.min_corner.y, 0, height, 2));
+    const Float64 odd_row_max = std::floor(gridSteps(box.max_corner.y, 0, height, 2));
 
     const Float64 columns = std::max(0.0, column_max - column_min + 1);
     const Float64 even_rows = std::max(0.0, even_row_max - even_row_min + 1);

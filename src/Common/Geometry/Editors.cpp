@@ -7,6 +7,7 @@
 #include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyScaling.h>
+#include <Common/Geometry/WideExponent.h>
 
 #include <algorithm>
 #include <bit>
@@ -623,11 +624,13 @@ struct GridAxis
     Float64 origin = 0;
     /// The size of the cells, or the number of cells in a unit of length if `by_reciprocal`.
     Float64 size = 0;
+    /// The size of the cells as it is given.
+    Float64 given_size = 0;
     bool by_reciprocal = false;
     /// A coordinate is not changed if the size is not positive.
     bool is_active = false;
 
-    GridAxis(Float64 origin_, Float64 size_) : origin(origin_), size(size_), is_active(size_ > 0)
+    GridAxis(Float64 origin_, Float64 size_) : origin(origin_), size(size_), given_size(size_), is_active(size_ > 0)
     {
         if (!is_active)
             return;
@@ -651,6 +654,44 @@ struct GridAxis
         if (by_reciprocal)
             return std::rint((value - origin) * size) / size + origin;
         return std::rint((value - origin) / size) * size + origin;
+    }
+
+    /// Whether every step of `snap` is a number of `Float64` for the coordinates that are not greater than
+    /// `magnitude` by their absolute value. The number of cells from the origin of the grid to a coordinate is not
+    /// a number for every coordinate and size: 1e300 is 1e600 cells of 1e-300, the number of cells in a unit
+    /// of length is infinite for a size of 1e-320, and the distance from an origin at -1e308 to 1e308 is infinite.
+    [[nodiscard]] bool hasFiniteSteps(Float64 magnitude) const
+    {
+        if (!is_active)
+            return true;
+        /// Far from the end of the range, so that the sums of a few of such numbers are numbers too.
+        constexpr Float64 limit = 0x1p1000;
+        const Float64 largest_distance = magnitude + std::fabs(origin);
+        /// The comparisons are false for NaN, which the product of a zero and of an infinite number of cells is.
+        return largest_distance < limit && (by_reciprocal ? largest_distance * size < limit : size < limit);
+    }
+
+    /// The same where a step of the formula can be not a number of `Float64`.
+    [[nodiscard]] Float64 snapOfAnyMagnitude(Float64 value) const
+    {
+        const Float64 snapped = snap(value);
+        if (!is_active || std::isfinite(snapped)) [[likely]]
+            return snapped;
+        return snapWithWideExponent(value);
+    }
+
+    /// The formula of `snap` with a wide exponent. It is apart from its caller, which is a few operations without it.
+    [[nodiscard]] NO_INLINE Float64 snapWithWideExponent(Float64 value) const
+    {
+        const WideExponent wide_origin(origin);
+        const WideExponent distance = WideExponent(value) - wide_origin;
+        if (!by_reciprocal)
+        {
+            const WideExponent wide_size(size);
+            return ((distance / wide_size).rounded() * wide_size + wide_origin).value();
+        }
+        const WideExponent cells_in_unit = std::isfinite(size) ? WideExponent(size) : WideExponent(1) / WideExponent(given_size);
+        return ((distance * cells_in_unit).rounded() / cells_in_unit + wide_origin).value();
     }
 };
 
@@ -1147,6 +1188,41 @@ bool segmentize(const GeometryView & geometry, Float64 max_segment_length, Geome
     return !has_too_many_parts;
 }
 
+namespace
+{
+
+/// Rounds the points of a geometry by `snap`, and removes the repeated points and what collapsed.
+template <typename Snap>
+void snapPoints(const GeometryView & geometry, Geometry & result, Snap && snap)
+{
+    if (dimensionOf(geometry.type) == Dimension::Pointlike)
+    {
+        result.assign(geometry);
+        forEachWithInterrupt(result.points, [&](Point & point)
+        {
+            point = snap(point);
+        });
+        return;
+    }
+
+    rebuildParts(geometry, EmptyElements::Drop, result, [&](PointsView points, bool is_ring)
+    {
+        const size_t begin = result.points.size();
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            checkInterruptAtStep(i);
+            const Point snapped = snap(points[i]);
+            if (result.points.size() == begin || !(snapped == result.points.back()))
+                result.add(snapped);
+        }
+        /// What is left of a line or of a ring that collapsed is removed.
+        const size_t min_points = is_ring ? 4 : 2;
+        return result.points.size() - begin >= min_points;
+    });
+}
+
+}
+
 void snapToGrid(const GeometryView & geometry, Float64 size, Geometry & result)
 {
     snapToGridWithOrigin(geometry, 0, 0, size, size, result);
@@ -1187,30 +1263,29 @@ void snapToGridWithOrigin(
         return;
     }
 
-    if (dimensionOf(geometry.type) == Dimension::Pointlike)
+    /// One pass over the coordinates tells whether the steps of the rounding are numbers of `Float64` for all of them.
+    /// A geometry of a few points is not worth the pass: every result of its rounding is checked instead.
+    bool has_finite_steps = false;
+    if (geometry.parts.size() != 1 || geometry.parts[0].size > 4)
     {
-        result.assign(geometry);
-        forEachWithInterrupt(result.points, [&](Point & point)
-        {
-            point = Point(axis_x.snap(point.x), axis_y.snap(point.y));
-        });
-        return;
+        const Float64 magnitude = TopologyDetail::magnitudeOf(geometry);
+        has_finite_steps = axis_x.hasFiniteSteps(magnitude) && axis_y.hasFiniteSteps(magnitude);
     }
 
-    rebuildParts(geometry, EmptyElements::Drop, result, [&](PointsView points, bool is_ring)
+    if (has_finite_steps)
     {
-        const size_t begin = result.points.size();
-        for (size_t i = 0; i < points.size(); ++i)
+        snapPoints(geometry, result, [&](const Point & point)
         {
-            checkInterruptAtStep(i);
-            const Point snapped(axis_x.snap(points[i].x), axis_y.snap(points[i].y));
-            if (result.points.size() == begin || !(snapped == result.points.back()))
-                result.add(snapped);
-        }
-        /// What is left of a line or of a ring that collapsed is removed.
-        const size_t min_points = is_ring ? 4 : 2;
-        return result.points.size() - begin >= min_points;
-    });
+            return Point(axis_x.snap(point.x), axis_y.snap(point.y));
+        });
+    }
+    else
+    {
+        snapPoints(geometry, result, [&](const Point & point)
+        {
+            return Point(axis_x.snapOfAnyMagnitude(point.x), axis_y.snapOfAnyMagnitude(point.y));
+        });
+    }
 }
 
 void flipCoordinates(const GeometryView & geometry, Geometry & result)
