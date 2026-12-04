@@ -12005,6 +12005,12 @@ Name of the stateless-worker cluster to execute this query's distributed plan on
 With `make_distributed_plan`, send join runtime filters built in one stage to the stages that read the probe side, so those stages filter rows before sending them. If a filter does not arrive, rows pass unfiltered. Requires `enable_join_runtime_filters`.
 )", EXPERIMENTAL, \
         {"26.10", false, false, "New experimental setting."}) \
+    DECLARE(Bool, distributed_plan_global_lazy_materialization, false, R"(
+With `make_distributed_plan`, read `ORDER BY ... LIMIT` in two passes. The first pass reads only the columns the sorting and the filters need and selects the global row indexes `_part_starting_offset + _part_offset` of the rows of the result. It is the build side of a broadcast `LEFT SEMI JOIN` on the global row index, in the same distributed plan as the second pass, which is its probe side. Every task of the second pass builds the JOIN runtime filter from the selected rows before it reads, skips the granules that hold none of them (`enable_join_runtime_filters_index_analysis`), and reads all the columns of the rest. `OFFSET` is applied in the first pass.
+
+Applies to a read without `FINAL` with a `LIMIT` and `OFFSET` of at most `query_plan_max_limit_for_lazy_materialization` rows in total, and with columns that only the second pass reads. Not with `WITH TIES`.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New experimental setting."}) \
     DECLARE(UInt64, distributed_plan_max_buffered_log_rows, 100000, R"(
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \

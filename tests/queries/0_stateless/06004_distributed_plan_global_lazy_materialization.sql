@@ -1,0 +1,213 @@
+-- Global lazy materialization of `ORDER BY ... LIMIT` in a distributed query plan (`distributed_plan_global_lazy_materialization`):
+-- a subquery selects the global row indexes `_part_starting_offset + _part_offset` of the result, and is the build side of a
+-- broadcast `LEFT SEMI JOIN` with the read of all the columns, which every task prunes with the JOIN runtime filter it builds.
+-- Also the starting offsets of the parts of the initiator, which a distributed read of `_part_starting_offset` sends, so that
+-- every node numbers the rows like the initiator.
+--
+-- Every query must return the result of a local read.
+
+DROP TABLE IF EXISTS t_dp_glm;
+DROP TABLE IF EXISTS t_dp_glm_final;
+DROP TABLE IF EXISTS t_dp_glm_key_name;
+DROP TABLE IF EXISTS t_dp_glm_default;
+DROP TABLE IF EXISTS t_dp_glm_default_dep;
+DROP TABLE IF EXISTS t_dp_glm_mutation;
+DROP TABLE IF EXISTS t_dp_glm_conversion;
+
+CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+-- Several parts, so that the starting offsets matter.
+SYSTEM STOP MERGES t_dp_glm;
+INSERT INTO t_dp_glm SELECT number * 3, (number * 7919) % 1000003, repeat('x', 200) FROM numbers(20000);
+INSERT INTO t_dp_glm SELECT number * 3 + 1, (number * 7919 + 13) % 1000003, repeat('y', 200) FROM numbers(20000);
+INSERT INTO t_dp_glm SELECT number * 3 + 2, (number * 7919 + 26) % 1000003, repeat('z', 200) FROM numbers(20000);
+
+SET enable_parallel_replicas = 0;
+SET automatic_parallel_replicas_mode = 0;
+SET max_rows_to_group_by = 0;
+SET use_query_condition_cache = 0;
+SET enable_join_runtime_filters = 1;
+SET enable_join_runtime_filters_index_analysis = 1;
+SET use_skip_indexes_on_data_read = 1;
+SET join_runtime_filter_min_probe_rows = 0;
+-- The lazy materialization of a read would hide the bytes the second pass saves.
+SET query_plan_optimize_lazy_materialization = 0;
+SET query_plan_max_limit_for_lazy_materialization = 1000;
+SET distributed_plan_execute_locally = 1;
+SET distributed_plan_fallback_to_local_execution = 0;
+SET distributed_plan_default_reader_bucket_count = 4;
+SET distributed_plan_max_rows_to_broadcast = 0;
+SET distributed_plan_join_runtime_filters = 0;
+SET distributed_plan_global_lazy_materialization = 1;
+SET make_distributed_plan = 0;
+
+SELECT '-- results';
+SELECT 'local', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10);
+SELECT 'distributed', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
+SETTINGS make_distributed_plan = 1, log_comment = '06004_lazy';
+SELECT 'local', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 7 OFFSET 13);
+SELECT 'distributed', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 7 OFFSET 13)
+SETTINGS make_distributed_plan = 1;
+SELECT 'local', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm WHERE id % 3 = 1 ORDER BY k, id LIMIT 5);
+SELECT 'distributed', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm WHERE id % 3 = 1 ORDER BY k, id LIMIT 5)
+SETTINGS make_distributed_plan = 1;
+SELECT 'distributed full_sorting_merge', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm WHERE id % 3 = 1 ORDER BY k, id LIMIT 5)
+SETTINGS make_distributed_plan = 1, join_algorithm = 'full_sorting_merge';
+SELECT 'plain distributed', count(), sum(cityHash64(id, k, payload)) FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
+SETTINGS make_distributed_plan = 1, distributed_plan_global_lazy_materialization = 0, log_comment = '06004_plain';
+
+SELECT '-- plan';
+SELECT countIf(explain LIKE '%JoinLogical (Rows of the global lazy materialization)%'), countIf(explain LIKE '%BroadcastExchange%') > 0
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10 SETTINGS make_distributed_plan = 1);
+-- The query does not evaluate `PREWHERE` again: the rows of the subquery passed it.
+SELECT countIf(explain LIKE '%Prewhere filter column%')
+FROM (EXPLAIN actions = 1 SELECT id, payload FROM t_dp_glm WHERE id % 3 = 1 ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+
+SELECT '-- not applied';
+-- The query would run `arrayJoin` again on the selected rows and return rows the `OFFSET` skipped.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, arrayJoin([k, k + 1000003]) AS x, length(payload) FROM t_dp_glm ORDER BY x, id LIMIT 5 OFFSET 3
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local', count(), sum(cityHash64(id, x, l)) FROM (SELECT id, arrayJoin([k, k + 1000003]) AS x, length(payload) AS l FROM t_dp_glm ORDER BY x, id LIMIT 5 OFFSET 3);
+SELECT 'distributed', count(), sum(cityHash64(id, x, l)) FROM (SELECT id, arrayJoin([k, k + 1000003]) AS x, length(payload) AS l FROM t_dp_glm ORDER BY x, id LIMIT 5 OFFSET 3)
+SETTINGS make_distributed_plan = 1;
+-- A column has the name of a key of the join.
+CREATE TABLE t_dp_glm_key_name (id UInt64, k UInt64, __global_row_index String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256;
+INSERT INTO t_dp_glm_key_name SELECT number, (number * 7919) % 1000003, toString(number) FROM numbers(20000);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, __global_row_index FROM t_dp_glm_key_name ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+SELECT 'local', count(), sum(cityHash64(id, __global_row_index)) FROM (SELECT id, __global_row_index FROM t_dp_glm_key_name ORDER BY k, id LIMIT 5);
+SELECT 'distributed', count(), sum(cityHash64(id, __global_row_index)) FROM (SELECT id, __global_row_index FROM t_dp_glm_key_name ORDER BY k, id LIMIT 5)
+SETTINGS make_distributed_plan = 1;
+-- `FINAL`.
+CREATE TABLE t_dp_glm_final (id UInt64, k UInt64, payload String) ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS index_granularity = 256;
+INSERT INTO t_dp_glm_final SELECT number, (number * 7919) % 1000003, toString(number) FROM numbers(20000);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm_final FINAL ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+
+SELECT '-- default expressions';
+-- Parts written before the columns were added evaluate their default expressions when they are read.
+CREATE TABLE t_dp_glm_default (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi';
+INSERT INTO t_dp_glm_default SELECT number, (number * 7919) % 1000003 FROM numbers(20000);
+ALTER TABLE t_dp_glm_default ADD COLUMN d String DEFAULT repeat(toString(id), 20);
+-- With a deterministic default the query evaluates its filters again, so it computes the default only for their rows.
+SELECT countIf(explain LIKE '%Prewhere filter column%')
+FROM (EXPLAIN actions = 1 SELECT id, d FROM t_dp_glm_default WHERE id % 3 = 1 ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+SELECT 'local', count(), sum(cityHash64(id, d)) FROM (SELECT id, d FROM t_dp_glm_default WHERE id % 3 = 1 ORDER BY k, id LIMIT 5);
+SELECT 'distributed', count(), sum(cityHash64(id, d)) FROM (SELECT id, d FROM t_dp_glm_default WHERE id % 3 = 1 ORDER BY k, id LIMIT 5)
+SETTINGS make_distributed_plan = 1;
+-- A default that is not deterministic would give the two reads different values of a row.
+ALTER TABLE t_dp_glm_default ADD COLUMN r UInt64 DEFAULT rand();
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, d, r FROM t_dp_glm_default ORDER BY k, id LIMIT 5 SETTINGS make_distributed_plan = 1);
+-- A subcolumn takes the default of its column, and a default can refer to a column whose default is not deterministic.
+CREATE TABLE t_dp_glm_default_dep (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi';
+INSERT INTO t_dp_glm_default_dep SELECT number, (number * 7919) % 1000003, repeat('x', 200) FROM numbers(20000);
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN t Tuple(x UInt64) DEFAULT tuple(rand64() % 2);
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN r UInt64 DEFAULT rand64() % 2;
+ALTER TABLE t_dp_glm_default_dep ADD COLUMN e UInt64 DEFAULT r;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, t.x, payload FROM t_dp_glm_default_dep WHERE t.x = 0 ORDER BY k, id LIMIT 20 SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, e, payload FROM t_dp_glm_default_dep WHERE e = 0 ORDER BY k, id LIMIT 20 SETTINGS make_distributed_plan = 1);
+SELECT 'distributed subcolumn', count(), countIf(x != 0) FROM (SELECT id, t.x AS x, payload FROM t_dp_glm_default_dep WHERE t.x = 0 ORDER BY k, id LIMIT 20)
+SETTINGS make_distributed_plan = 1;
+SELECT 'distributed dependency', count(), countIf(e != 0) FROM (SELECT id, e, payload FROM t_dp_glm_default_dep WHERE e = 0 ORDER BY k, id LIMIT 20)
+SETTINGS make_distributed_plan = 1;
+
+SELECT '-- mutations and conversions';
+-- A data mutation applied on the fly whose predicate reads a column filled from a non-deterministic default deletes other
+-- rows in each read.
+CREATE TABLE t_dp_glm_mutation (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi';
+INSERT INTO t_dp_glm_mutation SELECT number, (number * 7919) % 1000003, repeat('x', 200) FROM numbers(20000);
+SYSTEM STOP MERGES t_dp_glm_mutation;
+ALTER TABLE t_dp_glm_mutation ADD COLUMN r UInt64 DEFAULT rand64() % 2;
+ALTER TABLE t_dp_glm_mutation DELETE WHERE r = 0 SETTINGS mutations_sync = 0;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100 SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 1);
+SELECT 'distributed on the fly', count() FROM (SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 1;
+-- Not applied on the fly, the mutation does not change the reads.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm_mutation ORDER BY k, id LIMIT 100 SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0);
+-- A part that has a column with another type converts it, which can throw for a row the filters drop: the query evaluates
+-- them again.
+CREATE TABLE t_dp_glm_conversion (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_dp_glm_conversion VALUES (0, 0, '7'), (1, 1, 'bad'), (2, 2, '7'), (3, 3, 'bad');
+SYSTEM STOP MERGES t_dp_glm_conversion;
+ALTER TABLE t_dp_glm_conversion MODIFY COLUMN payload UInt64 SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') > 0, countIf(explain LIKE '%Prewhere filter column%')
+FROM (EXPLAIN actions = 1 SELECT id, payload FROM t_dp_glm_conversion PREWHERE id % 2 = 0 ORDER BY k LIMIT 1
+    SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0);
+SELECT 'distributed conversion', id, payload FROM t_dp_glm_conversion PREWHERE id % 2 = 0 ORDER BY k LIMIT 1
+SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0;
+-- `LIMIT` and `OFFSET` that overflow their sum are above the limit for lazy materialization.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 18446744073709551615 OFFSET 1 SETTINGS make_distributed_plan = 1);
+
+SELECT '-- join limits';
+-- The limits of the user's joins do not apply to the join of the rewrite: `break` would drop rows of the result, and `throw`
+-- would fail a query without a join.
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT payload FROM t_dp_glm ORDER BY k, id LIMIT 100
+    SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, join_overflow_mode = 'break');
+SELECT 'local', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100);
+SELECT 'distributed break', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1, join_overflow_mode = 'break';
+SELECT 'distributed throw', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100)
+SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1, join_overflow_mode = 'throw';
+
+SELECT '-- part starting offsets';
+-- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
+-- global row indexes of the table are 0 to 59999, whatever its parts are.
+SELECT 'local', count(), uniqExact(g), min(g), max(g), sum(g) FROM (SELECT _part_starting_offset + _part_offset AS g FROM t_dp_glm);
+SELECT 'distributed', count(), uniqExact(g), min(g), max(g), sum(g) FROM (SELECT _part_starting_offset + _part_offset AS g FROM t_dp_glm)
+SETTINGS make_distributed_plan = 1;
+SELECT 'distributed not bucketed', count(), uniqExact(g), min(g), max(g), sum(g) FROM (SELECT _part_starting_offset + _part_offset AS g FROM t_dp_glm)
+SETTINGS make_distributed_plan = 1, distributed_plan_max_rows_to_broadcast = 1000000;
+-- With a condition on the global row index, which the initiator analyzes with its numbering, and the tasks do not.
+SELECT 'local', count(), sum(g) FROM (SELECT _part_starting_offset + _part_offset AS g FROM t_dp_glm WHERE g BETWEEN 19000 AND 41000);
+SELECT 'distributed', count(), sum(g) FROM (SELECT _part_starting_offset + _part_offset AS g FROM t_dp_glm WHERE g BETWEEN 19000 AND 41000)
+SETTINGS make_distributed_plan = 1;
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT '-- reads';
+-- The second pass prunes granules with the runtime filter and reads the wide column of a few granules only.
+WITH
+    (
+        SELECT sum(task.read_bytes)
+        FROM system.query_log AS task
+        WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_date >= yesterday()
+            AND task.initial_query_id IN (
+                SELECT query_id FROM system.query_log
+                WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_lazy' AND event_date >= yesterday())
+    ) AS lazy_bytes,
+    (
+        SELECT sum(task.read_bytes)
+        FROM system.query_log AS task
+        WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_date >= yesterday()
+            AND task.initial_query_id IN (
+                SELECT query_id FROM system.query_log
+                WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_plain' AND event_date >= yesterday())
+    ) AS plain_bytes
+SELECT lazy_bytes > 0, lazy_bytes * 2 < plain_bytes;
+SELECT sum(task.ProfileEvents['RuntimeFilterGranulesDropped']) > 0
+FROM system.query_log AS task
+WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_date >= yesterday()
+    AND task.initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_lazy' AND event_date >= yesterday());
+
+DROP TABLE t_dp_glm;
+DROP TABLE t_dp_glm_final;
+DROP TABLE t_dp_glm_key_name;
+DROP TABLE t_dp_glm_default;
+DROP TABLE t_dp_glm_default_dep;
+DROP TABLE t_dp_glm_mutation;
+DROP TABLE t_dp_glm_conversion;

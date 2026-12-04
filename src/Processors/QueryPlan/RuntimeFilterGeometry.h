@@ -12,6 +12,9 @@ class WriteBuffer;
 /// the `MergeRuntimeFilters` step and the `join_runtime_filter_exact_bytes_limit` plan setting.
 static constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES = 20;
 
+/// First plan version that can carry a build that is applied where it is built (step version 2 of `BuildRuntimeFilter`).
+static constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_WHERE_APPLIED = 22;
+
 /// Sizing and self-disabling parameters of a runtime filter. Partials merge only when their geometry
 /// matches, and a receiver checks each arrived state against the plan's geometry.
 struct RuntimeFilterGeometry

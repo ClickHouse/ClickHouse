@@ -164,6 +164,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
+/// Version 22 also introduces version 2 of the `BuildRuntimeFilter` step: a build applied in its own stage carries its
+/// rendezvous key. Release 26.11 shipped at version 21 with only version 1 of the step.
+/// Version 22 also introduces version 2 of the `ReadFromMergeTree` step, which carries the starting offsets of the parts
+/// of the initiator for a read of `_part_starting_offset`. Release 26.11 shipped at version 21 with only version 1.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -271,6 +275,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LI
 /// correctness cannot be shipped to a peer below this version: the peer would ignore the bit and
 /// rebuild the read with the cache enabled, so `ReadFromMergeTree::serialize` rejects it instead.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG = 19;
+/// Version 2 of the `ReadFromMergeTree` step: a read of `_part_starting_offset` carries the starting offsets of the parts of
+/// the initiator, so that every node numbers the rows like the initiator.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR = 22;
 /// First global query-plan version that writes version 1 of `Aggregating`, which carries the
 /// `GROUP BY` top-K parameters. Towards an older peer the parameters are omitted rather than
 /// rejected: the peer aggregates without the heap and returns partial states for all its groups,

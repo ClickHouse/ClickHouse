@@ -632,6 +632,38 @@ TEST(RuntimeFilterSerialization, BuildStepTopologyRequiresRuntimeFilterExchanges
     expectGeometryMatches(restored->getGeometry(), makeGeometry());
 }
 
+TEST(RuntimeFilterSerialization, BuildStepBuiltWhereAppliedCarriesKeyFromItsVersion)
+{
+    auto step = makeBuildStep(/*with_topology=*/false);
+    step.setBuiltWhereApplied();
+    step.enableKeyRangeTracking();
+
+    /// From its version on, the build registers its filter on the worker, which records its keys for index analysis.
+    auto restored_ptr = roundTripBuildStep(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_WHERE_APPLIED);
+    auto * restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->hasFilterExchanges());
+    EXPECT_TRUE(restored->isBuiltWhereApplied());
+    EXPECT_EQ(restored->getFilterKey(), "rendezvous-key");
+    EXPECT_TRUE(restored->isKeyRangeTracked());
+
+    /// An older peer gets no key: the build is inert there.
+    restored_ptr = roundTripBuildStep(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_WHERE_APPLIED - 1);
+    restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->isBuiltWhereApplied());
+    EXPECT_TRUE(restored->getFilterKey().empty());
+    EXPECT_FALSE(restored->isKeyRangeTracked());
+
+    /// Any other local build stays inert.
+    auto local = makeBuildStep(/*with_topology=*/false);
+    restored_ptr = roundTripBuildStep(local, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_FALSE(restored->isBuiltWhereApplied());
+    EXPECT_TRUE(restored->getFilterKey().empty());
+}
+
 TEST(RuntimeFilterSerialization, MergeStepRequiresRuntimeFilterExchangesVersion)
 {
     constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;

@@ -1,0 +1,50 @@
+-- results
+local	10	5966986954939103353
+distributed	10	5966986954939103353
+local	7	4987568872737961278
+distributed	7	4987568872737961278
+local	5	3514603183299672508
+distributed	5	3514603183299672508
+distributed full_sorting_merge	5	3514603183299672508
+plain distributed	10	5966986954939103353
+-- plan
+1	1
+1
+-- not applied
+0
+local	5	17162184043014758220
+distributed	5	17162184043014758220
+0
+local	5	7504745630982088009
+distributed	5	7504745630982088009
+0
+-- default expressions
+2
+local	5	16948845366463731598
+distributed	5	16948845366463731598
+0
+0
+0
+distributed subcolumn	20	0
+distributed dependency	20	0
+-- mutations and conversions
+0
+distributed on the fly	100
+1
+1	2
+distributed conversion	0	7
+0
+-- join limits
+1
+local	100	18309388905845865655
+distributed break	100	18309388905845865655
+distributed throw	100	18309388905845865655
+-- part starting offsets
+local	60000	60000	0	59999	1799970000
+distributed	60000	60000	0	59999	1799970000
+distributed not bucketed	60000	60000	0	59999	1799970000
+local	22001	660030000
+distributed	22001	660030000
+-- reads
+1	1
+1

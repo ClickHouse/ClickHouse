@@ -734,6 +734,9 @@ public:
     /// The columns `keepOnlyRequiredColumnsAndCreateLazyReadStep` would move to the lazy read, without moving
     /// them: the read keeps more than it is asked to, such as the inputs of PREWHERE and virtual columns.
     Names getLazilyReadColumns(const NameSet & required_outputs) const;
+    /// Of `column_names`, the ones some part fills from a non-deterministic default, so that two reads of a row give
+    /// different values (see `getNonDeterministicDefaults`).
+    NameSet getColumnsFilledFromNonDeterministicDefaults(const Names & column_names) const;
 
     /// The output positions a lazy read can read, after `removeUnusedColumns` with `unneeded_output_positions`: the
     /// storage columns that are not virtual, and that no part fills from a non-deterministic default. Some of them the
@@ -799,6 +802,10 @@ public:
     /// its replicated build side) without their bucket blobs colliding in the shared parameter map.
     const String & getDistributedReadParamName() const { return distributed_read_param_name; }
     void setDistributedReadParamName(String param_name) { distributed_read_param_name = std::move(param_name); }
+    /// Whether the read numbers its rows with the starting offsets of the parts of the initiator, which it sends with the
+    /// read: a read that is not `FINAL` and exposes `_part_starting_offset`. A replica numbers the parts of its own
+    /// snapshot otherwise, which can differ from the snapshot of the initiator.
+    bool sendsPartStartingOffsets() const;
     bool getEnableVerticalFinal() const { return enable_vertical_final; }
 
     /// Whether a FINAL read must merge parts within each partition independently instead of globally
@@ -1097,6 +1104,12 @@ private:
     /// Worker side: the virtual buckets (lanes) of this worker's task, filled from its bucket
     /// parameter. A FINAL worker builds one merge/non-merge pipe per lane and unites them.
     VectorWithMemoryTracking<DistributedReadBucket> distributed_read_task_buckets;
+    /// Worker side: the starting offsets of the parts the initiator selected, by part name, see `sendsPartStartingOffsets`.
+    /// The read reads only these parts, and numbers their rows from these offsets.
+    std::optional<UnorderedMapWithMemoryTracking<String, UInt64>> part_starting_offsets_of_initiator;
+
+    /// Applies `part_starting_offsets_of_initiator` to the parts of `result`.
+    void applyPartStartingOffsetsOfInitiator(AnalysisResult & result) const;
 };
 
 }

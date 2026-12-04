@@ -3352,6 +3352,8 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     /// join sides and schedule the buffer reader before the writers, failing with the logical error
     /// "Trying to extract chunk from ChunkBuffer before all inputs are finished".
     result_step->optimized = optimized;
+    result_step->broadcast_in_distributed_plan = broadcast_in_distributed_plan;
+    result_step->build_runtime_filters_in_join_tasks = build_runtime_filters_in_join_tasks;
     result_step->runtime_filter_declined_small_probe = runtime_filter_declined_small_probe;
     result_step->sender_estimated_small_right_side = sender_estimated_small_right_side;
     result_step->runtime_filter_keeps_matching_rows = runtime_filter_keeps_matching_rows;

@@ -900,3 +900,105 @@ def test_stopped_replica_is_not_a_worker(started_cluster):
         node3.start_clickhouse()
         for node in NODES:
             node.query("DROP DATABASE IF EXISTS workers_db SYNC")
+
+
+def _read_bytes_all_nodes(query_id: str) -> int:
+    """Bytes read by a query across the whole cluster, see `_read_rows_all_nodes`."""
+    for node in NODES:
+        node.query("SYSTEM FLUSH LOGS query_log")
+    return sum(
+        int(
+            node.query(
+                f"""
+                SELECT sum(read_bytes) FROM system.query_log
+                WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish'
+                """
+            ).strip()
+            or "0"
+        )
+        for node in NODES
+    )
+
+
+def test_global_lazy_materialization_numbers_rows_like_initiator(started_cluster):
+    """A distributed read of `_part_starting_offset` numbers the rows of the parts of a replica with the starting
+    offsets of the parts of the initiator, even when the replica has a part the initiator does not have yet and that
+    comes first in its snapshot. Global lazy materialization of `ORDER BY ... LIMIT` relies on it: the build side
+    selects the global row indexes `_part_starting_offset + _part_offset` that the probe side reads, on other nodes."""
+    table = "glm_lagging"
+    for node in NODES:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node.query(
+            f"""
+            CREATE TABLE {table} (id UInt64, k UInt64, payload String)
+            ENGINE = ReplicatedMergeTree('/clickhouse/tables/{{shard}}/{table}', '{{replica}}')
+            PARTITION BY intDiv(id, 1000000) ORDER BY id
+            SETTINGS index_granularity = 256, min_bytes_for_wide_part = 0
+            """
+        )
+        node.query(f"SYSTEM STOP MERGES {table}")
+
+    for batch in range(3):
+        INITIATOR.query(
+            f"INSERT INTO {table} SELECT 1000000 + number * 3 + {batch}, (number * 7919 + {batch} * 13) % 1000003, "
+            f"repeat('x', 200) FROM numbers(20000)"
+        )
+    for node in NODES:
+        node.query(f"SYSTEM SYNC REPLICA {table}")
+
+    INITIATOR.query(f"SYSTEM STOP FETCHES {table}")
+    try:
+        # A part of the first partition, which the initiator does not have: it comes before the other parts on the
+        # other replicas, and shifts the starting offsets of their parts.
+        node2.query(f"INSERT INTO {table} SELECT number, number, repeat('w', 200) FROM numbers(20000)")
+        node3.query(f"SYSTEM SYNC REPLICA {table}")
+        assert int(INITIATOR.query(f"SELECT count() FROM {table}").strip()) == 60_000
+        assert int(node3.query(f"SELECT count() FROM {table}").strip()) == 80_000
+
+        settings = DISTRIBUTED_SETTINGS + ", distributed_plan_fallback_to_local_execution = 0"
+        query = f"SELECT count(), sum(cityHash64(_part_starting_offset + _part_offset, id)) FROM {table}"
+        assert INITIATOR.query(f"{query} SETTINGS {settings}") == INITIATOR.query(
+            f"{query} SETTINGS make_distributed_plan = 0"
+        )
+
+        lazy_settings = settings + ", " + ", ".join([
+            "enable_join_runtime_filters = 1",
+            "enable_join_runtime_filters_index_analysis = 1",
+            "use_skip_indexes_on_data_read = 1",
+            "join_runtime_filter_min_probe_rows = 0",
+            # The lazy materialization of a read would hide the bytes the second pass saves.
+            "query_plan_optimize_lazy_materialization = 0",
+            "query_plan_max_limit_for_lazy_materialization = 1000",
+            "distributed_plan_global_lazy_materialization = 1",
+        ])
+        query = f"SELECT id, k, payload FROM {table} ORDER BY k, id LIMIT 10"
+        plan = INITIATOR.query(f"EXPLAIN {query} SETTINGS {lazy_settings}")
+        assert "Rows of the global lazy materialization" in plan, plan
+
+        lazy_id = f"glm_lazy_{uuid.uuid4().hex}"
+        plain_id = f"glm_plain_{uuid.uuid4().hex}"
+        lazy = INITIATOR.query(f"{query} SETTINGS {lazy_settings}", query_id=lazy_id)
+        plain = INITIATOR.query(
+            f"{query} SETTINGS {lazy_settings}, distributed_plan_global_lazy_materialization = 0", query_id=plain_id
+        )
+        assert lazy == INITIATOR.query(f"{query} SETTINGS make_distributed_plan = 0")
+        assert plain == lazy
+
+        # The second pass reads the wide column of a few granules, the plain read the wide column of all rows.
+        lazy_bytes = _read_bytes_all_nodes(lazy_id)
+        plain_bytes = _read_bytes_all_nodes(plain_id)
+        assert 0 < lazy_bytes * 2 < plain_bytes, f"lazy={lazy_bytes} plain={plain_bytes}"
+
+        # The lazy materialization of a read on a replica finds the rows by the numbering of the initiator too.
+        query = f"SELECT id, k, _part_starting_offset, payload FROM {table} ORDER BY k, id LIMIT 10"
+        read_lazy_settings = (
+            settings + ", query_plan_optimize_lazy_materialization = 1, distributed_plan_global_lazy_materialization = 0"
+        )
+        assert INITIATOR.query(f"{query} SETTINGS {read_lazy_settings}") == INITIATOR.query(
+            f"{query} SETTINGS make_distributed_plan = 0"
+        )
+    finally:
+        INITIATOR.query(f"SYSTEM START FETCHES {table}")
+        for node in NODES:
+            node.query(f"SYSTEM SYNC REPLICA {table}")
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")

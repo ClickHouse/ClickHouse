@@ -1,7 +1,9 @@
 #include <Processors/QueryPlan/JoinStep.h>
+#include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/Optimizations/GlobalLazyMaterializationByJoin.h>
 #if CLICKHOUSE_CLOUD
 #include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
 #endif
@@ -231,7 +233,7 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 
 
 /// Returns the reason a `ReadFromMergeTree` cannot ship as a distributed read, or nullopt.
-std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFromMergeTree * read);
+std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFromMergeTree * read, const QueryPlanOptimizationSettings & optimization_settings);
 
 /// Returns the reason a single step cannot run in a distributed plan, or nullopt: WITH TOTALS
 /// (TotalsHaving) and extremes need a separate stream that the exchange protocol does not carry,
@@ -252,10 +254,22 @@ std::optional<PreformattedMessage> getReasonStepCannotBeDistributed(const IQuery
 }
 
 
+bool isReadByStatelessWorker(const ReadFromMergeTree & read, const QueryPlanOptimizationSettings & optimization_settings)
+{
+#if CLICKHOUSE_CLOUD
+    /// The condition on which `makeDistributedPlan` makes a stateless worker read of it.
+    return !optimization_settings.distributed_plan_prefer_replicas_over_workers && read.getMergeTreeData().isSharedStorage()
+        && ReadFromMergeTreeAtWorker::canCreateFrom(read);
+#else
+    UNUSED(read, optimization_settings);
+    return false;
+#endif
+}
+
 /// Rejects distributed reads a worker cannot reproduce: a pinned snapshot boundary
-/// (select_sequential_consistency) or the part-order virtual columns `_part_index` /
-/// `_part_starting_offset`. Done at planning time so it fails cleanly before the pipeline is built.
-std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFromMergeTree * read)
+/// (select_sequential_consistency) or a part-order virtual column the worker would number differently
+/// (`_part_index`, `_part_starting_offset` with `FINAL`). Done at planning time so it fails cleanly before the pipeline is built.
+std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFromMergeTree * read, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// The read-in-order optimization is skipped while a distributed plan is being made, so a read
     /// that already carries an order was ordered before this pass (for example, a child plan that was
@@ -281,11 +295,14 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
         return std::make_optional(
             PreformattedMessage::create("make_distributed_plan does not support a distributed read of a UNIQUE KEY table"));
 
-    for (const auto & column : read->getAllColumnNames())
-        if (column == "_part_index" || column == "_part_starting_offset")
-            return std::make_optional(
-                PreformattedMessage::create(
-                    "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
+    /// A stateless worker gets the numbering of the initiator. A replica numbers the parts of its own snapshot, except
+    /// that a read sends it the starting offsets of the parts of the initiator, see `ReadFromMergeTree::sendsPartStartingOffsets`.
+    if (!isReadByStatelessWorker(*read, optimization_settings))
+        for (const auto & column : read->getAllColumnNames())
+            if (column == "_part_index" || (column == "_part_starting_offset" && !read->sendsPartStartingOffsets()))
+                return std::make_optional(
+                    PreformattedMessage::create(
+                        "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
 
     return std::nullopt;
 }
@@ -391,7 +408,7 @@ getReasonNodeCannotBeDistributed(QueryPlan::Node & node, const QueryPlanOptimiza
     /// `_part_starting_offset`.
     if (const auto * read = typeid_cast<const ReadFromMergeTree *>(&step))
     {
-        if (auto reason = getReasonReadCannotBeDistributed(read); reason.has_value())
+        if (auto reason = getReasonReadCannotBeDistributed(read, optimization_settings); reason.has_value())
             return reason;
         if (auto reason = getReasonColumnDefaultsCannotBeShipped(*read, optimization_settings); reason.has_value())
             return reason;
@@ -577,6 +594,52 @@ static size_t getKeylessScatterBucketCount(const QueryPlan::Node * source, const
     return optimization_settings.distributed_plan_default_shuffle_join_bucket_count;
 }
 
+namespace
+{
+
+/// The steps on the right input of a join that build its JOIN runtime filters (`tryAddJoinRuntimeFilter` puts them right
+/// below the join), from the top down, and the input below them. They belong to the join rather than to its input: which
+/// side of the exchange they go depends on the join strategy.
+struct JoinRuntimeFilterBuilds
+{
+    VectorWithMemoryTracking<QueryPlan::Node *> steps;
+    QueryPlan::Node * input = nullptr;
+
+    explicit JoinRuntimeFilterBuilds(QueryPlan::Node * right_input)
+        : input(right_input)
+    {
+        while (typeid_cast<const BuildRuntimeFilterStep *>(input->step.get()) && input->children.size() == 1)
+        {
+            steps.push_back(input);
+            input = input->children.front();
+        }
+    }
+
+    /// The filters are applied in the stage that builds them. `track_key_range`: the filters record their keys for the
+    /// index analysis of the reads they prune.
+    void setBuiltWhereApplied(bool track_key_range) const
+    {
+        for (auto * step_node : steps)
+        {
+            auto & build_step = assert_cast<BuildRuntimeFilterStep &>(*step_node->step);
+            build_step.setBuiltWhereApplied();
+            if (track_key_range)
+                build_step.enableKeyRangeTracking();
+        }
+    }
+
+    /// Puts the steps on top of `node`, and returns the new top.
+    QueryPlan::Node * placeAbove(QueryPlan::Node * node) const
+    {
+        if (steps.empty())
+            return node;
+        steps.back()->children = {node};
+        return steps.front();
+    }
+};
+
+}
+
 /// Replaces LogicalJoin step with a subtree like this:
 ///
 ///   GatherExchange
@@ -624,11 +687,15 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     const bool broadcast_unsafe = !JoinCommon::canSplitLeftInput(join_info.kind, join_info.strictness);
 
     /// Check if right table is small enough for broadcast
-    if (!broadcast_unsafe && row_count_b && row_count_b <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+    if (!broadcast_unsafe
+        && (join_step->isBroadcastInDistributedPlan()
+            || (row_count_b && row_count_b <= optimization_settings.distributed_plan_max_rows_to_broadcast)))
         strategy = Broadcast;
 
     QueryPlan::Node * exchange_scatter_a_node = nullptr;
     QueryPlan::Node * exchange_scatter_b_node = nullptr;
+    /// The JOIN runtime filters built above the exchange of the right source.
+    std::optional<JoinRuntimeFilterBuilds> runtime_filters_above_exchange;
 
     size_t bucket_count = optimization_settings.distributed_plan_default_shuffle_join_bucket_count;
 
@@ -647,12 +714,27 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         exchange_scatter_a_node->step = std::make_unique<ScatterExchangeStep>(source_a->step->getOutputHeader(), Names{}, bucket_count);
         exchange_scatter_a_node->step->setStepDescription("any scatter");
 
+        /// For a join that asks for it, the JOIN runtime filters are built above the exchange, from the rows each task of
+        /// the join receives: they are the whole right source, so every task builds the complete filter before its hash
+        /// table, which the join fills before it reads the left source. The filter is then ready for the left source of
+        /// every task, and is not sent. Not for every broadcast join: a filter applied below an exchange of the left side
+        /// would have to be sent from the stage of the join, which depends on that exchange, see
+        /// `JoinStepLogical::isBuildRuntimeFiltersInJoinTasks`. Otherwise it is built on the right source and sent.
+        if (join_step->isBuildRuntimeFiltersInJoinTasks())
+        {
+            runtime_filters_above_exchange.emplace(source_b);
+            runtime_filters_above_exchange->setBuiltWhereApplied(optimization_settings.enable_join_runtime_filters_index_analysis);
+            source_b = runtime_filters_above_exchange->input;
+        }
+
         /// Add broadcast exchange step above read from right source
         exchange_scatter_b_node->step = std::make_unique<BroadcastExchangeStep>(source_b->step->getOutputHeader(), bucket_count);
         exchange_scatter_b_node->step->setStepDescription("");
     }
     else
     {
+        /// The JOIN runtime filters stay below the exchange: each task of the join receives only a part of the right
+        /// source, so the tasks of the right source build the filter, and it is sent to where the left source is read.
         LOG_DEBUG(getLogger("tryMakeDistributedJoin"),
             "Estimated number of rows in right source: {}. Using {} buckets for shuffle join",
             row_count_b.transform(toString<UInt64>).value_or("unknown"),
@@ -727,10 +809,14 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     exchange_scatter_a_node->children = {source_a};
     exchange_scatter_b_node->children = {source_b};
 
+    QueryPlan::Node * join_input_b = runtime_filters_above_exchange
+        ? runtime_filters_above_exchange->placeAbove(exchange_scatter_b_node)
+        : exchange_scatter_b_node;
+
     /// Move join step to a new node
     auto & new_join_node = nodes.emplace_back();
     new_join_node.step = std::move(node.step);
-    new_join_node.children = {exchange_scatter_a_node, exchange_scatter_b_node};
+    new_join_node.children = {exchange_scatter_a_node, join_input_b};
 
     /// Add gather exchange step above join
     QueryPlan::Node gather_node;

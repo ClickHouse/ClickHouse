@@ -4027,6 +4027,11 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
             storage_snapshot->metadata,
             skip_partition_pruning);
 
+        /// The parts are numbered by the initiator, which already selected the granules by the global row index: this
+        /// replica would select them by its own numbering.
+        if (part_starting_offsets_of_initiator && indexes)
+            indexes->total_offset_condition.reset();
+
         /// Build sets for PREWHERE and row_level_filter synchronously during applyFilters.
         /// PREWHERE is evaluated at the storage level during data reading, before the
         /// pipeline-level CreatingSetsStep has a chance to execute. Although CreatingSetsStep
@@ -5668,6 +5673,15 @@ Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) 
     return columns_to_remove;
 }
 
+NameSet ReadFromMergeTree::getColumnsFilledFromNonDeterministicDefaults(const Names & column_names) const
+{
+    return getNonDeterministicDefaults(
+        column_names, storage_snapshot->metadata->getColumns(), [&](const String & column)
+        {
+            return isFilledFromDefaultInSomePart(column, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
+        }, context);
+}
+
 std::unique_ptr<LazilyReadFromMergeTree> ReadFromMergeTree::keepOnlyRequiredColumnsAndCreateLazyReadStep(const NameSet & required_outputs)
 {
     if (output_header == nullptr)
@@ -6032,10 +6046,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 {
     auto & result = getAnalysisResult();
 
-    /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from.
-    if (lazy_read_rows)
-        lazy_read_rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
-
     /// Before any pool or processor copies the settings: both build the PREWHERE steps and must agree on them.
     reader_settings.read_ahead_prewhere_columns = canReadPrewhereColumnsAhead(result.parts_with_ranges);
 
@@ -6148,6 +6158,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         /// Cannot cache PREWHERE results when ranges are pinned per bucket.
         reader_settings.use_query_condition_cache = false;
     }
+
+    if (part_starting_offsets_of_initiator)
+        applyPartStartingOffsetsOfInitiator(result);
+
+    /// The parts this read finally reads are the ones the lazy read of the columns it leaves out reads its rows from:
+    /// after the ranges of a bucket and the starting offsets of the initiator replaced the ones of this replica, so that
+    /// both number the rows the same way.
+    if (lazy_read_rows)
+        lazy_read_rows->addPartsOfMainRead(result.parts_with_ranges, storage_snapshot);
 
     /// Do not keep data parts in snapshot.
     {
@@ -6407,6 +6426,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// computed, so `selectRangesToRead` never ran for this step and no indexes were built. The join
     /// runtime filter pruning below needs the key condition templates, so build them here on demand.
     if (!runtime_filters_for_data_read.empty() && !indexes.has_value())
+    {
         buildIndexes(
             indexes,
             query_info.filter_actions_dag.get(),
@@ -6418,6 +6438,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             query_info,
             storage_snapshot->metadata,
             skip_partition_pruning);
+        /// See `applyFilters`.
+        if (part_starting_offsets_of_initiator && indexes)
+            indexes->total_offset_condition.reset();
+    }
 
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     RuntimeFilterLookupPtr runtime_filter_lookup;
@@ -8083,6 +8107,51 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     return tasks;
 }
 
+bool ReadFromMergeTree::sendsPartStartingOffsets() const
+{
+    if (isQueryWithFinal())
+        return false;
+    for (const auto & column : all_column_names)
+        if (column == "_part_starting_offset")
+            return true;
+    return false;
+}
+
+void ReadFromMergeTree::applyPartStartingOffsetsOfInitiator(AnalysisResult & result) const
+{
+    const auto & starting_offsets = *part_starting_offsets_of_initiator;
+    if (isQueryWithFinal())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A FINAL read got the starting offsets of the parts of the initiator");
+
+    /// A part the initiator selected must exist here. The bucket marks of a bucketed read were checked already.
+    if (distributed_read_bucket_count == 0)
+    {
+        NameSet snapshot_parts;
+        if (prepared_parts)
+            for (const auto & part : *prepared_parts)
+                snapshot_parts.insert(part.data_part->info.getPartNameV1());
+        for (const auto & [part_name, _] : starting_offsets)
+            if (!snapshot_parts.contains(part_name))
+                throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                    "Distributed read: part {} selected by the initiator is not available on this replica "
+                    "(diverged by merge or replication lag); retry the query", part_name);
+    }
+
+    /// A part the initiator did not select has no row the initiator would read: it pruned the part, or the part is newer
+    /// than its snapshot.
+    RangesInDataParts parts;
+    parts.reserve(result.parts_with_ranges.size());
+    for (auto & part : result.parts_with_ranges)
+    {
+        auto it = starting_offsets.find(part.data_part->info.getPartNameV1());
+        if (it == starting_offsets.end())
+            continue;
+        part.part_starting_offset_in_query = it->second;
+        parts.push_back(std::move(part));
+    }
+    result.parts_with_ranges = std::move(parts);
+}
+
 VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets() const
 {
     VectorWithMemoryTracking<String> result;
@@ -8269,6 +8338,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 64;
     }
 
+    /// A peer below step version 2 would number the rows of the parts of its own snapshot. Fail closed for it.
+    const bool send_part_starting_offsets = sendsPartStartingOffsets();
+    if (send_part_starting_offsets)
+    {
+        if (ctx.step_version < 2)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "A ReadFromMergeTree step that reads `_part_starting_offset` requires query plan serialization version >= {} "
+                "(ReadFromMergeTree step version 2), but the peer only supports version {}; all nodes must be upgraded",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR, ctx.version);
+
+        flags |= 128;
+    }
+
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         serializeRational(*table_expression_modifiers->getSampleSizeRatio(), ctx.out);
@@ -8320,6 +8402,17 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
             DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER);
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (send_part_starting_offsets)
+    {
+        const auto analysis = getOrCreateAnalyzedResult();
+        writeVarUInt(analysis->parts_with_ranges.size(), ctx.out);
+        for (const auto & part : analysis->parts_with_ranges)
+        {
+            writeStringBinary(part.data_part->info.getPartNameV1(), ctx.out);
+            writeVarUInt(part.part_starting_offset_in_query, ctx.out);
+        }
+    }
 }
 
 std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization & ctx)
@@ -8356,6 +8449,8 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool enable_parallel_reading = flags & 32;
     /// Step version 0 never wrote bit 64; read it only from a peer that knows the flag.
     const bool query_condition_cache_disabled = ctx.step_version >= 1 && (flags & 64);
+    /// Step version 2: the starting offsets of the parts of the initiator follow the rest of the step.
+    const bool has_part_starting_offsets = ctx.step_version >= 2 && (flags & 128);
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -8412,6 +8507,23 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
 
+    std::optional<UnorderedMapWithMemoryTracking<String, UInt64>> part_starting_offsets;
+    if (has_part_starting_offsets)
+    {
+        size_t num_parts = 0;
+        readVarUInt(num_parts, ctx.in);
+        part_starting_offsets.emplace();
+        part_starting_offsets->reserve(num_parts);
+        for (size_t i = 0; i < num_parts; ++i)
+        {
+            String part_name;
+            UInt64 starting_offset = 0;
+            readStringBinary(part_name, ctx.in);
+            readVarUInt(starting_offset, ctx.in);
+            part_starting_offsets->emplace(std::move(part_name), starting_offset);
+        }
+    }
+
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
     /// carries the serialized header (satisfies the header check) instead of doing a table lookup,
@@ -8466,10 +8578,14 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// turns that into an empty plan, so rebuild it as an empty read here too: the caller dereferences the step,
     /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read keeps
     /// failing below, because its exchange contract has not been checked against an empty replica.
+    if (!step && part_starting_offsets && !part_starting_offsets->empty())
+        throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+            "Distributed read: part {} selected by the initiator is not available on this replica "
+            "(diverged by merge or replication lag); retry the query", part_starting_offsets->begin()->first);
     if (!step && !distributed_read_bucket_count)
         return std::make_unique<ReadNothingStep>(ctx.output_header);
 
-    if (distributed_read_bucket_count || query_condition_cache_disabled)
+    if (distributed_read_bucket_count || query_condition_cache_disabled || part_starting_offsets)
     {
         auto * read_from_merge_tree_step = dynamic_cast<ReadFromMergeTree *>(step.get());
         if (!read_from_merge_tree_step)
@@ -8501,6 +8617,8 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         /// Restore the optimizer's correctness decision from the coordinator (see `serialize`).
         if (query_condition_cache_disabled)
             read_from_merge_tree_step->disableQueryConditionCache();
+        if (part_starting_offsets)
+            read_from_merge_tree_step->part_starting_offsets_of_initiator = std::move(part_starting_offsets);
     }
 
     /// The table can change its structure after the plan was serialized, for example a column type with
@@ -8520,11 +8638,14 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
+    /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Version 2 carries the
+    /// starting offsets of the parts of the initiator (bit 128 of the flags byte).
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PART_STARTING_OFFSETS_OF_INITIATOR}});
 }
 
 }
