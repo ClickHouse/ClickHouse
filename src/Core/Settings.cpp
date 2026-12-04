@@ -4013,12 +4013,28 @@ The maximum number of rows that can be read from a table when running a query.
 The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
+
+For a `STREAM` query over `MergeTree` the limit is applied to whole source parts before they are read:
+the query returns the rows of whole parts while they fit into the limit, at least one part.
+A part that does not fit stops the read of its partition, and smaller parts of other partitions are still read.
+No exception is thrown: `read_overflow_mode` is ignored in this case. All threads of the read share the limit.
+An unbounded stream ends when none of its partitions can be read further; a partition that has no unread data
+keeps the stream open, because new data for it may still fit.
+A refresh of an incremental refreshable materialized view is such a query: it reads up to the limit,
+and the next refresh continues from where it stopped.
+
+The limit bounds the rows the query returns, not the rows it scans. The read skips the parts outside of its range only
+if the table has the MergeTree setting `part_minmax_index_columns = 'with_block_number_offset'`; otherwise it scans
+the whole partition and filters the rows.
 )", 0) \
     DECLARE(UInt64, max_bytes_to_read, 0, R"(
 The maximum number of bytes (of uncompressed data) that can be read from a table when running a query.
 The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
+
+For a `STREAM` query over `MergeTree` the limit is applied to whole source parts before they are read,
+like `max_rows_to_read`; it is estimated from the uncompressed size of the source parts.
 )", 0) \
     DECLARE(OverflowMode, read_overflow_mode, OverflowMode::THROW, R"(
 What to do when the limit is exceeded.
