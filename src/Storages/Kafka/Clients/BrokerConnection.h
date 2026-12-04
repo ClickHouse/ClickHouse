@@ -218,6 +218,8 @@ private:
     /// connection and rethrows (safe to retry the receive later).
     std::string_view recvFrameResumable(const Net::Deadline & deadline);
     void readExact(char * data, size_t size, const Net::Deadline & deadline);
+    /// Reads the `size` bytes of a frame, after its size prefix, into the start of `recv_buffer`.
+    void readFrameBody(size_t size, const Net::Deadline & deadline);
 
     void handshakeAPIVersions(const Net::Deadline & deadline);
     void authenticateSASL(const SASLConfig & sasl, const Net::Deadline & deadline);
@@ -229,7 +231,7 @@ private:
     bool poisoned = false;
     size_t outstanding = 0;
     Int32 next_correlation_id = 1;
-    /// Reused across responses: grows to the largest frame seen, never pays
+    /// Reused across responses: grows to the largest frame received, never pays
     /// the zero-fill again afterwards (an 8 MB memset per fetch otherwise).
     String recv_buffer;
     /// api_key -> [min, max] advertised by the broker.

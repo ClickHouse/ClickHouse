@@ -14,6 +14,7 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -294,11 +295,16 @@ private:
     std::vector<T> readElements(UInt32 count, F && decodeOne)
     {
         /// Every element consumes at least one byte; a count beyond remaining()
-        /// is corrupt and must not drive a huge reserve().
+        /// is corrupt.
         if (count > remaining())
             throwProtocol(fmt::format("Array count {} exceeds remaining bytes {}", count, remaining()));
         std::vector<T> out;
-        out.reserve(count);
+        /// The count does not size the allocation by itself. An element takes `sizeof(T)` bytes in memory and
+        /// can take one byte in the message, so a count that the message does not back (a 512 MiB frame can
+        /// declare 512 million elements and hold none of them) would reserve many times the size of the frame
+        /// before the decoding finds out. The reservation takes no more memory than the bytes that remain in
+        /// the message; a longer array grows as its elements are decoded.
+        out.reserve(std::min<size_t>(count, remaining() / sizeof(T)));
         for (UInt32 i = 0; i < count; ++i)
             out.push_back(decodeOne(*this));
         return out;

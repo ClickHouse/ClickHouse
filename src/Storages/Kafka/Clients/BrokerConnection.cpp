@@ -93,11 +93,7 @@ std::string_view BrokerConnection::recvFrame(const Net::Deadline & deadline)
         size = (size << 8) | static_cast<UInt8>(c);
     if (size < 0 || size > max_frame_size)
         throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
-    /// Grow-only reusable buffer: the zero-fill happens once per growth, not
-    /// once per frame.
-    if (recv_buffer.size() < static_cast<size_t>(size))
-        recv_buffer.resize(static_cast<size_t>(size));
-    readExact(recv_buffer.data(), static_cast<size_t>(size), deadline);
+    readFrameBody(static_cast<size_t>(size), deadline);
     return {recv_buffer.data(), static_cast<size_t>(size)};
 }
 
@@ -125,10 +121,27 @@ std::string_view BrokerConnection::recvFrameResumable(const Net::Deadline & dead
         size = (size << 8) | static_cast<UInt8>(c);
     if (size < 0 || size > max_frame_size)
         throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
-    if (recv_buffer.size() < static_cast<size_t>(size))
-        recv_buffer.resize(static_cast<size_t>(size));
-    readExact(recv_buffer.data(), static_cast<size_t>(size), deadline);
+    readFrameBody(static_cast<size_t>(size), deadline);
     return {recv_buffer.data(), static_cast<size_t>(size)};
+}
+
+void BrokerConnection::readFrameBody(size_t size, const Net::Deadline & deadline)
+{
+    /// The declared size does not size the buffer by itself. Four bytes from anything that listens on the
+    /// port pass for a size (the alert that a TLS listener answers a plaintext client with reads as
+    /// 336 MiB), and the buffer of that size would be allocated and zeroed before a byte of the frame
+    /// arrives. So the buffer grows as the bytes arrive: above its initial size, it is never more than
+    /// twice as large as what has been received. It is kept between the frames, so the zero-fill happens
+    /// once per growth, not once per frame.
+    static constexpr size_t initial_size = 64 * 1024;
+
+    size_t got = 0;
+    while (got < size)
+    {
+        if (got == recv_buffer.size())
+            recv_buffer.resize(std::min(size, std::max(recv_buffer.size() * 2, initial_size)));
+        got += transport->readSome(recv_buffer.data() + got, std::min(size, recv_buffer.size()) - got, deadline);
+    }
 }
 
 void BrokerConnection::readExact(char * data, size_t size, const Net::Deadline & deadline)

@@ -4,6 +4,8 @@
 
 #include <base/types.h>
 
+#include "MemoryPeak.h"
+
 #include <limits>
 
 using DB::Kafka::Exception;
@@ -187,6 +189,52 @@ TEST(KafkaClientWire, CorruptArrayCountDoesNotReserveHugeMemory)
     w.writeInt16(0);
     Reader r(w.view());
     EXPECT_THROW(r.readCompactArray<Int16>([](Reader & rd) { return rd.readInt16(); }), Exception);
+}
+
+TEST(KafkaClientWire, AnArrayCountDoesNotSizeTheAllocationBeyondTheBytesOfTheMessage)
+{
+    /// An element that takes 256 bytes in memory, and is a `BYTES` field in the message.
+    struct Wide
+    {
+        char data[256];
+    };
+    constexpr size_t payload_size = 1 << 20;
+
+    /// The array declares one element for every byte that remains: the largest count that is not refused
+    /// at once. The first element is there (so the array is really written to), and the length of the
+    /// second one points far behind the end of the message.
+    Writer w;
+    w.writeInt32(static_cast<Int32>(payload_size));
+    w.writeInt32(1);
+    String message(w.view());
+    message.push_back('x');
+    message.append(payload_size - 5, '\x7F');
+
+    const Int64 peak = DB::Kafka::Tests::peakMemoryOf([&]
+    {
+        Reader r(message);
+        size_t decoded = 0;
+        try
+        {
+            r.readArray<Wide>([&](Reader & rd)
+            {
+                Wide element{};
+                const String value = rd.readBytes();
+                element.data[0] = value.at(0);
+                ++decoded;
+                return element;
+            });
+            FAIL() << "expected throw";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol) << e.message();
+        }
+        EXPECT_EQ(decoded, 1u);
+    });
+
+    /// The declared count would reserve 256 MiB. The reservation is bounded by the bytes of the message.
+    EXPECT_LE(peak, static_cast<Int64>(2 * payload_size));
 }
 
 TEST(KafkaClientWire, UnderflowIsAProtocolError)

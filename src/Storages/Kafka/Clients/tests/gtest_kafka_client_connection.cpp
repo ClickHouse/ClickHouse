@@ -8,6 +8,7 @@
 
 #include <Common/config_version.h>
 
+#include "MemoryPeak.h"
 #include "ScriptedTransport.h"
 
 #include <functional>
@@ -276,6 +277,62 @@ TEST(KafkaClientConnection, GarbageSizePrefixPointsAtANonPlaintextListener)
         EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
         EXPECT_TRUE(String(e.message()).contains("PLAINTEXT"));
     }
+}
+
+TEST(KafkaClientConnection, ASizePrefixDoesNotSizeTheBufferBeforeTheFrameArrives)
+{
+    /// What a TLS listener answers a plaintext client with: an alert (`protocol_version`), and the end of
+    /// the connection. Its first four bytes read as a frame of 336 MiB, which is under the limit of a frame.
+    const String alert("\x15\x03\x03\x00\x02\x02\x46", 7);
+
+    const Int64 peak = DB::Kafka::Tests::peakMemoryOf([&]
+    {
+        Rig rig;
+        rig.transport->script(alert);
+        rig.transport->scriptEof();
+        try
+        {
+            rig.connection.open("broker", 9092, forever);
+            FAIL() << "expected throw";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Connection);
+        }
+    });
+    EXPECT_LE(peak, Int64{1} << 20);
+}
+
+TEST(KafkaClientConnection, AFrameLargerThanTheBufferIsAssembledAsItArrives)
+{
+    Rig rig;
+    rig.transport->script(apiVersionsFrame());
+    rig.connection.open("broker", 9092, forever);
+
+    /// A response of about 600 KiB, which arrives in pieces of 1000 bytes: the buffer grows several times
+    /// while the frame is being read, and what has been read stays in its place.
+    MetadataResponse scripted;
+    scripted.throttle_time_ms = 0;
+    for (Int32 i = 0; i < 20000; ++i)
+        scripted.brokers.push_back({i, fmt::format("broker-{:05}.example.com", i), 9092, std::nullopt});
+    scripted.cluster_id = "cid";
+    scripted.controller_id = 1;
+    const String frame = frameResponse(2, true, [&](Writer & w) { scripted.encode(w, 12); });
+    ASSERT_GT(frame.size(), 512u * 1024);
+    rig.transport->script(frame, 1000);
+
+    MetadataRequest request;
+    request.topics = std::vector<MetadataRequestTopic>{{TopicID{}, std::optional<String>{"t"}}};
+    EXPECT_EQ(rig.connection.call(request, forever), scripted);
+
+    /// The buffer is kept: a small frame after the large one is read into it.
+    MetadataResponse small;
+    small.throttle_time_ms = 0;
+    small.brokers = {{1, "broker", 9092, std::nullopt}};
+    small.cluster_id = "cid";
+    small.controller_id = 1;
+    rig.transport->script(frameResponse(3, true, [&](Writer & w) { small.encode(w, 12); }), 7);
+    EXPECT_EQ(rig.connection.call(request, forever), small);
 }
 
 TEST(KafkaClientConnection, OldBrokerFallsBackFromAPIVersionsV3ToV0)

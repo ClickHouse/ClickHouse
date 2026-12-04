@@ -8,6 +8,8 @@
 
 #include <base/types.h>
 
+#include "MemoryPeak.h"
+
 #if USE_SNAPPY
 #    include <snappy.h>
 #endif
@@ -158,6 +160,41 @@ TEST(KafkaClientCompression, SnappyDecodesRawBlocks)
     String raw_block;
     snappy::Compress(payload.data(), payload.size(), &raw_block);
     EXPECT_TRUE(decompress(CompressionType::Snappy, raw_block) == payload);
+}
+
+TEST(KafkaClientCompression, SnappyBlockThatDeclaresMoreThanItCanHoldIsRejectedBeforeTheAllocation)
+{
+    /// The length of 512 MiB as a varint, and three bytes of data after it.
+    const String block("\x80\x80\x80\x80\x02\x00\x61\x61", 8);
+
+    const Int64 peak = DB::Kafka::Tests::peakMemoryOf([&]
+    {
+        try
+        {
+            decompress(CompressionType::Snappy, block);
+            FAIL() << "Expected DB::Kafka::Exception";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol) << e.message();
+            EXPECT_TRUE(String(e.message()).contains("more than it can hold")) << e.message();
+        }
+    });
+    EXPECT_LE(peak, Int64{1} << 20);
+}
+
+TEST(KafkaClientCompression, SnappyDataOfTheHighestRatioIsDecoded)
+{
+    /// A run of one byte is what snappy compresses the most: copies of 64 bytes in three bytes each.
+    /// The check of the declared length must not refuse it.
+    const String payload(4 << 20, 'a');
+
+    String raw_block;
+    snappy::Compress(payload.data(), payload.size(), &raw_block);
+    EXPECT_GT(payload.size() / raw_block.size(), 20u);
+    EXPECT_TRUE(decompress(CompressionType::Snappy, raw_block) == payload);
+
+    EXPECT_TRUE(decompress(CompressionType::Snappy, compress(CompressionType::Snappy, payload)) == payload);
 }
 
 #endif

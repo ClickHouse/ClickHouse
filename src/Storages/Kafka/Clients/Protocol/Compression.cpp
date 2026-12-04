@@ -287,12 +287,24 @@ UInt32 readBigEndian(const char * data)
         | (static_cast<UInt32>(static_cast<UInt8>(data[2])) << 8) | static_cast<UInt32>(static_cast<UInt8>(data[3]));
 }
 
+/// The most bytes that one byte of a snappy block can produce, rounded up: the densest element is a copy
+/// of three bytes (a tag and an offset of two bytes), which produces up to 64 bytes.
+constexpr size_t max_snappy_expansion = 22;
+
 /// Decode one raw snappy block onto the end of `out`, enforcing the cap.
 void snappyUncompressBlock(std::string_view block, Bytes & out)
 {
     size_t uncompressed_size = 0;
     if (!snappy::GetUncompressedLength(block.data(), block.size(), &uncompressed_size))
         throw Exception(ErrorKind::Protocol, "Snappy decompression failed: corrupt block header");
+    /// The declared length sizes the output before anything is decoded, and a block of a few bytes can
+    /// declare the whole limit. So it is checked against what the bytes of the block can produce.
+    if (uncompressed_size > block.size() * max_snappy_expansion)
+        throw Exception(
+            ErrorKind::Protocol,
+            "Snappy decompression failed: a block of {} bytes declares {} bytes of data, more than it can hold",
+            block.size(),
+            uncompressed_size);
     if (uncompressed_size > max_decompressed_size - out.size())
         throw Exception(
             ErrorKind::Protocol,
