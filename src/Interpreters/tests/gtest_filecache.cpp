@@ -5121,6 +5121,19 @@ TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
     fs::create_directories(bad_directory);
     std::ofstream(bad_directory / "0").close();
 
+    /// Take an error which an earlier test may have left in the global thread pool.
+    {
+        CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+        SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+        try
+        {
+            ThreadFromGlobalPool([] {}).join();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: only the error of the failed load below is checked
+        {
+        }
+    }
+
     auto settings = getSettingsForLoadTests(/* max_size */ 1000);
     settings[FileCacheSetting::load_metadata_asynchronously] = true;
     {
@@ -5134,7 +5147,7 @@ TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
     try
     {
         ThreadFromGlobalPool([] {}).join();
-        FAIL() << "The thread was started despite the fault injection";
+        FAIL() << "Expected CANNOT_SCHEDULE_TASK";
     }
     catch (const DB::Exception & e)
     {
