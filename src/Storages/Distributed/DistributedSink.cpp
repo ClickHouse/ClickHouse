@@ -24,6 +24,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
+#include <Interpreters/ProcessList.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/setThreadName.h>
@@ -222,7 +223,17 @@ void DistributedSink::consume(Chunk & chunk)
 {
     if (is_first_chunk)
     {
-        storage.delayInsertOrThrowIfNeeded();
+        /// A write to a local shard runs this sink in a nested pipeline that a `KILL` of the query does not cancel.
+        auto query_status = context->getProcessListElementSafe();
+
+        /// A Buffer flush builds this context from the shared Buffer context, which has no process list element.
+        /// The flush runs on the thread of the INSERT that triggered it, so that thread's query context still sees the `KILL`.
+        /// Background flushes have no query context and keep waiting.
+        if (!query_status)
+            if (auto query_context = CurrentThread::tryGetQueryContext())
+                query_status = query_context->getProcessListElementSafe();
+
+        storage.delayInsertOrThrowIfNeeded([&] { return isCancelled() || (query_status && query_status->isKilled()); });
         is_first_chunk = false;
     }
 
@@ -381,17 +392,14 @@ void DistributedSink::waitForJobs()
 }
 
 
-ThreadPool::Job
+NamedJob
 DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, size_t num_shards)
 {
-    auto thread_group = CurrentThread::getGroup();
-    return [this, thread_group, &job, &current_block, num_shards]()
+    return attachedJob(ThreadName::DISTRIBUTED_SINK, [this, &job, &current_block, num_shards]()
     {
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
-
-        ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -560,7 +568,7 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
 
         job.blocks_written += 1;
         job.rows_written += rows;
-    };
+    });
 }
 
 
@@ -688,12 +696,11 @@ void DistributedSink::onFinish()
                 {
                     if (job.executor)
                     {
-                        pool->scheduleOrThrowOnError([&job, thread_group = CurrentThread::getGroup()]()
+                        pool->scheduleOrThrowOnError(attachedJob(ThreadName::DISTRIBUTED_SINK, [&job]()
                         {
-                            ThreadGroupSwitcher switcher(thread_group, ThreadName::DISTRIBUTED_SINK);
 
                             job.executor->finish();
-                        });
+                        }));
                     }
                 }
             }
@@ -760,7 +767,7 @@ DistributedSink::~DistributedSink()
 {
     /// A cancelled insert reaches neither `onFinish` nor, when the lock is contended, `onCancel`. Doing
     /// it here keeps every executor cancelled under `execution_mutex`, rather than leaving
-    /// `~PushingPipelineExecutor` to depend on an exception being in flight on the destroying thread.
+    /// `~PushingPipelineExecutor` to depend on an exception being in flight on the destroying thread
     std::lock_guard lock(execution_mutex);
     cancelExecutors();
 }
