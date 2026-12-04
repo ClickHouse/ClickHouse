@@ -238,6 +238,9 @@ private:
     std::unordered_map<String, SQLTable> tables;
     std::unordered_map<String, SQLView> staged_views;
     std::unordered_map<String, SQLView> views;
+    /// By name, the targets of tables and views that were created but left out of the catalog, as their engine is random.
+    /// They keep writing to their target, and the generator does not know when they are dropped
+    std::unordered_set<String> untracked_write_targets;
     std::unordered_map<String, SQLDictionary> staged_dictionaries;
     std::unordered_map<String, SQLDictionary> dictionaries;
     std::unordered_map<String, SQLFunction> staged_functions;
