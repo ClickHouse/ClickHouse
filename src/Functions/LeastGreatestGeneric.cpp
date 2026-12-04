@@ -2,16 +2,20 @@
 
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 namespace DB
 {
@@ -24,12 +28,79 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 namespace
 {
 
+bool isFixedSizeNumericType(TypeIndex type)
+{
+    switch (type)
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::UInt16:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::UInt128:
+        case TypeIndex::UInt256:
+        case TypeIndex::Int8:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Int64:
+        case TypeIndex::Int128:
+        case TypeIndex::Int256:
+        case TypeIndex::BFloat16:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64: return true;
+        default: return false;
+    }
+}
+
+/// Inspect the runtime types in an `Array(Dynamic)` without constructing its elements.
+/// Other value encodings continue through the general column-based validator.
+bool checkSerializedArrayOfDynamic(
+    const DataTypeArray & type,
+    ReadBuffer & buf,
+    const String & function_name,
+    DataTypePtr & element_type,
+    StringWithMemoryTracking & encoded_element_type)
+{
+    if (!typeid_cast<const DataTypeDynamic *>(type.getNestedType().get()))
+        return false;
+
+    size_t size = 0;
+    readVarUInt(size, buf);
+    if (size > buf.available())
+        return false;
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (!element_type || buf.available() < encoded_element_type.size()
+            || std::memcmp(buf.position(), encoded_element_type.data(), encoded_element_type.size()) != 0)
+        {
+            const auto * start = buf.position();
+            auto next_type = decodeDataType(buf);
+            checkLeastGreatestComparableType(*next_type, function_name);
+            if (!isFixedSizeNumericType(next_type->getTypeId()))
+                return false;
+            encoded_element_type.assign(std::string_view(start, buf.position() - start));
+            element_type = std::move(next_type);
+        }
+        else
+        {
+            buf.ignore(encoded_element_type.size() + element_type->getSizeOfValueInMemory());
+            continue;
+        }
+
+        buf.ignore(element_type->getSizeOfValueInMemory());
+    }
+    return true;
+}
+
 void checkSharedValues(const ColumnString & values, const String & function_name)
 {
     constexpr size_t max_batch_size = 256;
     DataTypePtr batch_type;
+    DataTypePtr cached_type;
     MutableColumnPtr batch;
     StringWithMemoryTracking encoded_type;
+    DataTypePtr element_type;
+    StringWithMemoryTracking encoded_element_type;
+    const FormatSettings format_settings;
 
     auto check_batch = [&]
     {
@@ -38,6 +109,7 @@ void checkSharedValues(const ColumnString & values, const String & function_name
             checkLeastGreatestDynamicColumn(*batch, function_name);
             batch.reset();
         }
+        batch_type.reset();
     };
 
     for (size_t i = 0; i < values.size(); ++i)
@@ -46,21 +118,31 @@ void checkSharedValues(const ColumnString & values, const String & function_name
         ReadBufferFromMemory buf(value);
         DataTypePtr type;
         /// Encoded types are self-delimiting, so an identical prefix has the same type.
-        if (batch_type && value.size() >= encoded_type.size() && std::memcmp(value.data(), encoded_type.data(), encoded_type.size()) == 0)
+        if (cached_type && value.size() >= encoded_type.size() && std::memcmp(value.data(), encoded_type.data(), encoded_type.size()) == 0)
         {
-            type = batch_type;
+            type = cached_type;
             buf.ignore(encoded_type.size());
         }
         else
         {
             type = decodeDataType(buf);
             checkLeastGreatestComparableType(*type, function_name);
-            encoded_type.assign(value.data(), buf.count());
+            encoded_type.assign(value.substr(0, buf.count()));
+            cached_type = type;
         }
 
         /// A serialized value may itself contain `Dynamic` or `JSON` columns.
         if (type->hasDynamicStructure())
         {
+            if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+            {
+                check_batch();
+                auto * const value_start = buf.position();
+                if (checkSerializedArrayOfDynamic(*array_type, buf, function_name, element_type, encoded_element_type))
+                    continue;
+                buf.position() = value_start;
+            }
+
             if (!batch_type || !batch_type->equals(*type) || batch->size() == max_batch_size)
             {
                 check_batch();
@@ -68,12 +150,11 @@ void checkSharedValues(const ColumnString & values, const String & function_name
                 batch = type->createColumn();
             }
 
-            type->getDefaultSerialization()->deserializeBinary(*batch, buf, FormatSettings{});
+            type->getDefaultSerialization()->deserializeBinary(*batch, buf, format_settings);
         }
         else
         {
             check_batch();
-            batch_type.reset();
         }
     }
 
