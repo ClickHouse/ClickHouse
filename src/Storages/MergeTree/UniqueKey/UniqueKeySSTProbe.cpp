@@ -12,6 +12,10 @@
 
 #include <IO/ReadSettings.h>
 #include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/MemoryTrackerSwitcher.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <algorithm>
 #include <optional>
@@ -159,6 +163,9 @@ namespace
         {
             try
             {
+                /// The open reads through here; storage reads allocate memory that is not the reader's (filesystem cache
+                /// entries), so a thread-level block keeps it out of the open's measurement. Queries are still charged.
+                MemoryTrackerBlockerInThread not_measured(VariableContext::Thread);
                 ReadBufferBasedRandomAccessFile file(openPositionalBuffer(*storage, file_name, n), file_size);
                 return file.Read(offset, n, options, result, scratch, dbg);
             }
@@ -327,11 +334,6 @@ SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & 
         throw Exception(status.IsCorruption() ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::CANNOT_OPEN_FILE,
             "Failed to open UNIQUE KEY SST `{}`: {}", sst_file_name, status.ToString());
     index_reader = std::move(reader);
-
-    /// `no_block_cache` preloads the SST's index + filter blocks into this reader;
-    /// record that resident size as the reader cache's weight.
-    if (auto properties = index_reader->GetTableProperties())
-        memory_usage = properties->index_size + properties->filter_size;
 }
 
 std::vector<rocksdb::Status> SSTFileReader::multiGet(
@@ -377,6 +379,33 @@ rocksdb::Status SSTFileReader::verifyChecksum() const
 SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name)
 {
     return std::make_shared<SSTFileReader>(storage, sst_file_name);
+}
+
+SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name)
+{
+    /// The open is charged to a tracker of its own under the server's instead of the query's, and that tracker
+    /// measures what the reader keeps: the RocksDB env, options and table reader, and the index and filter blocks.
+    MemoryTracker open_tracker(&total_memory_tracker, VariableContext::Thread, /*log_peak_memory_usage_in_destructor_=*/false);
+    SSTFileReader * reader = nullptr;
+    {
+        MemoryTrackerSwitcher charged_to_the_open(&open_tracker);
+        reader = new SSTFileReader(storage, sst_file_name, /*shared_across_queries=*/true);
+    }
+    /// The measurement can undercount (a blocked tracker), so the weight is floored at the preloaded index and filter blocks.
+    const auto properties = reader->getProperties();
+    chassert(properties);
+    reader->memory_usage = std::max<size_t>(std::max<Int64>(open_tracker.get(), 0), properties->index_size + properties->filter_size);
+
+    /// Not `makeServerOwned`: its scope would hide the open from the measurement.
+    return SSTFileReaderPtr(
+        reader,
+        [](const SSTFileReader * cached_reader)
+        {
+            /// The free runs in whichever query drops the last reference.
+            ServerOwnedMemoryScope not_credited_to_the_query;
+            delete cached_reader;
+        },
+        ServerOwnedAllocator<SSTFileReader>());
 }
 
 SSTProbeTargetPart::SSTProbeTargetPart(

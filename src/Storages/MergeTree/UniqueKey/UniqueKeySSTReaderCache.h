@@ -20,15 +20,12 @@
 namespace DB
 {
 
-/// Weight: resident index + filter blocks (preloaded at open) plus a fixed per-reader cost.
+/// Weight: the memory the reader's open left allocated.
 struct UniqueKeySSTReaderWeightFunction
 {
-    /// Fixed per-reader cost not in `memoryUsage`: the RocksDB reader objects.
-    static constexpr size_t UNIQUE_KEY_SST_READER_CACHE_OVERHEAD = 4096;
-
     size_t operator()(const SSTFileReader & reader) const
     {
-        return reader.memoryUsage() + UNIQUE_KEY_SST_READER_CACHE_OVERHEAD;
+        return reader.memoryUsage();
     }
 };
 
@@ -70,6 +67,8 @@ public:
         double size_ratio)
         : Base(cache_policy, size_in_bytes_metric, count_metric, max_size_in_bytes, /*max_count=*/0, size_ratio)
     {
+        /// Shared by all queries, see `CacheBase::markServerOwned`.
+        markServerOwned();
     }
 };
 

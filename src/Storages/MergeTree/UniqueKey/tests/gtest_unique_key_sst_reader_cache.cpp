@@ -14,7 +14,10 @@
 #include <Disks/SingleDiskVolume.h>
 
 #include <Interpreters/Context.h>
+#include <Common/Jemalloc.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <fmt/format.h>
@@ -91,18 +94,89 @@ protected:
     static String keyOf(size_t i) { return fmt::format("k{:06}", i); }
 };
 
-/// With `no_block_cache` the reader preloads index + filter blocks, so resident
-/// size tracks the SST, and the cache weight is exactly that plus overhead.
-TEST_F(UniqueKeySSTReaderCacheTest, WeightReflectsResidentIndexAndFilter)
+#if USE_JEMALLOC
+/// A cached reader weighs what it frees when dropped, for a small SST (the fixed part) and a large one (the part
+/// that grows with the SST). Red if the weight is an estimate, such as index + filter + a constant. The oracle is
+/// jemalloc's per-thread counters, hence jemalloc only.
+TEST_F(UniqueKeySSTReaderCacheTest, WeightIsWhatTheReaderKeeps)
 {
-    auto small = openSSTReaderFromStorage(writeSST("part_small", 16), SSTIndexWriter::FILE_NAME);
-    auto big = openSSTReaderFromStorage(writeSST("part_big", 100000), SSTIndexWriter::FILE_NAME);
+    /// The open is measured by switching this thread's memory tracker, which needs a `ThreadStatus`.
+    MainThreadStatus::getInstance();
 
-    EXPECT_GT(small->memoryUsage(), 0u);
-    EXPECT_GT(big->memoryUsage(), small->memoryUsage());
+    /// The first open in the process also allocates RocksDB's statics, which stay.
+    openCachedSSTReaderFromStorage(writeSST("part_warm_up", 1), SSTIndexWriter::FILE_NAME);
 
-    UniqueKeySSTReaderWeightFunction weight;
-    EXPECT_EQ(weight(*small), small->memoryUsage() + UniqueKeySSTReaderWeightFunction::UNIQUE_KEY_SST_READER_CACHE_OVERHEAD);
+    const auto allocated = [] { return Jemalloc::getValue<UInt64>("thread.allocated"); };
+    const auto deallocated = [] { return Jemalloc::getValue<UInt64>("thread.deallocated"); };
+
+    for (const size_t num_keys : {1, 100000})
+    {
+        SCOPED_TRACE(fmt::format("{} keys", num_keys));
+        /// Held here, as the part holds it, so that dropping the reader does not free it.
+        auto storage = writeSST(fmt::format("part_{}", num_keys), num_keys);
+        auto reader = openCachedSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+        const size_t weight = UniqueKeySSTReaderWeightFunction()(*reader);
+
+        const UInt64 allocated_before_drop = allocated();
+        const UInt64 deallocated_before_drop = deallocated();
+        reader.reset();
+        const size_t kept = (deallocated() - deallocated_before_drop) - (allocated() - allocated_before_drop);
+
+        /// The drop also frees the `shared_ptr` control block, which is not the reader's.
+        EXPECT_LE(weight, kept);
+        EXPECT_LE(kept, weight + 64);
+    }
+}
+#endif
+
+/// A blocked tracker measures 0, so only the floor gives the weight: the preloaded index and filter blocks.
+TEST_F(UniqueKeySSTReaderCacheTest, UnmeasuredOpenWeighsIndexAndFilter)
+{
+    MainThreadStatus::getInstance();
+    auto storage = writeSST("part_unmeasured", 1000);
+
+    MemoryTrackerBlockerInThread measurement_blocked(VariableContext::Thread);
+    auto reader = openCachedSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+
+    const auto properties = reader->getProperties();
+    EXPECT_GT(properties->index_size + properties->filter_size, 0u);
+    EXPECT_GE(UniqueKeySSTReaderWeightFunction()(*reader), properties->index_size + properties->filter_size);
+}
+
+/// A disk whose read path allocates memory and keeps it, as a filesystem cache does with its entries.
+class DiskKeepingMemoryOnRead : public DiskLocal
+{
+public:
+    using DiskLocal::DiskLocal;
+
+    void prepareRead(const String & path, const ReadSettings & settings, std::optional<size_t> read_hint, ReadPipeline & pipeline) const override
+    {
+        kept_on_read.emplace_back(64 * 1024, '\0');
+        DiskLocal::prepareRead(path, settings, read_hint, pipeline);
+    }
+
+    mutable std::vector<String> kept_on_read;
+};
+
+/// Memory the storage read path keeps is not the reader's, so it does not change the weight.
+TEST_F(UniqueKeySSTReaderCacheTest, WeightExcludesWhatStorageReadsKeep)
+{
+    MainThreadStatus::getInstance();
+    /// The first open in the process also allocates RocksDB's statics, which stay.
+    openCachedSSTReaderFromStorage(writeSST("part_warm_up", 1), SSTIndexWriter::FILE_NAME);
+
+    auto storage = writeSST("part_storage_reads", 1000);
+    const size_t weight = UniqueKeySSTReaderWeightFunction()(*openCachedSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME));
+
+    auto keeping_disk = std::make_shared<DiskKeepingMemoryOnRead>("keeping_disk", base.string());
+    auto keeping_storage = std::make_shared<DataPartStorageOnDiskFull>(
+        std::make_shared<SingleDiskVolume>("keeping_volume", keeping_disk), "", "part_storage_reads");
+    const size_t weight_with_kept_reads = UniqueKeySSTReaderWeightFunction()(*openCachedSSTReaderFromStorage(keeping_storage, SSTIndexWriter::FILE_NAME));
+
+    EXPECT_FALSE(keeping_disk->kept_on_read.empty());
+    /// Within 1 KiB either way, well below one kept 64 KiB allocation.
+    EXPECT_LE(weight_with_kept_reads, weight + 1024);
+    EXPECT_LE(weight, weight_with_kept_reads + 1024);
 }
 
 /// A shared reader opens a separate buffer for every read batch, so concurrent probes need no

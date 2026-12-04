@@ -18,6 +18,7 @@
 #include <Common/AsyncLoader.h>
 #include <Common/PoolId.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Macros.h>
 #include <Common/EventNotifier.h>
 #include <Common/FailPoint.h>
@@ -5794,7 +5795,8 @@ void Context::setUniqueKeySSTReaderCache(
     if (max_cache_size_in_bytes == 0)
         return; /// Explicit opt-out — callers get nullptr from getUniqueKeySSTReaderCache.
 
-    shared->unique_key_sst_reader_cache = std::make_shared<UniqueKeySSTReaderCache>(
+    /// A reload to size 0 lets the last query that holds the cache destroy it, so it is the server's memory.
+    shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
         cache_policy,
         CurrentMetrics::UniqueKeySSTReaderCacheBytes,
         CurrentMetrics::UniqueKeySSTReaderCacheEntries,
@@ -5825,7 +5827,7 @@ void Context::updateUniqueKeySSTReaderCacheConfiguration(
         if (size == 0)
             return; /// Stay disabled until reload requests a non-zero size.
         /// Enable on the first reload with a non-zero size, so a startup `size = 0` is reversible.
-        shared->unique_key_sst_reader_cache = std::make_shared<UniqueKeySSTReaderCache>(
+        shared->unique_key_sst_reader_cache = makeServerOwned<UniqueKeySSTReaderCache>(
             config.getString("unique_key_sst_reader_cache_policy", "SLRU"),
             CurrentMetrics::UniqueKeySSTReaderCacheBytes,
             CurrentMetrics::UniqueKeySSTReaderCacheEntries,

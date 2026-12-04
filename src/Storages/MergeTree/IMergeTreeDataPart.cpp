@@ -2301,17 +2301,7 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, co
     /// An open failure propagates out of `getOrSet` and is never cached.
     auto [reader, loaded] = cache->getOrSet(*key, [&]
     {
-        /// Owned by the cache, not this query: keep it off the query's memory tracker, also at
-        /// free time, which runs in whichever query drops the last reference.
-        MemoryTrackerBlockerInThread not_charged_to_the_query;
-        return SSTFileReaderPtr(
-            new SSTFileReader(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true),
-            [](const SSTFileReader * cached_reader)
-            {
-                MemoryTrackerBlockerInThread not_credited_to_the_query;
-                delete cached_reader;
-            },
-            ServerOwnedAllocator<SSTFileReader>());
+        return openCachedSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
     });
     /// `clearCaches` may have run while the reader was opening.
     if (getState() != MergeTreeDataPartState::Active || cleared_data_in_caches)

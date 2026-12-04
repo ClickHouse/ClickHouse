@@ -48,8 +48,8 @@ public:
 
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
-    /// Resident bytes: `no_block_cache` preloads the SST's index + filter blocks
-    /// at open, so this is `index_size + filter_size`. Feeds the reader cache's weight.
+    /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
+    /// The reader cache's weight.
     [[nodiscard]] size_t memoryUsage() const { return memory_usage; }
 
     /// Delegates to `SstFileReader::VerifyChecksum` - re-reads every block.
@@ -60,6 +60,8 @@ private:
     std::unique_ptr<rocksdb::Env> sst_env;
     std::unique_ptr<rocksdb::SstFileReader> index_reader;
     size_t memory_usage = 0;
+
+    friend std::shared_ptr<const SSTFileReader> openCachedSSTReaderFromStorage(const DataPartStoragePtr &, const String &);
 };
 
 using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
@@ -67,6 +69,9 @@ using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
 /// Never returns null. Open failure throws `CORRUPTED_DATA` (corruption - caller may rebuild)
 /// or `CANNOT_OPEN_FILE` (possibly transient - keep file).
 SSTFileReaderPtr openSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name);
+
+/// A shared reader for the reader cache. Its memory is the server's, not the opening query's.
+SSTFileReaderPtr openCachedSSTReaderFromStorage(const DataPartStoragePtr & storage, const String & sst_file_name);
 
 /// `IProbeTargetPart` backed by `unique_key_index.sst`. The SST's embedded
 /// bloom filter short-circuits absent keys.
