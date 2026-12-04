@@ -65,17 +65,28 @@ def wait_query_result(expected, query, timeout=120):
 
 
 def stop_pulsar(pulsar_cluster):
-    # Give the broker time to shut down gracefully: the default 10s grace period
-    # ends with SIGKILL, and a broker killed mid-write recovers much slower on
-    # the next start.
+    # Give the broker time to shut down gracefully: it needs a little more than
+    # the grace period of the compose file, which ends with SIGKILL.
     subprocess.check_call(["docker", "stop", "-t", "30", pulsar_cluster.pulsar_docker_id])
+
+
+def wait_restarted_pulsar(pulsar_cluster):
+    try:
+        pulsar_cluster.wait_pulsar_is_available()
+    except Exception:
+        # A restarted broker can get stuck loading its topics: every health check then fails with
+        # `Failed to load topic within timeout` until the broker is restarted again.
+        if pulsar_cluster.get_docker_handle(pulsar_cluster.pulsar_docker_id).status != "running":
+            raise
+        # SIGQUIT makes the JVM print its threads into the container log.
+        subprocess.run(["docker", "kill", "--signal", "QUIT", pulsar_cluster.pulsar_docker_id], check=False)
+        subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
+        pulsar_cluster.wait_pulsar_is_available()
 
 
 def start_pulsar(pulsar_cluster):
     subprocess.check_call(["docker", "start", pulsar_cluster.pulsar_docker_id])
-    # On a loaded CI machine several standalone brokers restart concurrently and
-    # a single restart can take well over two minutes.
-    pulsar_cluster.wait_pulsar_is_available(max_retries=150)
+    wait_restarted_pulsar(pulsar_cluster)
 
 
 def broker_is_healthy(pulsar_cluster):
@@ -97,13 +108,13 @@ def broker_is_healthy(pulsar_cluster):
 
 @pytest.fixture(autouse=True)
 def ensure_broker_is_available(pulsar_cluster):
-    # A slow broker restart in one test (stop_pulsar/start_pulsar on a loaded CI
-    # machine) must fail that test alone instead of cascading into every test
-    # that runs after it: recheck the broker before each test and revive it if
-    # it is not healthy.
+    # A broker that did not come back in one test (`stop_pulsar`, `start_pulsar`)
+    # must fail that test alone instead of cascading into every test that runs
+    # after it: recheck the broker before each test and revive it if it is not
+    # healthy.
     if not broker_is_healthy(pulsar_cluster):
         subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
-        pulsar_cluster.wait_pulsar_is_available(max_retries=150)
+        wait_restarted_pulsar(pulsar_cluster)
 
 
 def test_experimental_gate(pulsar_cluster):
