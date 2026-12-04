@@ -41,15 +41,11 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Whether `State` reads the bytes of a row's string key from the block's column without building it.
-    template <typename State>
-    constexpr bool adaptive_state_has_key_bytes = requires(const State & state) { state.getKeyBytes(size_t{}); };
-
     /// Whether `State` reads the bytes of its keys in place, from the block's padded column buffers, which
     /// hold them for the whole block: the bytes of a string key by `getKeyBytes`, and the packed values and
     /// the string of a key of fixed-width values and a string by `getKeyParts`.
     template <typename State>
-    constexpr bool adaptive_state_reads_key_bytes_in_place = adaptive_state_has_key_bytes<State>
+    constexpr bool adaptive_state_reads_key_bytes_in_place = requires(const State & state) { state.getKeyBytes(size_t{}); }
         || requires(const State & state) { state.getKeyParts(size_t{}); };
 
     /// Whether the kernel of `State` may keep the bytes of its missed string-like keys in the batch (see
@@ -91,7 +87,7 @@ namespace
     {
         if (!size)
             return;
-        if constexpr (adaptive_state_has_key_bytes<State>)
+        if constexpr (requires { state.getKeyBytes(row); })
         {
             const char * data = state.getKeyBytes(row).data();
             copyPaddedKeyBytes(data, size, staged);
@@ -123,10 +119,10 @@ namespace
     {
         static constexpr bool checks_null_rows = true;
         /// A lone `count` asks the probe loop to compare each row with the last probed row (see
-        /// `FrozenTableProbe::compares_previous_row`, which also needs a key that stays valid for later
-        /// rows), so that a row of sorted or clustered keys costs a comparison instead of a hash and a
-        /// lookup. The kernel without aggregate functions and the argument kernels would stage the same calls
-        /// with it, but no measurement shows that their repeats pay back the comparison that every row costs.
+        /// `FrozenTableProbe::compares_previous_row`, which also needs a fixed-width key), so that a row of
+        /// sorted or clustered keys costs a comparison instead of a hash and a lookup. The kernel without
+        /// aggregate functions and the argument kernels would stage the same calls with it, but no
+        /// measurement shows that their repeats pay back the comparison that every row costs.
         static constexpr bool compares_previous_row = with_count;
 
         /// The lookup result comes by value: that of a string table reaches the mapped value only when not
@@ -219,12 +215,11 @@ namespace
         /// When the loop compares rows (`compares_previous_row`), a row with the key of the last probed row
         /// does what that row did, without being hashed or probed: a repeat of a hit is a hit of the same
         /// cell, and a repeat of a miss goes to the stager as its probe would send it, with that miss's hash
-        /// and key. A key that the state reads by `getKeyBytes` is compared by those bytes before it is
-        /// built, and any other key is built first. The frozen table does not change while the loop runs, so
-        /// a key is a hit on every row or a miss on every row, and the stager and the probe statistics get
-        /// the same calls as when every row is probed. For example, when the frozen table holds A but not B,
-        /// the rows A, A, B, B, B probe A and B once each: the second A adds one to the count of A's cell,
-        /// and the B rows go to the stager as three misses of B.
+        /// and key. The frozen table does not change while the loop runs, so a key is a hit on every row or a
+        /// miss on every row, and the stager and the probe statistics get the same calls as when every row is
+        /// probed. For example, when the frozen table holds A but not B, the rows A, A, B, B, B probe A and B
+        /// once each: the second A adds one to the count of A's cell, and the B rows go to the stager as
+        /// three misses of B.
         template <typename Stager>
         AdaptiveLocalProbes ALWAYS_INLINE probeRows(Stager & stager, size_t begin, size_t end) const
         {
@@ -249,23 +244,12 @@ namespace
                     }
                 }
 
-                [[maybe_unused]] std::string_view row_bytes;
-                if constexpr (compares_key_bytes)
-                {
-                    row_bytes = find_state.getKeyBytes(i);
-                    if (last_probed.matchesBytes(row_bytes))
-                    {
-                        last_probed.repeat(i, rows, stager, probes);
-                        continue;
-                    }
-                }
-
                 auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
                 const auto & key = keyHolderGetKey(key_holder);
 
-                if constexpr (compares_previous_row && !compares_key_bytes)
+                if constexpr (compares_previous_row)
                 {
-                    if (last_probed.matchesKey(RecordKey(key)))
+                    if (last_probed.matches(RecordKey(key)))
                     {
                         last_probed.repeat(i, rows, stager, probes);
                         keyHolderDiscardKey(key_holder);
@@ -297,7 +281,7 @@ namespace
                         ++probes.hits;
                         rows.hit(i, it);
                         if constexpr (compares_previous_row)
-                            last_probed.rememberHit(it, row_bytes, key);
+                            last_probed.rememberHit(it, key);
                         keyHolderDiscardKey(key_holder);
                         continue;
                     }
@@ -306,7 +290,7 @@ namespace
                 rows.miss(i);
                 stager.add(static_cast<UInt32>(i), hash, key);
                 if constexpr (compares_previous_row)
-                    last_probed.rememberMiss(hash, row_bytes, key);
+                    last_probed.rememberMiss(hash, key);
                 if constexpr (is_keys_and_packed_string<RecordKey>)
                 {
                     last_missed_key = key;
@@ -327,26 +311,19 @@ namespace
         using LookupResult = typename LocalMethod::Data::LookupResult;
 
         /// Whether the loop compares each row's key with that of the last probed row before probing it (see
-        /// `probeRows`): when the kernel's rows ask for it (`Rows::compares_previous_row`) and the type of
-        /// the key guarantees that the key of a row stays valid for the rest of the block. A fixed-width key
-        /// is a value, and a key that the state reads in place points into the block's columns, which is also
-        /// why the batch never keeps the bytes of either (`adaptive_misses_may_keep_key_bytes`). A serialized
-        /// key stays valid only while its state serializes the whole block at once
-        /// (`keyViewsAreBlockStable`), which is known only at run time, so its loop does not compare.
+        /// `probeRows`): when the kernel's rows ask for it (`Rows::compares_previous_row`) and the key is
+        /// fixed-width, a value that stays valid for the next rows. A byte-staged key keeps the plain loop
+        /// (`adaptive_key_stages_bytes`): measurements showed that string keys, also with fixed-width values,
+        /// do not pay the comparison back, because a frequent string key such as the empty one costs little
+        /// to build and find, while every row pays for the comparison. The view of a serialized key may not
+        /// even outlive its row (`keyViewsAreBlockStable`).
         static constexpr bool compares_previous_row
-            = Rows::compares_previous_row && !adaptive_misses_may_keep_key_bytes<RecordKey, State>;
-        /// Whether the loop compares the bytes of a string key in the block's column before building the key,
-        /// rather than the built key. Building a packed string key hashes its bytes
-        /// (`PackedStringRef::build`), which a repeat then skips. The built key of the other string states is
-        /// a view of the same bytes.
-        static constexpr bool compares_key_bytes = compares_previous_row && adaptive_state_has_key_bytes<State>;
+            = Rows::compares_previous_row && !adaptive_key_stages_bytes<RecordKey>;
 
         /// The last row that `probeRows` probed, for the rows that repeat its key. It keeps whether the row
-        /// hit or missed, and what a repeat needs to do the same: the lookup result of a hit, or the hash and
-        /// the key that the stager took for a miss. Rows match by their key bytes under `compares_key_bytes`
-        /// and by their built key otherwise. Only a probed row replaces it, through one setter, so a row that
-        /// the loop does not probe, such as a row of the NULL key or a repeat of the last missed key, leaves
-        /// it as it is.
+        /// hit or missed, its key, and what a repeat needs to do the same: the lookup result of a hit, or the
+        /// hash of a miss, which the stager took with the key. Only a probed row replaces it, through one
+        /// setter, so a row of the NULL key, which the loop does not probe, leaves it as it is.
         ///
         /// The consecutive-keys cache of the key states does not serve here: it keeps a copy of the mapped
         /// value, which for a lone `count` is the count itself (so `Aggregator::executeImpl` does not use it
@@ -354,33 +331,23 @@ namespace
         class LastProbedRow
         {
         public:
-            [[nodiscard]] bool ALWAYS_INLINE matchesBytes(std::string_view row_bytes) const
-            {
-                return outcome != Outcome::none && row_bytes == bytes;
-            }
-
-            [[nodiscard]] bool ALWAYS_INLINE matchesKey(const RecordKey & row_key) const
+            [[nodiscard]] bool ALWAYS_INLINE matches(const RecordKey & row_key) const
             {
                 return outcome != Outcome::none && row_key == key;
             }
 
-            void ALWAYS_INLINE rememberHit(LookupResult row_found, std::string_view row_bytes, const RecordKey & row_key)
+            void ALWAYS_INLINE rememberHit(LookupResult row_found, const RecordKey & row_key)
             {
                 outcome = Outcome::hit;
                 found = row_found;
-                if constexpr (compares_key_bytes)
-                    bytes = row_bytes;
-                else
-                    key = row_key;
+                key = row_key;
             }
 
-            void ALWAYS_INLINE rememberMiss(UInt64 row_hash, std::string_view row_bytes, const RecordKey & row_key)
+            void ALWAYS_INLINE rememberMiss(UInt64 row_hash, const RecordKey & row_key)
             {
                 outcome = Outcome::miss;
                 hash = row_hash;
                 key = row_key;
-                if constexpr (compares_key_bytes)
-                    bytes = row_bytes;
             }
 
             /// Does for `row`, which repeats the key of the last probed row, what that row did.
@@ -408,7 +375,6 @@ namespace
             };
 
             Outcome outcome = Outcome::none;
-            std::string_view bytes;
             RecordKey key{};
             LookupResult found{};
             UInt64 hash = 0;
