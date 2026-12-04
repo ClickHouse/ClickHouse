@@ -207,7 +207,7 @@ REGISTER_FUNCTION(WorkdaysBetween)
     FunctionDocumentation::Description description = R"(
 Returns the number of workdays between `start_date` and `end_date`.
 `start_date` is counted and `end_date` is not, the same as in `dateDiff('day', start_date, end_date)`.
-To count both, pass `end_date + 1`.
+To count both, pass `end_date + INTERVAL 1 DAY`.
 
 A day is a workday if it is not a weekend day and is not listed in `holidays`.
 By default, the weekend is Saturday and Sunday.
