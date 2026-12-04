@@ -197,12 +197,12 @@ FLAMEGRAPH_STACKS_TABLE = "perf_flamegraph_stacks_v1"
 CIDB_CHUNK_ROWS = 250_000
 
 # --- Performance dashboard gate -------------------------------------------
-# The dashboard reads the tables this job uploads in the REPORT stage and
-# classifies every changed query of a run with a confidence tier that combines
-# the raw per-run samples of both sides, the quantile shift, and the recent
-# master history of the same query. In `master_head` mode that tier, not the
-# per-shard "N slower" count, decides the Praktika status: see
-# `perf_dashboard_gate`.
+# The dashboard classifies every changed query of a shard with a confidence
+# tier that combines the raw per-run samples of both sides, the quantile shift,
+# and the recent master history of the same query. The job sends it the shard's
+# measurements, so the verdict does not wait for the uploads of the REPORT
+# stage to become visible. In `master_head` mode that tier, not the per-shard
+# "N slower" count, decides the Praktika status: see `perf_dashboard_gate`.
 PERF_DASHBOARD_URL = "https://performance.ci.clickhouse.com"
 PERF_DASHBOARD_API_URL = f"{PERF_DASHBOARD_URL}/api/v1"
 # The metric the gate looks at; compare.sh classifies queries by the same one.
@@ -210,11 +210,23 @@ DASHBOARD_GATE_METRIC = "client_time"
 # Confidence tiers of a slowdown that fail the check. `likely_regression` and
 # `noise` rows are reported in the dashboard but do not block.
 DASHBOARD_BLOCKING_TIERS = frozenset({"confirmed_regression"})
-# The uploads the dashboard computes a shard's verdict from: the raw samples,
-# the per-query comparison and the test times `dashboard_has_shard` probes.
+# The metrics of a query that are sent to the dashboard: the gate metric and
+# the four its change detector reads with it.
+DASHBOARD_JUDGE_METRICS = frozenset(
+    {
+        DASHBOARD_GATE_METRIC,
+        "OSCPUVirtualTimeMicroseconds",
+        "UserTimeMicroseconds",
+        "RealTimeMicroseconds",
+        "memory_usage",
+    }
+)
+# The uploads the dashboard shows a shard from and judges later runs against:
+# the raw samples, the per-query comparison and the test times. The gate fails
+# a shard that is missing one of them.
 DASHBOARD_INPUT_TABLES = (RAW_QUERY_METRICS_TABLE, HISTORICAL_DATA_TABLE, TEST_TIMES_TABLE)
-# How long the REPORT-stage uploads and the dashboard together have to serve
-# this shard's rows, counted from the start of the uploads.
+# How long the REPORT-stage uploads and the dashboard's verdict may take
+# together, counted from the start of the uploads.
 DASHBOARD_INGEST_TIMEOUT_SEC = 600
 DASHBOARD_POLL_INTERVAL_SEC = 15
 # Without a dashboard verdict, a PR shard is not failed on a slower query that at least this many other PRs
@@ -2070,8 +2082,9 @@ def dashboard_did_not_answer(status, body):
     return status >= 500 and any(s in message for s in DASHBOARD_OUTAGE_SIGNATURES)
 
 
-def dashboard_api_get(path, params=None, *, deadline):
-    """GET `path` from the dashboard API and return the decoded JSON body.
+def dashboard_api_request(path, params=None, body=None, *, deadline):
+    """Request `path` from the dashboard API and return the decoded JSON body:
+    a `POST` of `body` as JSON when it is given, a `GET` otherwise.
 
     Every failure, transport or HTTP, is raised as `PerfDashboardError` so the
     caller can retry the whole step or fail the check with the reason. It is a
@@ -2085,8 +2098,13 @@ def dashboard_api_get(path, params=None, *, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise PerfDashboardUnavailable(f"no time left for a request to [{url}]")
+    request = urllib.request.Request(url)
+    if body is not None:
+        request = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}
+        )
     try:
-        with urllib.request.urlopen(url, timeout=min(60, remaining)) as response:
+        with urllib.request.urlopen(request, timeout=min(60, remaining)) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -2120,7 +2138,7 @@ def dashboard_run_id(info, deadline):
     sha; the newest run for the sha is the one this job uploads into."""
     if info.pr_number:
         return f"pr-{info.pr_number}-{info.sha}"
-    data = dashboard_api_get("/runs", {"scope": "master", "q": info.sha[:12]}, deadline=deadline)
+    data = dashboard_api_request("/runs", {"scope": "master", "q": info.sha[:12]}, deadline=deadline)
     identities = []
     for item in dashboard_list(data, "items"):
         identity = item.get("identity") if isinstance(item, dict) else None
@@ -2138,34 +2156,80 @@ def dashboard_run_id(info, deadline):
     return identities[0]["runId"]
 
 
-def read_shard_queries(metrics_tsv_path):
-    """Tests and (test, query_index) pairs measured by this shard, from
-    `report/all-query-metrics.tsv` (columns: metric, left, right, diff,
-    times_change, stat_threshold, test, query_index, ...)."""
-    tests = []
-    queries = set()
-    with open(metrics_tsv_path, "r", encoding="utf-8", newline="") as f:
-        for row in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
-            if len(row) < 8 or row[0] != DASHBOARD_GATE_METRIC:
+_TSV_ESCAPES = {"b": "\b", "f": "\f", "r": "\r", "n": "\n", "t": "\t", "0": "\0", "'": "'", "\\": "\\"}
+_TSV_ESCAPE_RE = re.compile(r"\\(.)", re.DOTALL)
+
+
+def tsv_unescape(value):
+    """A string field of a TSV file written by ClickHouse, as the string it stands for."""
+    if "\\" not in value:
+        return value
+    return _TSV_ESCAPE_RE.sub(lambda m: _TSV_ESCAPES.get(m.group(1), m.group(0)), value)
+
+
+def read_shard_measurements(metrics_tsv_path, raw_metrics_path, require_samples):
+    """What the dashboard judges this shard by, as the `queries` of its `POST /judge` request: for every
+    query with the gate metric, its `DASHBOARD_JUDGE_METRICS` rows of `report/all-query-metrics.tsv`
+    (columns: metric, left, right, diff, times_change, stat_threshold, test, query_index, query_display_name, ...)
+    and the gate metric of each of its runs on the two servers from `analyze/raw-query-metrics-upload.tsv`
+    (columns: test, query_index, query_display_name, metric, version, query_id, value), in the order of the file.
+
+    A metric with a value that is not a finite number is left out. Raises `PerfDashboardError` when
+    `require_samples` is set and the shard has no samples: without them the dashboard confirms no slowdown."""
+    queries = {}
+    with open(metrics_tsv_path, "r", encoding="utf-8", newline="\n") as f:
+        for line in f:
+            row = line.rstrip("\n").split("\t")
+            if len(row) < 9 or row[0] not in DASHBOARD_JUDGE_METRICS:
                 continue
-            test, query_index = row[6], int(row[7])
-            if test not in tests:
-                tests.append(test)
-            queries.add((test, query_index))
-    return tests, queries
-
-
-def dashboard_has_shard(run_id, arch, test, deadline):
-    """True once the dashboard serves this arch's data for `test`, i.e. the
-    tables uploaded by this job in the REPORT stage are visible."""
-    data = dashboard_api_get(
-        f"/runs/{urllib.parse.quote(run_id)}/tests/{urllib.parse.quote(test)}",
-        deadline=deadline,
-    )
-    tables = dashboard_list(data, "testTimes")
-    if not all(isinstance(table, dict) and isinstance(table.get("title"), str) for table in tables):
-        raise PerfDashboardError("malformed dashboard answer: [testTimes] row without [title]")
-    return any(f" {arch} " in table["title"] for table in tables)
+            values = [float(row[i]) for i in (1, 2, 3, 5)]
+            if not all(math.isfinite(v) for v in values):
+                continue
+            key = (row[6], int(row[7]))
+            query = queries.setdefault(
+                key,
+                {
+                    "test": tsv_unescape(row[6]),
+                    "queryIndex": key[1],
+                    "queryDisplayName": tsv_unescape(row[8]),
+                    "metrics": [],
+                    "oldSamples": [],
+                    "newSamples": [],
+                },
+            )
+            query["metrics"].append(
+                {
+                    "metric": row[0],
+                    "oldValue": values[0],
+                    "newValue": values[1],
+                    "diff": values[2],
+                    "statThreshold": values[3],
+                }
+            )
+    queries = {
+        key: query
+        for key, query in queries.items()
+        if any(m["metric"] == DASHBOARD_GATE_METRIC for m in query["metrics"])
+    }
+    samples = 0
+    if os.path.isfile(raw_metrics_path):
+        marker = f"\t{DASHBOARD_GATE_METRIC}\t"
+        with open(raw_metrics_path, "r", encoding="utf-8", newline="\n") as f:
+            for line in f:
+                if marker not in line:
+                    continue
+                row = line.rstrip("\n").split("\t")
+                if len(row) != 7 or row[3] != DASHBOARD_GATE_METRIC:
+                    continue
+                query = queries.get((row[0], int(row[1])))
+                value = float(row[6])
+                if query is None or not math.isfinite(value):
+                    continue
+                query["oldSamples" if row[4] == "0" else "newSamples"].append(value)
+                samples += 1
+    if require_samples and queries and not samples:
+        raise PerfDashboardError(f"no {DASHBOARD_GATE_METRIC} samples of this shard's queries in [{raw_metrics_path}]")
+    return list(queries.values())
 
 
 def dashboard_query_link(run_id, test, query_index):
@@ -2176,13 +2240,8 @@ def dashboard_query_link(run_id, test, query_index):
     )
 
 
-def fetch_dashboard_slowdowns(run_id, arch, shard_queries, deadline):
-    """Slowdown rows of this shard with the dashboard's confidence tier."""
-    data = dashboard_api_get(
-        f"/runs/{urllib.parse.quote(run_id)}/confidence",
-        {"metrics": DASHBOARD_GATE_METRIC},
-        deadline=deadline,
-    )
+def dashboard_slowdowns(data, arch, shard_queries):
+    """Slowdown rows of this shard with the dashboard's confidence tier, from its answer `data`."""
     rows = []
     for row in dashboard_list(data, "slowdowns"):
         confidence = row.get("confidence") if isinstance(row, dict) else None
@@ -2211,25 +2270,42 @@ def fetch_dashboard_slowdowns(run_id, arch, shard_queries, deadline):
                 "tier": tier,
                 "reason": confidence.get("reason") or "",
                 "confirmation_threshold": confidence.get("confirmationThreshold"),
-                "link": dashboard_query_link(
-                    run_id, row.get("test"), row.get("queryIndex")
-                ),
             }
         )
     return rows
 
 
-def perf_dashboard_gate(info, arch, metrics_tsv_path, deadline, missing_inputs):
+def dashboard_run_links(info, deadline):
+    """A function of (test, query_index) that gives the dashboard page of a query of this run.
+
+    A PR run is keyed by PR number and head sha. A master run's page needs the identifier the dashboard
+    gives the run once it is uploaded; until then the link is to the history of the query on master."""
+    if not info.pr_number:
+        try:
+            run_id = dashboard_run_id(info, deadline)
+        except PerfDashboardError as e:
+            print(f"The run has no page on the performance dashboard yet, linking to the history of each query: {e}")
+            return lambda test, query_index: (
+                f"{PERF_DASHBOARD_URL}/history/{urllib.parse.quote(test, safe='')}/{query_index}"
+            )
+    else:
+        run_id = f"pr-{info.pr_number}-{info.sha}"
+    return lambda test, query_index: dashboard_query_link(run_id, test, query_index)
+
+
+def perf_dashboard_gate(
+    info, arch, metrics_tsv_path, raw_metrics_path, reference_sha, tested_sha, deadline, missing_inputs
+):
     """Ask the performance dashboard for its verdict on this shard.
 
-    Fails at once when a table in `missing_inputs` was not uploaded, otherwise
-    waits until `deadline` for the dashboard to serve this shard's data and
-    slowdowns, then returns the slowdown rows of this shard and arch whose
-    confidence tier is in `DASHBOARD_BLOCKING_TIERS`. Raises
-    `PerfDashboardUnavailable` when no verdict could be obtained because CIDB
-    or the dashboard did not answer, and a plain `PerfDashboardError` for every
-    other reason; the caller fails the check on the latter rather than passing
-    a run nobody has judged. No request starts once `deadline` has passed."""
+    Fails at once when a table in `missing_inputs` was not uploaded. Otherwise sends the shard's
+    measurements (`read_shard_measurements`) to the dashboard, which judges them together with what
+    other shards of the run have uploaded, against the history it keeps, and stores nothing. Returns
+    the slowdown rows of this shard and arch whose confidence tier is in `DASHBOARD_BLOCKING_TIERS`.
+    Raises `PerfDashboardUnavailable` when no verdict could be obtained because CIDB or the dashboard
+    did not answer until `deadline`, and a plain `PerfDashboardError` for every other reason; the caller
+    fails the check on the latter rather than passing a run nobody has judged. No request starts once
+    `deadline` has passed."""
     if missing_inputs:
         reasons = missing_inputs.values()
         unavailable = any(isinstance(r, CIDBUnavailableReason) for r in reasons) and all(
@@ -2239,35 +2315,33 @@ def perf_dashboard_gate(info, arch, metrics_tsv_path, deadline, missing_inputs):
             "the shard's results were not uploaded to CIDB: "
             + "; ".join(f"{table} ({reason})" for table, reason in missing_inputs.items())
         )
-    tests, shard_queries = read_shard_queries(metrics_tsv_path)
-    if not shard_queries:
+    queries = read_shard_measurements(metrics_tsv_path, raw_metrics_path, require_samples=info.pr_number > 0)
+    if not queries:
         raise PerfDashboardError(
             f"no {DASHBOARD_GATE_METRIC} rows in [{metrics_tsv_path}]"
         )
+    shard_queries = {(query["test"], query["queryIndex"]) for query in queries}
+    request = {
+        "prNumber": info.pr_number,
+        "newSha": tested_sha,
+        "oldSha": reference_sha,
+        "arch": arch,
+        "instanceId": info.instance_id or "",
+        "queries": queries,
+    }
 
-    run_id = None
-    hard_reason = None
-    reason = "it was spent before the first request"
     while True:
-        if time.monotonic() >= deadline:
-            if hard_reason not in (None, reason):
-                reason = f"{reason}; earlier: {hard_reason}"
-            raise (PerfDashboardError if hard_reason else PerfDashboardUnavailable)(
-                f"dashboard did not serve this shard within the upload budget: {reason}"
-            )
         try:
-            if run_id is None:
-                run_id = dashboard_run_id(info, deadline)
-            if dashboard_has_shard(run_id, arch, tests[0], deadline):
-                rows = fetch_dashboard_slowdowns(run_id, arch, shard_queries, deadline)
-                break
-            reason = f"run [{run_id}] has no {arch} data for test [{tests[0]}] yet"
+            rows = dashboard_slowdowns(
+                dashboard_api_request("/judge", body=request, deadline=deadline), arch, shard_queries
+            )
+            break
         except PerfDashboardUnavailable as e:
-            reason = str(e)
-        except PerfDashboardError as e:
-            reason = str(e)
-            hard_reason = hard_reason or reason
-        print(f"Waiting for the performance dashboard: {reason}")
+            if time.monotonic() >= deadline:
+                raise PerfDashboardUnavailable(
+                    f"dashboard did not judge this shard within the upload budget: {e}"
+                ) from e
+            print(f"Waiting for the performance dashboard: {e}")
         time.sleep(min(DASHBOARD_POLL_INTERVAL_SEC, max(0, deadline - time.monotonic())))
 
     for row in rows:
@@ -2276,7 +2350,12 @@ def perf_dashboard_gate(info, arch, metrics_tsv_path, deadline, missing_inputs):
             f"{row['old']} -> {row['new']} ({row['diff_percent'] * 100:+.1f}%), "
             f"tier [{row['tier']}]: {row['reason']}"
         )
-    return [row for row in rows if row["tier"] in DASHBOARD_BLOCKING_TIERS]
+    blocking = [row for row in rows if row["tier"] in DASHBOARD_BLOCKING_TIERS]
+    if blocking:
+        link = dashboard_run_links(info, deadline)
+        for row in blocking:
+            row["link"] = link(row["test"], row["query_index"])
+    return blocking
 
 
 _TSV_UINT_RE = re.compile(r"[0-9]+")
@@ -4063,8 +4142,8 @@ def main():
 
         res = results[-1].is_ok()
 
-    # In `master_head` mode the dashboard gate judges the shard on these
-    # uploads, so its wait ends by their deadline.
+    # In `master_head` mode the dashboard gate follows these uploads and
+    # shares their deadline.
     upload_deadline = None
     if compare_against_master:
         budget = upload_budget(end)
@@ -4319,6 +4398,9 @@ def main():
                         info,
                         get_perf_arch(),
                         f"{perf_wd}/report/all-query-metrics.tsv",
+                        raw_query_metrics_path,
+                        reference_sha,
+                        tested_sha,
                         upload_deadline,
                         missing_dashboard_inputs,
                     )
