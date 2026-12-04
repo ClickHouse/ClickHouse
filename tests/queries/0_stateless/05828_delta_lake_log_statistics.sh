@@ -27,7 +27,7 @@ ON="--use_datalake_metadata_statistics=1 --session_timezone=UTC"
 LAKE="${CLICKHOUSE_USER_FILES_UNIQUE}"
 rm -rf "${LAKE}"
 mkdir -p "${LAKE}"
-for table in deletion_vectors partitioned all_types column_mapping_id
+for table in deletion_vectors partitioned all_types column_mapping_id delta332_change_data_feed_deletion_vectors
 do
     cp -r "$CUR_DIR/data_lake_corpus/delta/$table" "${LAKE}/$table"
 done
@@ -117,5 +117,7 @@ labels "${ON}" written "t.v = 1"
 echo '--- T7: bounds of a Decimal(38, 0) wider than 64 bits keep the rows, with and without the column'
 labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')"
 labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')" "t.d IS NOT NULL"
+echo '--- T8: the change data feed gets no estimate from the snapshot, which has 10 rows'
+labels "${ON} --delta_lake_snapshot_start_version=0" "deltaLakeLocal('${LAKE}/delta332_change_data_feed_deletion_vectors')"
 
 rm -rf "${LAKE}"

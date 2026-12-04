@@ -395,6 +395,11 @@ std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
     const auto version = extractDeltaLakeSnapshotVersionFromMetadata(storage_metadata_snapshot);
     if (!version)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No version found in table state snapshot");
+
+    /// The change data feed reads other files than the snapshot (see `iterate`), so the snapshot says nothing about it.
+    if (getChangeDataFeedVersionRange(settings, static_cast<SnapshotVersion>(*version)))
+        return std::nullopt;
+
     const auto snapshot = getTableSnapshot(static_cast<SnapshotVersion>(*version));
 
     DeltaLake::LogColumnStatistics column_statistics(

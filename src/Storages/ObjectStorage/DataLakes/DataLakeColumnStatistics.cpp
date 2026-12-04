@@ -1,4 +1,4 @@
-#include <Storages/ObjectStorage/DataLakes/Common/DataLakeColumnStatistics.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeColumnStatistics.h>
 
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/Statistics/RelationProfile.h>

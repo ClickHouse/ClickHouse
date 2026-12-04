@@ -7,7 +7,7 @@
 #include <Core/Names.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/ObjectStorage/DataLakes/Common/DataLakeColumnStatistics.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeColumnStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
 
 #include <memory>

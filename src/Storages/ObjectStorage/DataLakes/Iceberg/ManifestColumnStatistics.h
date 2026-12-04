@@ -8,7 +8,7 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/ObjectStorage/DataLakes/Common/DataLakeColumnStatistics.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeColumnStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
