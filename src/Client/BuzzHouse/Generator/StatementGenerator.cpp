@@ -694,6 +694,7 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
             const bool newdef = rg.nextSmallNumber() < 4;
 
             t.setName(cmvt->mutable_est(), false);
+            next.target_table = t.getBaseName(false);
             for (const auto & [key, val] : t.cols)
             {
                 if (allCols || val.canBeInserted())

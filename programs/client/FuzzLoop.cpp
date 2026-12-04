@@ -1054,6 +1054,15 @@ bool Client::buzzHouse()
                          const DB::Settings settings_before = client_context->getSettingsCopy();
                          client_context->setSetting("ast_fuzzer_runs", DB::Field(0));
                          SCOPE_EXIT({ client_context->setSettings(settings_before); });
+                         /// Inserts the session left in the asynchronous queue would otherwise land in the table between
+                         /// the reads
+                         full_query = "SYSTEM FLUSH ASYNC INSERT QUEUE;";
+                         fuzz_config->outf << full_query << std::endl;
+                         server_up &= processBuzzHouseQuery(full_query);
+                         if (!server_up || have_error)
+                         {
+                             return;
+                         }
                          for (uint32_t step = 0; step < 3; step++)
                          {
                              const BuzzHouse::SQLQuery & next = step == 1 ? sq2 : sq1;

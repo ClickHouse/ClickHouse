@@ -1583,6 +1583,9 @@ void QueryOracle::generateConcurrentWriteQueries(
         && !t.hasEngine(TableEngineValues::AggregatingMergeTree, true) && !t.hasEngine(TableEngineValues::GraphiteMergeTree, true)
         && !(t.hasEngine(TableEngineValues::ReplacingMergeTree, true)
              && std::ranges::any_of(t.cols, [](const auto & entry) { return entry.second.special == ColumnSpecial::IS_DELETED; }));
+    /// A materialized view writes to its table whenever its source gets rows, or on every refresh, also during the write
+    compare_concurrent_write &= std::ranges::none_of(
+        gen.views, [&t](const auto & entry) { return entry.second.target_table == t.getBaseName(false); });
 
     const auto err = std::filesystem::remove(qcfile);
     UNUSED(err);

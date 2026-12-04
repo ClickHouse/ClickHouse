@@ -468,6 +468,8 @@ public:
     bool is_materialized = false;
     bool is_refreshable = false;
     bool has_with_cols = false;
+    /// The table a materialized view writes to with `TO`, by name
+    std::optional<String> target_table;
     uint32_t staged_ncols = 0;
     std::unordered_set<String> cols;
 
