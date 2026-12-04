@@ -2018,13 +2018,19 @@ public:
     }
 
     /// For a value of a fixed-size type, which takes `size` bytes.
+    ///
+    /// The function of `Impl` is inlined here by force, so that it is compiled for this size. The compiler does not
+    /// always do it by itself, and a function that takes the size as an argument has a loop over the blocks of the data
+    /// and a switch for its tail: `xxHash32` of a 16-byte value took twice the instructions when it was a call.
     template <size_t size>
-    static ToType applyFixedSize(const KeyType & key, const char * value)
+    static ALWAYS_INLINE ToType applyFixedSize(const KeyType & key, const char * value)
     {
-        if constexpr (!Keyed && requires { Impl::template applyFixedSize<size>(value); })
+        if constexpr (Keyed)
+            return Impl::applyKeyed(key, value, size);
+        else if constexpr (requires { Impl::template applyFixedSize<size>(value); })
             return Impl::template applyFixedSize<size>(value);
         else
-            return apply(key, value, size);
+            [[clang::always_inline]] return Impl::apply(value, size);
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
