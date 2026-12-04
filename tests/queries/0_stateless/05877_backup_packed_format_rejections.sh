@@ -32,4 +32,8 @@ ${CLICKHOUSE_CLIENT} --query "BACKUP TABLE t ON CLUSTER test_shard_localhost TO 
 ${CLICKHOUSE_CLIENT} --query "BACKUP TABLE t TO Disk('backups', '${name}_4') SETTINGS backup_use_packed_format=1, experimental_lightweight_snapshot=1" 2>&1 \
     | grep -o "not supported with experimental_lightweight_snapshot" | head -1
 
+# Case 5: a member must fit in a pack, so backup_pack_min_size cannot exceed backup_pack_size.
+${CLICKHOUSE_CLIENT} --query "BACKUP TABLE t TO Disk('backups', '${name}_5') SETTINGS backup_use_packed_format=1, backup_pack_size=1000, backup_pack_min_size=1001" 2>&1 \
+    | grep -o "backup_pack_min_size (1001) must not exceed backup_pack_size (1000)" | head -1
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t"

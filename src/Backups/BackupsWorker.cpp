@@ -499,6 +499,12 @@ struct BackupsWorker::BackupStarter
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "backup_use_packed_format is not supported with deduplicate_files=0");
 
+        /// A file below backup_pack_min_size must fit in one pack.
+        if (backup_settings.backup_use_packed_format && backup_settings.backup_pack_min_size > backup_settings.backup_pack_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "backup_pack_min_size ({}) must not exceed backup_pack_size ({})",
+                backup_settings.backup_pack_min_size, backup_settings.backup_pack_size);
+
 #if CLICKHOUSE_CLOUD
         /// Covers the resumable `BACKUP FROM SNAPSHOT` too, which would write all packs again in every batch.
         if (backup_settings.backup_use_packed_format && backup_settings.base_snapshot_info)

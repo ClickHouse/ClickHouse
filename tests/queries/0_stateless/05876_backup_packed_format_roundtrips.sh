@@ -42,9 +42,10 @@ roundtrip "mixed" "Disk('backups', '${name}_1')" \
 
 # Case 2: small files spilling across a few packs. pack_size is chosen just under the packable total so it
 # spills into 2-3 packs (kept tiny on purpose) -- then assert >1 pack actually formed.
+# backup_pack_min_size must not exceed backup_pack_size.
 roundtrip "multi-pack" "Disk('backups', '${name}_2')" "$small_create" \
     "$small_insert" \
-    "SETTINGS backup_use_packed_format=1, backup_pack_size=800"
+    "SETTINGS backup_use_packed_format=1, backup_pack_size=800, backup_pack_min_size=800"
 npacks=$(ls "${backups_disk_path}${name}_2"/packs_* 2>/dev/null | wc -l)
 if [ "$npacks" -gt 1 ]; then echo "multi-pack spilled"; else echo "multi-pack ONLY $npacks pack(s)"; fi
 
@@ -77,7 +78,7 @@ ${CLICKHOUSE_CLIENT} --query "$small_insert"
 for dest in "Disk('backups', '${name}_5disk')" "File('${name}_5file')"; do
     qid="${name}_5_$(echo "$dest" | cut -c1-4)"
     ${CLICKHOUSE_CLIENT} --query_id "$qid" --format Null \
-        --query "BACKUP TABLE t TO $dest SETTINGS backup_use_packed_format=1, backup_pack_size=800, fsync_backup_files=1"
+        --query "BACKUP TABLE t TO $dest SETTINGS backup_use_packed_format=1, backup_pack_size=800, backup_pack_min_size=800, fsync_backup_files=1"
     ${CLICKHOUSE_CLIENT} -m --query "
         SYSTEM FLUSH LOGS query_log;
         SELECT '$(echo "$dest" | cut -c1-4) every_object_synced', q.ProfileEvents['FileSync'] = b.num_entries + 1
