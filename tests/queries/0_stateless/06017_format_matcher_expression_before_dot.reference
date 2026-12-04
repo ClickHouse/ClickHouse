@@ -11,4 +11,11 @@ SELECT (tuple(1, 2) AS t).COLUMNS(a)	SELECT (tuple(1, 2) AS t).COLUMNS(a)	1
 SELECT (1).*	SELECT (1).*	1
 SELECT (1, 2).*	SELECT (1, 2).*	1
 SELECT f(x).*	SELECT f(x).*	1
-SELECT x[1] .*	SELECT x[1].*	1
+SELECT x[1] .*	SELECT (x[1]).*	1
+SELECT (a + b).*	SELECT (a + b).*	1
+SELECT (a + b).COLUMNS(c)	SELECT (a + b).COLUMNS(c)	1
+SELECT (a + b).COLUMNS(\'c\')	SELECT (a + b).COLUMNS(\'c\')	1
+SELECT (-(-a)).*	SELECT (-(-a)).*	1
+SELECT (x).*	SELECT (x).*	1
+SELECT (t AS x).*	SELECT (t AS x).*	1
+SELECT 1 .*	SELECT (1).*	1

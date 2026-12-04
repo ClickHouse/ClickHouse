@@ -10,6 +10,12 @@ FROM values('q String',
     'SELECT 1 .* LIKE \'a\'', 'SELECT a + 1 .*', 'SELECT (1 AS x).*', 'SELECT (t AS x).*',
     'SELECT (tuple(1, 2) AS t).COLUMNS(a)', 'SELECT (1).*', 'SELECT (1, 2).*', 'SELECT f(x).*', 'SELECT x[1] .*');
 
+-- A query rebuilt from its JSON AST has no source parentheses.
+SELECT q, formatQueryFromJSON(parseQueryToJSON(q)) AS j, j = formatQuerySingleLine(q)
+FROM values('q String',
+    'SELECT (a + b).*', 'SELECT (a + b).COLUMNS(c)', 'SELECT (a + b).COLUMNS(\'c\')', 'SELECT (-(-a)).*', 'SELECT (x).*',
+    'SELECT (t AS x).*', 'SELECT 1 .*');
+
 -- A view stores its formatted query, which is parsed again when the view is attached.
 CREATE VIEW v AS SELECT 1 .*;
 DETACH TABLE v;
