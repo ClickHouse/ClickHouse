@@ -100,14 +100,14 @@ ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
     SELECT dictGet('dict_open_expr', 'value', toUInt64(1));
 "
 
-# A dictionary that was authorized before the confining key was locked must keep loading: its stored definition is
-# replayed on `ATTACH`, `RESTORE`, and server startup, and refusing it there would break the dictionary on upgrade.
-echo 'A replayed definition is exempt: the dictionary still attaches after the collection is locked'
+# Locking a confining key later must not break replaying the stored metadata (`ATTACH`, `RESTORE`, server startup),
+# but it must revoke the raw SQL of a dictionary created before the lock: the source refuses to load it.
+echo 'Locking the collection later keeps the dictionary attachable, but its raw SQL no longer loads'
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     ALTER NAMED COLLECTION $nc_open SET table = 'safe_table' NOT OVERRIDABLE;
     DETACH DICTIONARY dict_open_expr;
     ATTACH DICTIONARY dict_open_expr;
-    SELECT dictGet('dict_open_expr', 'value', toUInt64(1));
+    SELECT dictGet('dict_open_expr', 'value', toUInt64(1)); -- { serverError BAD_ARGUMENTS }
 "
 
 echo 'The same fresh definition is rejected after the collection is locked'

@@ -6,6 +6,5 @@ A source UPDATE_FIELD subquery is rejected under the lock
 A source INVALIDATE_QUERY is rejected under the lock
 The same EXPRESSION is allowed when the collection does not lock the confining keys
 999
-A replayed definition is exempt: the dictionary still attaches after the collection is locked
-999
+Locking the collection later keeps the dictionary attachable, but its raw SQL no longer loads
 The same fresh definition is rejected after the collection is locked

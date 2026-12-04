@@ -282,6 +282,25 @@ namespace
 
         return {};
     }
+
+    /// Rejects raw SQL in a dictionary whose source is confined by a `NOT OVERRIDABLE` key of `collection`.
+    /// Such SQL runs on the source verbatim (see `ExternalQueryBuilder`), so it could read outside the pinned
+    /// table (for example a subquery), bypassing the lock. `config_prefix` is "<dict_root>.source.<type>", so
+    /// its first component is the dictionary root under which the structure lives.
+    void checkRawSourceSQLUnderLock(
+        const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const NamedCollection & collection)
+    {
+        if (!dictionarySourceIsConfinedByLock(collection))
+            return;
+
+        const auto dict_root = config_prefix.substr(0, config_prefix.find('.'));
+        if (const auto raw_sql = findRawSourceSQLInDictionary(config, dict_root, config_prefix); !raw_sql.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A dictionary {} is raw SQL executed on the source of named collection '{}', which has a NOT OVERRIDABLE "
+                "key confining the data it may read. Remove it, or mark the key OVERRIDABLE in the collection.",
+                raw_sql, collection.getName());
+    }
 }
 
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
@@ -324,22 +343,13 @@ void checkNamedCollectionOverridesInDictionarySource(
 
     /// A free-form expression or `WHERE` / `QUERY` is raw SQL that runs on the source and is not a named collection
     /// key, so the override check above never sees it. When the collection pins the data with a `NOT OVERRIDABLE`
-    /// key, such SQL could still read outside the pinned table (for example a subquery), bypassing the lock, so it is
-    /// rejected together with the lock it would evade. `config_prefix` is "<dict_root>.source.<type>", so its first
-    /// component is the dictionary root under which the structure lives.
-    /// A replayed definition is exempt: it was already authorized when the dictionary was created, and refusing it
-    /// would break the dictionary on attach, restore or server startup (for example after the collection is altered
-    /// to lock a key, or after an upgrade that introduced this check).
-    if (!is_replayed_definition && dictionarySourceIsConfinedByLock(*collection))
-    {
-        const auto dict_root = config_prefix.substr(0, config_prefix.find('.'));
-        if (const auto raw_sql = findRawSourceSQLInDictionary(config, dict_root, config_prefix); !raw_sql.empty())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "A dictionary {} is raw SQL executed on the source of named collection '{}', which has a NOT OVERRIDABLE "
-                "key confining the data it may read. Remove it, or mark the key OVERRIDABLE in the collection.",
-                raw_sql, collection_name);
-    }
+    /// key, such SQL could still read outside the pinned table, bypassing the lock, so it is rejected together with
+    /// the lock it would evade. A replayed definition is exempt here so that attach, restore and server startup can
+    /// still load the metadata; the lock is enforced anyway every time the dictionary source is created
+    /// (see `tryGetNamedCollectionWithOverrides` below), so the raw SQL of a dictionary created before the key was
+    /// locked never runs on the source again - its load is rejected instead.
+    if (!is_replayed_definition)
+        checkRawSourceSQLUnderLock(config, config_prefix, *collection);
 }
 
 std::pair<String, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
@@ -463,6 +473,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     context->checkAccess(AccessType::NAMED_COLLECTION, collection_name);
 
     const auto & collection = NamedCollectionFactory::instance().get(collection_name);
+
+    /// Enforced on every load, like `checkNamedCollectionOverrideLock` below, so that locking a confining key
+    /// of the collection also revokes the raw SQL of dictionaries that were created before the lock: their
+    /// stored definition still attaches, but the source refuses to load until the raw SQL is removed or the
+    /// key is marked OVERRIDABLE again.
+    checkRawSourceSQLUnderLock(config, config_prefix, *collection);
+
     auto collection_copy = collection->duplicate();
 
     Poco::Util::AbstractConfiguration::Keys keys;
