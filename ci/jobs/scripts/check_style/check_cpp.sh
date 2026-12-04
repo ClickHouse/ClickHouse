@@ -94,6 +94,8 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::ValueType
     ProfileEvents::dumpToMapColumn
     ProfileEvents::getProfileEvents
+    ProfileEvents::getSampleBlock
+    ProfileEvents::checkBlockStructure
     ProfileEvents::ThreadIdToCountersSnapshot
     ProfileEvents::LOCAL_NAME
     ProfileEvents::keeper_profile_events
