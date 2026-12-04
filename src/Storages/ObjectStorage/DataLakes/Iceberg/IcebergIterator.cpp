@@ -433,7 +433,12 @@ void IcebergIterator::checkDeletionVectorBlob(
         { footer->descriptors = Iceberg::readPuffinBlobDescriptors(deletion_vector.file_path, object_storage, local_context, logger); });
 
     Iceberg::checkIcebergDeletionVectorBlob(
-        *footer->descriptors, deletion_vector.content_offset, deletion_vector.content_size_in_bytes, data_file, puffin_file);
+        *footer->descriptors,
+        deletion_vector.content_offset,
+        deletion_vector.content_size_in_bytes,
+        data_file,
+        puffin_file,
+        persistent_components.path_resolver);
 }
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()

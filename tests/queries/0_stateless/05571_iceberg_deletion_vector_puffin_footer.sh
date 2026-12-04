@@ -18,6 +18,21 @@ function expect_violation()
     $CLICKHOUSE_LOCAL -q "$1" 2>&1 | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
 }
 
+# $1: Puffin file, $2: Python code editing its footer `footer`.
+function edit_puffin_footer()
+{
+    python3 - "$1" "$2" <<'PY'
+import json, struct, sys
+data = open(sys.argv[1], "rb").read()
+# The file ends with the footer payload (JSON), its length, the flags and the magic.
+start = len(data) - 12 - struct.unpack("<i", data[-12:-8])[0]
+footer = json.loads(data[start:-12])
+exec(sys.argv[2])
+payload = json.dumps(footer).encode()
+open(sys.argv[1], "wb").write(data[:start] + payload + struct.pack("<i", len(payload)) + data[-8:])
+PY
+}
+
 cd "$CUR_DIR/data_iceberg/sirius" || exit 1
 T="test/cpp/integration/data"
 
@@ -60,16 +75,9 @@ $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('nested_suffix') ORD
 echo 'nested_suffix_other_root'
 mkdir -p "$tmpdir/other_root"
 cp -r nested_suffix "$tmpdir/other_root/"
-python3 - "$tmpdir"/other_root/nested_suffix/data/*.puffin <<'PY'
-import json, struct, sys
-data = open(sys.argv[1], "rb").read()
-start = len(data) - 12 - struct.unpack("<i", data[-12:-8])[0]
-footer = json.loads(data[start:-12])
-blob = footer["blobs"][1]["properties"]
-blob["referenced-data-file"] = "oldroot/" + blob["referenced-data-file"]
-payload = json.dumps(footer).encode()
-open(sys.argv[1], "wb").write(data[:start] + payload + struct.pack("<i", len(payload)) + data[-8:])
-PY
+edit_puffin_footer "$tmpdir"/other_root/nested_suffix/data/*.puffin '
+properties = footer["blobs"][1]["properties"]
+properties["referenced-data-file"] = "oldroot/" + properties["referenced-data-file"]'
 (cd "$tmpdir/other_root" && expect_violation "SELECT fruit, count FROM icebergLocal('nested_suffix') ORDER BY ALL")
 
 # A blob of another type in the same Puffin file is ignored.
@@ -84,15 +92,45 @@ $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('duplicate_range') O
 echo 'large_footer'
 mkdir -p "$tmpdir/$T"
 cp -r "$CUR_DIR/data_iceberg/sirius/$T/iceberg_v3_deletion_vector" "$tmpdir/$T/"
-python3 - "$tmpdir/$T"/iceberg_v3_deletion_vector/data/*.puffin <<'PY'
-import json, struct, sys
-data = open(sys.argv[1], "rb").read()
-start = len(data) - 12 - struct.unpack("<i", data[-12:-8])[0]
-footer = json.loads(data[start:-12])
-footer["properties"]["padding"] = "x" * (17 << 20)
-payload = json.dumps(footer).encode()
-open(sys.argv[1], "wb").write(data[:start] + payload + struct.pack("<i", len(payload)) + data[-8:])
-PY
+edit_puffin_footer "$tmpdir/$T"/iceberg_v3_deletion_vector/data/*.puffin 'footer["properties"]["padding"] = "x" * (17 << 20)'
 cd "$tmpdir" || exit 1
 $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('$T/iceberg_v3_deletion_vector') ORDER BY ALL"
 $CLICKHOUSE_LOCAL -q "SELECT count() FROM icebergLocal('$T/iceberg_v3_deletion_vector')"
+
+# The footer may spell the path of the data file differently from the manifest of the data file, as the
+# `referenced_data_file` of the manifest entry of the vector may: `file:/x` and `file:///x` name `/x`, and so does a path
+# with `.` or empty components in a file system. ClickHouse writes this table with the paths spelled as
+# `/respelled/t/data/...`.
+echo 'respelled'
+$CLICKHOUSE_LOCAL --allow_insert_into_iceberg=1 -q "
+    CREATE TABLE t (x Int32) ENGINE = IcebergLocal('respelled/t') SETTINGS iceberg_format_version = 3;
+    INSERT INTO t VALUES (1), (2), (3);
+    ALTER TABLE t DELETE WHERE x = 2;"
+puffin=$(find respelled/t/data -name '*.puffin')
+cp "$puffin" written.puffin
+
+# $1: Python expression giving the `referenced-data-file` of the vector from the one that ClickHouse wrote, `path`.
+function respell_footer_path()
+{
+    cp written.puffin "$puffin"
+    edit_puffin_footer "$puffin" "
+properties = footer['blobs'][0]['properties']
+path = properties['referenced-data-file']
+properties['referenced-data-file'] = $1"
+}
+
+read_respelled="SELECT groupArray(x) FROM (SELECT x FROM icebergLocal('respelled/t') ORDER BY x); SELECT count() FROM icebergLocal('respelled/t')"
+$CLICKHOUSE_LOCAL -q "$read_respelled"
+respell_footer_path "'file:' + path"
+$CLICKHOUSE_LOCAL -q "$read_respelled"
+respell_footer_path "'file://' + path"
+$CLICKHOUSE_LOCAL -q "$read_respelled"
+respell_footer_path "path.replace('/data/', '/./data//')"
+$CLICKHOUSE_LOCAL -q "$read_respelled"
+
+# The path of another file, spelled as the manifest spells the paths and otherwise.
+echo 'respelled, another file'
+respell_footer_path "path.replace('/data/', '/data/other-')"
+expect_violation "$read_respelled"
+respell_footer_path "'file:' + path.replace('/data/', '/data/other-')"
+expect_violation "$read_respelled"
