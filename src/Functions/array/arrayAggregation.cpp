@@ -254,8 +254,10 @@ struct ArrayAggregateImpl
         const ColumnConst * const_column = checkAndGetColumn<ColumnConst>(&*mapped);
         if (const_column)
         {
-            MutableColumnPtr res_column = const_column->getDataColumn().cloneEmpty();
-            const Field field = const_column->getField();
+            /// Insert from the data column rather than from a `Field`: a `Field` loses the type of a value, e.g. the active
+            /// `UUID2` alternative of a `Variant` would be inserted as the first `UUID` alternative.
+            const IColumn & data_column = const_column->getDataColumn();
+            MutableColumnPtr res_column = data_column.cloneEmpty();
             UInt64 pos = 0;
             size_t first_non_empty = 0;
             for (size_t i = 0; i < offsets.size(); ++i)
@@ -264,7 +266,7 @@ struct ArrayAggregateImpl
                 if (pos == end_of_array)
                 {
                     if (first_non_empty < i)
-                        res_column->insertMany(field, i - first_non_empty);
+                        res_column->insertManyFrom(data_column, 0, i - first_non_empty);
                     if (trivial_default)
                         res_column->insertDefault();
                     else
@@ -277,7 +279,7 @@ struct ArrayAggregateImpl
             }
 
             if (first_non_empty < offsets.size())
-                res_column->insertMany(field, offsets.size() - first_non_empty);
+                res_column->insertManyFrom(data_column, 0, offsets.size() - first_non_empty);
 
             res_ptr = std::move(res_column);
             return;
