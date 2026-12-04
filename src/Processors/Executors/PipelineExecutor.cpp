@@ -48,6 +48,13 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+    /// The CPU slot (a lease) that the current thread runs on, or nullptr.
+    /// A pipeline executor started on this thread runs on it instead of taking a CPU slot of its own.
+    thread_local ISlotLease * current_cpu_slot = nullptr;
+}
+
 
 PipelineExecutor::PipelineExecutor(std::shared_ptr<Processors> & processors, QueryStatusPtr elem)
     : process_list_element(std::move(elem))
@@ -128,6 +135,10 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     checkTimeLimit();
     num_threads = std::max<size_t>(num_threads, 1);
 
+    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeStep`.
+    if (num_threads == 1 && current_cpu_slot)
+        concurrency_control = false;
+
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
     span.addAttribute("clickhouse.thread_num", num_threads);
 
@@ -165,7 +176,9 @@ bool PipelineExecutor::executeStep(std::atomic_bool * yield_flag)
 {
     if (!is_execution_initialized)
     {
-        initializeExecution(1, true);
+        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+        initializeExecution(1, /*concurrency_control=*/ !current_cpu_slot);
 
         // Acquire slot until we are done
         single_thread_cpu_slot = cpu_slots->acquire();
@@ -295,6 +308,10 @@ struct CPUHelper
     ISlotLease * lease;
     UInt64 last_renew_ns = 0;
 
+    // The previously published CPU slot, restored on destruction
+    ISlotLease * prev_cpu_slot = nullptr;
+    bool publishes_slot = false;
+
     explicit CPUHelper(IAcquiredSlot * cpu_slot)
         : lease(dynamic_cast<ISlotLease*>(cpu_slot))
     {
@@ -302,7 +319,21 @@ struct CPUHelper
         {
             lease->startConsumption();
             last_renew_ns = clock_gettime_ns();
+
+            // Publish own lease. Without one, a nested executor runs on the lease of the outer executor's thread (if any).
+            prev_cpu_slot = current_cpu_slot;
+            current_cpu_slot = lease;
+            publishes_slot = true;
         }
+    }
+
+    CPUHelper(const CPUHelper &) = delete;
+    CPUHelper & operator=(const CPUHelper &) = delete;
+
+    ~CPUHelper()
+    {
+        if (publishes_slot)
+            current_cpu_slot = prev_cpu_slot;
     }
 
     bool isRenewNeeded()
