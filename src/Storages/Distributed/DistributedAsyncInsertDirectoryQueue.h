@@ -54,6 +54,9 @@ public:
         StorageDistributed & storage_,
         const DiskPtr & disk_,
         const std::string & relative_path_,
+        const std::string & name_,
+        Cluster::Addresses addresses_,
+        size_t clusters_version_,
         ConnectionPoolWithFailoverPtr pool_,
         ActionBlocker & monitor_blocker_,
         const BackgroundSchedulePoolPtr & bg_pool);
@@ -66,11 +69,14 @@ public:
 
     void updatePath(const std::string & new_relative_path);
 
-    /// Replaces the connection pool used for the files sent from now on, e.g. after the addresses or the
-    /// inter-server secret of the cluster changed. A send in progress finishes with the pool it started with.
-    /// The queue keeps its single sender, so no file is sent twice, as it could be by a second queue over
-    /// the same directory.
-    void updatePool(ConnectionPoolWithFailoverPtr new_pool);
+    /// Rebuilds the connection pool if the clusters changed since the pool was built and the addresses or
+    /// the connection parameters of this directory (`shardN_replicaM`) changed with them, e.g. after
+    /// `ALTER CLUSTER` changed a host or the inter-server secret. Called by inserts and before every send,
+    /// so a background send or `SYSTEM FLUSH DISTRIBUTED` of already queued files uses the new topology too.
+    /// A send in progress finishes with the pool it started with. The queue keeps its single sender, so no
+    /// file is sent twice, as it could be by a second queue over the same directory.
+    /// If the cluster no longer exists (`DROP CLUSTER`), there is no new topology, and the pool is kept.
+    void refreshPoolIfClustersChanged();
 
     void flushAllData(const SettingsChanges & settings_changes);
 
@@ -133,7 +139,17 @@ public:
 
 private:
     StorageDistributed & storage;
-    ConnectionPoolWithFailoverPtr getPool() const;
+    /// Refreshes the pool (see `refreshPoolIfClustersChanged`) and returns it.
+    ConnectionPoolWithFailoverPtr getPool();
+
+    /// The name of the directory, it identifies the shard and the replica in the cluster.
+    const std::string name;
+
+    /// Serializes `refreshPoolIfClustersChanged`. Locked before `pool_mutex`.
+    std::mutex refresh_mutex;
+    /// The topology the current pool was built from.
+    Cluster::Addresses addresses TSA_GUARDED_BY(refresh_mutex);
+    size_t clusters_version TSA_GUARDED_BY(refresh_mutex);
 
     mutable std::mutex pool_mutex;
     ConnectionPoolWithFailoverPtr pool TSA_GUARDED_BY(pool_mutex);

@@ -2097,31 +2097,6 @@ std::shared_ptr<DistributedAsyncInsertDirectoryQueue> StorageDistributed::getDir
     const std::string & disk_path = disk->getPath();
     const std::string key(disk_path + name);
 
-    /// `Address::operator==` identifies a replica (host, port, user, ...). The queue's connection pool
-    /// also snapshots the inter-server secret, compression, priority, chunked protocol and quota key
-    /// (`ConnectionPoolFactory::Key`). A change to only those fields must still replace the pool in
-    /// place: `PoolWithFailoverBase` copies `priority` once, at construction. An in-flight `sendBatch`
-    /// keeps the pool it already borrowed.
-    auto addresses_changed = [](const Cluster::Addresses & lhs, const Cluster::Addresses & rhs)
-    {
-        if (lhs != rhs)
-            return true;
-        for (size_t i = 0; i < lhs.size(); ++i)
-        {
-            const auto & left = lhs[i];
-            const auto & right = rhs[i];
-            if (left.cluster != right.cluster
-                || left.cluster_secret != right.cluster_secret
-                || left.compression != right.compression
-                || left.priority.value != right.priority.value
-                || left.proto_send_chunked != right.proto_send_chunked
-                || left.proto_recv_chunked != right.proto_recv_chunked
-                || left.quota_key != right.quota_key)
-                return true;
-        }
-        return false;
-    };
-
     std::lock_guard lock(cluster_nodes_mutex);
     auto it = cluster_nodes_data.find(key);
     if (it == cluster_nodes_data.end() || !it->second.directory_queue)
@@ -2133,22 +2108,23 @@ std::shared_ptr<DistributedAsyncInsertDirectoryQueue> StorageDistributed::getDir
         ///
         /// Sample the version before the topology. `parseAddresses` and `getClustersVersion` take
         /// `clusters_mutex` separately, so an `ALTER CLUSTER` can land between them. Recording the
-        /// version first keeps it behind the addresses when that happens, and the next insert
-        /// refreshes the pool. Recording it afterwards can store the new version with the old host,
-        /// after which every insert skips the refresh and keeps sending to the removed host.
+        /// version first keeps it behind the addresses when that happens, and the queue refreshes
+        /// the pool. Recording it afterwards can store the new version with the old host, after
+        /// which the queue skips the refresh and keeps sending to the removed host.
         const auto clusters_version = getContext()->getClustersVersion();
         FailPointInjection::pauseFailPoint(FailPoints::distributed_async_insert_queue_pause_after_version_snapshot);
 
         /// One cluster object for the addresses and the pool. A later `getCluster` could already
         /// be the next `ALTER CLUSTER` and would lend that generation's pool to this generation's addresses.
         const auto cluster = getCluster();
+        auto addresses = parseAddresses(name, *cluster);
+        auto pool = DistributedAsyncInsertDirectoryQueue::createPool(addresses, *cluster, *this);
         ClusterNodeData new_node;
-        new_node.addresses = parseAddresses(name, *cluster);
-        new_node.clusters_version = clusters_version;
-        new_node.connection_pool = DistributedAsyncInsertDirectoryQueue::createPool(new_node.addresses, *cluster, *this);
         new_node.directory_queue = std::make_shared<DistributedAsyncInsertDirectoryQueue>(
-            *this, disk, relative_data_path + name,
-            new_node.connection_pool,
+            *this, disk, relative_data_path + name, name,
+            std::move(addresses),
+            clusters_version,
+            std::move(pool),
             async_insert_blocker,
             getContext()->getDistributedSchedulePool());
         auto queue = new_node.directory_queue;
@@ -2156,28 +2132,12 @@ std::shared_ptr<DistributedAsyncInsertDirectoryQueue> StorageDistributed::getDir
         return queue;
     }
 
-    auto & node_data = it->second;
-    if (const auto clusters_version = getContext()->getClustersVersion(); node_data.clusters_version < clusters_version)
-    {
-        /// If the node changes, only replace the connection pool of the existing queue. A new queue over the same
-        /// directory would start a second sender, which could send a file that the old one is still sending.
-        const auto cluster = getCluster();
-        auto addresses = parseAddresses(name, *cluster);
-        if (addresses_changed(node_data.addresses, addresses))
-        {
-            /// Build the replacement pool from the cluster copied above before publishing the addresses.
-            /// `DROP CLUSTER` while `createPool` is paused does not change that copy. Publishing the
-            /// addresses first would leave them on the new endpoint and the queue pool on the old one;
-            /// the next refresh would see equal addresses, record the version, and keep sending to the
-            /// removed endpoint.
-            auto pool = DistributedAsyncInsertDirectoryQueue::createPool(addresses, *cluster, *this);
-            node_data.addresses = std::move(addresses);
-            node_data.connection_pool = std::move(pool);
-            node_data.directory_queue->updatePool(node_data.connection_pool);
-        }
-        node_data.clusters_version = clusters_version;
-    }
-    return node_data.directory_queue;
+    /// If the node changes, only replace the connection pool of the existing queue. A new queue over the same
+    /// directory would start a second sender, which could send a file that the old one is still sending.
+    /// The queue also refreshes the pool itself before each send, for the files queued before the change.
+    auto queue = it->second.directory_queue;
+    queue->refreshPoolIfClustersChanged();
+    return queue;
 }
 
 std::vector<DistributedAsyncInsertDirectoryQueue::Status> StorageDistributed::getDirectoryQueueStatuses() const

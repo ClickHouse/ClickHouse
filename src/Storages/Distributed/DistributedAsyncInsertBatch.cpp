@@ -280,7 +280,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
     /// `IConnectionPool::Entry` does not keep the pool alive: releasing the connection calls back into
     /// the pool through a raw pointer. Hold the pool this batch borrowed for the whole function, and
     /// declare it before `connection` and `remote` so it is destroyed after them on every exit,
-    /// including exceptions. A concurrent `ALTER CLUSTER` may swap the queue's pool via `updatePool`;
+    /// including exceptions. A concurrent `ALTER CLUSTER` may swap the queue's pool via `refreshPoolIfClustersChanged`;
     /// that swap must not free the pool while this send still uses it. The next `sendBatch` calls
     /// `getPool` again and observes the new secret.
     const auto pool = parent.getPool();
