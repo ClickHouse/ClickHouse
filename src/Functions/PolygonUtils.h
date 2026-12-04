@@ -94,6 +94,63 @@ inline constexpr Float64 max_abs_polygon_coordinate = 1e150;
     return (sum > 0) - (sum < 0);
 }
 
+/// Exact sign of the area of a closed ring for the rare inputs the fast path cannot decide. Each product is split into two
+/// Float64 values with `fma` and added to a nonoverlapping expansion (Shewchuk's Grow-Expansion), whose largest component
+/// has the sign of the sum.
+[[gnu::cold]] NO_INLINE inline int ringAreaSignExact(const Geo::Ring & ring)
+{
+    VectorWithMemoryTracking<Float64> expansion;
+    VectorWithMemoryTracking<Float64> grown;
+    auto add = [&](Float64 value)
+    {
+        grown.clear();
+        Float64 sum = value;
+        for (Float64 component : expansion)
+        {
+            Float64 new_sum = sum + component;
+            Float64 component_virtual = new_sum - sum;
+            Float64 sum_virtual = new_sum - component_virtual;
+            Float64 error = (sum - sum_virtual) + (component - component_virtual);
+            sum = new_sum;
+            if (error != 0)
+                grown.push_back(error);
+        }
+        if (sum != 0 || grown.empty())
+            grown.push_back(sum);
+        expansion.swap(grown);
+    };
+    for (size_t i = 0; i + 1 < ring.size(); ++i)
+    {
+        Float64 left = ring[i].x * ring[i + 1].y;
+        add(left);
+        add(std::fma(ring[i].x, ring[i + 1].y, -left));
+        Float64 right = ring[i + 1].x * ring[i].y;
+        add(-right);
+        add(-std::fma(ring[i + 1].x, ring[i].y, -right));
+    }
+    Float64 largest = expansion.empty() ? 0 : expansion.back();
+    return (largest > 0) - (largest < 0);
+}
+
+/// Sign of the area of a closed ring: positive if it is counterclockwise. Exact unless products of coordinates overflow or underflow.
+inline int ringAreaSign(const Geo::Ring & ring)
+{
+    Float64 area = 0;
+    Float64 magnitude = 0;
+    for (size_t i = 0; i + 1 < ring.size(); ++i)
+    {
+        Float64 left = ring[i].x * ring[i + 1].y;
+        Float64 right = ring[i + 1].x * ring[i].y;
+        area += left - right;
+        magnitude += std::abs(left) + std::abs(right);
+    }
+    /// Twice the error bound of the recursive sum.
+    constexpr Float64 epsilon = std::numeric_limits<Float64>::epsilon();
+    if (std::abs(area) > 2 * static_cast<Float64>(ring.size() + 2) * epsilon * magnitude)
+        return area > 0 ? 1 : -1;
+    return ringAreaSignExact(ring);
+}
+
 /// Sign of the orientation of (cx, cy) relative to the line (ax, ay) -> (bx, by): positive on the left, 0 on the line.
 /// Exact unless products of coordinate differences overflow.
 inline int orientationSign(Float64 ax, Float64 ay, Float64 bx, Float64 by, Float64 cx, Float64 cy)
@@ -510,6 +567,21 @@ void PointInPolygonWithGrid<CoordinateType>::buildGrid()
     check_ring(polygon.outer);
     for (const auto & inner : polygon.inners)
         check_ring(inner);
+
+    /// Cells with lines take the interior on the left of every edge, but `Geo::correct` orients a ring by a rounded area
+    /// (without the closing edge of a ring it leaves open).
+    if (exact_sides)
+    {
+        auto orient_ring = [](Ring & ring, bool counterclockwise)
+        {
+            int sign = ringAreaSign(ring);
+            if (sign != 0 && (sign > 0) != counterclockwise)
+                std::reverse(ring.begin(), ring.end());
+        };
+        orient_ring(polygon.outer, true);
+        for (auto & inner : polygon.inners)
+            orient_ring(inner, false);
+    }
 
     for (size_t row = 0; row < grid_size; ++row)
     {

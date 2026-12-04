@@ -97,6 +97,18 @@ FROM (SELECT 0.1 + (number % 97) * 0.04 AS x, 1. + intDiv(number, 97) * 2.220446
 WITH [[(0.125, 0.125), (0.875, 0.125), (0.875, 0.875), (0.125, 0.875), (0., 0.5), (0.12499999999999997, 0.12500000000000003)],
     [(0.15, 0.15), (0.18, 0.15), (0.18, 0.18), (0.15, 0.18)]] AS polygon
 SELECT pointInPolygon((0.12499999999999997, 0.125), polygon), pointInPolygon((0.12499999999999997, 0.125), materialize(polygon));
+-- Thin rings whose rounded area has the wrong sign: the last point only near the first, written closed, and a hole.
+SELECT
+    pointInPolygon((1., 0.01000000005), [(1e10, 1e8), (0., 0.), (0., 1e-10), (1e10, 100000000.00000001)]),
+    pointInPolygon((1., 0.01000000005), materialize([(1e10, 1e8), (0., 0.), (0., 1e-10), (1e10, 100000000.00000001)]));
+WITH [(1e8, 1470390.7939067348), (0., 0.), (0., 1.4703907939067347e-13), (100000000.00000001, 1470390.793906735), (1e8, 1470390.7939067348)] AS polygon
+SELECT countIf(pointInPolygon((x, y), polygon) != pointInPolygon((x, y), materialize(polygon)))
+FROM (SELECT exp10(intDiv(number, 5)) AS x, x * 0.014703907939067348 + (number % 5 - 1) * 0.5e-13 AS y FROM numbers(40));
+WITH [[(-1., 3534872.537537884), (1000001., 3534872.537537884), (1000001., -1.), (-1., -1.)],
+    [(1e6, 3534871.537537884), (0., 0.), (0., 3.5348715375378842e-12), (1000000.0000000001, 3534871.5375378844)]] AS polygon
+SELECT countIf(pointInPolygon(point, polygon) != pointInPolygon(point, materialize(polygon)))
+FROM (SELECT arrayJoin([(300000., 1060461.4612613649), (300000., 1060461.461261365), (300000., 1060461.4612613653),
+    (300000., 1060461.4612613656), (700000., 2474410.076276519)]) AS point);
 
 DROP TABLE pip_pk;
 DROP TABLE pip_nopk;
