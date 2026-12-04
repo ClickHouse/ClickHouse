@@ -431,6 +431,60 @@ TEST(KafkaClientRecords, ARecordWhoseOffsetIsOutsideTheRangeIsRejected)
     EXPECT_EQ(offsetsOf(assembled), (std::vector<Int64>{std::numeric_limits<Int64>::max() - 1}));
 }
 
+TEST(KafkaClientRecords, ThePositionAfterABatchIsAfterEachOfItsRecords)
+{
+    /// A batch with a valid checksum whose header ends at the offset 0, and whose record is at the offset 5.
+    BatchRecord record;
+    record.offset_delta = 5;
+    RecordBatch batch = RecordBatch::make(0, {record});
+    ASSERT_EQ(batch.last_offset_delta, 0);
+    const String blob = encodeBatches({batch});
+
+    const auto assembled = assembleFetchedRecords(blob, 0, false, {});
+    EXPECT_EQ(offsetsOf(assembled), (std::vector<Int64>{5}));
+    EXPECT_EQ(assembled.next_offset, 6);
+
+    /// A fetch from the position of the header (1) gets this batch again, and the record with it.
+    /// From the position after the record it does not.
+    EXPECT_EQ(offsetsOf(assembleFetchedRecords(blob, 1, false, {})), (std::vector<Int64>{5}));
+    const auto again = assembleFetchedRecords(blob, assembled.next_offset, false, {});
+    EXPECT_TRUE(again.records.empty());
+    EXPECT_EQ(again.next_offset, 6);
+
+    /// The records do not have to be in the order of the offsets for it.
+    BatchRecord first;
+    first.offset_delta = 7;
+    BatchRecord second;
+    second.offset_delta = 2;
+    const auto unordered = assembleFetchedRecords(encodeBatches({RecordBatch::make(10, {first, second})}), 10, false, {});
+    EXPECT_EQ(offsetsOf(unordered), (std::vector<Int64>{17, 12}));
+    EXPECT_EQ(unordered.next_offset, 18);
+
+    /// The same for the batches whose records are not returned: the marker of a transaction, and the
+    /// records of an aborted transaction.
+    RecordBatch marker = makeControlBatch(0, 7, 1);
+    marker.records[0].offset_delta = 5;
+    const auto after_marker = assembleFetchedRecords(encodeBatches({marker}), 0, true, {});
+    EXPECT_TRUE(after_marker.records.empty());
+    EXPECT_EQ(after_marker.next_offset, 6);
+
+    RecordBatch aborted = makeTransactionalBatch(0, 7, true, 1);
+    aborted.records[0].offset_delta = 5;
+    const auto after_aborted = assembleFetchedRecords(encodeBatches({aborted}), 0, true, {{.producer_id = 7, .first_offset = 0}});
+    EXPECT_TRUE(after_aborted.records.empty());
+    EXPECT_EQ(after_aborted.next_offset, 6);
+}
+
+TEST(KafkaClientRecords, ThePositionAfterACompactedBatchIsTheOneOfItsHeader)
+{
+    /// Compaction removes records and keeps the header: the batch still ends at the offset 9.
+    RecordBatch batch = RecordBatch::make(0, {BatchRecord{}});
+    batch.last_offset_delta = 9;
+    const auto assembled = assembleFetchedRecords(encodeBatches({batch}), 0, false, {});
+    EXPECT_EQ(offsetsOf(assembled), (std::vector<Int64>{0}));
+    EXPECT_EQ(assembled.next_offset, 10);
+}
+
 TEST(KafkaClientRecords, ATimestampOutsideTheRangeWrapsAround)
 {
     /// A producer writes any timestamp of the batch and any delta of a record.

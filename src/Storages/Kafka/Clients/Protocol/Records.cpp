@@ -343,6 +343,40 @@ DecodedBatches decodeBatches(std::string_view blob)
     return out;
 }
 
+namespace
+{
+
+/// The offset of a record of a batch. No log has an offset near the end of the range of the type, so a sum
+/// outside of it is a corrupted batch. The position after a record is its offset plus one, so the largest
+/// value of the type is not an offset either.
+Int64 offsetOf(const RecordBatch & batch, const BatchRecord & record)
+{
+    Int64 offset = 0;
+    if (common::addOverflow(batch.base_offset, Int64{record.offset_delta}, offset) || offset == std::numeric_limits<Int64>::max())
+        throw Exception(
+            ErrorKind::Protocol,
+            "Record with the offset delta {} in a batch with the base offset {} is outside the range of offsets",
+            record.offset_delta, batch.base_offset);
+    return offset;
+}
+
+/// The position after a batch: the next fetch starts from it. The header of a batch says where the batch
+/// ends, and it says more than the records do if compaction has removed the last ones. The position is also
+/// after every record of the batch. The header and the offset deltas of the records are separate fields
+/// under one checksum, so a batch with a valid checksum can have a header that ends before one of its
+/// records. With the position of the header alone, the next fetch would start at or before that record
+/// and return it again, and so on without an end. librdkafka moved to the offset after the last record
+/// that it read, and then further if the header said so.
+Int64 positionAfter(const RecordBatch & batch)
+{
+    Int64 position = batch.nextOffset();
+    for (const auto & record : batch.records)
+        position = std::max(position, offsetOf(batch, record) + 1);
+    return position;
+}
+
+}
+
 AssembledRecords assembleFetchedRecords(
     std::string_view blob, Int64 min_offset, bool read_committed, std::vector<AbortedTransactionRange> aborted_transactions)
 {
@@ -365,7 +399,7 @@ AssembledRecords assembleFetchedRecords(
     /// records); growth-doubling stays on the warm heap instead.
     for (auto & batch : decoded.batches)
     {
-        result.next_offset = std::max(result.next_offset, batch.nextOffset());
+        result.next_offset = std::max(result.next_offset, positionAfter(batch));
 
         /// A producer id becomes "aborted" once the response lists an aborted
         /// range starting at or before this batch.
@@ -401,14 +435,7 @@ AssembledRecords assembleFetchedRecords(
         const bool log_append_time = batch.usesLogAppendTime();
         for (auto & record : batch.records)
         {
-            /// The same for the offset of a record. The position after a record is its offset
-            /// plus one, so the largest value of the type is not an offset either.
-            Int64 offset = 0;
-            if (common::addOverflow(batch.base_offset, Int64{record.offset_delta}, offset) || offset == std::numeric_limits<Int64>::max())
-                throw Exception(
-                    ErrorKind::Protocol,
-                    "Record with the offset delta {} in a batch with the base offset {} is outside the range of offsets",
-                    record.offset_delta, batch.base_offset);
+            const Int64 offset = offsetOf(batch, record);
             /// Batches can start before the requested offset (compaction).
             if (offset < min_offset)
                 continue;
