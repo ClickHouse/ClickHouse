@@ -3090,6 +3090,8 @@ bool TCPHandler::processData(QueryState & state, bool scalar)
     /// The name of the temporary table for writing data, default to empty string
     auto temporary_id = StorageID::createEmpty();
     readStringBinary(temporary_id.table_name, *in);
+    /// The name sent by the client is a literal identity, not an SQL reference: match it exactly regardless of `database_and_table_name_matching`.
+    temporary_id.table_name_quote = IdentifierPartQuote::DoubleQuoted;
 
     /// Read one block from the network and write it down
     Block block = state.block_in->read();

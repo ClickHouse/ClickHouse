@@ -22,11 +22,14 @@ namespace Setting
 {
     extern const SettingsBool check_table_dependencies;
     extern const SettingsBool check_referential_table_dependencies;
+    extern const SettingsNameMatchMode database_and_table_name_matching;
 }
 
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int DATABASE_ALREADY_EXISTS;
+    extern const int TABLE_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
 }
@@ -57,6 +60,67 @@ void writeCanonicalNameBack(const ASTPtr & node, const String & canonical)
 IdentifierPartQuote quoteForDatabaseNode(const ASTPtr & node)
 {
     return node ? identifierPartQuoteFromAST(node) : IdentifierPartQuote::DoubleQuoted;
+}
+
+/// Under `standard` matching an unquoted new name must not be a case sibling of an existing object, the
+/// same as for `CREATE`. The renamed object itself does not count: `RENAME TABLE foo TO FOO` changes its case.
+void throwIfCaseSiblingDestination(const RenameDescription & description, const ASTPtr & to_node, bool is_database, ContextPtr context)
+{
+    if (context->isInternalQuery()
+        || context->getSettingsRef()[Setting::database_and_table_name_matching] != NameMatchMode::Standard
+        || identifierPartQuoteFromAST(to_node) == IdentifierPartQuote::DoubleQuoted)
+        return;
+
+    if (is_database)
+    {
+        String folded_match = DatabaseCatalog::instance().resolveDatabaseNameSpelling(
+            description.to_database_name, IdentifierPartQuote::Unquoted, context);
+        if (folded_match != description.to_database_name && folded_match != description.from_database_name)
+            throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
+                "Database cannot be renamed to {}: the name differs only in character case from existing database {}. "
+                "Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(description.to_database_name), backQuoteIfNeed(folded_match));
+        return;
+    }
+
+    auto database = DatabaseCatalog::instance().tryGetDatabase(description.to_database_name);
+    if (!database)
+        return;
+
+    auto is_sibling = [&](const String & name)
+    {
+        bool is_source = description.to_database_name == description.from_database_name && name == description.from_table_name;
+        return name != description.to_table_name && !is_source;
+    };
+
+    try
+    {
+        auto folded = database->resolveTableName({description.to_table_name, IdentifierPartQuote::Unquoted}, context);
+        const String * sibling = nullptr;
+        if (folded.outcome == FoldedNameIndex::Outcome::Matched && is_sibling(folded.canonical))
+            sibling = &folded.canonical;
+        else if (folded.outcome == FoldedNameIndex::Outcome::Ambiguous)
+        {
+            for (const auto & candidate : folded.candidates)
+            {
+                if (is_sibling(candidate))
+                {
+                    sibling = &candidate;
+                    break;
+                }
+            }
+        }
+        if (sibling)
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS,
+                "Table cannot be renamed to {}: the name differs only in character case from existing table {}. "
+                "Double-quote the new name to rename it anyway",
+                backQuoteIfNeed(description.to_table_name), backQuoteIfNeed(*sibling));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+    }
 }
 
 }
@@ -91,6 +155,7 @@ BlockIO InterpreterRenameQuery::execute()
             description.from_database_name = database_catalog.resolveDatabaseNameSpelling(
                 description.from_database_name, identifierPartQuoteFromAST(elem.from.database), getContext());
             writeCanonicalNameBack(elem.from.database, description.from_database_name);
+            throwIfCaseSiblingDestination(description, elem.to.database, /*is_database=*/ true, getContext());
         }
         else
         {
@@ -121,6 +186,7 @@ BlockIO InterpreterRenameQuery::execute()
                 description.to_database_name = database_catalog.resolveDatabaseNameSpelling(
                     description.to_database_name, quoteForDatabaseNode(elem.to.database), getContext());
                 writeCanonicalNameBack(elem.to.database, description.to_database_name);
+                throwIfCaseSiblingDestination(description, elem.to.table, /*is_database=*/ false, getContext());
             }
         }
 

@@ -90,6 +90,7 @@
 #include <Interpreters/ExternalLoaderXMLConfigRepository.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
+#include <Interpreters/hashDoubleQuotedNames.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
@@ -3729,7 +3730,12 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         }
     }
     auto hash = table_expression->getTreeHash(/*ignore_aliases=*/ true);
-    auto key = toString(hash);
+    /// The AST hash does not see double quotes, which can change the binding of names under `standard`
+    /// matching (e.g. inside the query of `view`), so they get a separate part of the key.
+    String double_quotes_key;
+    if (SipHash double_quotes_hash; updateHashWithDoubleQuotedNames(*table_expression, double_quotes_hash))
+        double_quotes_key = '/' + toString(double_quotes_hash.get128());
+    auto key = toString(hash) + double_quotes_key;
 
     StoragePtr res;
     {
@@ -3926,7 +3932,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         table_function_results[key] = res;
         if (hash != new_hash)
         {
-            key = toString(new_hash);
+            key = toString(new_hash) + double_quotes_key;
             table_function_results[key] = res;
         }
     }
@@ -3939,7 +3945,10 @@ StoragePtr Context::executeTableFunction(
     const ContextPtr & execution_context)
 {
     const auto hash = table_expression->getTreeHash(/*ignore_aliases=*/ true);
-    const auto bare_key = toString(hash);
+    auto bare_key = toString(hash);
+    /// The AST hash does not see double quotes, which can change the binding of names under `standard` matching.
+    if (SipHash double_quotes_hash; updateHashWithDoubleQuotedNames(*table_expression, double_quotes_hash))
+        bare_key += '/' + toString(double_quotes_hash.get128());
     auto key = bare_key;
 
     /// Incorporate a hash of the execution context's changed settings into the cache key.
@@ -9754,10 +9763,15 @@ StorageID Context::tryResolveStorageID(StorageID storage_id, StorageNamespace wh
         return storage_id;
 
     StorageID resolved = StorageID::createEmpty();
+    std::optional<Exception> exc;
     {
         SharedLockGuard lock(mutex);
-        resolved = resolveStorageIDImpl(std::move(storage_id), where, nullptr);
+        resolved = resolveStorageIDImpl(std::move(storage_id), where, &exc);
     }
+    /// An ambiguous name is not an absent one: callers fall back to another namespace (e.g. the
+    /// current database after the temporary tables) on an empty result, which must not happen here.
+    if (exc && exc->code() == ErrorCodes::AMBIGUOUS_IDENTIFIER)
+        throw Exception(*exc);
     if (resolved)
         resolved = DatabaseCatalog::instance().resolveStorageIDNames(std::move(resolved), shared_from_this());
     if (resolved && !resolved.hasUUID() && resolved.database_name != DatabaseCatalog::TEMPORARY_DATABASE)

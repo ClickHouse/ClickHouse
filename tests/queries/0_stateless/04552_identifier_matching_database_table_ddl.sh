@@ -96,9 +96,10 @@ ${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "RENAME
 ${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "SELECT count() FROM ${DB_REN_NEW_FOLDED}.rentab"
 ${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "SELECT count() FROM ${DB_REN_FOLDED}.rentab" 2>&1 | grep -oF 'UNKNOWN_DATABASE' | uniq
 
-# The rename path checks only exact-name existence of the target, so a case-sibling rename is allowed.
-echo '--- standard: RENAME DATABASE to a case sibling of an existing database is allowed'
+# Like `CREATE`, an unquoted new name must not be a case sibling of an existing database; a double-quoted one may.
+echo '--- standard: RENAME DATABASE to a case sibling of an existing database needs a double-quoted name'
 DB_REN_SIB="${CLICKHOUSE_DATABASE}_RenSib"
 ${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${DB_REN_SIB}"
-${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "RENAME DATABASE ${DB_REN_NEW_FOLDED} TO ${CLICKHOUSE_DATABASE}_RENSIB"
+${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "RENAME DATABASE ${DB_REN_NEW_FOLDED} TO ${CLICKHOUSE_DATABASE}_RENSIB" 2>&1 | grep -oF 'DATABASE_ALREADY_EXISTS' | uniq
+${CLICKHOUSE_CLIENT} --database_and_table_name_matching=standard --query "RENAME DATABASE ${DB_REN_NEW_FOLDED} TO \"${CLICKHOUSE_DATABASE}_RENSIB\""
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.databases WHERE lower(name) = lower('${DB_REN_SIB}')"

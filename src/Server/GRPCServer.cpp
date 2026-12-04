@@ -1398,6 +1398,8 @@ namespace
                     name = "_data";
                 auto temporary_id = StorageID::createEmpty();
                 temporary_id.table_name = name;
+                /// The uploaded name is a literal identity, not an SQL reference: match it exactly regardless of `database_and_table_name_matching`.
+                temporary_id.table_name_quote = IdentifierPartQuote::DoubleQuoted;
 
                 /// If such a table does not exist, create it.
                 StoragePtr storage;

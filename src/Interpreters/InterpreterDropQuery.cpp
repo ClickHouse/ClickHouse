@@ -200,7 +200,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     if (query.isTemporary() || table_id.database_name.empty())
     {
         if (context_->tryResolveStorageID(table_id, Context::ResolveExternal))
-            return executeToTemporaryTable(table_id.getTableName(), query.kind);
+            return executeToTemporaryTable(table_id, query.kind);
         /// The implicit current database is canonical already; keep it exact.
         query.setDatabase(table_id.database_name = context_->getCurrentDatabase(), IdentifierPartQuote::DoubleQuoted);
         table_id.database_name_quote = IdentifierPartQuote::DoubleQuoted;
@@ -469,7 +469,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     return {};
 }
 
-BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind)
+BlockIO InterpreterDropQuery::executeToTemporaryTable(const StorageID & table_id, ASTDropQuery::Kind kind)
 {
     /// The guard in `executeToTableImpl` only catches the explicit
     /// `DETACH TEMPORARY TABLE` form (`query.isTemporary()` is true). When a user
@@ -480,7 +480,10 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
 
     auto context_handle = getContext()->hasSessionContext() ? getContext()->getSessionContext() : getContext();
-    auto resolved_id = context_handle->tryResolveStorageID(StorageID("", table_name), Context::ResolveExternal);
+    /// Keep the quote of the name: under `standard` matching it can select one of several case siblings.
+    StorageID temporary_id("", table_id.table_name);
+    temporary_id.table_name_quote = table_id.table_name_quote;
+    auto resolved_id = context_handle->tryResolveStorageID(std::move(temporary_id), Context::ResolveExternal);
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
@@ -494,7 +497,18 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
         }
         else if (kind == ASTDropQuery::Kind::Drop)
         {
-            context_handle->removeExternalTable(table_name);
+            /// The name may have been matched through the ASCII-case-folded namespace, so remove the
+            /// temporary table by its registered name rather than by the spelling of the query.
+            String registered_name = table_id.table_name;
+            for (const auto & [name, storage] : context_handle->getExternalTables())
+            {
+                if (storage->getStorageID().uuid == resolved_id.uuid)
+                {
+                    registered_name = name;
+                    break;
+                }
+            }
+            context_handle->removeExternalTable(registered_name);
         }
     }
 

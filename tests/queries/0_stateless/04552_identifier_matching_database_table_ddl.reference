@@ -41,5 +41,6 @@ differs only in character case
 --- standard: RENAME DATABASE folds the old name, lookups follow the new name
 0
 UNKNOWN_DATABASE
---- standard: RENAME DATABASE to a case sibling of an existing database is allowed
+--- standard: RENAME DATABASE to a case sibling of an existing database needs a double-quoted name
+DATABASE_ALREADY_EXISTS
 2
