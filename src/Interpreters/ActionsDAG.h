@@ -129,15 +129,20 @@ public:
         /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
         /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
         /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
-        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`.
+        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values` and `for_autopr_plan_matching`.
         void updateHash(
             SipHash & hash_state,
             bool build_independent = false,
             const Block * input_header = nullptr,
-            bool with_variable_size_constant_values = true) const;
+            bool with_variable_size_constant_values = true,
+            bool for_autopr_plan_matching = false) const;
         /// What `updateHash` mixes in for this node itself, without its children.
         void updateOwnHash(
-            SipHash & hash_state, bool build_independent, const Block * input_header, bool with_variable_size_constant_values) const;
+            SipHash & hash_state,
+            bool build_independent,
+            const Block * input_header,
+            bool with_variable_size_constant_values,
+            bool for_autopr_plan_matching = false) const;
     };
 
     /// NOTE: std::list is an implementation detail.
@@ -172,10 +177,13 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    UInt64 getOutputIdentity(const std::string & name, const Block * input_header = nullptr) const;
+    /// `for_autopr_plan_matching` is as for `updateHash`.
+    UInt64 getOutputIdentity(
+        const std::string & name, const Block * input_header = nullptr, bool for_autopr_plan_matching = false) const;
     /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
-    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`.
-    UInt64 getComputedOutputsHash(const Block & input_header) const;
+    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `for_autopr_plan_matching` is
+    /// as for `updateHash`.
+    UInt64 getComputedOutputsHash(const Block & input_header, bool for_autopr_plan_matching = false) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 
@@ -655,11 +663,20 @@ public:
     /// which hashes no names of constants: e.g. a heavy scalar subquery over changed data (named
     /// `__getScalar('<hash of the subquery>')`). Meant for keys where a wrong match only costs a worse
     /// estimate, such as the hash-table-stats key.
+    ///
+    /// `for_autopr_plan_matching` is only for automatic parallel replicas matching their single-node plan with their plan
+    /// with parallel replicas, two plans of one query. Such a value is then identified by the column holding it, which
+    /// costs nothing to hash however large the value is. Two DAGs then hash alike only if they share that column, which
+    /// the two plans do for the result of a scalar subquery and not for a value each computes on its own. The address
+    /// means nothing once the query is over, so a key that outlives the query, such as the statistics key, must not use
+    /// it. A lambda is the exception: each plan builds its own, so one is identified by its body and by what it captures,
+    /// each captured value as a constant.
     void updateHash(
         SipHash & hash_state,
         bool build_independent = false,
         const Block * input_header = nullptr,
-        bool with_variable_size_constant_values = true) const;
+        bool with_variable_size_constant_values = true,
+        bool for_autopr_plan_matching = false) const;
 
     friend class QueryPlanOptimizations::TextIndexDAGReplacer;
 
