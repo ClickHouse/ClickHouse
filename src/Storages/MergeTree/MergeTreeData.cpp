@@ -925,6 +925,15 @@ bool MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(const Para
     return false;
 }
 
+MutationCommands MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(const MutationCommands & commands)
+{
+    MutationCommands result;
+    for (const auto & command : commands)
+        if (command.type == MutationCommand::FREEZE_COLUMN_DEFAULT)
+            result.push_back(command);
+    return result;
+}
+
 MergeTreeData::MutationsSnapshotBase::MutationsSnapshotBase(Params params_, MutationCounters counters_, DataPartsVector patches_)
     : params(std::move(params_))
     , counters(std::move(counters_))
@@ -13445,8 +13454,14 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
                 /// A marker is invalidated by a drop of the name the table has now as well.
                 bool marker_dropped = dropped_in_part || conversions.isColumnDropped(column_name, share_nested);
 
-                bool read_in_source = (part_columns.contains(name_in_part) && !dropped_in_part)
-                    || (serialization_infos.isMissingColumn(name_in_part) && !marker_dropped);
+                bool stored_in_source = part_columns.contains(name_in_part) && !dropped_in_part;
+                bool recorded_in_source = serialization_infos.isMissingColumn(name_in_part) && !marker_dropped;
+
+                /// A default frozen by a pending command is not recorded in the part, so the clone would lose it.
+                if (!stored_in_source && !recorded_in_source && conversions.tryGetFrozenDefault(name_in_part))
+                    return true;
+
+                bool read_in_source = stored_in_source || recorded_in_source;
                 bool read_in_clone = part_columns.contains(column_name) || serialization_infos.isMissingColumn(column_name);
 
                 return read_in_source != read_in_clone || (read_in_source && name_in_part != column_name);

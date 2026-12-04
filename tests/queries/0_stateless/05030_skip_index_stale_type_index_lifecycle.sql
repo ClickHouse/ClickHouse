@@ -112,7 +112,8 @@ SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase()
     AND table = 't_sibling_cleared_shadowed' AND active AND column IN ('c', 'a.size0');
 ALTER TABLE t_sibling_cleared_shadowed MODIFY COLUMN c REMOVE TTL SETTINGS alter_sync = 2;
 ALTER TABLE t_sibling_cleared_shadowed MODIFY COLUMN `a.size0` REMOVE TTL SETTINGS alter_sync = 2;
-ALTER TABLE t_sibling_cleared_shadowed MODIFY COLUMN c String DEFAULT 'new' SETTINGS alter_sync = 2;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE t_sibling_cleared_shadowed MODIFY COLUMN c String DEFAULT 'new' SETTINGS alter_sync = 2, freeze_column_defaults_on_alter = 0;
 ALTER TABLE t_sibling_cleared_shadowed ADD INDEX idx_new c TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
 -- Batched as in case 34, `MATERIALIZE INDEX` first.
 SYSTEM STOP MERGES t_sibling_cleared_shadowed;
@@ -147,7 +148,8 @@ SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase()
     AND table = 't_sibling_modified_shadowed' AND active AND column IN ('c', 'a.size0');
 ALTER TABLE t_sibling_modified_shadowed MODIFY COLUMN c REMOVE TTL SETTINGS alter_sync = 2;
 ALTER TABLE t_sibling_modified_shadowed MODIFY COLUMN `a.size0` REMOVE TTL SETTINGS alter_sync = 2;
-ALTER TABLE t_sibling_modified_shadowed MODIFY COLUMN c String DEFAULT 'new' SETTINGS alter_sync = 2;
+-- With `freeze_column_defaults_on_alter = 0` the rows that do not store the column take the new default.
+ALTER TABLE t_sibling_modified_shadowed MODIFY COLUMN c String DEFAULT 'new' SETTINGS alter_sync = 2, freeze_column_defaults_on_alter = 0;
 ALTER TABLE t_sibling_modified_shadowed ADD INDEX idx_new c TYPE set(100) GRANULARITY 1 SETTINGS alter_sync = 2;
 SYSTEM STOP MERGES t_sibling_modified_shadowed;
 ALTER TABLE t_sibling_modified_shadowed MODIFY COLUMN `a.size0` UInt32 SETTINGS mutations_sync = 0, alter_sync = 0;

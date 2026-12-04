@@ -339,7 +339,8 @@ private:
     {
         NameAndTypePair column;
         SerializationPtr serialization;
-        bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool frozen = false; /// not provided by the part, which has a frozen default for it (see `tryGetFrozenColumnDefault`): the type is the frozen one
+        String frozen_default_expression = {}; /// the frozen default expression, empty for the default of the type
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -365,7 +366,10 @@ private:
     /// The same as above but with converted Arrays to subcolumns of Nested.
     NamesAndTypesList converted_requested_columns;
 
-    /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
+    /// One row with the value of a frozen default expression: a deterministic expression that reads no columns.
+    [[nodiscard]] ColumnPtr evaluateFrozenDefaultExpression(const String & column_name, const DataTypePtr & type, const String & default_expression) const;
+
+    /// A requested column that the part omits with a frozen default (see `tryGetFrozenColumnDefault`).
     struct FrozenColumn
     {
         size_t index; /// position in `converted_requested_columns`

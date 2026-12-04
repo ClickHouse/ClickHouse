@@ -23,9 +23,16 @@ NameSet injectRequiredColumns(
 /// Otherwise they are computed by their default expressions.
 bool canReadTextIndexInPart(const AlterConversionsPtr & alter_conversions);
 
-/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
+/// Whether the part omits the column with a frozen default (see `tryGetFrozenColumnDefault`) of a type that has no
+/// subcolumn `subcolumn_name`. `name_in_part` is the name the part knows the column under, `name_in_storage` is its
+/// current name.
+bool isSubcolumnMissingFromFrozenType(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversionsPtr & alter_conversions,
+    const String & name_in_part,
+    const String & name_in_storage,
+    const String & subcolumn_name,
+    bool share_nested_offsets);
 
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 

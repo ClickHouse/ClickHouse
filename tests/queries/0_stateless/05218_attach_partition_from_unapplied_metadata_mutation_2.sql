@@ -108,7 +108,8 @@ ALTER TABLE t_mvclone_mark2_src ADD COLUMN b UInt32;
 ALTER TABLE t_mvclone_mark2_src DETACH PARTITION 1;
 ALTER TABLE t_mvclone_mark2_src DROP COLUMN b;
 ALTER TABLE t_mvclone_mark2_src RENAME COLUMN a TO b;
-ALTER TABLE t_mvclone_mark2_src MODIFY COLUMN b UInt32 DEFAULT 555;
+-- With `freeze_column_defaults_on_alter = 0` no default is frozen for the part, so the marker alone decides what it reads.
+ALTER TABLE t_mvclone_mark2_src MODIFY COLUMN b UInt32 DEFAULT 555 SETTINGS freeze_column_defaults_on_alter = 0;
 ALTER TABLE t_mvclone_mark2_src ATTACH PARTITION 1;
 SYSTEM STOP MERGES t_mvclone_mark2_src;
 

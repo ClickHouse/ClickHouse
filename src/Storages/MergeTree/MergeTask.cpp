@@ -799,6 +799,20 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             else if (state.marker.type_name != marker.type_name)
                 state.has_different_types = true;
             ++state.parts_with_marker;
+
+            /// A frozen default expression is not carried over to the merged part: the merge writes the column with
+            /// the values the expression gives.
+            if (!marker.default_expression.empty())
+                missing_columns_to_materialize.insert(current_name);
+        }
+
+        /// A default frozen by a pending mutation is not recorded in the source part yet, and the merged part may not
+        /// be covered by the mutation anymore (it can get the version of the mutation or of its metadata). The merge
+        /// writes the column with the values the reader fills it with, as it materializes a pending rename.
+        for (const auto & [name_in_part, frozen] : conversions->getFrozenDefaults())
+        {
+            missing_columns_to_materialize.insert(
+                conversions->columnHasNewName(name_in_part) ? conversions->getColumnNewName(name_in_part) : name_in_part);
         }
     }
 

@@ -662,6 +662,8 @@ public:
             /// The lowest metadata version of the patch parts the snapshot is applied with.
             Int64 min_patch_metadata_version = std::numeric_limits<Int64>::max();
             PartitionIdToMinBlockPtr min_part_data_versions = nullptr;
+            /// The mutations above these versions are left out, except for the commands that
+            /// `getCommandsAppliedAboveMaxMutationVersion` returns.
             PartitionIdToMaxBlockPtr max_mutation_versions = nullptr;
             bool need_data_mutations = false;
             bool need_alter_mutations = false;
@@ -673,6 +675,16 @@ public:
         static Int64 getMaxMutationVersionForPartition(const Params & params, const String & partition_id);
 
         static bool needIncludeMutationToSnapshot(const Params & params, const MutationCommands & commands);
+
+        /// The commands of a mutation above `Params::max_mutation_versions` that are applied nevertheless.
+        ///
+        /// A mutation of a part is executed with the current metadata of the table and takes the mutations up to its
+        /// own version. `FREEZE COLUMN DEFAULT` belongs to a change of a default expression that the metadata may
+        /// already contain while the mutation of the command is still above that version. Without the command, the
+        /// mutation would fill a column that the part does not store with the new default, and in `ReplicatedMergeTree`
+        /// its result would also be at the metadata version of the change, which is what the command is applied by,
+        /// so the old default would be lost for the part.
+        static MutationCommands getCommandsAppliedAboveMaxMutationVersion(const MutationCommands & commands);
 
         virtual ~IMutationsSnapshot() = default;
         virtual void addPatches(DataPartsVector patches_) = 0;

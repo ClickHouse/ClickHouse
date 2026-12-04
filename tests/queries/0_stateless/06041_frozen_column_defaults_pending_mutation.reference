@@ -1,0 +1,38 @@
+-- The mutation is not executed
+1	Hello
+2	World
+1
+2
+mutations in progress	1
+-- The default is changed again: the first frozen default wins
+1	Hello
+2	World
+3	Again
+mutations in progress	2
+-- The mutations are executed
+1	Hello
+2	World
+3	Again
+mutations in progress	0
+parts	3	parts that store y	2
+-- The column is renamed
+1	Hello
+2	World
+3	Again
+1	Hello
+2	World
+3	Again
+1	Hello
+2	World
+3	Again
+-- The column cannot be dropped or renamed until the mutation is executed
+1	Hello
+1	Hello
+1	New
+-- The type is changed together with the default, and the column is updated
+1	5	Hello	UInt64
+2	5	Hello	UInt64
+3	6	World	UInt64
+1	11	5	Hello
+2	12	5	Updated
+3	3	6	World

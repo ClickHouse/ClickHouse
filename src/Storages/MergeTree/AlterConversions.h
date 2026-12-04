@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/MapWithMemoryTracking.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
@@ -13,7 +15,8 @@ using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 /// Alter conversions which should be applied on-fly for part.
 /// Built from of the most recent mutation commands for part.
-/// Now ALTER RENAME COLUMN, ALTER UPDATE and ALTER DELETE are applied.
+/// Now ALTER RENAME COLUMN, ALTER DROP COLUMN, ALTER UPDATE and ALTER DELETE are applied,
+/// as well as the freezing of the default of a column whose default expression was changed.
 /// Contains patch parts which should be applied for regular part.
 class AlterConversions : private boost::noncopyable
 {
@@ -45,6 +48,23 @@ public:
     /// Column was dropped by a pending mutation (data in part is stale).
     /// `name` is the name the column has in the part, not in the current metadata.
     [[nodiscard]] bool isColumnDropped(const std::string & name, bool share_nested_offsets = true) const;
+
+    /// The default of a column frozen by a pending `FREEZE COLUMN DEFAULT` command (see
+    /// `MutationCommand::FREEZE_COLUMN_DEFAULT`): the values of the column in the rows of a part that does not store it.
+    struct FrozenDefault
+    {
+        DataTypePtr type;
+        String default_expression; /// Empty for the default of `type`.
+    };
+    using FrozenDefaults = MapWithMemoryTracking<String, FrozenDefault>;
+
+    /// The defaults frozen by pending commands, by the name the column has in the part. When several commands freeze
+    /// the default of a column, the first one wins: its default is the one the rows of the part had before all of
+    /// them. A `DROP COLUMN` or `CLEAR COLUMN` discards the defaults frozen before it, so every default here was
+    /// frozen after the last pending drop of the column. Use `tryGetFrozenColumnDefault` to find out what applies to a
+    /// column of a part.
+    [[nodiscard]] const FrozenDefaults & getFrozenDefaults() const { return frozen_defaults; }
+    [[nodiscard]] const FrozenDefault * tryGetFrozenDefault(const String & name_in_part) const;
 
     static bool isSupportedDataMutation(MutationCommand::Type type);
     static bool isSupportedAlterMutation(MutationCommand::Type type);
@@ -131,6 +151,9 @@ private:
     /// If a column with the same name is re-added, old data in parts should be ignored.
     NameSet dropped_columns;
 
+    /// See `getFrozenDefaults`.
+    FrozenDefaults frozen_defaults;
+
     /// Every name used by a pending `RENAME COLUMN` (both sides) or `DROP COLUMN` command, as written
     /// in the command, before the normalization done for `rename_map` and `dropped_columns`.
     NameSet columns_touched_by_metadata_mutations;
@@ -161,6 +184,23 @@ private:
 };
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
+
+/// The frozen default of a column that a part does not provide: the values of the column in the rows of the part do
+/// not follow the current default expression of the column. The default is either recorded in the part
+/// (`SerializationInfoByName::MissingColumnInfo`) or frozen by a pending mutation that has not recorded it in the part
+/// yet (`AlterConversions::getFrozenDefaults`).
+///
+/// The caller has established that the column is not read from the files of the part: the part does not store it, or
+/// a pending mutation drops what it stores. `name_in_part` is the name the part knows the column under (before the
+/// pending renames), `name_in_storage` is its current name. `alter_conversions` may be null.
+/// With `with_pending_freezes` unset, only a default recorded in the part is returned.
+std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefault(
+    const SerializationInfoByName & serialization_infos,
+    const AlterConversions * alter_conversions,
+    const String & name_in_part,
+    const String & name_in_storage,
+    bool share_nested_offsets,
+    bool with_pending_freezes = true);
 
 struct MutationCounters
 {

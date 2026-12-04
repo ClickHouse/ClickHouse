@@ -254,7 +254,14 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
     for (const auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
+        if (command_ast->type == ASTAlterCommand::FREEZE_COLUMN_DEFAULT)
+        {
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "`FREEZE COLUMN DEFAULT` is an internal command of the mutation created by `ALTER TABLE ... MODIFY COLUMN` "
+                "when it changes the default expression of a column (see the setting `freeze_column_defaults_on_alter`). "
+                "It cannot be used in a query");
+        }
+        else if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
         {
             segments_holder.take<ExecuteCommands>().push_back(command_ast);
         }
@@ -1067,6 +1074,12 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         case ASTAlterCommand::MATERIALIZE_COLUMN:
         {
             required_access.emplace_back(AccessType::ALTER_MATERIALIZE_COLUMN, database, table);
+            break;
+        }
+        case ASTAlterCommand::FREEZE_COLUMN_DEFAULT:
+        {
+            /// An internal command of mutations, a query with it is rejected (see `parseAlterCommandSegments`).
+            required_access.emplace_back(AccessType::ALTER_MODIFY_COLUMN, database, table, column_name_from_col_decl());
             break;
         }
         case ASTAlterCommand::MODIFY_ORDER_BY:

@@ -243,6 +243,19 @@ std::optional<MutationCommand> MutationCommand::parse(
         res.column_name = getIdentifierName(command.column);
         return res;
     }
+    if (command.type == ASTAlterCommand::FREEZE_COLUMN_DEFAULT)
+    {
+        const auto & frozen_column = command.col_decl->as<ASTColumnDeclaration &>();
+        if (!frozen_column.getType())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "FREEZE COLUMN DEFAULT mutation command doesn't specify type: {}", command.formatForErrorMessage());
+
+        res.type = FREEZE_COLUMN_DEFAULT;
+        res.column_name = frozen_column.name;
+        res.data_type = DataTypeFactory::instance().get(frozen_column.getType());
+        if (auto default_expression = frozen_column.getDefaultExpression())
+            res.default_expression = default_expression->formatWithSecretsOneLine();
+        return res;
+    }
     /// MODIFY COLUMN x REMOVE MATERIALIZED/RESET SETTING/MODIFY SETTING is a valid alter command, but doesn't have any specified column type,
     /// thus no mutation is needed
     if (parse_alter_commands && command.type == ASTAlterCommand::MODIFY_COLUMN && command.remove_property.empty()

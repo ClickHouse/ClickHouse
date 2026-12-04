@@ -2,11 +2,13 @@
 
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/ParserDataType.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/ParserRefreshStrategy.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -92,6 +94,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_fetch_partition(Keyword::FETCH_PARTITION);
     ParserKeyword s_fetch_part(Keyword::FETCH_PART);
     ParserKeyword s_replace_partition(Keyword::REPLACE_PARTITION);
+    ParserKeyword s_freeze_column_default(Keyword::FREEZE_COLUMN_DEFAULT);
     ParserKeyword s_freeze(Keyword::FREEZE);
     ParserKeyword s_unfreeze(Keyword::UNFREEZE);
     ParserKeyword s_unlock_snapshot(Keyword::UNLOCK_SNAPSHOT);
@@ -715,6 +718,35 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
                 command->part = true;
                 command->type = ASTAlterCommand::FETCH_PARTITION;
+            }
+            else if (s_freeze_column_default.ignore(pos, expected))
+            {
+                /// An internal command of a mutation (see `MutationCommand::FREEZE_COLUMN_DEFAULT`):
+                /// FREEZE COLUMN DEFAULT name type [DEFAULT expr]
+                ASTPtr frozen_column_name;
+                if (!parser_name.parse(pos, frozen_column_name, expected))
+                    return false;
+
+                auto frozen_column = make_intrusive<ASTColumnDeclaration>();
+                if (!tryGetIdentifierNameInto(frozen_column_name, frozen_column->name))
+                    return false;
+
+                ASTPtr frozen_type;
+                if (!ParserDataType().parse(pos, frozen_type, expected))
+                    return false;
+                frozen_column->setType(std::move(frozen_type));
+
+                if (ParserKeyword(Keyword::DEFAULT).ignore(pos, expected))
+                {
+                    ASTPtr frozen_expression;
+                    if (!ParserExpression().parse(pos, frozen_expression, expected))
+                        return false;
+                    frozen_column->default_specifier = ColumnDefaultSpecifier::Default;
+                    frozen_column->setDefaultExpression(std::move(frozen_expression));
+                }
+
+                command_col_decl = std::move(frozen_column);
+                command->type = ASTAlterCommand::FREEZE_COLUMN_DEFAULT;
             }
             else if (s_freeze.ignore(pos, expected))
             {
@@ -1385,7 +1417,8 @@ When planning an `ALTER TABLE`, distinguish a metadata change from the work requ
 | `ADD COLUMN` | No rewrite; old parts supply the default value at read time. | Metadata wait follows `alter_sync`. | Metadata size and replica availability. |
 | `RENAME COLUMN` | No row rewrite, but it is an ordering barrier after earlier mutations. | Metadata wait follows `alter_sync`. | Earlier mutations and replica availability. |
 | `DROP COLUMN` | Removes column files; this is not purely a metadata change. | Metadata and mutation ordering apply. | Number and size of column files. |
-| `MODIFY COLUMN` default, comment, or representation-preserving type | No immediate rewrite. | Metadata wait follows `alter_sync`. | Metadata size and replica availability. |
+| `MODIFY COLUMN` comment or representation-preserving type | No immediate rewrite. | Metadata wait follows `alter_sync`. | Metadata size and replica availability. |
+| `MODIFY COLUMN` default expression | In `MergeTree` tables, a mutation records the previous default in the parts that do not store the column, without writing the column (parts in the `Compact` format are rewritten). No rewrite with `freeze_column_defaults_on_alter = 0`. | Wait behavior follows `alter_sync`. | Number of parts, and bytes of the `Compact` parts that do not store the column. |
 | Other `MODIFY COLUMN` type changes | A `READ_COLUMN` mutation rewrites the affected column in existing parts. | Wait behavior follows `alter_sync` (default `1`; Cloud default `0`). | Affected parts and bytes, conversion cost, and background load. |
 | `UPDATE`, `DELETE`, and `MATERIALIZE ...` | Background mutations rewrite affected parts. | Asynchronous by default; `mutations_sync` controls waiting. | Affected parts and bytes, and background load. |
 
@@ -1623,7 +1656,29 @@ For examples of column-level settings modifying, see [Column-level Settings](/re
 
 If the `IF EXISTS` clause is specified, the query won't return an error if the column does not exist.
 
-When changing the type, values are converted as if the [toType](/reference/functions/regular-functions/type-conversion-functions) functions were applied to them. If only the default expression is changed, the query changes metadata only.
+When changing the type, values are converted as if the [toType](/reference/functions/regular-functions/type-conversion-functions) functions were applied to them.
+
+Changing the default expression does not change the values of the rows that already exist. A data part written before the column was added does not store the column, and its rows take the values of the column from the default expression when they are read. When the `DEFAULT` or `MATERIALIZED` expression of a column in a `MergeTree` table is changed or removed, the query creates a mutation that records the previous default in every such part, so that only the rows inserted after the query get the new default:
+
+```sql
+CREATE TABLE test (x UInt8) ENGINE = MergeTree ORDER BY x;
+INSERT INTO test VALUES (1);
+ALTER TABLE test ADD COLUMN y String DEFAULT 'Hello';
+ALTER TABLE test MODIFY COLUMN y DEFAULT 'World';
+INSERT INTO test (x) VALUES (2);
+SELECT * FROM test ORDER BY x;
+```
+
+```text
+┌─x─┬─y─────┐
+│ 1 │ Hello │
+│ 2 │ World │
+└───┴───────┘
+```
+
+The mutation does not write the column: it updates the metadata of the parts, and a later merge writes the recorded values. The previous default is recorded if it is the default value of the data type or a deterministic expression that does not read other columns, and the column is not a part of a `Nested` data structure. Otherwise, and when the setting `freeze_column_defaults_on_alter` is disabled, the query changes metadata only, and the rows that do not store the column follow the new default expression. To write the values of the current default expression to all parts explicitly, use [MATERIALIZE COLUMN](#materialize-column) before changing the default.
+
+Like other [mutations](/reference/statements/alter/index#mutations), this one applies to the parts that the table has when the query is executed. A part that is detached at that time, or is attached to the table before the mutation has processed it, gets no record, and its rows that do not store the column follow the default expression that the table has when they are read. ClickHouse versions older than 26.12 can read neither the mutation nor the parts with a recorded default expression, see the description of `freeze_column_defaults_on_alter`.
 
 Example:
 
@@ -1763,6 +1818,7 @@ For columns with a new or updated `MATERIALIZED` value expression, all existing 
 For columns with a new or updated `DEFAULT` value expression, the behavior depends on the ClickHouse version:
 - In ClickHouse < v24.2, all existing rows are rewritten.
 - ClickHouse >= v24.2 distinguishes if a row value in a column with `DEFAULT` value expression was explicitly specified when it was inserted, or not, i.e. calculated from the `DEFAULT` value expression. If the value was explicitly specified, ClickHouse keeps it as is. If the value was calculated, ClickHouse changes it to the new or updated `MATERIALIZED` value expression.
+- In ClickHouse >= v26.12, an update of the `DEFAULT` value expression in a `MergeTree` table records the previous default for the calculated values (see [MODIFY COLUMN](#modify-column)), and ClickHouse keeps these values as is as well: `MATERIALIZE COLUMN` writes the recorded values. The values for which nothing is recorded are changed to the current `DEFAULT` value expression. These are the values calculated from the expression that the column was added with, and all calculated values if the expression was updated with the setting `freeze_column_defaults_on_alter` disabled.
 
 Syntax:
 

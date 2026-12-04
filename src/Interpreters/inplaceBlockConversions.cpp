@@ -807,6 +807,13 @@ static bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & c
     return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return callsNonDeterministicFunction(*child, context); });
 }
 
+bool isNonDeterministicDefaultExpression(const ASTPtr & expression, ContextPtr context)
+{
+    auto context_for_defaults = Context::createCopy(context);
+    enableAllExperimentalSettings(context_for_defaults);
+    return callsNonDeterministicFunction(*expression, context_for_defaults);
+}
+
 NameSet getNonDeterministicDefaults(
     const Names & column_names,
     const ColumnsDescription & columns,

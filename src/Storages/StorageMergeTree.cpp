@@ -5043,10 +5043,20 @@ MergeTreeData::MutationsSnapshotPtr StorageMergeTree::getMutationsSnapshot(const
     {
         /// Copy a pointer to all commands to avoid extracting and copying them.
         /// Required commands will be copied later only for specific parts.
-        if (version <= max_mutation_version && MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(params, *entry.commands))
+        if (version <= max_mutation_version)
         {
-            mutations_snapshot.emplace(version, entry.commands);
-            incrementMutationsCounters(mutations_snapshot_counters, *entry.commands);
+            if (MergeTreeData::IMutationsSnapshot::needIncludeMutationToSnapshot(params, *entry.commands))
+            {
+                mutations_snapshot.emplace(version, entry.commands);
+                incrementMutationsCounters(mutations_snapshot_counters, *entry.commands);
+            }
+        }
+        else if (auto commands_above_max_version = MergeTreeData::IMutationsSnapshot::getCommandsAppliedAboveMaxMutationVersion(*entry.commands);
+                 !commands_above_max_version.empty())
+        {
+            /// The other commands of the mutation must not be applied to the parts, so the snapshot gets a copy without them.
+            incrementMutationsCounters(mutations_snapshot_counters, commands_above_max_version);
+            mutations_snapshot.emplace(version, std::make_shared<const MutationCommands>(std::move(commands_above_max_version)));
         }
     }
 

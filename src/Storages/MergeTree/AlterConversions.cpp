@@ -184,7 +184,44 @@ bool AlterConversions::isSupportedAlterMutation(MutationCommand::Type type)
 bool AlterConversions::isSupportedMetadataMutation(MutationCommand::Type type)
 {
     return type == MutationCommand::RENAME_COLUMN
-        || type == MutationCommand::DROP_COLUMN;
+        || type == MutationCommand::DROP_COLUMN
+        || type == MutationCommand::FREEZE_COLUMN_DEFAULT;
+}
+
+const AlterConversions::FrozenDefault * AlterConversions::tryGetFrozenDefault(const String & name_in_part) const
+{
+    auto it = frozen_defaults.find(name_in_part);
+    return it == frozen_defaults.end() ? nullptr : &it->second;
+}
+
+std::optional<SerializationInfoByName::MissingColumnInfo> tryGetFrozenColumnDefault(
+    const SerializationInfoByName & serialization_infos,
+    const AlterConversions * alter_conversions,
+    const String & name_in_part,
+    const String & name_in_storage,
+    bool share_nested_offsets,
+    bool with_pending_freezes)
+{
+    /// DROP/CLEAR invalidates both the physical and the current name; such a column does not take the default the part records.
+    const bool dropped = alter_conversions
+        && (alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)
+            || alter_conversions->isColumnDropped(name_in_storage, share_nested_offsets));
+
+    if (!dropped)
+    {
+        /// The default recorded in the part was frozen before every pending command.
+        if (const auto * recorded = serialization_infos.getMissingColumnInfo(name_in_part); recorded && !recorded->type_name.empty())
+            return *recorded;
+    }
+
+    /// A default frozen by a pending command was frozen after the last pending drop of the column.
+    if (alter_conversions && with_pending_freezes)
+    {
+        if (const auto * frozen = alter_conversions->tryGetFrozenDefault(name_in_part))
+            return SerializationInfoByName::MissingColumnInfo{name_in_part, frozen->type->getName(), frozen->default_expression};
+    }
+
+    return {};
 }
 
 void AlterConversions::addUpdatedColumns(const MutationCommand & command, NameSet & updated_columns)
@@ -259,7 +296,25 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
 
         /// The reader returns the replacement column's defaults instead of the stored values.
         value_updated_columns.insert(dropped_column_name);
+
+        /// The defaults frozen before the drop belong to the dropped column, the elements of a dropped `Nested` included.
+        const String nested_prefix = dropped_column_name + ".";
+        std::erase_if(frozen_defaults, [&](const auto & frozen)
+        {
+            return frozen.first == dropped_column_name || frozen.first.starts_with(nested_prefix);
+        });
+
         dropped_columns.emplace(std::move(dropped_column_name));
+    }
+    else if (command.type == FREEZE_COLUMN_DEFAULT)
+    {
+        /// The part knows the column under the name it had before the pending renames.
+        String name_in_part = command.column_name;
+        if (isColumnRenamed(name_in_part))
+            name_in_part = getColumnOldName(name_in_part);
+
+        /// The first frozen default wins: it is the one the rows of the part had before all the commands.
+        frozen_defaults.try_emplace(std::move(name_in_part), FrozenDefault{command.data_type, command.default_expression});
     }
     else if (command.type == READ_COLUMN)
     {

@@ -16,6 +16,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/escapeForFileName.h>
@@ -31,6 +32,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Databases/enableAllExperimentalSettings.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 
 namespace DB
@@ -90,26 +93,30 @@ IMergeTreeReader::IMergeTreeReader(
     columns_to_read.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
-    const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
-        /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
-        const bool dropped = alter_conversions
-            && (alter_conversions->isColumnDropped(column_to_read.getNameInStorage(), share_nested_offsets_setting)
-                || alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested_offsets_setting));
-        if (column_and_serialization_in_part.frozen && !dropped)
+        if (column_and_serialization_in_part.frozen)
         {
-            /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A marker stands for
-            /// `insert(getDefault())`, the value the writer checks before skipping; for `JSON` it differs from
-            /// `createColumnConstWithDefaultValue`.
+            /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A frozen default of
+            /// the type stands for `insert(getDefault())`, the value the writer checks before skipping; for `JSON` it
+            /// differs from `createColumnConstWithDefaultValue`. A frozen default expression is a constant.
             const auto & frozen_type = column_to_read.getTypeInStorage();
-            auto default_value = frozen_type->createColumn();
-            default_value->insert(frozen_type->getDefault());
-            ColumnPtr default_row = std::move(default_value);
+            ColumnPtr default_row;
+            if (column_and_serialization_in_part.frozen_default_expression.empty())
+            {
+                auto default_value = frozen_type->createColumn();
+                default_value->insert(frozen_type->getDefault());
+                default_row = std::move(default_value);
+            }
+            else
+            {
+                default_row = evaluateFrozenDefaultExpression(
+                    column_to_read.getNameInStorage(), frozen_type, column_and_serialization_in_part.frozen_default_expression);
+            }
             if (column_to_read.isSubcolumn())
                 default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
             frozen_columns.push_back(
@@ -374,6 +381,38 @@ ContextPtr IMergeTreeReader::createContextForDefaultExpressions() const
     return context_copy;
 }
 
+ColumnPtr IMergeTreeReader::evaluateFrozenDefaultExpression(
+    const String & column_name, const DataTypePtr & type, const String & default_expression) const
+{
+    ParserExpression parser;
+    auto expression = parseQuery(
+        parser, default_expression.data(), default_expression.data() + default_expression.size(),
+        "frozen default expression", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+
+    /// Evaluated as the default expression of a column of the frozen type, so the result is converted to the frozen
+    /// type as it is for any default expression.
+    ColumnDescription column(column_name, type);
+    column.default_desc.kind = ColumnDefaultKind::Default;
+    column.default_desc.expression = std::move(expression);
+
+    ColumnsDescription columns;
+    columns.add(std::move(column));
+
+    /// The expression is analyzed against the columns of a block, and there must be at least one. The expression reads
+    /// none, so the only column is a placeholder, whose single row is the row the expression is evaluated for.
+    auto placeholder_type = std::make_shared<DataTypeUInt8>();
+    Block block{{placeholder_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst(), placeholder_type, column_name + "_placeholder"}};
+
+    auto context = createContextForDefaultExpressions();
+    auto dag = DB::evaluateMissingDefaults(block, NamesAndTypesList{{column_name, type}}, columns, context);
+    if (!dag)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No actions to evaluate the frozen default expression of column {}", column_name);
+
+    ExpressionActions actions(std::move(*dag), ExpressionActionsSettings(context->getSettingsRef()));
+    actions.execute(block);
+    return block.getByName(column_name).column->convertToFullColumnIfConst();
+}
+
 ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions() const
 {
     auto combined_columns = storage_snapshot->metadata->getColumns();
@@ -613,25 +652,36 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second);
 
     const auto & infos = data_part_info_for_read->getSerializationInfos();
+    const bool share_nested_offsets = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
 
-    if (!column_in_part)
+    /// A projection part has a fake data version, which makes every mutation look pending for it (see
+    /// `isColumnDroppedByPendingMutation`): the commands of the mutations are not applied to it.
+    const bool is_projection_part = data_part_info_for_read->isProjectionPart();
+
+    /// What the part stores for a column that a pending mutation drops is stale and is not read.
+    const bool dropped_in_part = column_in_part && !is_projection_part && alter_conversions
+        && alter_conversions->isColumnDropped(column_in_part->getNameInStorage(), share_nested_offsets);
+
+    if (!column_in_part || dropped_in_part)
     {
-        DataTypePtr type_in_part = required_column.getTypeInStorage();
-        DataTypePtr requested_type_in_part = required_column.type;
-        bool frozen = false;
-        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+        /// A subcolumn the frozen type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
+        const auto frozen_default = tryGetFrozenColumnDefault(
+            infos, alter_conversions.get(), name_pair.first, required_column.getNameInStorage(), share_nested_offsets,
+            /*with_pending_freezes=*/ !is_projection_part);
+
+        DataTypePtr frozen_type = frozen_default ? DataTypeFactory::instance().get(frozen_default->type_name) : nullptr;
+        if (frozen_type && (name_pair.second.empty() || frozen_type->tryGetSubcolumnType(name_pair.second)))
         {
-            type_in_part = DataTypeFactory::instance().get(missing->type_name);
-            requested_type_in_part = name_pair.second.empty()
-                ? type_in_part
-                : type_in_part->getSubcolumnType(name_pair.second);
-            frozen = true;
+            DataTypePtr requested_frozen_type = name_pair.second.empty() ? frozen_type : frozen_type->getSubcolumnType(name_pair.second);
+            NameAndTypePair frozen_column{name_pair.first, name_pair.second, frozen_type, requested_frozen_type};
+            return {frozen_column, IDataType::getSerialization(frozen_column), true, frozen_default->default_expression};
         }
 
-        NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen};
+        if (!column_in_part)
+        {
+            NameAndTypePair missed_column{name_pair.first, name_pair.second, required_column.getTypeInStorage(), required_column.type};
+            return {missed_column, IDataType::getSerialization(missed_column)};
+        }
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
