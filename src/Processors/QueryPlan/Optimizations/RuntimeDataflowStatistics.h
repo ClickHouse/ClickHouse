@@ -179,6 +179,8 @@ struct RuntimeDataflowStatisticsBlock
 
     /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`.
     std::atomic_size_t read_ranges{0};
+    /// A sweep is freeing them meanwhile, so the readers go on appending rather than wait for it.
+    std::atomic_bool sweeping_read_ranges{false};
 
     /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`, see
     /// `ReadRangesRegistry`. Locked before the mutexes of a registry.

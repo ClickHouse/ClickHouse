@@ -505,7 +505,8 @@ void ReadRangesRegistry::charge(size_t num_ranges)
 
 bool ReadRangesRegistry::overLimit() const
 {
-    return block->max_counted_ranges && block->read_ranges.load(std::memory_order_relaxed) > block->max_counted_ranges;
+    return block->max_counted_ranges && !block->sweeping_read_ranges.load(std::memory_order_relaxed)
+        && block->read_ranges.load(std::memory_order_relaxed) > block->max_counted_ranges;
 }
 
 void ReadRangesRegistry::countAllAndFree()
@@ -516,8 +517,10 @@ void ReadRangesRegistry::countAllAndFree()
         return;
 
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
+    block->sweeping_read_ranges.store(true, std::memory_order_relaxed);
     for (auto * registry : block->read_ranges_registries)
         registry->countAndFree();
+    block->sweeping_read_ranges.store(false, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)
