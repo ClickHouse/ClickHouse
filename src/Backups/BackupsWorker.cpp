@@ -500,10 +500,10 @@ struct BackupsWorker::BackupStarter
                 "backup_use_packed_format is not supported with deduplicate_files=0");
 
 #if CLICKHOUSE_CLOUD
-        /// A resumable `BACKUP FROM SNAPSHOT` writes its entries in batches, and every batch would write all packs again.
-        if (backup_settings.backup_use_packed_format && backup_context->getSettingsRef()[Setting::resumable_backup_from_snapshot])
+        /// Covers the resumable `BACKUP FROM SNAPSHOT` too, which would write all packs again in every batch.
+        if (backup_settings.backup_use_packed_format && backup_settings.base_snapshot_info)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "backup_use_packed_format is not supported with resumable `BACKUP FROM SNAPSHOT`");
+                "backup_use_packed_format is not supported with `BACKUP FROM SNAPSHOT`");
 #endif
 
         if (!backup_settings.backup_uuid)

@@ -123,7 +123,7 @@ struct BackupSettings
     std::optional<size_t> data_file_name_prefix_length;
 
     /// Experimental: bundle small backup files into larger pack objects to cut the object count. Not supported with
-    /// archives, ON CLUSTER, lightweight snapshots or deduplicate_files=0.
+    /// archives, ON CLUSTER, lightweight snapshots, BACKUP FROM SNAPSHOT or deduplicate_files=0.
     bool backup_use_packed_format = false;
 
     /// Upper bound on the size of one pack object, its index included.
