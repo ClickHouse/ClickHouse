@@ -9,6 +9,10 @@ top_k_stats_asc_off	0	0
 top_k_stats_asc_on	1	1
 top_k_stats_desc_off	0	0
 top_k_stats_desc_on	1	1
+cached	[7999,7998,7997,7996,7995]
+cached	[7999,7998,7997,7996,7995]
+top_k_stats_cache_first	8
+top_k_stats_cache_second	1
 deleted	[7997,7996,7995,7994,7993]
 deleted	[7997,7996,7995,7994,7993]
 patched	[100000,7997,7996,7995,7994]

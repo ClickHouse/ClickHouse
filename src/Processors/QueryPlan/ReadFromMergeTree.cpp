@@ -6571,8 +6571,17 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         && !isParallelReadingFromReplicas()
         && !anyInTypeTree(*top_k_filter_info->data_type, [](const IDataType & type) { return type.isNullable() || isFloat(type); }))
     {
+        /// A skipped part has all its rows beyond the threshold, so the `__topKFilter` of the PREWHERE would have dropped them too.
+        std::optional<std::pair<UInt64, String>> query_condition_cache_condition;
+        if (!query_info.row_level_filter && MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(query_info.prewhere_info, reader_settings))
+            query_condition_cache_condition = MergeTreeSelectProcessor::getPrewhereConditionForQueryConditionCache(query_info.prewhere_info, reader_settings);
+
         top_k_part_bounds = std::make_shared<TopKPartBounds>(
-            top_k_filter_info->column_name, top_k_filter_info->data_type, top_k_filter_info->threshold_tracker, result.parts_with_ranges);
+            top_k_filter_info->column_name,
+            top_k_filter_info->data_type,
+            top_k_filter_info->threshold_tracker,
+            std::move(query_condition_cache_condition),
+            result.parts_with_ranges);
     }
 
     /// Use a callback to isolate MergeTreeReader from JoinRuntimeFilter. The global row index descriptors get a predicate

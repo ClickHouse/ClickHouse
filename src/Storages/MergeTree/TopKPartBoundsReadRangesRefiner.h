@@ -23,7 +23,12 @@ using MergeTreeIndexBuildContextPtr = std::shared_ptr<MergeTreeIndexBuildContext
 /// the minimum for `ORDER BY ... ASC`, the maximum for `DESC`.
 struct TopKPartBounds
 {
-    TopKPartBounds(String column_name_, DataTypePtr column_type_, TopKThresholdTrackerPtr threshold_tracker_, const RangesInDataParts & parts);
+    TopKPartBounds(
+        String column_name_,
+        DataTypePtr column_type_,
+        TopKThresholdTrackerPtr threshold_tracker_,
+        std::optional<std::pair<UInt64, String>> query_condition_cache_condition_,
+        const RangesInDataParts & parts);
 
     /// Nullopt if the statistics of the part do not bound the column. Reads them from disk only if `load` is set.
     std::optional<Field> getBound(const IMergeTreeDataPart & part, bool load) const;
@@ -35,6 +40,9 @@ struct TopKPartBounds
     const DataTypePtr column_type;
     const TopKThresholdTrackerPtr threshold_tracker;
     const int direction;
+
+    /// The PREWHERE condition of the read in the query condition cache, if it holds the `__topKFilter` that drops all rows of a skipped part.
+    const std::optional<std::pair<UInt64, String>> query_condition_cache_condition;
 
     /// The bounds from the statistics that were in memory at planning, keyed by `part_index_in_query`.
     UnorderedMapWithMemoryTracking<size_t, Field> bounds;

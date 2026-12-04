@@ -1,3 +1,5 @@
+-- Tags: no-parallel
+-- Tag no-parallel: a repeated read relies on the entries the first one wrote to the server-wide query condition cache, which other tests clear
 -- `ORDER BY ... LIMIT` reads the parts with the best column statistics first and skips the parts whose
 -- statistics show that all their rows lie beyond the top-K threshold. The result must not change.
 
@@ -52,6 +54,19 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, read_rows < 8000, ProfileEvents['TopKGranulesSkippedByStatistics'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('top_k_stats_desc_on', 'top_k_stats_desc_off', 'top_k_stats_asc_on', 'top_k_stats_asc_off') AND event_date >= yesterday()
+ORDER BY log_comment;
+
+-- The skipped parts are recorded in the query condition cache, so a repeated read does not even select them.
+SELECT 'cached', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1, log_comment = 'top_k_stats_cache_first';
+SELECT 'cached', arrayReverseSort(groupArray(toUInt32(ts))) FROM (SELECT ts FROM t_top_k_stats WHERE s != '' ORDER BY ts DESC LIMIT 5)
+SETTINGS max_threads = 1, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1, log_comment = 'top_k_stats_cache_second';
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT log_comment, ProfileEvents['SelectedParts']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('top_k_stats_cache_first', 'top_k_stats_cache_second') AND event_date >= yesterday()
 ORDER BY log_comment;
 
 SYSTEM START MERGES t_top_k_stats;

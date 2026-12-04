@@ -1,6 +1,8 @@
 #include <Storages/MergeTree/TopKPartBoundsReadRangesRefiner.h>
 
 #include <Common/ProfileEvents.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
+#include <Interpreters/Context.h>
 #include <DataTypes/IDataType.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -19,11 +21,16 @@ namespace DB
 {
 
 TopKPartBounds::TopKPartBounds(
-    String column_name_, DataTypePtr column_type_, TopKThresholdTrackerPtr threshold_tracker_, const RangesInDataParts & parts)
+    String column_name_,
+    DataTypePtr column_type_,
+    TopKThresholdTrackerPtr threshold_tracker_,
+    std::optional<std::pair<UInt64, String>> query_condition_cache_condition_,
+    const RangesInDataParts & parts)
     : column_name(std::move(column_name_))
     , column_type(std::move(column_type_))
     , threshold_tracker(std::move(threshold_tracker_))
     , direction(threshold_tracker->getDirection())
+    , query_condition_cache_condition(std::move(query_condition_cache_condition_))
 {
     for (const auto & part : parts)
         if (auto bound = getBound(*part.data_part, /*load=*/ false))
@@ -96,6 +103,22 @@ MarkRanges TopKPartBoundsReadRangesRefiner::refine(const MergeTreeReadTaskInfo &
     {
         const size_t dropped_marks = ranges.getNumberOfMarks();
         ProfileEvents::increment(ProfileEvents::TopKGranulesSkippedByStatistics, dropped_marks);
+
+        /// Recorded as a read would record them, so that the next read with the same plan does not plan the part at all.
+        auto data_part = info.data_part_info->getDataPart();
+        auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+        if (part_bounds->query_condition_cache_condition && data_part && query_condition_cache && dropped_marks != 0)
+        {
+            const auto & index_granularity = info.data_part_info->getIndexGranularity();
+            query_condition_cache->write(
+                data_part->storage.getStorageID().uuid,
+                info.data_part_info->getPartName(),
+                part_bounds->query_condition_cache_condition->first,
+                part_bounds->query_condition_cache_condition->second,
+                ranges,
+                index_granularity.getMarksCount(),
+                index_granularity.hasFinalMark());
+        }
 
         /// Dropped marks never reach `MergeTreeIndexBuildContext::getPreparedIndexReadResult`, which releases the part's index read result.
         if (index_build_context && dropped_marks != 0)
