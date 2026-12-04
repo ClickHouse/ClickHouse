@@ -15,6 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CLIENT_OUT="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_teardown_pager.out"
 CLIENT_ERR="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_teardown_pager.err"
+PAGER_EOF="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_teardown_pager.eof"
 
 CLIENT=""
 
@@ -22,16 +23,20 @@ cleanup()
 {
     [ -n "$CLIENT" ] && kill -9 "$CLIENT" 2>/dev/null
     wait 2>/dev/null
-    rm -f "$CLIENT_OUT" "$CLIENT_ERR"
+    rm -f "$CLIENT_OUT" "$CLIENT_ERR" "$PAGER_EOF"
 }
 trap cleanup EXIT
 
 QUERY_ID="${CLICKHOUSE_DATABASE}_cancel_teardown_pager"
 
-# The pager never exits on its own and never reads its input, so the client is parked in the pager
-# wait of the teardown as soon as the result has been formatted. The query is long enough that the
+rm -f "$PAGER_EOF"
+
+# The pager drains its input until the client closes it, which happens only in the teardown right
+# before the pager wait, records that, and then never exits, so the client is parked in the pager
+# wait of the teardown as soon as the result has been formatted. `exec` makes `sleep` the pager
+# process itself, so the client terminates it in the end. The query is long enough that the
 # polling below cannot miss its running state even when every poll is slow under sanitizers.
-$CLICKHOUSE_CLIENT --pager 'sleep 1000' \
+$CLICKHOUSE_CLIENT --pager "cat > /dev/null; touch '$PAGER_EOF'; exec sleep 1000" \
     --partial_result_on_first_cancel=1 --query_id="$QUERY_ID" \
     --query "SELECT sleep(1) FROM numbers(15) SETTINGS max_block_size = 1, max_threads = 1" \
     > "$CLIENT_OUT" 2> "$CLIENT_ERR" &
@@ -66,19 +71,20 @@ then
     exit 0
 fi
 
-# Then wait for it to disappear: the client is now past the receive loop and inside the teardown,
-# waiting for the pager. It cannot have exited, because the pager keeps running. Only an explicit 0
-# counts: a failed poll must not be mistaken for the query being over, or the Ctrl+C below would be
-# sent while the query is still running and would only request the partial result.
+# Then wait until the client has closed the pager input: it is now past the receive loop and inside
+# the teardown, waiting for the pager. It cannot have exited, because the pager keeps running. The
+# query disappearing from `system.processes` is not enough: a slow client may not have received the
+# end of the result yet, and a Ctrl+C in the receive loop would only request the partial result.
 in_teardown=0
-for _ in {0..240}
+for _ in {0..1200}
 do
-    if [ "$(running_count)" = "0" ]
+    if [ -e "$PAGER_EOF" ]
     then
         in_teardown=1
         break
     fi
-    sleep 0.5
+    kill -0 "$CLIENT" 2>/dev/null || break
+    sleep 0.1
 done
 
 if [ "$in_teardown" -ne 1 ]
