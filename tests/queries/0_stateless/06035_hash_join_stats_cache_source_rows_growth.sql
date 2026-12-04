@@ -30,5 +30,11 @@ SELECT 'after a run: the 11000 rows, so t_dim is the build side';
 SELECT countIf(explain LIKE '%t_fact[cache~6000]%'), countIf(explain LIKE '%⋈ t_dim[%')
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count(), sum(v) FROM t_dim JOIN t_fact ON t_dim.k = t_fact.k);
 
+INSERT INTO t_fact SELECT number % 100, number FROM numbers(9000);
+
+SELECT 'grown to 20000 rows, no run: the stored 11000 rows, below the table estimate';
+SELECT countIf(explain LIKE '%t_fact[cache~11000]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count(), sum(v) FROM t_dim JOIN t_fact ON t_dim.k = t_fact.k);
+
 DROP TABLE t_dim;
 DROP TABLE t_fact;
