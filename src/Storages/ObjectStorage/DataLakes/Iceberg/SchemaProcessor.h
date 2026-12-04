@@ -175,6 +175,49 @@ public:
     void registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id);
     Int32 getSchemaIdForSnapshot(Int64 snapshot_id) const;
     std::optional<Int32> tryGetSchemaIdForSnapshot(Int64 snapshot_id) const;
+    /// The data files of which snapshots were written with the legacy `schema` of a table without `schemas`.
+    /// A writer that keeps only the legacy `schema` replaces it when the schema changes, so the metadata has no earlier
+    /// version of it, and a manifest without `schema` and `schema-id` in its header does not tell the schema of its data
+    /// files either. Columns of a data file can be matched by name, so the names of the fields must not have changed
+    /// since the file was written. The metadata can tell that in two ways.
+    /// It cannot tell a rename that was committed together with a snapshot from the snapshot alone. So the legacy `schema`
+    /// is used only for Parquet and ORC files (see `ManifestFileIterator::processRow`), which are matched by field ids
+    /// when they have them. A file without field ids is then read by the names of the table's schema, which is how the
+    /// Iceberg reference reader reads such an ORC file when the table has no name mapping: a field that the file has under
+    /// another name is read as a column that the file does not have (NULL, or the default value of a required field).
+    /// The statistics and the partition values of the manifest are kept by field ids, so such a file is not skipped by
+    /// them (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    /// Only a format version 1 table can have the legacy `schema` alone, and compaction and mutations, which rewrite data
+    /// files, work on later versions, so they never read a data file with the schema that this scope gives.
+    struct LegacySchemaScope
+    {
+        Int32 schema_id = 0;
+        /// `schema.name-mapping.default` names every field as the schema does. A rename adds the new name to the mapping
+        /// or leaves it with the old one, so the names are the ones the mapping was made with, for the files of any snapshot.
+        bool of_any_snapshot = false;
+        /// Without a mapping: the snapshots that the metadata lists, if it records no change after the first of them other
+        /// than snapshots. The schema is then the one their data files were written with.
+        std::unordered_set<Int64> snapshot_ids;
+        /// `schema.name-mapping.default` names fields differently from the schema, so data files without field ids have to
+        /// be read through the mapping, which is not supported (https://github.com/ClickHouse/ClickHouse/issues/130019).
+        bool needs_name_mapping = false;
+
+        [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
+
+        /// A name mapping that names every field as the schema does tells that a data file without field ids has the
+        /// fields under the names of the schema: matching it by those names is matching it through the mapping, as the
+        /// Iceberg reference reader does. Without a mapping only the record of the commits tells it, which cannot tell
+        /// a rename that was committed together with a snapshot.
+        [[nodiscard]] bool namesAreConfirmedByMapping() const { return of_any_snapshot; }
+    };
+    using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
+
+    /// The scope that a metadata.json gives to its legacy `schema`; nullptr if it has `schemas` or no `schema`.
+    /// A read takes it from the metadata.json it reads, so that every manifest of the read is read by the same rule.
+    static LegacySchemaScopePtr makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object);
+    /// The scope of the metadata.json registered last, nullptr once a registered one has `schemas`:
+    /// for the operations that work on the latest metadata.
+    LegacySchemaScopePtr getLegacySchemaScope() const;
 
     /// Registers what metadata.json binds: the last column id, the schemas, the schema of every snapshot and the partition specs.
     void registerMetadata(const Poco::JSON::Object::Ptr & metadata_object);
@@ -192,6 +235,8 @@ private:
     mutable std::map<std::pair<Int32, std::string>, Int32> clickhouse_ids_by_source_names TSA_GUARDED_BY(mutex);
     std::optional<Int32> current_schema_id TSA_GUARDED_BY(mutex) = 0;
     std::unordered_map<Int64, Int32> schema_id_by_snapshot TSA_GUARDED_BY(mutex);
+    LegacySchemaScopePtr legacy_schema_scope TSA_GUARDED_BY(mutex);
+    bool has_metadata_with_schemas TSA_GUARDED_BY(mutex) = false;
     std::unordered_map<Int32, Poco::JSON::Array::Ptr> partition_spec_fields_by_ids TSA_GUARDED_BY(mutex);
     std::unordered_set<Int32> conflicting_partition_spec_ids TSA_GUARDED_BY(mutex);
     /// Schema-ids whose registered copy came from a manifest file header and has not been confirmed
