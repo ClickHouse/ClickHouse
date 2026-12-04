@@ -4,6 +4,7 @@
 #include <Columns/ColumnObject.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -15,7 +16,9 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 namespace DB
@@ -29,61 +32,62 @@ extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 namespace
 {
 
-bool isFixedSizeNumericType(TypeIndex type)
+/// These scalar types use their fixed in-memory width for single-value binary serialization.
+size_t fixedBinaryWidth(const IDataType & type)
 {
-    switch (type)
-    {
-        case TypeIndex::UInt8:
-        case TypeIndex::UInt16:
-        case TypeIndex::UInt32:
-        case TypeIndex::UInt64:
-        case TypeIndex::UInt128:
-        case TypeIndex::UInt256:
-        case TypeIndex::Int8:
-        case TypeIndex::Int16:
-        case TypeIndex::Int32:
-        case TypeIndex::Int64:
-        case TypeIndex::Int128:
-        case TypeIndex::Int256:
-        case TypeIndex::BFloat16:
-        case TypeIndex::Float32:
-        case TypeIndex::Float64: return true;
-        default: return false;
-    }
+    WhichDataType which(type);
+    if (which.isNumber() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || which.isUUID() || which.isIPv4() || which.isIPv6()
+        || which.isEnum() || which.isFixedString())
+        return type.getSizeOfValueInMemory();
+    return 0;
 }
+
+struct ElementCache
+{
+    DataTypePtr type;
+    std::string_view tag; /// Points into the immutable shared column.
+    size_t width = 0;
+    /// Populated only after decoding and checking a complete, single-byte type tag.
+    std::array<UInt8, 256> scalar_widths{};
+};
 
 /// Inspect nested runtime types without constructing numeric or string values.
 /// Unsupported encodings continue through the general column-based validator.
 bool checkSerializedValue(
-    const IDataType & type,
-    ReadBuffer & buf,
-    const String & function_name,
-    DataTypePtr & element_type,
-    StringWithMemoryTracking & encoded_element_type,
-    const FormatSettings & format_settings)
+    const IDataType & type, ReadBuffer & buf, const String & function_name, ElementCache & cache, const FormatSettings & format_settings)
 {
     if (typeid_cast<const DataTypeDynamic *>(&type))
     {
-        if (!element_type || buf.available() < encoded_element_type.size()
-            || std::memcmp(buf.position(), encoded_element_type.data(), encoded_element_type.size()) != 0)
+        if (buf.available())
+        {
+            if (auto width = cache.scalar_widths[static_cast<UInt8>(*buf.position())])
+            {
+                buf.ignore(1 + width);
+                return true;
+            }
+        }
+        if (!cache.type || !std::string_view(buf.position(), buf.available()).starts_with(cache.tag))
         {
             const auto * start = buf.position();
             auto next_type = decodeDataType(buf, format_settings.binary.max_binary_type_complexity);
             checkLeastGreatestComparableType(*next_type, function_name);
-            encoded_element_type.assign(std::string_view(start, buf.position() - start));
-            element_type = std::move(next_type);
+            cache.tag = std::string_view(start, buf.position() - start);
+            cache.width = fixedBinaryWidth(*next_type);
+            if (cache.tag.size() == 1 && cache.width <= std::numeric_limits<UInt8>::max())
+                cache.scalar_widths[static_cast<UInt8>(*start)] = static_cast<UInt8>(cache.width);
+            cache.type = std::move(next_type);
         }
         else
         {
-            buf.ignore(encoded_element_type.size());
+            buf.ignore(cache.tag.size());
         }
 
-        const auto type_id = element_type->getTypeId();
-        if (isFixedSizeNumericType(type_id))
+        if (cache.width)
         {
-            buf.ignore(element_type->getSizeOfValueInMemory());
+            buf.ignore(cache.width);
             return true;
         }
+        const auto type_id = cache.type->getTypeId();
         if (type_id == TypeIndex::String)
         {
             UInt64 size = 0;
@@ -96,9 +100,9 @@ bool checkSerializedValue(
         }
         if (type_id == TypeIndex::Nothing)
             return true;
-        auto value_type = element_type;
+        auto value_type = cache.type;
         checkStackSize();
-        return checkSerializedValue(*value_type, buf, function_name, element_type, encoded_element_type, format_settings);
+        return checkSerializedValue(*value_type, buf, function_name, cache, format_settings);
     }
 
     if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
@@ -108,8 +112,43 @@ bool checkSerializedValue(
         readVarUInt(size, buf);
         if ((format_settings.binary.max_binary_array_size && size > format_settings.binary.max_binary_array_size) || size > buf.available())
             return false;
+        const auto & nested = *array->getNestedType();
+        size_t prefix = 0;
+        /// Map entries are tuples. With a fixed-width key the value tag follows the key bytes.
+        if (const auto * pair = typeid_cast<const DataTypeTuple *>(&nested);
+            pair && pair->getElements().size() == 2 && isDynamic(pair->getElements()[1]))
+            prefix = fixedBinaryWidth(*pair->getElements()[0]);
+        if (isDynamic(nested) || prefix)
+        {
+            auto * pos = buf.position();
+            const auto * end = pos + buf.available();
+            /// Avoid a dependent width lookup per element when all tags are identical.
+            if (size && buf.available() > prefix)
+            {
+                const auto tag = static_cast<UInt8>(pos[prefix]);
+                const auto width = cache.scalar_widths[tag];
+                const size_t stride = prefix + 1 + width;
+                if (width && size <= buf.available() / stride)
+                {
+                    size_t i = 0;
+                    while (i < size && static_cast<UInt8>(pos[i * stride + prefix]) == tag)
+                        ++i;
+                    pos += i * stride;
+                    size -= i;
+                }
+            }
+            while (size && static_cast<size_t>(end - pos) > prefix)
+            {
+                const auto width = cache.scalar_widths[static_cast<UInt8>(pos[prefix])];
+                if (!width || static_cast<size_t>(end - pos) - prefix <= width)
+                    break;
+                pos += prefix + 1 + width;
+                --size;
+            }
+            buf.position() = pos;
+        }
         for (size_t i = 0; i < size; ++i)
-            if (!checkSerializedValue(*array->getNestedType(), buf, function_name, element_type, encoded_element_type, format_settings))
+            if (!checkSerializedValue(nested, buf, function_name, cache, format_settings))
                 return false;
         return true;
     }
@@ -118,14 +157,18 @@ bool checkSerializedValue(
     {
         checkStackSize();
         for (const auto & nested : tuple->getElements())
-            if (!checkSerializedValue(*nested, buf, function_name, element_type, encoded_element_type, format_settings))
+            if (!checkSerializedValue(*nested, buf, function_name, cache, format_settings))
                 return false;
         return true;
     }
 
-    if (isFixedSizeNumericType(type.getTypeId()))
+    /// `SerializationMap` uses the single-value encoding of its nested `Array(Tuple(key, value))`.
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return checkSerializedValue(*map->getNestedType(), buf, function_name, cache, format_settings);
+
+    if (const size_t width = fixedBinaryWidth(type))
     {
-        buf.ignore(type.getSizeOfValueInMemory());
+        buf.ignore(width);
         return true;
     }
 
@@ -150,8 +193,7 @@ void checkSharedValues(const ColumnString & values, const String & function_name
     DataTypePtr cached_type;
     MutableColumnPtr batch;
     StringWithMemoryTracking encoded_type;
-    DataTypePtr element_type;
-    StringWithMemoryTracking encoded_element_type;
+    ElementCache cache;
     const FormatSettings format_settings;
 
     auto check_batch = [&]
@@ -186,11 +228,10 @@ void checkSharedValues(const ColumnString & values, const String & function_name
         /// A serialized value may itself contain `Dynamic` or `JSON` columns.
         if (type->hasDynamicStructure())
         {
-            if (typeid_cast<const DataTypeArray *>(type.get()) || typeid_cast<const DataTypeTuple *>(type.get()))
+            if (isArray(type) || isTuple(type) || isMap(type))
             {
-                check_batch();
                 auto * const value_start = buf.position();
-                if (checkSerializedValue(*type, buf, function_name, element_type, encoded_element_type, format_settings))
+                if (checkSerializedValue(*type, buf, function_name, cache, format_settings))
                     continue;
                 buf.position() = value_start;
             }
@@ -203,6 +244,9 @@ void checkSharedValues(const ColumnString & values, const String & function_name
             }
 
             type->getDefaultSerialization()->deserializeBinary(*batch, buf, format_settings);
+            /// A single array or tuple may be large. Release it before scanning the next row.
+            if (isArray(type) || isTuple(type))
+                check_batch();
         }
         else
         {
