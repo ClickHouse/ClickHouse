@@ -216,6 +216,21 @@ void throwNumberWithoutDigits()
     throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number without any digits");
 }
 
+void throwNumberWithMultipleSigns()
+{
+    throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
+}
+
+void throwMinusInUnsignedNumber()
+{
+    throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unsigned type must not contain '-' symbol");
+}
+
+void throwNumberParsingOverflow()
+{
+    throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
+}
+
 void throwIntegerTextOverflow()
 {
     throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Integer is out of range of the destination type");
