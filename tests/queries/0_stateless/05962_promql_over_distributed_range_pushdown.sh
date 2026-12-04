@@ -64,7 +64,8 @@ for table in ts_by_series ts_split; do
         equal+=("$($CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_pushdown_${#equal[@]}" -q "
             SELECT (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange($table, '$query', 100, 160, 10) ORDER BY ALL))
                  = (SELECT groupArray(tuple(*)) FROM (SELECT * FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10) ORDER BY ALL)),
-                   (SELECT count() FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10))")")
+                   (SELECT count() FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10))
+            SETTINGS optimize_distributed_group_by_sharding_key = 1")")
     done
 done
 
