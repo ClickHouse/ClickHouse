@@ -66,7 +66,8 @@ for table in ts_by_series ts_split; do
         cases+=("$table	$query")
         equal+=("$($CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_aggregation_${#equal[@]}" -q "
             SELECT ($(result "$table" "$query")) = ($(result ts_all "$query")),
-                   (SELECT count() FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10))")")
+                   (SELECT count() FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10))
+            SETTINGS optimize_distributed_group_by_sharding_key = 1")")
     done
 done
 
