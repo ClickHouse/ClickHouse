@@ -35,6 +35,14 @@ check r "CREATE MATERIALIZED VIEW ${D}_r.aaa ENGINE = Memory AS
 SELECT b.id AS id FROM ${D}_r.base AS b INNER JOIN remote(${D}_r_nc) AS l ON b.id = l.id"
 check n "CREATE DICTIONARY ${D}_n.aaa (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_n_nc))
 LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0)"
+# `remote` folds a computed database or table name, which can then be any, also in a dictionary's query.
+check d "CREATE MATERIALIZED VIEW ${D}_d.aaa ENGINE = Memory AS
+SELECT b.id AS id FROM ${D}_d.base AS b INNER JOIN remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', concat('${D}_d', ''), 'zzz_src') AS l ON b.id = l.id"
+check t "CREATE MATERIALIZED VIEW ${D}_t.aaa ENGINE = Memory AS
+SELECT b.id AS id FROM ${D}_t.base AS b INNER JOIN remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_t', concat('zzz', '_src')) AS l ON b.id = l.id"
+check q "CREATE DICTIONARY ${D}_q.aaa (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM remote(''127.0.0.1:${CLICKHOUSE_PORT_TCP}'', concat(''${D}_q'', ''''), ''zzz_src'')'))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0)"
 # Two readers of a named collection and a view of one of them are ordered without a cycle.
 check w "CREATE MATERIALIZED VIEW ${D}_w.aaa ENGINE = Memory AS
 SELECT b.id AS id FROM ${D}_w.base AS b INNER JOIN remote(${D}_w_nc) AS l ON b.id = l.id;

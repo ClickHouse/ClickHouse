@@ -30,6 +30,30 @@ dump rc=0
 replay rc=0
 re-dump equal
 cyclic dependencies: 0
+CREATE DATABASE d_d
+CREATE TABLE d_d.base
+CREATE VIEW d_d.zzz_src
+CREATE MATERIALIZED VIEW d_d.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_t
+CREATE TABLE d_t.base
+CREATE VIEW d_t.zzz_src
+CREATE MATERIALIZED VIEW d_t.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
+CREATE DATABASE d_q
+CREATE TABLE d_q.base
+CREATE VIEW d_q.zzz_src
+CREATE DICTIONARY d_q.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
 CREATE DATABASE d_w
 CREATE TABLE d_w.base
 CREATE VIEW d_w.zzz_src

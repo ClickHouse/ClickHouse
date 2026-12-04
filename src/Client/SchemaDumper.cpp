@@ -41,6 +41,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
+#include <TableFunctions/TableFunctionFactory.h>
 #include <base/EnumReflection.h>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
@@ -434,6 +435,11 @@ NameMatcher regexpMatcher(const IAST & argument)
     return [regexp](const String & name) { return regexp->match(name); };
 }
 
+NameMatcher exactMatcher(const String & name)
+{
+    return [name](const String & other) { return other == name; };
+}
+
 /// Parses `text` with `parser`, or returns nullptr when it does not parse, including when the parser throws.
 ASTPtr tryParse(IParser & parser, const String & text)
 {
@@ -759,10 +765,9 @@ private:
             const auto table_name = arguments.size() == 2 ? plainName(*arguments[1]) : std::nullopt;
             if (arguments.size() == 2 && (!database_name || !table_name))
             {
-                const auto exact = [](const String & name) { return NameMatcher([name](const String & other) { return other == name; }); };
                 addMatches(
-                    database_name ? exact(database_name->empty() ? binding : *database_name) : any_name,
-                    table_name ? exact(*table_name) : any_name);
+                    database_name ? exactMatcher(database_name->empty() ? binding : *database_name) : any_name,
+                    table_name ? exactMatcher(*table_name) : any_name);
                 return;
             }
         }
@@ -781,10 +786,20 @@ private:
                     result.sharding_keys.insert(key->name());
             if (arguments.size() > 1)
             {
-                if (const auto * nested = arguments[1]->as<ASTFunction>())
+                const auto * nested = arguments[1]->as<ASTFunction>();
+                if (nested && TableFunctionFactory::instance().isTableFunctionName(nested->name))
                     addCall(*nested, false);
                 else if (!add(*arguments[1], ""))
+                {
                     addPair(arguments, 1);
+                    /// The server folds a computed database or table name, which this client does not, so it can be any.
+                    const auto database_name = plainName(*arguments[1]);
+                    const auto table_name = arguments.size() > 2 ? plainName(*arguments[2]) : std::nullopt;
+                    if (!database_name || (arguments.size() > 2 && !table_name))
+                        addMatches(
+                            database_name && !database_name->empty() ? exactMatcher(*database_name) : any_name,
+                            table_name ? exactMatcher(*table_name) : any_name);
+                }
             }
             return;
         }
