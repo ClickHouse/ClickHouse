@@ -489,14 +489,19 @@ endif()
 # It goes into COMPILER_FLAGS rather than CMAKE_C_FLAGS/CMAKE_CXX_FLAGS so that it is in place before
 # cmake/linux/default_libs.cmake adds libc++, libc++abi, libunwind, base/glibc-compatibility and
 # base/harmful: a subdirectory sees the flags as they were when it was added.
-# Three things stay out. contrib/compiler-rt-cmake resets the inherited flags to an allowlist. On x86-64
+# Four things stay out. contrib/compiler-rt-cmake resets the inherited flags to an allowlist. On x86-64
 # the memcpy/memmove/memset entry points of contrib/libllvmlibc-cmake carry an explicit
-# no_stack_protector so that their CPU dispatch stays a plain tail call. And `clickhouse_fuzzer` links
+# no_stack_protector so that their CPU dispatch stays a plain tail call. `clickhouse_fuzzer` links
 # every `src/` library plus the libFuzzer and Address Sanitizer runtimes into one image already just
 # under the 2 GiB reach of `R_X86_64_PC32`, which the extra prologues push over; the fuzzers are never
 # shipped, and Address Sanitizer reports stack buffer overflows earlier and in more detail than an abort.
+# And the MSan builds, whose x86-64 image has the same 2 GiB limit (see `ci/jobs/scripts/relocation_headroom.py`).
+# MSan passes the address of every local variable to its runtime (`__msan_set_alloca_origin_with_descr`),
+# and an address-taken local is what 'strong' looks for, so it puts a canary into about twice as many
+# functions as in a regular build: 4% of the instrumented code. The canaries stay tested by the debug
+# build and by the other sanitizer builds.
 # The Rust crates get the same canaries (see contrib/corrosion-cmake).
-if (NOT ENABLE_FUZZING)
+if (NOT ENABLE_FUZZING AND NOT (SANITIZE STREQUAL "memory"))
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fstack-protector-strong")
     list (APPEND RUSTFLAGS_ADD "-Zstack-protector=strong")
 endif()
@@ -619,9 +624,14 @@ endif()
 # https://stackoverflow.com/questions/63386189/whats-the-difference-between-a-compilers-o0-option-and-og-option/63386263#63386263
 set(DEBUG_O_LEVEL "g" CACHE STRING "The -Ox level used for debug builds")
 
-# x86-64 MSan builds use -O2: their instrumented code must stay within the 2 GiB reach of the small code model.
+# x86-64 MSan builds use -Os: their instrumented code must stay within the 2 GiB reach of the small code model.
+# MSan instruments the code after the inliner and the loop optimizations have run, and makes it about four times
+# larger, so every inlined copy and every unrolled or versioned loop is paid for four times. -Os gives about 30%
+# less instrumented code than -O2 (which in turn gave 7% less than -O3).
+# `__OPTIMIZE_SIZE__` is hidden, so that the sources that look at it (libc++, xxHash, zmij, RocksDB) keep the
+# code paths of the release build, which are the ones to test: only the optimizer changes, not what it compiles.
 if (SANITIZE STREQUAL "memory" AND ARCH_AMD64 AND NOT ENABLE_FUZZING)
-    set (RELWITHDEBINFO_OPT_LEVEL "-O2")
+    set (RELWITHDEBINFO_OPT_LEVEL "-Os -U__OPTIMIZE_SIZE__")
 else ()
     set (RELWITHDEBINFO_OPT_LEVEL "-O3")
 endif ()
