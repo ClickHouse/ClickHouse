@@ -398,27 +398,56 @@ BoolMask StatisticsPartPruner::checkPartCanMatch(const Estimates & estimates)
             return {false, true};
     }
 
-    /// Use only columns that are both in filter and have estimates
-    NamesAndTypesList columns;
-    for (const auto & [col_name, col_type] : stats_column_name_to_type_map)
+    size_t num_columns_with_estimates = 0;
+    for (const auto & [col_name, _] : stats_column_name_to_type_map)
     {
         if (estimates.contains(col_name))
-            columns.emplace_back(col_name, col_type);
+            ++num_columns_with_estimates;
     }
 
-    if (columns.empty())
-        return {true, true};
+    const bool has_all_columns = num_columns_with_estimates == stats_column_name_to_type_map.size();
+    KeyCondition * key_condition = nullptr;
+    DataTypes types;
 
-    KeyCondition * key_condition = getKeyConditionForEstimates(columns);
+    if (has_all_columns && key_condition_for_all_columns)
+    {
+        key_condition = *key_condition_for_all_columns;
+    }
+    else
+    {
+        /// Use only columns that are both in filter and have estimates
+        NamesAndTypesList columns;
+        for (const auto & [col_name, col_type] : stats_column_name_to_type_map)
+        {
+            if (estimates.contains(col_name))
+                columns.emplace_back(col_name, col_type);
+        }
+
+        if (columns.empty())
+            return {true, true};
+
+        key_condition = getKeyConditionForEstimates(columns);
+        types = columns.getTypes();
+
+        if (has_all_columns)
+        {
+            key_condition_for_all_columns = key_condition;
+            types_of_all_columns = types;
+        }
+    }
+
     if (!key_condition)
         return {true, true};
 
     Hyperrectangle hyperrectangle;
-    DataTypes types;
 
-    for (const auto & [col_name, col_type] : columns)
+    for (const auto & [col_name, col_type] : stats_column_name_to_type_map)
     {
-        auto range = createRangeFromEstimate(estimates.at(col_name), isNullableOrLowCardinalityNullable(col_type));
+        auto it = estimates.find(col_name);
+        if (it == estimates.end())
+            continue;
+
+        auto range = createRangeFromEstimate(it->second, isNullableOrLowCardinalityNullable(col_type));
 
         if (range.has_value())
             hyperrectangle.push_back(std::move(*range));
@@ -426,10 +455,9 @@ BoolMask StatisticsPartPruner::checkPartCanMatch(const Estimates & estimates)
             hyperrectangle.emplace_back(Range::createWholeUniverse());
         else
             hyperrectangle.emplace_back(Range::createWholeUniverseWithoutNull());
-        types.push_back(col_type);
     }
 
-    return key_condition->checkInHyperrectangle(hyperrectangle, types);
+    return key_condition->checkInHyperrectangle(hyperrectangle, has_all_columns ? types_of_all_columns : types);
 }
 
 }

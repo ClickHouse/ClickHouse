@@ -39,6 +39,10 @@ private:
     /// Cache key_condition by column names to avoid recreating them for each part.
     std::unordered_map<Names, std::unique_ptr<KeyCondition>, NamesHash> key_condition_cache;
 
+    /// The key_condition and types for parts with estimates of all columns, so that checking them builds neither.
+    std::optional<KeyCondition *> key_condition_for_all_columns;
+    DataTypes types_of_all_columns;
+
     std::vector<std::pair<String, bool>> null_predicates;
 
     const ActionsDAGWithInversionPushDown filter_dag;
