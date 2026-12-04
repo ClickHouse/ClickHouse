@@ -79,13 +79,15 @@ public:
         }
     }
 
-    /// The buckets of the next round of a two-phase build get at least `cells` cells, and grow only once filled above
-    /// `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at its first insert of the
-    /// round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
-    void setRoundSize(size_t cells, size_t max_fill_percent, bool may_grow)
+    /// The buckets of the next round of a two-phase build get at least `cells` cells, in the Robin Hood mode if `robin_hood`, and
+    /// grow only once filled above `max_fill_percent`, or never unless `may_grow`. Each slot applies the size under its lock at
+    /// its first insert of the round, so that the thread that inserts into the buckets also allocates and zeroes them. Call
+    /// while no insert runs.
+    void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
     {
         round_cells = cells;
         round_max_fill = max_fill_percent;
+        round_robin_hood = robin_hood;
         ++round;
         for (auto & slot : slots)
             slot.growth_stop.refuse = !may_grow;
@@ -111,7 +113,7 @@ public:
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
             {
-                map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill);
+                map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
                 map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
             }
             sized_round[slot] = round;
@@ -201,6 +203,7 @@ private:
 
     size_t round_cells = 0;
     size_t round_max_fill = 0;
+    bool round_robin_hood = false;
     size_t round = 0;
     /// Per slot, the last round that sized its buckets. Used only under the slot's lock.
     VectorWithMemoryTracking<size_t> sized_round;

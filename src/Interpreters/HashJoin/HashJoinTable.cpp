@@ -55,15 +55,16 @@ HashJoinTable::HashJoinTable(
     JoinStrictness strictness,
     JoinMapsKind maps_kind,
     const HashJoinBuildLayout & layout,
-    bool robin_hood_allowed)
+    RobinHoodMode robin_hood_mode,
+    HashTableGrowthBudget * growth_budget)
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
     , slots(layout.num_slots)
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
-    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_allowed); }, maps);
+    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
     /// The two-level maps have the Robin Hood grower, except the direct-addressed ones, whose buckets a round never sizes.
-    robin_hood_buckets = robin_hood_allowed && layout.two_level;
+    robin_hood_buckets = layout.two_level ? robin_hood_mode : RobinHoodMode::Never;
 
     /// The arenas are counted only after each insert, so one insert can go past the spill budget by the keys and row lists it
     /// adds, rounded up to arena chunks. A round starts only if the arenas it estimates would fit.

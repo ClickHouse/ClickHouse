@@ -17,6 +17,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/JoinGrowthBudget.h>
 #include <Interpreters/HashJoin/JoinHashTableGrower.h>
 #include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
@@ -596,14 +597,16 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        void create(Type which, bool robin_hood_allowed)
+        void create(Type which, RobinHoodMode robin_hood_mode, HashTableGrowthBudget * growth_budget)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
-            {
-                map = std::make_shared<Table>();
-                if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
-                    map->setRobinHoodAllowed(robin_hood_allowed);
-            });
+            visit(
+                which,
+                [robin_hood_mode, growth_budget]<typename Table>(std::shared_ptr<Table> & map)
+                {
+                    map = std::make_shared<Table>();
+                    if constexpr (requires { map->setRobinHoodMode(robin_hood_mode, growth_budget); })
+                        map->setRobinHoodMode(robin_hood_mode, growth_budget);
+                });
         }
 
         /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
@@ -707,6 +710,9 @@ public:
         ~RightTableData();
 
         void spliceBuildStreamLists();
+
+        /// Declared before `tables`, whose growers point to it, so that it outlives them.
+        JoinGrowthBudget growth_budget;
 
         /// One table per `ON` disjunct:
         /// tab1 join tab2 on t1.x = t2.x or t1.y = t2.y
@@ -992,6 +998,8 @@ private:
     {
         /// The cells of each bucket; zero for a map that has all its cells.
         size_t bucket_cells = 0;
+        /// Whether the buckets take the Robin Hood mode to fit in a smaller budget, see `smallerPlan`.
+        bool robin_hood = false;
         /// Increase in hash table buffer bytes over the current buffers.
         size_t table_bytes_increase = 0;
         /// Total cell-indexed `used_flags` bytes after the round (`0` when not cell-flagged).
@@ -1005,7 +1013,8 @@ private:
     };
     /// With `grown`, the most the tables take when their buckets grow as the keys come, as an insert without rounds grows them.
     RoundPlan planRound(size_t keys, size_t bucket_cells_limit = 0, bool grown = false) const;
-    /// The plan one table size smaller, if the keys fill it to at most the limit at which an insert grows a bucket.
+    /// The plan one table size smaller, if the keys fill it to at most the limit at which an insert grows a bucket. That limit is
+    /// higher in the Robin Hood mode, which the plan takes only if the keys need it and the table allows it on memory pressure.
     std::optional<RoundPlan> smallerPlan(size_t keys, const RoundPlan & plan) const;
 
     void updatePeakBuildBytes(size_t bytes)

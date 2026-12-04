@@ -136,6 +136,13 @@ size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cel
     return std::min(keys, max_reserve_bytes / (budget_divisor * max_cells_per_key * cell_size));
 }
 
+RobinHoodMode robinHoodMode(const TableJoin & table_join)
+{
+    if (table_join.enableRobinHoodHashForJoins())
+        return RobinHoodMode::Always;
+    return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
+}
+
 Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
 {
     Block filtered_block;
@@ -446,6 +453,8 @@ HashJoin::HashJoin(
     const auto maps_kind = getMapsKind();
     data->tables.reserve(disjuncts_num);
     for (auto & clause_key_sizes : key_sizes)
+    {
+        auto & table_budget = data->growth_budget.addTable();
         data->tables.push_back(
             std::make_unique<HashJoinTable>(
                 *selected_join_method,
@@ -454,7 +463,9 @@ HashJoin::HashJoin(
                 strictness,
                 maps_kind,
                 build_layout,
-                table_join->enableRobinHoodHashForJoins()));
+                robinHoodMode(*table_join),
+                &table_budget));
+    }
     chassert(std::ranges::all_of(data->tables, [&](const auto & table) { return table->type() == keyType(); }));
 
     LOG_TRACE(log, "{}Join hash table type: {}", instance_log_id, keyType());
@@ -478,6 +489,7 @@ HashJoin::HashJoin(
     if (!size_hint && build_layout.two_level && table_join->oneDisjunct())
         if (const auto hint = getSizeHint(stats_collecting_params.build))
             size_hint = hint->ht_size;
+    data->growth_budget.configure(data->tables.front()->cellSize(), NUM_HASH_TABLE_BUCKETS, build_layout.num_slots);
     const size_t keys_to_reserve
         = capReserveAtSpillBudget(size_hint, table_join->maxBytesBeforeExternalJoin(), data->tables.front()->cellSize());
     for (auto & table : data->tables)

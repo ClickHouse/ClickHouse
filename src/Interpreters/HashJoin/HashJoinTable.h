@@ -201,8 +201,8 @@ public:
     using Cursor = std::any;
 
     /// `key_class` is the key type of a one-bucket map. A two-level `layout` turns it into the two-level type.
-    /// `robin_hood_allowed` is the setting `enable_robin_hood_hash_for_joins`: a two-level map may switch to the Robin Hood mode
-    /// when it grows large.
+    /// `robin_hood_mode` says when a two-level map may switch to the Robin Hood mode.
+    /// In the mode `OnMemoryPressure` the buckets ask `growth_budget`, which must outlive the table.
     HashJoinTable(
         Type key_class,
         Sizes key_sizes_,
@@ -210,7 +210,8 @@ public:
         JoinStrictness strictness,
         JoinMapsKind maps_kind,
         const HashJoinBuildLayout & layout,
-        bool robin_hood_allowed);
+        RobinHoodMode robin_hood_mode,
+        HashTableGrowthBudget * growth_budget);
 
     /// The key type of the maps. Only `tryConvertToFixedHashMap` changes it.
     Type type() const { return key_type; }
@@ -307,11 +308,11 @@ public:
     /// The buckets that a round sizes, zero for a map that has all its cells from the start.
     size_t roundBuckets() const;
 
-    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundSize`. Unless `may_grow`, the
-    /// inserts of the round never grow a bucket.
-    void setRoundSize(size_t cells, bool may_grow)
+    /// The buckets of the next round get at least `cells` cells each, see `BuildSlots::setRoundSize`, in the Robin Hood mode if
+    /// `robin_hood` or `robinHoodBucket`. Unless `may_grow`, the inserts of the round never grow a bucket.
+    void setRoundSize(size_t cells, bool robin_hood, bool may_grow)
     {
-        slots.setRoundSize(cells, roundMaxFillPercent(cells), may_grow);
+        slots.setRoundSize(cells, roundMaxFillPercent(cells, robin_hood), robin_hood, may_grow);
         round_unsized = false;
     }
 
@@ -327,13 +328,17 @@ public:
     /// Whether a round that sizes a bucket to `cells` cells puts it in the Robin Hood mode, see `enable_robin_hood_hash_for_joins`.
     bool robinHoodBucket(size_t cells) const
     {
-        return robin_hood_buckets && cells >= HashJoin::JoinTwoLevelHashTableGrower::robin_hood_min_buffer_size;
+        return robin_hood_buckets == RobinHoodMode::Always && cells >= HashJoin::JoinTwoLevelHashTableGrower::robin_hood_min_buffer_size;
     }
 
-    /// The fill above which an insert of a round grows a bucket of `cells` cells.
-    size_t roundMaxFillPercent(size_t cells) const
+    /// Whether a round may size the buckets in the Robin Hood mode to stay within its budget, see
+    /// `enable_robin_hood_hash_under_memory_pressure`.
+    bool robinHoodOnMemoryPressure() const { return robin_hood_buckets == RobinHoodMode::OnMemoryPressure; }
+
+    /// The fill above which an insert of a round grows a bucket of `cells` cells, in the Robin Hood mode if `robin_hood`.
+    size_t roundMaxFillPercent(size_t cells, bool robin_hood = false) const
     {
-        return robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
+        return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
                                       : BuildSlots::round_max_fill_percent;
     }
 
@@ -850,8 +855,8 @@ private:
     BuildSlots slots;
     /// Whether the current round leaves the buckets unsized, see `leaveRoundUnsized`. Set while no insert runs.
     bool round_unsized = false;
-    /// Whether the buckets of the maps may switch to the Robin Hood mode when they grow large.
-    bool robin_hood_buckets = false;
+    /// When the buckets of the maps switch to the Robin Hood mode.
+    RobinHoodMode robin_hood_buckets = RobinHoodMode::Never;
     std::atomic<size_t> num_keys = 0;
 };
 

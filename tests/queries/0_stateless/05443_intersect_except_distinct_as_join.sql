@@ -69,6 +69,8 @@ SETTINGS max_rows_to_read = 10000000, read_overflow_mode = 'throw', query_plan_j
 SELECT '-- A join that spills gives the same result.';
 -- Keys repeat across blocks on the left and within a block on the right.
 -- The left side is a single stream, so the other probe streams are empty while the spilled buckets are joined.
+-- In the Robin Hood mode the hash tables of the parallel layout would stay below the threshold.
+SET enable_robin_hood_hash_under_memory_pressure = 0;
 SELECT count(), sum(x) FROM (SELECT number % 10000 AS x FROM numbers(30000) INTERSECT DISTINCT SELECT intDiv(number, 2) + 2000 FROM numbers(12000))
 SETTINGS max_bytes_before_external_join = 150000, query_plan_join_swap_table = 'false', log_comment = '05443_spill_intersect';
 SELECT count(), sum(x) FROM (SELECT number % 10000 AS x FROM numbers(30000) INTERSECT DISTINCT SELECT intDiv(number, 2) + 2000 FROM numbers(12000))

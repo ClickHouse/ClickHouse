@@ -144,9 +144,10 @@ struct TwoPhaseBuild
     std::atomic<size_t> waiting_key_bytes{0};
     std::atomic<bool> refreshing{false};
 
-    /// Published by the refresh for the spill check of each block: what the next round would reserve and its arena would take.
+    /// Published by the refresh: what the next round would reserve and its arena would take, for the memory that the join asks
+    /// its workload to reserve.
     std::atomic<size_t> next_round_bytes{0};
-    /// The smallest tables that the next round would accept, for the check against the memory limits.
+    /// The same for the smallest tables that the next round would accept, for the spill check of each block.
     std::atomic<size_t> next_round_min_bytes{0};
     /// The keys that the tables would hold after the next round.
     std::atomic<size_t> estimated_keys{0};

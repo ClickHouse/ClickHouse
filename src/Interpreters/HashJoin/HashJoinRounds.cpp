@@ -26,6 +26,7 @@ namespace ProfileEvents
 extern const Event HashJoinArrivalMicroseconds;
 extern const Event HashJoinRounds;
 extern const Event HashJoinRoundMicroseconds;
+extern const Event JoinRobinHoodSwitchesOnMemoryPressure;
 }
 
 namespace DB
@@ -284,13 +285,23 @@ size_t HashJoin::RoundPlan::bytes() const { return JoinSpillBudget::add(reserved
 std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const RoundPlan & plan) const
 {
     const HashJoinTable & table = *data->tables.front();
-    const size_t buckets = table.roundBuckets();
     const size_t cells = plan.bucket_cells / 2;
-    if (!cells
-        || static_cast<double>(keys) / static_cast<double>(buckets)
-            > static_cast<double>(cells) * static_cast<double>(table.roundMaxFillPercent(cells)) / 100)
+    if (!cells)
         return {};
-    return planRound(keys, cells);
+    const size_t buckets = table.roundBuckets();
+    const double bucket_share = static_cast<double>(keys) / static_cast<double>(buckets);
+    auto room = [&](bool robin_hood)
+    { return static_cast<double>(cells) * static_cast<double>(table.roundMaxFillPercent(cells, robin_hood)) / 100; };
+    RoundPlan smaller = planRound(keys, cells);
+    if (bucket_share <= room(/*robin_hood=*/false))
+        return smaller;
+    /// The Robin Hood mode holds more keys in the same cells, but its lookups can be slower. It is taken only if the fullest
+    /// bucket fits, with up to 4 standard deviations over the share.
+    if (!table.robinHoodOnMemoryPressure()
+        || bucket_share + (buckets > 1 ? 4 * std::sqrt(bucket_share) : 0) > room(/*robin_hood=*/true))
+        return {};
+    smaller.robin_hood = true;
+    return smaller;
 }
 
 HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, bool grown) const
@@ -538,9 +549,9 @@ void HashJoin::addWaitingBlock(
     const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
     if (checked)
     {
-        const size_t next_round = state.next_round_bytes.load(std::memory_order_relaxed);
+        /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
-        if (!tryAcquireForSpill(*spill_budget, block_bytes, next_round, next_round_min))
+        if (!tryAcquireForSpill(*spill_budget, block_bytes, next_round_min, next_round_min))
         {
             LOG_TRACE(
                 log,
@@ -548,7 +559,7 @@ void HashJoin::addWaitingBlock(
                 instance_log_id,
                 rows,
                 block_bytes,
-                next_round,
+                next_round_min,
                 spill_budget->getUsed(),
                 spill_budget->getLimit());
             if (state.drops_blocks)
@@ -1096,15 +1107,14 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     round->max_workers = build_layout.num_slots > 1 && !round->checks_limits ? std::min(data->build_streams.size(), blocks.size()) : 1;
 
     /// A later round resizes a bucket that holds keys while the worker that does it holds the old buffer too.
-    auto plan_with_old_buffers = [&](size_t bucket_cells_limit)
+    auto with_old_buffers = [&](RoundPlan candidate)
     {
-        RoundPlan candidate = planRound(keys, bucket_cells_limit);
         if (buckets && table.keys() && candidate.bucket_cells * buckets > table.bufferSizeInCells())
             candidate.transient_bytes
                 = JoinSpillBudget::add(candidate.transient_bytes, JoinSpillBudget::mul(round->max_workers, table.bufferBytes() / buckets));
         return candidate;
     };
-    RoundPlan plan = plan_with_old_buffers(0);
+    RoundPlan plan = with_old_buffers(planRound(keys));
     if (auto query_context = CurrentThread::tryGetQueryContext())
         round->query_status = query_context->getProcessListElement();
     if (checked)
@@ -1123,10 +1133,13 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             return true;
         };
         bool admitted = admit(plan);
-        if (!admitted && smallerPlan(keys, plan))
+        if (!admitted)
         {
-            plan = plan_with_old_buffers(plan.bucket_cells / 2);
-            admitted = admit(plan);
+            if (const auto smaller = smallerPlan(keys, plan))
+            {
+                plan = with_old_buffers(*smaller);
+                admitted = admit(plan);
+            }
         }
         if (!admitted)
         {
@@ -1158,16 +1171,21 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     if (grows_with_keys)
         data->tables.front()->leaveRoundUnsized();
     else if (plan.bucket_cells)
-        data->tables.front()->setRoundSize(plan.bucket_cells, /*may_grow=*/!checked);
+    {
+        data->tables.front()->setRoundSize(plan.bucket_cells, plan.robin_hood, /*may_grow=*/!checked);
+        if (plan.robin_hood)
+            ProfileEvents::increment(ProfileEvents::JoinRobinHoodSwitchesOnMemoryPressure, buckets);
+    }
 
     LOG_TRACE(
         log,
-        "{}{} round of {} blocks for {} keys: {} cells per bucket, {} bytes reserved",
+        "{}{} round of {} blocks for {} keys: {} cells per bucket{}, {} bytes reserved",
         instance_log_id,
         last ? "Last" : "Early",
         blocks.size(),
         keys,
         plan.bucket_cells,
+        plan.robin_hood ? " in the Robin Hood mode" : "",
         plan.reserved_bytes);
 
     if (round->checks_limits)
