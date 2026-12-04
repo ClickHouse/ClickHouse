@@ -4,10 +4,10 @@
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace DB::ErrorCodes
 {
@@ -151,7 +151,7 @@ struct DictionaryLookup
         const IColumn & indexes;
         size_t index_size;
         PaddedPODArray<UInt8> searched;
-        std::vector<FindResult> results;
+        VectorWithMemoryTracking<FindResult> results;
 
         State(KeyGetter && key_getter_, const ColumnLowCardinality & column, size_t dictionary_size)
             : key_getter(std::move(key_getter_))
