@@ -89,9 +89,9 @@ struct Rig
     std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Cluster cluster;
 
-    explicit Rig(std::vector<std::vector<String>> scripts)
+    explicit Rig(std::vector<std::vector<String>> scripts, ClientConfig config = makeConfig())
         : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
-        , cluster(makeConfig(), [this] { return next(); })
+        , cluster(std::move(config), [this] { return next(); })
     {
         for (auto & frames : scripts)
             add(std::move(frames));
@@ -647,6 +647,92 @@ TEST(KafkaClientTopicProducer, ACallWithoutTimeMakesOneStepAndTheNextCallsGetToT
     EXPECT_FALSE(times_out([&] { producer.pump(no_time); }));
     EXPECT_EQ(producer.inFlight(), 3u);
     EXPECT_EQ(producer.queued(), 0u);
+}
+
+namespace
+{
+
+/// The metadata is always too old with it, so every use of it asks the brokers.
+ClientConfig configWithoutMetadataCache()
+{
+    auto config = Rig::makeConfig();
+    config.metadata_max_age = std::chrono::milliseconds{0};
+    return config;
+}
+
+/// A record whose key belongs to the last of three partitions.
+Record recordForTheThirdPartition()
+{
+    for (size_t i = 0;; ++i)
+    {
+        const String key = "key" + std::to_string(i);
+        if (partitionForKey(key, 3) == 2)
+        {
+            Record record;
+            record.key = key;
+            record.value = "value of " + key;
+            record.timestamp_ms = 1'000;
+            return record;
+        }
+    }
+}
+
+}
+
+TEST(KafkaClientTopicProducer, ThePartitionsThatAreAddedToTheTopicGetRecords)
+{
+    Rig rig(
+        {
+            /// The topic has one partition when the producer asks about it for the first time.
+            {apiVersionsFrame(), metadataFrame(2, 1)},
+            /// The connection of the first partition: the leader is looked up, and the record is written.
+            {apiVersionsFrame(), metadataFrame(2, 1), produceAckFrame(3, 0, 100)},
+            /// The producer asks about the partitions again, there are three of them now.
+            /// The third partition takes the connection: its leader is looked up, and the record is written.
+            {apiVersionsFrame(), metadataFrame(2, 3), metadataFrame(3, 3), produceAckFrame(4, 2, 200)},
+        },
+        configWithoutMetadataCache());
+
+    TopicProducer producer(rig.cluster, "t", {});
+    const auto record = recordForTheThirdPartition();
+
+    producer.send({record}, short_timeout);
+    auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].partition, 0);
+    EXPECT_EQ(acks[0].base_offset, 100);
+
+    producer.send({record}, short_timeout);
+    acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].partition, 2);
+    EXPECT_EQ(acks[0].base_offset, 200);
+}
+
+TEST(KafkaClientTopicProducer, RecordsDoNotDependOnTheBrokersTellingThePartitionsAgain)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2, 1)},
+            /// No connection is left for the producer to ask about the partitions again,
+            /// and the one of the partition takes the second record as well.
+            {apiVersionsFrame(), metadataFrame(2, 1), produceAckFrame(3, 0, 100), produceAckFrame(4, 0, 101)},
+        },
+        configWithoutMetadataCache());
+
+    TopicProducer producer(rig.cluster, "t", {});
+    const auto record = recordForTheThirdPartition();
+
+    producer.send({record}, short_timeout);
+    auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].base_offset, 100);
+
+    producer.send({record}, short_timeout);
+    acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].partition, 0);
+    EXPECT_EQ(acks[0].base_offset, 101);
 }
 
 TEST(KafkaClientTopicProducer, AnExcludedTopicIsRefused)

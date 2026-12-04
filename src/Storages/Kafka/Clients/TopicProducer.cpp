@@ -50,6 +50,8 @@ struct TopicProducer::Impl
     LoggerPtr log;
     /// Zero until the brokers have told how many partitions the topic has.
     Int32 partition_count = 0;
+    /// When the brokers were asked about it for the last time, after they had told it once.
+    Clock::time_point partition_count_checked_at{};
     /// The records that were accepted before that: they cannot be routed yet.
     std::vector<Record> unrouted;
     /// When the oldest of them was accepted.
@@ -100,20 +102,58 @@ struct TopicProducer::Impl
     }
 
     /// Asks the brokers how many partitions the topic has.
-    void requestPartitionCount()
+    [[nodiscard]] Int32 requestPartitionCount(const Deadline & deadline)
     {
-        if (!topic_requested_at)
-            topic_requested_at = Clock::now();
-        cluster.refreshMetadata(
-            {topic},
-            options.allow_auto_create_topics,
-            /* tolerate_topic_errors = */ false,
-            Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)));
+        cluster.refreshMetadata({topic}, options.allow_auto_create_topics, /* tolerate_topic_errors = */ false, deadline);
         const auto metadata = cluster.cachedTopic(topic);
         /// A topic that is being created has no partitions in the first answers.
         if (!metadata || metadata->partitions.empty())
             throw Exception(BrokerCode{BrokerError::UNKNOWN_TOPIC_OR_PARTITION}, "Topic '{}' has no partitions", topic);
-        partition_count = static_cast<Int32>(metadata->partitions.size());
+        return static_cast<Int32>(metadata->partitions.size());
+    }
+
+    /// A topic can get more partitions while its producer lives, and the new ones have to get their part
+    /// of the records. So the brokers are asked about the partitions again when their answer is older than
+    /// `metadata_max_age` (`topic.metadata.refresh.interval.ms` and `metadata.max.age.ms` of librdkafka).
+    /// The records do not wait for the answer longer than for one request: while the brokers do not
+    /// give it, the records go to the partitions that are known, and the brokers are asked once more
+    /// after the same time.
+    void refreshPartitionCount(Clock::time_point now)
+    {
+        if (now - partition_count_checked_at < cluster.getConfig().metadata_max_age)
+            return;
+        partition_count_checked_at = now;
+
+        auto timeout = cluster.getConfig().request_timeout;
+        if (options.delivery_timeout)
+            timeout = std::min(timeout, *options.delivery_timeout);
+
+        Int32 count = 0;
+        try
+        {
+            count = requestPartitionCount(Deadline::after(timeout));
+        }
+        catch (const Exception & e)
+        {
+            /// An error that another attempt cannot fix (and a cancelled query) is not about the new
+            /// partitions only.
+            if (e.getKind() != ErrorKind::Timeout && !e.isRetriable())
+                throw;
+            LOG_DEBUG(
+                log,
+                "Topic '{}': cannot find out whether the topic has new partitions: {}; the records go to the {} partition(s) "
+                "that are known",
+                topic,
+                e.message(),
+                partition_count);
+            return;
+        }
+
+        if (count != partition_count)
+        {
+            LOG_DEBUG(log, "Topic '{}' has {} partition(s) now, it had {}", topic, count, partition_count);
+            partition_count = count;
+        }
     }
 
     /// The records that wait for the partitions of the topic are given up.
@@ -164,7 +204,11 @@ struct TopicProducer::Impl
 
             try
             {
-                requestPartitionCount();
+                if (!topic_requested_at)
+                    topic_requested_at = Clock::now();
+                partition_count
+                    = requestPartitionCount(Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)));
+                partition_count_checked_at = Clock::now();
             }
             catch (const Exception & e)
             {
@@ -368,17 +412,22 @@ struct TopicProducer::Impl
             return;
 
         const auto deadline = Deadline::after(timeout);
+        const auto accepted_at = Clock::now();
 
         /// All records are accepted before anything can fail or time out: the caller never has to
         /// find out which part of them was taken.
         if (partition_count == 0)
         {
             if (unrouted.empty())
-                unrouted_since = Clock::now();
+                unrouted_since = accepted_at;
             unrouted.insert(unrouted.end(), std::make_move_iterator(records.begin()), std::make_move_iterator(records.end()));
         }
         else
-            route(std::move(records), Clock::now());
+        {
+            /// The only error that it throws is the final one for the records of the topic.
+            refreshPartitionCount(accepted_at);
+            route(std::move(records), accepted_at);
+        }
 
         run(deadline, /* until_acknowledged = */ false);
     }

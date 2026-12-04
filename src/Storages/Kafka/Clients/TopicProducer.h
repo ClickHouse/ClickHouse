@@ -25,6 +25,9 @@ namespace DB::Kafka
 ///    brokers are not reachable or do not know the topic at that moment, the
 ///    records wait for them like for any other transient failure: an outage
 ///    of the brokers that is shorter than `delivery_timeout` loses nothing;
+///  * the brokers are asked about the partitions of the topic again when their
+///    answer is older than `metadata_max_age` of the client, so the partitions
+///    that are added to the topic get records as well;
 ///  * `ErrorKind::Timeout` from send()/pump()/flush() only says that the work is
 ///    not finished by the caller's deadline: nothing is lost, and the records
 ///    must not be passed again - call pump() or flush() to continue;
