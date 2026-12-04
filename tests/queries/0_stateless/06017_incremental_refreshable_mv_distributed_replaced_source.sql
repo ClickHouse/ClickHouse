@@ -4,8 +4,10 @@
 -- numbers from the beginning, so the positions of the cursor of the previous table would skip its rows. The cursor
 -- records the identity of the table, and the refresh fails instead.
 
-DROP TABLE IF EXISTS rs_mv;
-DROP TABLE IF EXISTS rs_tgt;
+DROP TABLE IF EXISTS rs_mv_remote;
+DROP TABLE IF EXISTS rs_mv_local;
+DROP TABLE IF EXISTS rs_tgt_remote;
+DROP TABLE IF EXISTS rs_tgt_local;
 DROP TABLE IF EXISTS rs_d;
 DROP TABLE IF EXISTS rs_src;
 
@@ -14,39 +16,48 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 INSERT INTO rs_src VALUES (1);
 
 CREATE TABLE rs_d (a UInt64) ENGINE = Distributed(test_shard_localhost, currentDatabase(), rs_src);
-CREATE TABLE rs_tgt (a UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE rs_tgt_remote (a UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE rs_tgt_local (a UInt64) ENGINE = MergeTree ORDER BY a;
 
-CREATE MATERIALIZED VIEW rs_mv REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL TO rs_tgt EMPTY
+-- The shard is read through a connection, and directly.
+CREATE MATERIALIZED VIEW rs_mv_remote REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL TO rs_tgt_remote EMPTY
     AS SELECT a FROM rs_d SETTINGS prefer_localhost_replica = 0;
+CREATE MATERIALIZED VIEW rs_mv_local REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL TO rs_tgt_local EMPTY
+    AS SELECT a FROM rs_d SETTINGS prefer_localhost_replica = 1;
 
-SYSTEM REFRESH VIEW rs_mv;
-SYSTEM WAIT VIEW rs_mv;
-SELECT groupArraySorted(10)(a) FROM rs_tgt;
+SYSTEM REFRESH VIEW rs_mv_remote;
+SYSTEM WAIT VIEW rs_mv_remote;
+SYSTEM REFRESH VIEW rs_mv_local;
+SYSTEM WAIT VIEW rs_mv_local;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_remote;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_local;
 
 -- The same table keeps its identity: the next refresh appends only the new rows.
 INSERT INTO rs_src VALUES (2);
-SYSTEM REFRESH VIEW rs_mv;
-SYSTEM WAIT VIEW rs_mv;
-SELECT groupArraySorted(10)(a) FROM rs_tgt;
+SYSTEM REFRESH VIEW rs_mv_remote;
+SYSTEM WAIT VIEW rs_mv_remote;
+SYSTEM REFRESH VIEW rs_mv_local;
+SYSTEM WAIT VIEW rs_mv_local;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_remote;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_local;
 
 DROP TABLE rs_src SYNC;
 CREATE TABLE rs_src (a UInt64) ENGINE = MergeTree ORDER BY a
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
 INSERT INTO rs_src VALUES (3);
 
-SYSTEM REFRESH VIEW rs_mv;
-SYSTEM WAIT VIEW rs_mv; -- { serverError REFRESH_FAILED }
-SELECT exception LIKE '%INVALID_CURSOR_LOOKUP%' FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rs_mv';
-SELECT groupArraySorted(10)(a) FROM rs_tgt;
+SYSTEM REFRESH VIEW rs_mv_remote;
+SYSTEM WAIT VIEW rs_mv_remote; -- { serverError REFRESH_FAILED }
+SYSTEM REFRESH VIEW rs_mv_local;
+SYSTEM WAIT VIEW rs_mv_local; -- { serverError REFRESH_FAILED }
+SELECT view, exception LIKE '%was reported by another table%' FROM system.view_refreshes
+WHERE database = currentDatabase() ORDER BY view;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_remote;
+SELECT groupArraySorted(10)(a) FROM rs_tgt_local;
 
--- The same with the local shard read directly.
-ALTER TABLE rs_mv MODIFY QUERY SELECT a FROM rs_d SETTINGS prefer_localhost_replica = 1;
-SYSTEM REFRESH VIEW rs_mv;
-SYSTEM WAIT VIEW rs_mv; -- { serverError REFRESH_FAILED }
-SELECT exception LIKE '%INVALID_CURSOR_LOOKUP%' FROM system.view_refreshes WHERE database = currentDatabase() AND view = 'rs_mv';
-SELECT groupArraySorted(10)(a) FROM rs_tgt;
-
-DROP TABLE rs_mv;
-DROP TABLE rs_tgt;
+DROP TABLE rs_mv_remote;
+DROP TABLE rs_mv_local;
+DROP TABLE rs_tgt_remote;
+DROP TABLE rs_tgt_local;
 DROP TABLE rs_d;
 DROP TABLE rs_src;
