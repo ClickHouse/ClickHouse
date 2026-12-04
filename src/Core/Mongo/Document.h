@@ -29,21 +29,21 @@ public:
 
     void serialize(WriteBuffer & out) const override;
 
-    Int32 size() const override { return static_cast<Int32>(document.data().size()); }
+    [[nodiscard]] Int32 size() const override { return static_cast<Int32>(document.data().size()); }
 
-    std::vector<String> getDocumentKeys() const;
+    [[nodiscard]] std::vector<String> getDocumentKeys() const;
 
-    std::string_view getDoc() const { return document.data(); }
+    [[nodiscard]] std::string_view getDoc() const { return document.data(); }
 
     /// Returns the document as an owning rapidjson value. The returned Document
     /// owns its allocator, so the JSON stays valid after this function returns
     /// (the data must not reference the temporary local document's allocator).
-    rapidjson::Document getRapidJSONRepresentation() const;
+    [[nodiscard]] rapidjson::Document getRapidJSONRepresentation() const;
 
-    BSON::DocumentView view() const { return document.view(); }
+    [[nodiscard]] BSON::DocumentView view() const { return document.view(); }
 
     /// The MongoDB Extended JSON in its legacy form, see `BSON::DocumentView::toJSON`.
-    String getJSON() const;
+    [[nodiscard]] String getJSON() const;
 
 private:
     BSON::Document document;

@@ -22,7 +22,7 @@ struct OpQuery : public FrontMessage, BackendMessage
 
     void serialize(WriteBuffer & out) const override;
 
-    Int32 size() const override { return header.size() + static_cast<Int32>(query.getDoc().size()) + 20; }
+    [[nodiscard]] Int32 size() const override { return header.size() + static_cast<Int32>(query.getDoc().size()) + 20; }
 };
 
 }
