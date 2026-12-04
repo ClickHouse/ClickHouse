@@ -236,6 +236,32 @@ TEST(KafkaClientConnection, EofMidFrameIsAConnectionError)
     }
 }
 
+TEST(KafkaClientConnection, ThePeerIsConfirmedOnlyWhenItAnswersTheHandshake)
+{
+    /// A transport that chooses among several addresses of a host name keeps the address after the confirmation,
+    /// and goes to the next one without it: a peer that accepts the connection and is silent is not a broker to keep.
+    {
+        Rig rig;
+        rig.transport->script(apiVersionsFrame());
+        rig.connection.open("broker", 9092, forever);
+        EXPECT_EQ(rig.transport->confirmations, 1u);
+    }
+    {
+        /// The scripted transport without an answer is a timeout of the read.
+        Rig rig;
+        try
+        {
+            rig.connection.open("broker", 9092, forever);
+            FAIL() << "expected throw";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+        }
+        EXPECT_EQ(rig.transport->confirmations, 0u);
+    }
+}
+
 TEST(KafkaClientConnection, GarbageSizePrefixPointsAtANonPlaintextListener)
 {
     Rig rig;

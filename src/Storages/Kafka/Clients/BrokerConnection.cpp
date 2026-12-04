@@ -38,6 +38,7 @@ void BrokerConnection::open(const String & host_, UInt16 port_, const Net::Deadl
     handshakeAPIVersions(deadline);
     if (options.sasl)
         authenticateSASL(*options.sasl, deadline);
+    transport->confirmPeer();
     LOG_DEBUG(options.log, "Connection {}:{}: opened ({} APIs advertised)", host, port, broker_versions.size());
 }
 

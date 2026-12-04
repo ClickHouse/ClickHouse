@@ -174,8 +174,8 @@ void loadClientCertificate(Poco::Net::Context & context, const TLSConfig & tls_c
 
 }
 
-TLSTransport::TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_)
-    : TCPTransport(std::move(wakeup))
+TLSTransport::TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_, std::shared_ptr<AddressRotation> rotation)
+    : TCPTransport(std::move(wakeup), std::move(rotation))
     , tls_config(std::move(tls_config_))
 {
 }

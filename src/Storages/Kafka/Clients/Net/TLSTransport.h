@@ -27,7 +27,7 @@ namespace DB::Kafka::Net
 class TLSTransport : public TCPTransport
 {
 public:
-    TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_);
+    TLSTransport(std::shared_ptr<const WakeupSource> wakeup, TLSConfig tls_config_, std::shared_ptr<AddressRotation> rotation = nullptr);
 
     void connect(const String & host, UInt16 port, const Deadline & deadline) override;
     size_t readSome(char * data, size_t size, const Deadline & deadline) override;

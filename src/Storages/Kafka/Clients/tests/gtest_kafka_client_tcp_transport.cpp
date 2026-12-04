@@ -22,6 +22,58 @@ Poco::Net::ServerSocket makeServer()
     return Poco::Net::ServerSocket(Poco::Net::SocketAddress("127.0.0.1", 0));
 }
 
+/// A transport that gets the addresses of its endpoint from the test instead of the name resolution.
+class TransportWithAddresses : public TCPTransport
+{
+public:
+    using TCPTransport::TCPTransport;
+    using TCPTransport::connectToAny;
+};
+
+/// A listening socket that does not answer a new connection: nobody accepts, and its queue of the connections
+/// to accept is full, so the kernel drops what the next client sends, and the connect of the client waits.
+struct SilentServer
+{
+    Poco::Net::ServerSocket server;
+    std::vector<Poco::Net::StreamSocket> fillers;
+    bool silent = false;
+
+    SilentServer() : server(Poco::Net::SocketAddress("127.0.0.1", 0), /* backlog = */ 1)
+    {
+        /// How many connections the queue takes for a backlog depends on the kernel: connect until one gets no answer.
+        for (size_t i = 0; i < 16 && !silent; ++i)
+        {
+            Poco::Net::StreamSocket filler;
+            try
+            {
+                filler.connect(server.address(), Poco::Timespan(0, 300'000));
+                fillers.push_back(filler);
+            }
+            catch (const Poco::TimeoutException &)
+            {
+                silent = true;
+            }
+            catch (const Poco::Exception &)
+            {
+                /// The kernel refuses the connections over the queue instead of dropping them.
+                break;
+            }
+        }
+    }
+};
+
+/// Accepts everything that has connected to the server, and tells how many connections it was.
+size_t acceptAll(Poco::Net::ServerSocket & server)
+{
+    size_t count = 0;
+    while (server.poll(Poco::Timespan(0, 100'000), Poco::Net::Socket::SELECT_READ))
+    {
+        server.acceptConnection();
+        ++count;
+    }
+    return count;
+}
+
 }
 
 TEST(KafkaClientTCPTransport, ConnectWriteReadRoundTrip)
@@ -187,4 +239,115 @@ TEST(KafkaClientTCPTransport, ReadableReflectsBufferedData)
     EXPECT_EQ(byte, '!');
 
     responder.join();
+}
+
+TEST(KafkaClientTCPTransport, AnAttemptAfterAnAddressThatDoesNotAnswerStartsWithTheNextAddress)
+{
+    SilentServer silent;
+    if (!silent.silent)
+        GTEST_SKIP() << "Cannot make a listening socket that does not answer";
+    auto working = makeServer();
+    /// The addresses of one host name, in the order of the name resolution.
+    const std::vector<Poco::Net::SocketAddress> addresses{silent.server.address(), working.address()};
+    const String endpoint = "broker:9092";
+    auto rotation = std::make_shared<AddressRotation>();
+
+    {
+        /// The first address takes the whole time of the first attempt.
+        TransportWithAddresses transport(nullptr, rotation);
+        try
+        {
+            transport.connectToAny(addresses, endpoint, Deadline::after(300ms));
+            FAIL() << "expected a timeout";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Timeout);
+        }
+        EXPECT_FALSE(transport.isOpen());
+    }
+    {
+        /// The second attempt, a new connection of the same client, starts with the next address.
+        TransportWithAddresses transport(nullptr, rotation);
+        transport.connectToAny(addresses, endpoint, Deadline::after(5s));
+        EXPECT_TRUE(transport.isOpen());
+        transport.confirmPeer();
+    }
+    {
+        /// The address that worked is the first one to try from now on: an attempt that started with
+        /// the other one would wait for it until the deadline.
+        TransportWithAddresses transport(nullptr, rotation);
+        transport.connectToAny(addresses, endpoint, Deadline::after(5s));
+        EXPECT_TRUE(transport.isOpen());
+    }
+    EXPECT_EQ(acceptAll(working), 2u);
+
+    /// Without the shared rotation every attempt starts with the first address again.
+    TransportWithAddresses transport(nullptr);
+    EXPECT_THROW(transport.connectToAny(addresses, endpoint, Deadline::after(300ms)), DB::Kafka::Exception);
+}
+
+TEST(KafkaClientTCPTransport, AnAddressThatAcceptsTheConnectionIsKeptOnlyWhenThePeerIsConfirmed)
+{
+    auto first = makeServer();
+    auto second = makeServer();
+    const std::vector<Poco::Net::SocketAddress> addresses{first.address(), second.address()};
+    const String endpoint = "broker:9092";
+    auto rotation = std::make_shared<AddressRotation>();
+
+    auto connect = [&](bool confirm)
+    {
+        TransportWithAddresses transport(nullptr, rotation);
+        transport.connectToAny(addresses, endpoint, Deadline::after(5s));
+        EXPECT_TRUE(transport.isOpen());
+        if (confirm)
+            transport.confirmPeer();
+    };
+
+    /// The first address accepts the connection, but the peer does not prove to be a broker (it can be hung):
+    /// the next attempt goes to the second address.
+    connect(/* confirm = */ false);
+    EXPECT_EQ(acceptAll(first), 1u);
+    EXPECT_EQ(acceptAll(second), 0u);
+
+    connect(/* confirm = */ true);
+    EXPECT_EQ(acceptAll(first), 0u);
+    EXPECT_EQ(acceptAll(second), 1u);
+
+    /// The second address is confirmed, so the attempts stay with it.
+    connect(/* confirm = */ true);
+    connect(/* confirm = */ false);
+    EXPECT_EQ(acceptAll(first), 0u);
+    EXPECT_EQ(acceptAll(second), 2u);
+
+    /// ... until it is not confirmed.
+    connect(/* confirm = */ false);
+    EXPECT_EQ(acceptAll(first), 1u);
+    EXPECT_EQ(acceptAll(second), 0u);
+
+    /// Another endpoint has its own order.
+    {
+        TransportWithAddresses transport(nullptr, rotation);
+        transport.connectToAny(addresses, "another:9092", Deadline::after(5s));
+    }
+    EXPECT_EQ(acceptAll(first), 1u);
+    EXPECT_EQ(acceptAll(second), 0u);
+}
+
+TEST(KafkaClientTCPTransport, AnAddressThatRefusesTheConnectionIsSkippedAtOnce)
+{
+    /// Grab an ephemeral port and close the listener so the connect is refused.
+    Poco::Net::SocketAddress refusing;
+    {
+        auto server = makeServer();
+        refusing = server.address();
+    }
+    auto working = makeServer();
+    const std::vector<Poco::Net::SocketAddress> addresses{refusing, working.address()};
+    auto rotation = std::make_shared<AddressRotation>();
+
+    TransportWithAddresses transport(nullptr, rotation);
+    transport.connectToAny(addresses, "broker:9092", Deadline::after(5s));
+    EXPECT_TRUE(transport.isOpen());
+    EXPECT_EQ(acceptAll(working), 1u);
 }

@@ -86,6 +86,9 @@ public:
     virtual ~Transport() = default;
 
     virtual void connect(const String & host, UInt16 port, const Deadline & deadline) = 0;
+    /// The peer has proved to be a working broker: it answered the handshake of the protocol.
+    /// A transport that chooses among several addresses of a host name remembers the one that works.
+    virtual void confirmPeer() { }
     /// Read 1..size bytes (blocks until data, deadline or wakeup).
     virtual size_t readSome(char * data, size_t size, const Deadline & deadline) = 0;
     /// Write all bytes.

@@ -32,7 +32,23 @@ constexpr std::chrono::milliseconds poll_slice{100};
 
 }
 
-TCPTransport::TCPTransport(std::shared_ptr<const WakeupSource> wakeup) : wakeup_source(std::move(wakeup))
+size_t AddressRotation::getStart(const String & endpoint, size_t count) const
+{
+    std::lock_guard lock(mutex);
+    const auto it = starts.find(endpoint);
+    /// The count of the addresses can change between the attempts: the name is resolved again.
+    return it == starts.end() ? 0 : it->second % count;
+}
+
+void AddressRotation::setStart(const String & endpoint, size_t index)
+{
+    std::lock_guard lock(mutex);
+    starts[endpoint] = index;
+}
+
+TCPTransport::TCPTransport(std::shared_ptr<const WakeupSource> wakeup, std::shared_ptr<AddressRotation> rotation)
+    : wakeup_source(std::move(wakeup))
+    , address_rotation(std::move(rotation))
 {
     /// The default-constructed StreamSocket holds an uninitialized (closed)
     /// impl; the real socket is created by connect().
@@ -106,9 +122,30 @@ void TCPTransport::connect(const String & host, UInt16 port, const Deadline & de
         throw Exception(ErrorKind::Connection, "Cannot resolve {}:{}: {}", host, port, e.displayText());
     }
 
+    connectToAny(addresses, fmt::format("{}:{}", host, port), deadline);
+}
+
+void TCPTransport::connectToAny(
+    const std::vector<Poco::Net::SocketAddress> & addresses, const String & endpoint, const Deadline & deadline)
+{
+    close();
+    connected_address.reset();
+
+    const size_t count = addresses.size();
+    const bool rotate = address_rotation && count > 1;
+    const size_t start = rotate ? address_rotation->getStart(endpoint, count) : 0;
+
     String last_error = "no addresses";
-    for (const auto & address : addresses)
+    for (size_t attempt = 0; attempt < count; ++attempt)
     {
+        const size_t index = (start + attempt) % count;
+        const auto & address = addresses[index];
+        /// The address can take the rest of the time without an answer, and it can accept the connection
+        /// and not answer after that. So the next attempt starts with the next address, until the peer
+        /// proves to be a working broker (`confirmPeer`).
+        if (rotate)
+            address_rotation->setStart(endpoint, (index + 1) % count);
+
         /// A fresh socket per attempt: a failed non-blocking connect leaves the
         /// old one unusable. Poco creates it non-blocking in connectNB() and has
         /// already set SO_NOSIGPIPE where that is the mechanism (macOS/FreeBSD).
@@ -137,11 +174,21 @@ void TCPTransport::connect(const String & host, UInt16 port, const Deadline & de
         }
         const int so_error = socket.impl()->socketError();
         if (so_error == 0)
+        {
+            if (rotate)
+                connected_address = ConnectedAddress{endpoint, index};
             return;
+        }
         last_error = fmt::format("connect(): {}", errnoToString(so_error));
         close();
     }
-    throw Exception(ErrorKind::Connection, "Cannot connect to {}:{}: {}", host, port, last_error);
+    throw Exception(ErrorKind::Connection, "Cannot connect to {}: {}", endpoint, last_error);
+}
+
+void TCPTransport::confirmPeer()
+{
+    if (address_rotation && connected_address)
+        address_rotation->setStart(connected_address->endpoint, connected_address->index);
 }
 
 bool TCPTransport::readable()

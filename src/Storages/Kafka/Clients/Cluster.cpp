@@ -84,16 +84,20 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
     if (!factory)
     {
         auto wakeup = std::shared_ptr<const Net::WakeupSource>(wakeup_source);
+        /// Shared by all connections of the client: a connection is made anew for every attempt, and the attempts
+        /// to a host name with several addresses have to get to every address.
+        auto rotation = std::make_shared<Net::AddressRotation>();
         if (usesTLS(config.security_protocol))
         {
 #if USE_SSL
-            factory = [wakeup, tls = config.tls.value_or(TLSConfig{})]() -> std::unique_ptr<Net::Transport>
-            { return std::make_unique<Net::TLSTransport>(wakeup, tls); };
+            factory = [wakeup, rotation, tls = config.tls.value_or(TLSConfig{})]() -> std::unique_ptr<Net::Transport>
+            { return std::make_unique<Net::TLSTransport>(wakeup, tls, rotation); };
 #endif
         }
         else
         {
-            factory = [wakeup]() -> std::unique_ptr<Net::Transport> { return std::make_unique<Net::TCPTransport>(wakeup); };
+            factory = [wakeup, rotation]() -> std::unique_ptr<Net::Transport>
+            { return std::make_unique<Net::TCPTransport>(wakeup, rotation); };
         }
     }
 }

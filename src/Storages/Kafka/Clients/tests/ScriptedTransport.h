@@ -60,8 +60,12 @@ public:
         open = true;
     }
 
+    void confirmPeer() override { ++confirmations; }
+
     String connected_host;
     UInt16 connected_port = 0;
+    /// How many times the connection has told that the peer is a working broker.
+    size_t confirmations = 0;
 
     size_t readSome(char * data, size_t size, const Net::Deadline &) override
     {
