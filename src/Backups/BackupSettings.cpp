@@ -182,7 +182,7 @@ void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
 
     /// Read from the incoming clause before it is replaced.
     const auto core_default_names = extractCoreSettingsFromQuery(query).default_names;
-    query.settings = makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names);
+    query.setSettings(makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names));
 
     auto base_backup_name = base_backup_info ? base_backup_info->toAST() : nullptr;
     if (base_backup_name)
@@ -190,7 +190,7 @@ void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
     else
         query.reset(query.base_backup_name);
 
-    query.cluster_host_ids = !cluster_host_ids.empty() ? Util::clusterHostIDsToAST(cluster_host_ids) : nullptr;
+    query.setClusterHostIDs(!cluster_host_ids.empty() ? Util::clusterHostIDsToAST(cluster_host_ids) : nullptr);
 }
 
 std::map<String, String> BackupSettings::getSerializedSettings() const
