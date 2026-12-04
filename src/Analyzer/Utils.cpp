@@ -1614,7 +1614,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             {
                 if (data_type->getTypeId() == TypeIndex::Time64)
                     return Field(static_cast<Int64>((*column)[row].safeGet<DecimalField<Decimal64>>().getValue()));
-                const Field field = (*column)[row];
+                Field field = (*column)[row];
                 const auto & value = field.safeGet<DecimalField<Decimal64>>();
                 if (value.getScale() == 0)
                     return field;
