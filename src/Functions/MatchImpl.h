@@ -733,7 +733,6 @@ struct MatchImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// Every row searches the whole constant haystack.
             budget.charge(haystack_length);
 
             const std::string_view needle(

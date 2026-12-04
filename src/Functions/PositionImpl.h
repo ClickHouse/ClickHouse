@@ -340,7 +340,6 @@ struct PositionImpl
         size_t size = start_pos != nullptr ? start_pos->size() : 0;
         for (size_t i = 0; i < size; ++i)
         {
-            /// Every row searches the whole constant haystack.
             budget.charge(data.size());
 
             auto start = start_pos->getUInt(i);
@@ -450,7 +449,6 @@ struct PositionImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// Every row searches the whole constant haystack.
             budget.charge(haystack.size());
 
             size_t needle_size = needle_offsets[i] - prev_needle_offset;
