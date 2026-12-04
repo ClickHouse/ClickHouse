@@ -438,6 +438,45 @@ bool ColumnStatistics::structureEqualsExceptUniq(const ColumnStatistics & other)
     return i == stats.end() && j == other.stats.end();
 }
 
+void ColumnStatistics::addToWithoutUniq(const ColumnStatistics & other)
+{
+    if (!without_uniq)
+        without_uniq = other.cloneEmpty();
+    without_uniq->mergeCommon(other);
+}
+
+void ColumnStatistics::mergeWithPartialUniq(const ColumnStatisticsPtr & other)
+{
+    chassert(structureEqualsExceptUniq(*other));
+
+    if (hasUniq())
+    {
+        addToWithoutUniq(*other);
+        mergeCommon(*other);
+        return;
+    }
+
+    /// None of the rows merged so far has uniq statistics, but `other` has.
+    addToWithoutUniq(*this);
+    mergeCommon(*other);
+    const auto & factory = MergeTreeStatisticsFactory::instance();
+    for (const auto & [type, single_stats] : other->stats)
+    {
+        if (!isUniqType(type))
+            continue;
+
+        /// A copy to merge into.
+        auto copy = factory.tryCreateSingle(type, stats_desc.data_type);
+        if (!copy)
+            continue;
+        copy->copyStructureFrom(*single_stats);
+        copy->merge(single_stats);
+        stats.emplace(type, std::move(copy));
+        if (auto it = other->stats_desc.types_to_desc.find(type); it != other->stats_desc.types_to_desc.end())
+            stats_desc.types_to_desc.emplace(type, it->second);
+    }
+}
+
 bool ColumnStatistics::structureEquals(const ColumnStatistics & other) const
 {
     if (!haveSameDataType(stats_desc, other.stats_desc))
@@ -613,11 +652,19 @@ std::optional<Float64> ColumnStatistics::estimateRange(const Range & range) cons
 
 ColumnStatistics::CardinalitySource ColumnStatistics::getCardinalitySource() const
 {
-    if (external_cardinality || findUniqStats(stats) != nullptr)
+    if (external_cardinality)
         return CardinalitySource::Counted;
+    if (findUniqStats(stats) != nullptr)
+        return without_uniq && without_uniq->canAssumeDistinct(assume_distinct) ? CardinalitySource::AssumedDistinct
+                                                                                : CardinalitySource::Counted;
     if (canAssumeDistinct(assume_distinct))
         return CardinalitySource::AssumedDistinct;
     return CardinalitySource::Unknown;
+}
+
+bool ColumnStatistics::cardinalityCoversAllRows() const
+{
+    return external_cardinality || !without_uniq || getCardinalitySource() == CardinalitySource::AssumedDistinct;
 }
 
 bool ColumnStatistics::canAssumeDistinct(const AssumeDistinctSettings & settings) const
@@ -639,7 +686,15 @@ std::optional<UInt64> ColumnStatistics::tryEstimateCardinality() const
     switch (getCardinalitySource())
     {
         case CardinalitySource::Counted: return external_cardinality ? *external_cardinality : findUniqStats(stats)->estimateCardinality();
-        case CardinalitySource::AssumedDistinct: return estimateAssumedDistinctCardinality();
+        case CardinalitySource::AssumedDistinct:
+        {
+            if (!without_uniq)
+                return estimateAssumedDistinctCardinality();
+            /// The values that the sketch counts may be among those assumed for the other rows: the sum errs upward, as
+            /// the assumption does.
+            const UInt64 counted = findUniqStats(stats)->estimateCardinality();
+            return std::min(counted + without_uniq->estimateAssumedDistinctCardinality(), std::max(counted, getNonNullRowCount()));
+        }
         case CardinalitySource::Unknown: return std::nullopt;
     }
 }
@@ -1046,6 +1101,8 @@ size_t ColumnStatistics::allocatedBytes() const
         res += sizeof(ColumnStatisticsDescription::StatisticsTypeDescMap::value_type) + map_node_overhead + desc.allocatedBytes();
     for (const auto & [type, single_stats] : stats)
         res += sizeof(StatsMap::value_type) + map_node_overhead + single_stats->allocatedBytes() + single_stats->descriptionAllocatedBytes();
+    if (without_uniq)
+        res += without_uniq->allocatedBytes();
     return res;
 }
 

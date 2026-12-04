@@ -2053,6 +2053,90 @@ TEST(Statistics, StructureEqualsExceptUniq)
     EXPECT_EQ(merged->getStringValuesSize()->values, 20u);
 }
 
+TEST(Statistics, EstimatorPartialUniq)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    /// 1000 distinct long strings without a sketch, and 1000 rows of 10 short strings with one.
+    const auto long_part = buildStats({StatisticsType::Basic}, "String", distinctStrings(1000, 150));
+    std::vector<Field> short_values;
+    for (size_t i = 0; i < 1000; ++i)
+        short_values.emplace_back(std::to_string(i % 10));
+    const auto short_part = buildStats({StatisticsType::Basic, StatisticsType::UniqV2}, "String", short_values);
+    const UInt64 counted = short_part->estimateCardinality();
+    EXPECT_NEAR(static_cast<Float64>(counted), 10.0, 1.0);
+
+    auto build_estimator = [&](const AssumeDistinctSettings & assume_distinct, const std::vector<ColumnStatisticsPtr> & parts)
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, assume_distinct);
+        for (const auto & part : parts)
+        {
+            builder.incrementRowCount(part->getNumRows());
+            builder.addStatistics("s", part);
+        }
+        return builder.getEstimator();
+    };
+    auto profile_of = [](const ConditionSelectivityEstimatorPtr & estimator)
+    { return estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("s"); };
+
+    const AssumeDistinctSettings long_strings{.strings_min_avg_length = 100};
+    for (const auto & parts : std::vector<std::vector<ColumnStatisticsPtr>>{{long_part, short_part}, {short_part, long_part}})
+    {
+        auto estimator = build_estimator(long_strings, parts);
+        EXPECT_EQ(ndvOf(estimator, "s"), 1000 + counted);
+        const auto profile = profile_of(estimator);
+        EXPECT_EQ(profile.ndv_provenance.origin, ColumnStatsOrigin::AssumedDistinct);
+        EXPECT_EQ(profile.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1000 + counted));
+        EXPECT_FALSE(profile.distinctCount(DistinctCountGuarantee::Exact).has_value());
+
+        /// One row of 2000 for a long string, 100 for one of the 10 short strings.
+        NamesAndTypesList names_and_types{{"s", std::make_shared<DataTypeString>()}};
+        EXPECT_EQ(estimateRowsFor(estimator, "s = '7" + String(149, 'x') + "'", names_and_types), 2u);
+    }
+
+    /// The statistics passed in are not changed, also when more parts are merged into the copies.
+    {
+        auto estimator = build_estimator(long_strings, {long_part, short_part, long_part, short_part});
+        EXPECT_EQ(ndvOf(estimator, "s"), 2000 + counted);
+        EXPECT_EQ(long_part->getNumRows(), 1000u);
+        EXPECT_FALSE(long_part->hasUniq());
+        EXPECT_EQ(short_part->getNumRows(), 1000u);
+        EXPECT_EQ(short_part->estimateCardinality(), counted);
+    }
+
+    /// Without the assumption for the parts without a sketch, the sketch counts only some of the rows.
+    for (const auto & assume_distinct : {AssumeDistinctSettings{}, AssumeDistinctSettings{.strings_min_avg_length = 200}})
+    {
+        auto estimator = build_estimator(assume_distinct, {long_part, short_part});
+        EXPECT_EQ(ndvOf(estimator, "s"), counted);
+        const auto profile = profile_of(estimator);
+        EXPECT_EQ(profile.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+        EXPECT_TRUE(profile.ndv_provenance.has(PartialStatisticsCoverage));
+        EXPECT_FALSE(profile.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
+    }
+
+    /// The same for Float columns, e.g. after `auto_statistics_assume_floats_distinct` is enabled.
+    {
+        std::vector<Field> float_values;
+        for (size_t i = 0; i < 1000; ++i)
+            float_values.emplace_back(static_cast<Float64>(i % 10 + 1));
+        const auto counted_part = buildStats({StatisticsType::Basic, StatisticsType::UniqV2}, "Float64", float_values);
+        const auto assumed_part = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(1000));
+        auto estimator = build_estimator({.floats = true}, {counted_part, assumed_part});
+        EXPECT_EQ(ndvOf(estimator, "s"), counted_part->estimateCardinality() + 1000);
+        EXPECT_EQ(profile_of(estimator).ndv_provenance.origin, ColumnStatsOrigin::AssumedDistinct);
+    }
+
+    /// A sketch of one kind and another kind of sketch are not merged: the parts after the first one are skipped.
+    {
+        const auto other_sketch = buildStats({StatisticsType::Basic, StatisticsType::Uniq}, "String", short_values);
+        auto estimator = build_estimator(long_strings, {short_part, other_sketch});
+        EXPECT_EQ(ndvOf(estimator, "s"), counted);
+        EXPECT_TRUE(profile_of(estimator).ndv_provenance.has(PartialStatisticsCoverage));
+    }
+}
+
 #if USE_DATASKETCHES
 
 TEST(Statistics, CountMinSketchRoundTrip)

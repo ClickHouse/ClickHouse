@@ -245,10 +245,14 @@ public:
     {
         /// A uniq sketch or `setCardinality`.
         Counted,
+        /// Assumed for all rows, or for the rows that a uniq sketch doesn't count, see `mergeWithPartialUniq`.
         AssumedDistinct,
         Unknown,
     };
     [[nodiscard]] CardinalitySource getCardinalitySource() const;
+    /// Whether `tryEstimateCardinality` counts or assumes the values of all rows: not if only some rows have uniq statistics
+    /// and the others are not assumed to be distinct, see `mergeWithPartialUniq`.
+    [[nodiscard]] bool cardinalityCoversAllRows() const;
 
     /// Like `tryEstimateCardinality`, but falls back to a fixed fraction of the row count.
     [[nodiscard]] UInt64 estimateCardinality() const;
@@ -286,10 +290,17 @@ public:
     void removeStatistics(StatisticsType type);
     /// Merges `other` with `structureEqualsExceptUniq`, when only `other` has uniq statistics: they are left out.
     void mergeIgnoringUniq(const ColumnStatisticsPtr & other);
+    /// Merges `other` with `structureEqualsExceptUniq`, keeping the uniq statistics of whichever of the two has them. They
+    /// count the values of only some rows then, so the statistics of the other rows are kept apart: the values of these
+    /// rows are assumed to be distinct if the statistics of these rows allow it, see `getCardinalitySource`. `other` is
+    /// not changed, so it may be shared.
+    void mergeWithPartialUniq(const ColumnStatisticsPtr & other);
 
 private:
     /// Merges the statistics of `other` that this one has as well.
     void mergeCommon(const ColumnStatistics & other);
+    /// Adds `other`, which has no uniq statistics, to `without_uniq`.
+    void addToWithoutUniq(const ColumnStatistics & other);
 
     /// Whether `settings` assume the non-NULL values of the column to be distinct without a uniq sketch: the column is a
     /// `Float32` / `Float64` or a `String` column with long enough values, and has `Basic`.
@@ -305,6 +316,8 @@ private:
     AssumeDistinctSettings assume_distinct;
     /// A number of distinct values set by `setCardinality`.
     std::optional<UInt64> external_cardinality;
+    /// The statistics of the rows that the uniq statistics don't count, see `mergeWithPartialUniq`.
+    std::shared_ptr<ColumnStatistics> without_uniq;
 };
 
 class ColumnsStatistics : public std::map<String, ColumnStatisticsPtr>

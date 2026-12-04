@@ -2680,7 +2680,8 @@ has one value.
   `auto_statistics_types = 'basic'`.
 - `BFloat16` and `LowCardinality(...)` columns are not affected.
 - Existing parts are rebuilt with the new set of statistics on their next merge, or with
-  `ALTER TABLE ... MATERIALIZE STATISTICS`.
+  `ALTER TABLE ... MATERIALIZE STATISTICS`. If only some of the parts have a sketch, e.g. until then, the number of
+  distinct values is the number the sketches count plus the number assumed for the other parts.
 )", 0, \
         {"26.12", false, true, "Do not build implicit uniq statistics for Float columns; assume distinct values instead"}) \
     DECLARE(UInt64, auto_statistics_assume_strings_distinct_min_avg_length, 0, R"(
@@ -2695,6 +2696,8 @@ of these parts are distinct if they are on average at least this number of bytes
   on merge, so a merged part has the sketch again if the merged values are shorter on average.
 - The table still declares the implicit statistics (see `system.columns`); `system.parts_columns` shows which parts
   have them.
+- If only some of the parts have a sketch, the number of distinct values is the number the sketches count plus the
+  number assumed for the other parts.
 - Only implicit statistics are left out: an explicit `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` on a column still
   builds a sketch, and the optimizer then uses it.
 - Nothing is left out if `auto_statistics_types` doesn't contain `basic`, which measures the values.
