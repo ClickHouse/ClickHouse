@@ -1590,6 +1590,8 @@ void QueryOracle::generateConcurrentWriteQueries(
     const String tname = t.getBaseName(false);
     const auto has_target = [&](const auto & entry) { return entry.second.target_table == tname; };
     compare_concurrent_write &= std::ranges::none_of(gen.tables, has_target) && std::ranges::none_of(gen.views, has_target);
+    /// Another replica of a replicated table fetches its rows and merges from the others in the background
+    compare_concurrent_write &= !t.isReplicatedOrSharedMergeTree(true);
 
     const auto err = std::filesystem::remove(qcfile);
     UNUSED(err);
