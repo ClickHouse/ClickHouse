@@ -325,7 +325,9 @@ private:
     DistinctSetMemoryTracker estimated_keys;
     State state;
     const SizeLimits key_limits;
+    /// Estimates the distinct keys after a spill: first the seen keys, then those of each input chunk.
     std::unique_ptr<AdaptiveDistinctKeyCounter> key_counter;
+    /// Set when the estimate reaches the row limit in the 'break' mode: reading stops and the merge starts.
     bool key_limit_reached = false;
     const size_t max_bytes_before_external;
     TemporaryDataOnDiskScopePtr tmp_data;
