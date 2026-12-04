@@ -75,6 +75,19 @@ Treat inserted enum values in CSV formats as enum indices
     DECLARE(Bool, input_format_csv_arrays_as_nested_csv, false, R"(
 When reading Array from CSV, expect that its elements were serialized in nested CSV and then put into string. Example: \"[\"\"Hello\"\", \"\"world\"\", \"\"42\"\"\"\" TV\"\"]\". Braces around array can be omitted.
 )", 0) \
+    DECLARE(Bool, input_format_skip_duplicated_fields, false, R"(
+Enables or disables skipping the repeated occurrences of a field within one row of input data.
+
+When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
+
+Supported formats:
+
+- `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
+- `BSONEachRow`
+- `TSKV`
+- `Form`
+)", 0, \
+        {"26.12", false, false, "New setting to skip the repeated occurrences of a field in a row of input data instead of throwing an exception."}) \
     DECLARE(Bool, input_format_skip_unknown_fields, true, R"(
 Enables or disables skipping insertion of extra data.
 
@@ -293,6 +306,10 @@ When reading Vortex files, push translatable parts of WHERE conditions on top-le
 Return the rows of a Vortex file in file order. By default the row splits of a file are decoded in parallel (see `max_parsing_threads`) and returned as soon as they are ready, so the row order is not guaranteed; with this setting a slow split holds back the ones after it. Not recommended as row ordering is generally not guaranteed, and other parts of the query pipeline may break it.
 )", 0, \
         {"26.11", false, false, "New setting to return the rows of a Vortex file in file order; by default the file is decoded in parallel and the row order is not guaranteed."}) \
+    DECLARE(NonZeroUInt64, input_format_vortex_max_block_size, DEFAULT_BLOCK_SIZE, R"(
+The maximum number of rows in a block that the Vortex reader returns. The reader converts each split of the file into blocks of at most this many rows. If a column that the query reads has the type `IPv6`, `Int128`, `UInt128`, `Int256` or `UInt256`, also inside another type, each split is one block, because the reader decides from all values of a block if strings are the raw bytes of these types or text.
+)", 0, \
+        {"26.12", DEFAULT_BLOCK_SIZE, DEFAULT_BLOCK_SIZE, "New setting for the maximum number of rows in a block that the Vortex reader returns."}) \
     DECLARE(Bool, input_format_parquet_allow_missing_columns, true, R"(
 Allow missing columns while reading Parquet input formats
 )", 0, \
@@ -1364,6 +1381,10 @@ Do Parquet encoding in multiple threads.
     DECLARE(UInt64, output_format_parquet_data_page_size, 1024 * 1024, R"(
 Target page size in bytes, before compression.
 )", 0) \
+    DECLARE(UInt64, output_format_parquet_data_page_row_limit, 20000, R"(
+Maximum number of rows in a data page, checked every [output_format_parquet_batch_size](#output_format_parquet_batch_size) values; a page also ends at [output_format_parquet_data_page_size](#output_format_parquet_data_page_size). Without it a column that compresses well, such as a sorted one, fits a whole row group in one page, and the page index cannot skip any part of it. 0 means no limit.
+)", 0, \
+        {"26.11", 0, 20000, "New setting: end a Parquet data page after 20000 rows, as parquet-mr and Arrow do, so the page index can skip parts of columns that compress well."}) \
     DECLARE(NonZeroUInt64, output_format_parquet_batch_size, 1024, R"(
 Check page size every this many rows. Consider decreasing if you have columns with average values size above a few KBs.
 )", 0) \
@@ -1417,6 +1438,10 @@ Put crc32 checksums in parquet page headers.
 Encode `Float32` and `Float64` columns (Parquet `FLOAT` and `DOUBLE`) with the `ALP` (Adaptive Lossless floating-Point) encoding. `ALP` is lossless and compresses decimal-like floating-point data (prices, measurements, coordinates) much better than `PLAIN`. Such columns are written without a dictionary, and a page for which `ALP` would be bigger than `PLAIN` is written with `PLAIN`. The encoding was added to the Parquet format recently, so not every Parquet reader supports it yet: enable it only if the files are read by readers that do.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
+    DECLARE(Bool, output_format_parquet_use_data_page_v2, false, R"(
+Write Parquet data pages as `DataPageV2` instead of `DataPage` (V1). `DataPageV2` stores the repetition and definition levels uncompressed, so that readers can get nulls and array sizes without decompressing the values, records the numbers of rows and nulls in the page header, and starts pages at row boundaries. Some Parquet readers do not support `DataPageV2`.
+)", 0, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(String, output_format_avro_codec, "", R"(
 Compression codec used for output. Possible values: 'null', 'deflate', 'snappy', 'zstd', 'bzip2', 'xz'.
 )", 0) \
@@ -1706,6 +1731,12 @@ Compression method for Arrow output format. Supported codecs: lz4_frame, zstd, n
 Write Date values as plain 16-bit numbers (read back as UInt16), instead of converting to a 32-bit Arrow DATE32 type (read back as Date32).
 )", 0, \
         {"26.2", true, false, "Write Date as Arrow DATE32 instead of plain UInt16 by default."}) \
+    DECLARE(Bool, output_format_arrow_variant_as_json_string, false, R"(
+Write `Variant` values as a nullable Arrow `Utf8` column holding the JSON representation of each value (as in the `JSONEachRow`
+format, e.g. a `String` value is quoted), instead of an Arrow dense union. Use it for Arrow readers that do not support unions.
+A `NULL` value is written as an Arrow null, except in a `Map` key, which Arrow does not allow to be null: there it is the JSON `null`.
+)", 0, \
+        {"26.11", false, false, "New setting to write Variant as a string with its JSON representation in a Utf8 column instead of an Arrow dense union."}) \
     DECLARE(Bool, output_format_arrow_uuid_as_fixed_byte_array, false, R"(
 Write `UUID` values as plain Arrow `FixedSizeBinary(16)`, without the `arrow.uuid` extension type in the field metadata.
 Use it for Arrow readers that do not support the `arrow.uuid` extension type.
