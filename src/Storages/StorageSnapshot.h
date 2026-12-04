@@ -86,17 +86,14 @@ private:
 
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
-/// A rewrite descends into the column it started from, so that column's substream path must be a proper
-/// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
-/// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
+/// true if the target subcolumn sits inside the source column, judged by substream paths
 bool subcolumnDescendsFromColumn(
     const StorageSnapshotPtr & storage_snapshot,
     const String & source_column_name,
     const NameAndTypePair & target,
     const SerializationSubstreamPath & target_path);
 
-/// The substream path of the subcolumn that `subcolumn_name` resolves to, if that subcolumn has `expected_type` and
-/// descends from `source_column_name`. The name and the type alone do not say that it is a subcolumn of that column.
+/// path of the subcolumn the name resolves to, if it has the expected type and belongs to the source column
 std::optional<SerializationSubstreamPath> tryGetPathOfSubcolumnOfColumn(
     const StorageSnapshotPtr & storage_snapshot,
     const String & source_column_name,

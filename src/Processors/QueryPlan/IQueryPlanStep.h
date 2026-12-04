@@ -230,7 +230,7 @@ public:
     /// no other column of the new header has that name
     using ReplacedColumns = MapWithMemoryTracking<size_t, MapWithMemoryTracking<String, String>>;
 
-    /// what the step accepts of each child, one entry per child, when the step above accepts `needed` of its output
+    /// per child: what this step can take as subcolumns, if the step above takes needed from it
     [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const
     {
         return VectorWithMemoryTracking<ColumnsToSubcolumns>(input_headers.size());
@@ -269,8 +269,7 @@ protected:
     static bool alignInputsWithPrunedChild(
         ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
 
-    /// getNeededSubcolumns and replaceColumnsWithSubcolumns of a step with one expression
-    /// an input is needed as subcolumns when only getSubcolumn and outputs needed so read it
+    /// the two methods above for a step with one dag, an input goes as subcolumns if only getSubcolumn reads it
     static ColumnsToSubcolumns
     getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed);
     static ReplacedColumns

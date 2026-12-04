@@ -76,7 +76,7 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
             stack.top().replaced_in_children.push_back(std::move(replaced));
     }
 
-    /// nothing above the root reads subcolumns in place of its columns
+    /// nobody above the root can take subcolumns, so its header must not change
     if (header)
         assertBlocksHaveEqualStructure(*root.step->getOutputHeader(), *header, "removeUnusedSubcolumns");
     return changed;
