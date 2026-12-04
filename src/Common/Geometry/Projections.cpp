@@ -428,7 +428,9 @@ struct CoordinateTransformation::Impl
                 buffer[i].x = buffer[i].x * DEG_TO_RAD + system.pm;
                 buffer[i].y = buffer[i].y * DEG_TO_RAD;
             }
-            if (system.lon_0 != 0)
+            /// A system whose longitudes are not counted from Greenwich is a step of its own in PROJ, which brings
+            /// the longitude from Greenwich to one turn: 180 degrees east of Paris are 177.66 degrees west of Greenwich.
+            if (system.lon_0 != 0 || system.pm != 0)
             {
                 for (size_t i = 0; i < count; ++i)
                 {
@@ -469,7 +471,8 @@ struct CoordinateTransformation::Impl
         const System & system = target;
         if (system.geographic)
         {
-            if (system.lon_0 != 0)
+            /// The same step on the way to such a system: the longitude from its meridian is brought to one turn.
+            if (system.lon_0 != 0 || system.pm != 0)
             {
                 for (size_t i = 0; i < count; ++i)
                 {
@@ -538,7 +541,8 @@ struct CoordinateTransformation::Impl
         return Point{std::numeric_limits<Float64>::infinity(), std::numeric_limits<Float64>::infinity()};
     }
 
-    /// Between two geographic systems a point that the datum shift leaves alone must stay as it is, bit by bit.
+    /// Between two geographic systems with the longitudes from Greenwich a point that the datum shift leaves alone
+    /// must stay as it is, bit by bit: such systems are no steps in PROJ, so a longitude of 500 degrees stays one.
     void runGeographic(Point * points, size_t count) const
     {
         for (size_t i = 0; i < count; ++i)
@@ -550,15 +554,13 @@ struct CoordinateTransformation::Impl
                 point = specialResult(point);
                 continue;
             }
-            Float64 lam = point.x * DEG_TO_RAD + source.pm;
+            Float64 lam = point.x * DEG_TO_RAD;
             Float64 phi = point.y * DEG_TO_RAD;
-            if (shift.apply(lam, phi, source.pm == 0 ? point.x : lam * RAD_TO_DEG, point.y))
+            if (shift.apply(lam, phi, point.x, point.y))
             {
-                point.x = (lam - target.pm) * RAD_TO_DEG;
+                point.x = lam * RAD_TO_DEG;
                 point.y = phi * RAD_TO_DEG;
             }
-            else if (source.pm != target.pm)
-                point.x += (source.pm - target.pm) * RAD_TO_DEG;
         }
     }
 
@@ -566,7 +568,8 @@ struct CoordinateTransformation::Impl
     {
         if (identity)
             return;
-        if (source.geographic && target.geographic && !source.custom_axis && !target.custom_axis && source.lon_0 == 0 && target.lon_0 == 0)
+        if (source.geographic && target.geographic && !source.custom_axis && !target.custom_axis
+            && source.lon_0 == 0 && target.lon_0 == 0 && source.pm == 0 && target.pm == 0)
         {
             runGeographic(points, count);
             return;
