@@ -1283,15 +1283,23 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
         return nullptr;
     const auto & engine = *create.storage->engine;
 
-    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
-    if (engine.arguments && !engine.arguments->children.empty())
-        return nullptr;
-
     const auto engine_storage_type = getIcebergEngineStorageType(engine.name);
     if (!engine_storage_type)
         return nullptr;
 
     auto catalog = getCatalog();
+
+    /// Checked before the storage factory writes the first metadata file of the table.
+    if (typeid_cast<const DataLake::UnityCatalog *>(catalog.get()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot create Iceberg table {} in database {}: the Unity catalog with `use_unity_catalog_v2 = 0` holds only DeltaLake tables",
+            create.getTable(), backQuoteIfNeed(getDatabaseName()));
+
+    /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.
+    if (engine.arguments && !engine.arguments->children.empty())
+        return nullptr;
+
     if (!catalog->writesInitialMetadata())
         return nullptr;
 
