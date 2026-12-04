@@ -521,7 +521,8 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
                 "the legacy publication {} publishes no tables, so the schema-blind legacy replication slot "
                 "cannot be proven to belong to this engine's schema '{}'",
                 doubleQuoteString(legacy_publication_name), postgres_schema);
-        for (const auto & row : result)
+        /// `pqxx::result` iteration yields `pqxx::row_ref` proxies by value.
+        for (const auto row : result)
         {
             if (row[0].as<std::string>() != postgres_schema)
             {
@@ -716,10 +717,14 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     {
         table_structure = fetchTableStructure(*tx, table_name);
     }
+    catch (const Exception &)
+    {
+        throw;
+    }
     catch (...)
     {
-        tryLogCurrentException(log);
-        table_structure = std::make_unique<PostgreSQLTableStructure>();
+        throw Exception(ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
+                        "Cannot fetch structure of table {}: {}", table_name, getCurrentExceptionMessage(false));
     }
     if (!table_structure->physical_columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");
@@ -825,6 +830,11 @@ void PostgreSQLReplicationHandler::consumerFunc()
     catch (...)
     {
         tryLogCurrentException(log);
+        /// Back off after a failure (for example, when `syncTables` cannot flush a buffered table), the
+        /// same way `consume` does for the errors it handles itself. Rescheduling immediately would retry
+        /// the failing operation in a tight loop and could starve `deactivate` of this task, which is
+        /// called by `DETACH TABLE`, `ATTACH TABLE` and shutdown, for an unbounded time.
+        schedule_now = false;
     }
 
     if (stop_synchronization)

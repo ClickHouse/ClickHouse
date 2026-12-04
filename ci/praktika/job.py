@@ -80,6 +80,10 @@ class Job:
 
         run_in_docker: str = ""
 
+        # Plain host jobs can opt out of automatic Docker-build ordering.
+        # Keep the default for workflows that rely on the existing ordering.
+        wait_for_dockers: bool = True
+
         always_run: bool = False
 
         # If True, the job failure does not block PR merge, but the job

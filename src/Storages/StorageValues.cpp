@@ -198,6 +198,13 @@ Pipe StorageValues::takePreparedPipe(const Names & column_names, const StorageSn
     return std::move(prepared_pipe);
 }
 
+std::optional<UInt64> StorageValues::totalRows(ContextPtr) const
+{
+    if (has_prepared_pipe)
+        return {};
+    return res_block.rows();
+}
+
 std::optional<Pipe> StorageValues::extractPreparedPipe()
 {
     if (!has_prepared_pipe || prepared_pipe_was_taken)

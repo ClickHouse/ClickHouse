@@ -112,10 +112,7 @@ public:
     std::shared_ptr<NamesAndTypesList> getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const override;
     std::shared_ptr<const ActionsDAG> getSchemaTransformer(ContextPtr local_context, ObjectInfoPtr object_info) const override;
 
-    static Int32 parseTableSchema(
-        const Poco::JSON::Object::Ptr & metadata_object,
-        Iceberg::IcebergSchemaProcessor & schema_processor,
-        LoggerPtr metadata_logger);
+    static Int32 parseTableSchema(const Poco::JSON::Object::Ptr & metadata_object, Iceberg::IcebergSchemaProcessor & schema_processor);
 
     bool supportsUpdate() const override { return true; }
 
@@ -148,18 +145,20 @@ public:
     bool supportsLazyMaterialization(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;
 
     std::optional<DataLakeReadEstimate>
-    estimateRead(StorageMetadataPtr storage_metadata_snapshot, const ActionsDAG * filter, ContextPtr context) const override;
+    estimateRead(StorageMetadataPtr storage_metadata_snapshot, const ActionsDAG * filter, const Names & column_names, ContextPtr context) const override;
 
     ColumnMapperPtr getColumnMapperForObject(ObjectInfoPtr object_info) const override;
 
     ColumnMapperPtr getColumnMapperForCurrentSchema(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;
     ColumnMapperPtr getCurrentSchemaColumnMapperForFilters(StorageMetadataPtr storage_metadata_snapshot, ContextPtr context) const override;
 
-    SinkToStoragePtr write(
+    /// The table is written only through a session: `write` is not implemented.
+    StorageWriteSessionPtr beginWrite(
         SharedHeader sample_block,
+        StorageMetadataPtr metadata_snapshot,
         const StorageID & table_id,
         ObjectStoragePtr object_storage,
-        StorageObjectStorageConfigurationPtr /*configuration*/,
+        StorageObjectStorageConfigurationPtr configuration,
         const std::optional<FormatSettings> & format_settings,
         ContextPtr context,
         std::shared_ptr<DataLake::ICatalog> catalog) override;
@@ -187,6 +186,9 @@ public:
         const std::optional<FormatSettings> & format_settings) override;
 
     void checkMutationIsPossible(const MutationCommands & commands) override;
+
+    static bool supportsTruncate() { return true; }
+    void truncate(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, const StorageID & storage_id) override;
 
     void modifyFormatSettings(FormatSettings & format_settings, const Context & local_context) const override;
     void addDeleteTransformers(ObjectInfoPtr object_info, QueryPipelineBuilder & builder, const std::optional<FormatSettings> & format_settings, FormatParserSharedResourcesPtr parser_shared_resources, ContextPtr local_context) const override;
@@ -235,7 +237,7 @@ public:
         bool ignore_metadata_pointer_overrides = false) const;
 
     std::pair<Iceberg::IcebergDataSnapshotPtr, Iceberg::TableStateSnapshot> getRelevantState(
-        const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier) const;
+        const ContextPtr & context, const Iceberg::MetadataFileWithInfo & metadata_file) const;
 
     const DB::Iceberg::PersistentTableComponents & getPersistentComponents() const
     {
@@ -262,6 +264,10 @@ private:
     getRelevantDataSnapshotFromTableStateSnapshot(Iceberg::TableStateSnapshot table_state_snapshot, ContextPtr local_context) const;
     StorageObjectStorageConfigurationPtr getConfiguration() const;
     DataLakeStorageSettings getMetadataLookupSettings() const;
+
+    /// A negative schema id is the one of a manifest schema without `schema-id`, which only a server that has read the manifest knows,
+    /// and a cluster function worker does not read the manifests.
+    void registerManifestSchemaIfUnknown(const ContextPtr & local_context, Int32 schema_id) const;
 
     /// Refuse `operation` while the table root is deeper than the queried path, because anything
     /// scoped to the queried path reaches beyond this table there.
