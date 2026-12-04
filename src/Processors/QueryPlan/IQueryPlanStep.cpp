@@ -146,10 +146,23 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
 
+    /// a subcolumn of an output is named <output>.<subcolumn>, the output stays whole if that name is taken
+    NameSet names;
+    const auto has_free_names = [&](const String & output, const NameOrderedSet & output_subcolumns)
+    {
+        if (names.empty())
+            names = dag.updateHeader(input_header).getNames() | std::ranges::to<NameSet>();
+
+        return std::ranges::all_of(output_subcolumns, [&](const auto & subcolumn)
+        {
+            return names.insert(Nested::concatenateName(output, subcolumn)).second;
+        });
+    };
+
     const auto & outputs = dag.getOutputs();
     for (size_t i = 0; i < outputs.size(); ++i)
     {
-        if (const auto it = needed.find(i); it != needed.end())
+        if (const auto it = needed.find(i); it != needed.end() && has_free_names(outputs[i]->result_name, it->second))
             subcolumns[outputs[i]->getWithoutAlias()].insert_range(it->second);
         else
             needed_whole.insert(outputs[i]->getWithoutAlias());
@@ -174,7 +187,8 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     {
         if (header_columns.passesThrough(position))
         {
-            if (const auto it = needed.find(output_position++); it != needed.end())
+            const auto it = needed.find(output_position++);
+            if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
                 result.emplace(position, it->second);
             continue;
         }
@@ -193,14 +207,10 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
     if (replaced.empty())
         return {};
 
-    /// outputs with their positions in the output header, and the names taken in it
+    /// outputs with their positions in the output header
     VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> outputs;
-    NameSet names;
     for (const auto * output : dag.getOutputs())
-    {
         outputs.emplace_back(output, outputs.size());
-        names.insert(output->result_name);
-    }
 
     /// inputs that stay, and passing columns the dag has to read now
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
@@ -214,9 +224,6 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         const auto & column = input_header.getByPosition(position);
         const bool passes_by = header_columns.passesThrough(position);
         const auto * input = passes_by ? nullptr : dag.getInputs()[header_columns.read_by[position]];
-        if (passes_by)
-            names.insert(column.name);
-
         const auto it = replaced.find(position);
         if (it == replaced.end())
         {
@@ -263,14 +270,11 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
             continue;
         }
 
-        /// we asked for this input ourselves, so the output is in needed
+        /// we asked for this input ourselves, so the output is in needed and the new names are free
         for (const auto & subcolumn : needed.at(position))
         {
             const auto & input = *subcolumn_inputs.at({source, subcolumn});
             auto name = Nested::concatenateName(output->result_name, subcolumn);
-            while (!names.insert(name).second)
-                name += '_';
-
             new_outputs.push_back(name == input.result_name ? &input : &dag.addAlias(input, name));
             result[position].emplace(subcolumn, std::move(name));
         }
