@@ -68,7 +68,7 @@ run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD CO
 run "Distributed sharding key dictGet" "CREATE TABLE $db.t_dict1 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
 run "ALTER ON CLUSTER ADD COLUMN dictGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN y UInt64 DEFAULT dictGet($db.dict, 'value', toUInt64(1))"
 run "ALTER ON CLUSTER ADD COLUMN joinGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
-run "Dictionary name is not a literal" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
+run "Dictionary name computed by an expression" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"
 run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD INDEX i length(s) TYPE minmax"

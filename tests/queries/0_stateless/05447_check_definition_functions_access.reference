@@ -38,8 +38,8 @@ ALTER ON CLUSTER ADD COLUMN dictGet
 ACCESS_DENIED
 ALTER ON CLUSTER ADD COLUMN joinGet
 ACCESS_DENIED
-Dictionary name is not a literal
-Code: 497
+Dictionary name computed by an expression
+ACCESS_DENIED
 Unprivileged functions
 OK
 Unprivileged ALTER ON CLUSTER

@@ -5,8 +5,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTAlterQuery.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
@@ -23,20 +23,11 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace
 {
-
-std::optional<String> getStringOrIdentifier(const IAST & ast)
-{
-    if (const auto * literal = ast.as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-        return literal->value.safeGet<String>();
-    if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && !identifier->isParam())
-        return identifier->name();
-    return {};
-}
 
 /// The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
 /// `checkAccessOnBuild` does not see the arguments.
@@ -50,22 +41,23 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
     if (!function.arguments || function.arguments->children.empty())
         return;
 
-    const auto & arguments = function.arguments->children;
-    auto object_name = getStringOrIdentifier(*arguments[0]);
-    if (!object_name)
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "The first argument of function {} in a table definition must be a literal or an identifier", name);
+    /// The function requires a constant name. It is evaluated with the user's context, so the functions computing it are checked too.
+    const auto name_literal = evaluateConstantExpressionOrIdentifierAsLiteral(function.arguments->children[0]->clone(), context);
+    const auto & name_value = name_literal->as<const ASTLiteral &>().value;
+    if (name_value.getType() != Field::Types::String)
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must be a constant string", name);
+    const auto & object_name = name_value.safeGet<String>();
 
     if (is_dictionary_function)
     {
-        std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(*object_name, context);
+        std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(object_name, context);
         return;
     }
 
     /// `joinGet` reads the key columns of the `Join` table, which can differ between the hosts of `ON CLUSTER`.
     /// `SELECT` on the whole table covers any of them.
     /// Check by name: the database may exist only on the hosts.
-    auto qualified_name = QualifiedTableName::parseFromString(*object_name);
+    auto qualified_name = QualifiedTableName::parseFromString(object_name);
     if (qualified_name.database.empty())
         qualified_name.database = context->getCurrentDatabase();
     context->checkAccess(AccessType::SELECT, qualified_name.database, qualified_name.table);
