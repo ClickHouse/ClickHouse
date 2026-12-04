@@ -1,0 +1,11 @@
+Int8	{1:-128}	-128
+Int16	{1:-32768}	-32768
+Int32	{1:-2147483648}	-2147483648
+Int64	{1:-9223372036854775808}	-9223372036854776000
+Int8 mixed	{1:-128,2:5,3:-3,4:127}	1
+groupNumericIndexedVector Int8	-255
+groupNumericIndexedVector Float64	-549755813886.5
+groupNumericIndexedVector Float64 with 4 integer and 3 fraction bits	-7.875
+groupNumericIndexedVector GROUP BY	1	-32769
+groupNumericIndexedVector GROUP BY	2	0
+wrapped around	{1:-128}	-128
