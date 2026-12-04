@@ -814,7 +814,7 @@ struct Processor
         typename ToColumnType>
     void NO_INLINE vectorConstant(const FromColumnType & col_from, ToColumnType & col_to, Int64 delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
     {
-        static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
         if constexpr (std::is_same_v<FromColumnType, ColumnString>)
         {
@@ -911,7 +911,7 @@ private:
     NO_INLINE NO_SANITIZE_UNDEFINED void vectorVector(
         const FromColumnType & col_from, ToColumnType & col_to, const DeltaColumnType & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
     {
-        static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
         if constexpr (std::is_same_v<FromColumnType, ColumnString>)
         {
@@ -954,7 +954,7 @@ private:
     NO_INLINE NO_SANITIZE_UNDEFINED void constantVector(
         const FromType & from, ToColumnType & col_to, const DeltaColumnType & delta, const DateLUTImpl & time_zone, UInt16 scale, size_t input_rows_count) const
     {
-        static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+        const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
         auto & vec_to = col_to.getData();
 

@@ -63,7 +63,18 @@ if (USE_MUSL)
     add_contrib (libucontext-cmake libucontext)
 endif()
 add_contrib (abseil-cpp-cmake abseil-cpp)
-add_contrib (zlib-ng-cmake zlib-ng)
+
+# zlib is not a third-party library: DEFLATE and the zlib and gzip formats are implemented in `src/IO/Deflate`,
+# which also provides the C API of zlib (`zlib.h`) for the third-party libraries.
+# The code generators of this section link with it, so in the clang-tidy build `clickhouse_deflate` is compiled
+# with the original launchers as well: see `src/IO/Deflate/CMakeLists.txt`.
+add_library (_zlib INTERFACE)
+target_link_libraries (_zlib INTERFACE clickhouse_deflate)
+target_include_directories (_zlib SYSTEM BEFORE INTERFACE "${ClickHouse_SOURCE_DIR}/src/IO/Deflate/compat")
+# `minizip-ng` includes `zlib-ng.h` instead of `zlib.h` unless this is defined.
+target_compile_definitions (_zlib INTERFACE ZLIB_COMPAT)
+add_library (ch_contrib::zlib ALIAS _zlib)
+
 add_contrib (google-protobuf-cmake google-protobuf)
 add_contrib (grpc-cmake grpc)
 # Declared here rather than in `arrow-cmake`, because `flatbuffers-cmake` below builds `flatc` only
@@ -100,11 +111,9 @@ add_contrib (consistent-hashing)
 add_contrib (zmij-cmake zmij)
 add_contrib (vectorscan-cmake vectorscan)
 add_contrib (jemalloc-cmake jemalloc)
-add_contrib (libcpuid-cmake libcpuid)
 add_contrib (libdivide-cmake)
 add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
-add_contrib (libdeflate-cmake libdeflate)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
 add_contrib (replxx-cmake replxx)
@@ -155,6 +164,7 @@ elseif (ENABLE_RUST)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
@@ -229,17 +239,11 @@ if (ENABLE_CHINESE_TOKENIZER)
     add_contrib (Jieba-CPP-cmake Jieba-CPP)
 endif()
 
-option(USE_MONGODB "Enable MongoDB support" ${ENABLE_LIBRARIES})
-if (USE_MONGODB)
-    add_contrib (mongo-c-driver-cmake mongo-c-driver) # requires: zlib
-    add_contrib (mongo-cxx-driver-cmake mongo-cxx-driver) # requires: libmongoc, libbson
-endif()
 
 add_contrib (libstemmer-c-cmake libstemmer_c)
 
 option(ENABLE_NLP "Enable NLP functions support" ${ENABLE_LIBRARIES})
 if (ENABLE_NLP)
-    add_contrib (wordnet-blast-cmake wordnet-blast)
     add_contrib (cld2-cmake cld2)
 endif()
 
@@ -276,8 +280,6 @@ else ()
 endif ()
 
 add_contrib (xxHash-cmake xxHash)
-
-add_contrib (libbcrypt-cmake libbcrypt)
 
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
@@ -316,20 +318,14 @@ endif()
 
 add_contrib (jwt-cpp-cmake jwt-cpp)
 
-add_contrib (sha3iuf-cmake SHA3IUF)
-
 add_contrib (xgboost-cmake xgboost dmlc-core)
 
 add_contrib (ai-sdk-cpp-cmake ai-sdk-cpp)
 
 add_contrib (bech32)
 
-add_contrib (libcotp-cmake libcotp)
-
 add_contrib (sql-console-cmake sql-console)
 add_contrib (clickstack-cmake clickstack)
-
-add_contrib (ipcrypt2-cmake ipcrypt2)
 
 add_contrib (librseq-cmake librseq)
 add_contrib (silk-cmake silk)
