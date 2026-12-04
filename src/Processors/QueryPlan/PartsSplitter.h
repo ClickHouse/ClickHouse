@@ -97,7 +97,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
 
 /// Whether `splitIntersectingPartsRangesIntoLayers` with these arguments is likely to read the parts like the streams of a
 /// plain read in order: the ranges of different parts do not overlap beyond a granule, and the key changes between the
-/// rows where layers of equal size would end. Reads a few values of the index instead of visiting every mark.
+/// rows where layers of equal size would end and between most neighbouring marks. Reads a few values of the index.
 bool canSplitIntoLayersLikeStreams(
     const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order);
 

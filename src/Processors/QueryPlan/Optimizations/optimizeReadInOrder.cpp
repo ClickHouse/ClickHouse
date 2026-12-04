@@ -2292,8 +2292,8 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
 /// Whether the layers read the parts like the streams of a plain read in order, only split at other marks: a layer for
 /// every stream (a prefix with few values gives fewer layers, while equal keys spread over all streams of a plain read),
 /// no layer with more than twice its share of rows (a frequent value is not split), and no more ranges of parts than
-/// layers and parts together, so that the parts do not overlap. Every layer merges the rows of all parts it reads, and
-/// reads each of them with its own buffers, so overlapping parts would make the read slower and its memory larger.
+/// layers and parts together, so that the parts do not overlap: every layer merges the rows of all parts it reads, each
+/// with its own reader.
 static bool layersReadLikeStreams(const SplitPartsByRanges & split, const RangesInDataParts & parts_with_ranges, size_t num_streams)
 {
     if (split.layers.size() < num_streams)

@@ -12,6 +12,7 @@ SET max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS t_one_part;
 DROP TABLE IF EXISTS t_overlapping;
+DROP TABLE IF EXISTS t_disjoint;
 DROP TABLE IF EXISTS t_skewed;
 DROP TABLE IF EXISTS t_prefix;
 DROP TABLE IF EXISTS t_string;
@@ -28,6 +29,15 @@ SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 SYSTEM STOP MERGES t_overlapping;
 INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(200000) WHERE number % 2 = 0;
 INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(200000) WHERE number % 2 = 1;
+
+-- Four parts of consecutive ranges of the key: one block per insert.
+CREATE TABLE t_disjoint (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
+SYSTEM STOP MERGES t_disjoint;
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(0, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(50000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(100000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(150000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
 
 CREATE TABLE t_skewed (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
@@ -62,6 +72,8 @@ OPTIMIZE TABLE t_limit FINAL;
 
 SELECT 'one part', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_one_part GROUP BY k);
 SELECT 'overlapping parts', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_overlapping GROUP BY k);
+SELECT 'disjoint parts: number of parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_disjoint' AND active;
+SELECT 'disjoint parts', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_disjoint GROUP BY k);
 SELECT 'frequent key', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_skewed GROUP BY k);
 SELECT 'prefix with two values', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT a, sum(v) FROM t_prefix GROUP BY a);
 SELECT 'full prefix', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT a, b, sum(v) FROM t_prefix GROUP BY a, b);
@@ -79,6 +91,8 @@ SELECT 'max_rows_to_group_by', countIf(explain LIKE '%Skip merging: 1%') FROM (E
 SELECT 'results';
 SELECT count(), sum(s), sum(c), sum(m) FROM (SELECT k, sum(v) AS s, count() AS c, max(v) AS m FROM t_one_part GROUP BY k);
 SELECT count(), sum(s), sum(c), sum(m) FROM (SELECT k, sum(v) AS s, count() AS c, max(v) AS m FROM t_one_part GROUP BY k) SETTINGS optimize_aggregation_in_order = 0;
+SELECT count(), sum(s), sum(cityHash64(k, s)) FROM (SELECT k, sum(v) AS s FROM t_disjoint GROUP BY k);
+SELECT count(), sum(s), sum(cityHash64(k, s)) FROM (SELECT k, sum(v) AS s FROM t_disjoint GROUP BY k) SETTINGS optimize_aggregation_in_order = 0;
 SELECT count(), sum(s) FROM (SELECT a, b, sum(v) AS s FROM t_prefix GROUP BY a, b);
 SELECT count(), sum(s) FROM (SELECT a, b, sum(v) AS s FROM t_prefix GROUP BY a, b) SETTINGS optimize_aggregation_in_order = 0;
 SELECT count(), sum(s) FROM (SELECT b, sum(v) AS s FROM t_prefix WHERE a = 1 GROUP BY b);
@@ -103,6 +117,7 @@ SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t_one_part GROUP BY k) S
 
 DROP TABLE t_one_part;
 DROP TABLE t_overlapping;
+DROP TABLE t_disjoint;
 DROP TABLE t_skewed;
 DROP TABLE t_prefix;
 DROP TABLE t_string;
