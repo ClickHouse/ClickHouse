@@ -327,6 +327,10 @@ void removeAliasesRecursive(QueryTreeNodePtr & node);
 /// text; valid only where the literal's declared type is re-applied to it.
 Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool date_time_as_numbers);
 
+/// The same as `getFieldFromColumnForASTLiteral` for the value of a function parameter: a `Map` is a `Map` field, also in the elements of an `Array`,
+/// a `Tuple`, a `Dynamic` or a `Variant`, and not an `Array` of `Tuple`.
+Field getFieldFromColumnForFunctionParameter(const ColumnPtr & column, size_t row, const DataTypePtr & data_type);
+
 class ConstantNode;
 
 /// The value of a constant as a parameter of a function, as in `f(parameter)(arguments)`. A `Field` does not keep the type of the value,

@@ -13,6 +13,7 @@
 #include <DataTypes/NumberTraits.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
@@ -79,6 +80,16 @@ private:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// The cast of the arguments to their common type parses a `String` that faces a `FixedString(N, 'representation')`.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        for (size_t i = 0; i < arguments.size(); ++i)
+            for (size_t j = i + 1; j < arguments.size(); ++j)
+                if (isStringFacingTextRepresentation(arguments[i].type, arguments[j].type))
+                    return true;
+        return {};
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {

@@ -903,9 +903,10 @@ inline bool comparisonCanThrow(const DataTypePtr & left_type, const DataTypePtr 
     if (is_number(which_left) && is_number(which_right))
         return false;
 
-    /// Compared byte-wise, `FixedString` of different sizes is zero-padded to the wider one.
+    /// Compared byte-wise, `FixedString` of different sizes is zero-padded to the wider one. A `FixedString(N, 'representation')` is not:
+    /// a `String` that faces it is parsed as its text, and another size or representation is not comparable.
     if (which_left.isStringOrFixedString() && which_right.isStringOrFixedString())
-        return false;
+        return (hasFixedStringWithTextRepresentation(*left) || hasFixedStringWithTextRepresentation(*right)) && left->getName() != right->getName();
 
     /// Both share the days-since-epoch order, `Date` is only widened to `Date32`.
     if (which_left.isDateOrDate32() && which_right.isDateOrDate32())
@@ -1909,6 +1910,9 @@ public:
                 continue;
             const DataTypePtr type_to_compare = removeNullable(removeLowCardinality(arguments[1 - i].type));
             const DataTypePtr type_string = removeNullable(removeLowCardinality(arguments[i].type));
+            /// A constant `FixedString(N, 'representation')` is not converted: the `String` that faces it is parsed, in every row.
+            if (hasFixedStringWithTextRepresentation(*type_string))
+                return true;
             return comparisonCanThrow(type_to_compare, type_to_compare)
                 || tryConvertFieldToType(constant->getField(), *type_to_compare, type_string.get(), params.format_settings).isNull();
         }

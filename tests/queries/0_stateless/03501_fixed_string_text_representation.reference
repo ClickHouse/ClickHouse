@@ -535,3 +535,33 @@ zz	other
 (['6162'],[1])
 ([],[])
 (['8Qq'],[1])
+-- A represented value in an Array or a Tuple that a Dynamic holds in a partition value is not parsed again
+['zz']	other
+zz	other
+-- A Map in a Dynamic in an Array keeps its type in the parameter of an aggregate function
+[['Map(String, String)'],['Map(String, String)']]
+[['Map(String, String)'],['Map(String, String)']]
+-- A represented value in an Array of Dynamic that a Dynamic holds is converted by its type
+['6162']
+['6162']
+-- The combinator State reads the parameter in the same way
+(['AKb'],[1])
+['AKb','4k8']
+['AKb','4k8']
+-- A represented identifier compared after ARRAY JOIN does not parse a row that produced no output
+1
+1
+1
+1
+1
+1
+1
+1
+4
+4
+4
+4
+2
+2
+1
+1

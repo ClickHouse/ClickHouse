@@ -93,6 +93,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Planner/TableExpressionData.h>
 #include <Storages/StorageDummy.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/convertColumnToType.h>
@@ -11674,15 +11675,51 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
-/// Evaluates a constant partition expression. A `Field` has no type, so when the type holds a `Dynamic` or a `Variant`,
-/// the type that is returned is the one of the active alternative of the value, which tells if the value is a `FixedString(N, 'representation')`.
-static std::pair<Field, DataTypePtr> evaluatePartitionExpression(const ASTPtr & ast, const ContextPtr & context)
+/// The type to cast the value of a partition expression to, so that a `FixedString(N, 'representation')` that a `Dynamic` or a `Variant` holds,
+/// also in an `Array`, is read from its type and not parsed again as a text: the key type for a key that holds such a `FixedString`,
+/// and the type of the value for any other key. It is `nullptr` if the shape of the value does not match the key.
+static DataTypePtr getPartitionCastTarget(const DataTypePtr & value_type, const DataTypes & key_types)
+{
+    const auto pick = [](const DataTypePtr & value_element_type, const DataTypePtr & key_type)
+    {
+        return hasFixedStringWithTextRepresentation(*key_type) ? key_type : value_element_type;
+    };
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(value_type.get());
+    if (key_types.size() == 1)
+    {
+        /// A cast of a one-element tuple evaluates to a tuple, which is unwrapped unless the key itself is a tuple.
+        if (tuple_type && tuple_type->getElements().size() == 1 && !isTuple(key_types[0]))
+            return std::make_shared<DataTypeTuple>(DataTypes{pick(tuple_type->getElement(0), key_types[0])});
+        return pick(value_type, key_types[0]);
+    }
+
+    if (!tuple_type || tuple_type->getElements().size() != key_types.size())
+        return nullptr;
+
+    DataTypes targets;
+    for (size_t i = 0; i < key_types.size(); ++i)
+        targets.push_back(pick(tuple_type->getElement(i), key_types[i]));
+    return std::make_shared<DataTypeTuple>(targets);
+}
+
+/// Evaluates a constant partition expression. A `Field` has no type, so when the type holds a `Dynamic` or a `Variant`, the value is cast to
+/// the key types if it holds a represented `FixedString`, and the type that is returned is the one of the value that the column holds.
+static std::pair<Field, DataTypePtr> evaluatePartitionExpression(const ASTPtr & ast, const ContextPtr & context, const DataTypes & key_types)
 {
     auto [value, type] = evaluateConstantExpression(ast, context);
     if (!type || !hasDynamicOrVariant(*type))
         return {std::move(value), std::move(type)};
 
     const auto constant = evaluateConstantExpressionAsColumn(ast, context);
+    if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
+    {
+        if (DataTypePtr target = getPartitionCastTarget(constant.getType(), key_types))
+        {
+            const ColumnPtr casted = castColumnAccurate(ColumnWithTypeAndName{constant.getColumn(), constant.getType(), ""}, target);
+            return {(*casted)[0], target};
+        }
+    }
     return {std::move(value), getActiveValueType(*constant.getColumn(), 0, constant.getType())};
 }
 
@@ -11951,7 +11988,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             }
         }
         /// Simple partition key, need to evaluate and cast
-        auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context);
+        auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context, key_sample_block.getDataTypes());
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -11971,7 +12008,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        const auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context);
+        const auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context, key_sample_block.getDataTypes());
         if (partition_key_value.getType() != Field::Types::Tuple)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Expected tuple for complex partition key, got {}", partition_key_value.getTypeName());

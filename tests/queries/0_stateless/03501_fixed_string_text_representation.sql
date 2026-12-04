@@ -715,3 +715,39 @@ SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([toFixedString('c
 SELECT sumMapFiltered([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)])([CAST('6162' AS FixedString(2, 'Hex'))], [toUInt64(1)]);
 SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
 SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('8Qq' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+
+SELECT '-- A represented value in an Array or a Tuple that a Dynamic holds in a partition value is not parsed again';
+DROP TABLE IF EXISTS t_fs_partition_array;
+CREATE TABLE t_fs_partition_array (id Array(FixedString(2, 'Base58')), label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY id;
+INSERT INTO t_fs_partition_array VALUES (['AKb'], 'target'), (['zz'], 'other');
+ALTER TABLE t_fs_partition_array DROP PARTITION tuple([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)]);
+SELECT arrayMap(x -> toString(x), id), label FROM t_fs_partition_array;
+DROP TABLE t_fs_partition_array;
+DROP TABLE IF EXISTS t_fs_partition_tuple;
+CREATE TABLE t_fs_partition_tuple (id Tuple(FixedString(2, 'Base58'), UInt8), label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY id;
+INSERT INTO t_fs_partition_tuple VALUES (('AKb', 1), 'target'), (('zz', 1), 'other');
+ALTER TABLE t_fs_partition_tuple DROP PARTITION tuple(CAST(tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 1) AS Dynamic));
+SELECT toString(id.1), label FROM t_fs_partition_tuple;
+DROP TABLE t_fs_partition_tuple;
+
+SELECT '-- A Map in a Dynamic in an Array keeps its type in the parameter of an aggregate function';
+SELECT arrayMap(xs -> arrayMap(x -> dynamicType(x), xs), groupArrayInsertAt([CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Dynamic)], 2)([CAST(map('k', CAST('zz' AS FixedString(2, 'Base58'))) AS Dynamic)], 1));
+SELECT arrayMap(xs -> arrayMap(x -> dynamicType(x), xs), groupArrayInsertAt([CAST(map('k', toFixedString('AKb', 3)) AS Dynamic)], 2)([CAST(map('k', toFixedString('zz', 3)) AS Dynamic)], 1));
+
+SELECT '-- A represented value in an Array of Dynamic that a Dynamic holds is converted by its type';
+SELECT * FROM values('v Array(String)', CAST([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)] AS Dynamic));
+SELECT CAST(CAST([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)] AS Dynamic) AS Array(String));
+
+SELECT '-- The combinator State reads the parameter in the same way';
+SELECT finalizeAggregation(sumMapFilteredState([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]));
+SELECT finalizeAggregation(groupArrayInsertAtState(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1));
+SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1);
+
+SELECT '-- A represented identifier compared after ARRAY JOIN does not parse a row that produced no output';
+SELECT CAST('6162' AS FixedString(2, 'Hex')) = s FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT CAST('6162' AS FixedString(2, 'Hex')) = s FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 0;
+SELECT map('6162', 1)[CAST('6162' AS FixedString(2, 'Hex'))] FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(toString(least(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(toString(greatest(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(array(CAST('6162' AS FixedString(2, 'Hex')), s)) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT nullIf(CAST('6162' AS FixedString(2, 'Hex')), s) IS NULL FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;

@@ -208,12 +208,13 @@ public:
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map.
+    /// A `Map` lookup returns the default value for a missing key, but a string key is converted to the keys of an `Enum` keyed map,
+    /// and a key that faces a `FixedString(N, 'representation')` is parsed as its text.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
     {
         if (arguments.size() == 2)
             if (const auto * map_type = typeid_cast<const DataTypeMap *>(arguments[0].type.get()))
-                return isEnum(map_type->getKeyType());
+                return isEnum(map_type->getKeyType()) || isStringFacingTextRepresentation(map_type->getKeyType(), arguments[1].type);
         return {};
     }
 
