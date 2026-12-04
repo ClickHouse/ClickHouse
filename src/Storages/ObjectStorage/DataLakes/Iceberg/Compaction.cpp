@@ -278,7 +278,7 @@ static Plan getPlan(
             break;
         }
     }
-    /// DataFileStatistics (built below via ManifestFilePlan) dereferences the schema, and the sink's
+    /// DataFileStatistics (built below for each DataFilePlan) dereferences the schema, and the sink's
     /// validate helper runs only after getPlan; reject a malformed table here.
     if (!current_schema)
         throw Exception(
