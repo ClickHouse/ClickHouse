@@ -6411,7 +6411,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, scope_context);
 
         /// Collect parameterized view arguments
-        NameToNameMap view_params;
+        Block view_arguments;
         for (const auto & argument : table_function_node_typed.getArguments())
         {
             if (auto * arg_func = argument->as<FunctionNode>())
@@ -6432,13 +6432,10 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
                     if (auto * constant = nodes[1]->as<ConstantNode>())
                     {
-                        /// Serialize the constant with its own data type, straight from its column, to match the
-                        /// deserialization in `ReplaceQueryParameterVisitor`. Same as `analyzeFunctionParamValues`
-                        /// does for the other entrypoints of a parameterized view (`DESCRIBE`, `EXPLAIN SYNTAX`).
-                        WriteBufferFromOwnString buf;
-                        constant->getResultType()->getDefaultSerialization()->serializeTextEscaped(
-                            constant->getColumn()->getDataColumn(), 0, buf, {});
-                        view_params[identifier_node->getIdentifier().getFullName()] = buf.str();
+                        const auto name = identifier_node->getIdentifier().getFullName();
+                        if (view_arguments.has(name))
+                            view_arguments.erase(name);
+                        view_arguments.insert({constant->getColumn()->getDataColumnPtr(), constant->getResultType(), name});
                     }
                 }
             }
@@ -6447,7 +6444,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         auto parameterized_view_storage = execution_context->buildParameterizedViewStorage(
             database_name,
             table_name,
-            view_params);
+            view_arguments);
 
         if (parameterized_view_storage)
         {
