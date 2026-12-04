@@ -16,7 +16,8 @@ ${CLICKHOUSE_LOCAL} --query "
     SELECT id, arr, tup FROM file('${DATA_FILE}', Parquet, 'id Int32, arr Array(Tuple(a Nullable(Int32))), tup Array(Tuple(a Nullable(Int32)))') ORDER BY id;
     SELECT id, \`arr.a\`, \`tup.a\` FROM file('${DATA_FILE}', Parquet, 'id Int32, \`arr.a\` Array(Nullable(Int32)), \`tup.a\` Array(Nullable(Int32))') ORDER BY id;"
 
-# `arr` and `lst` are legacy two-level lists whose repeated group is annotated (`MAP` and `LIST`), so it is the element too.
+# `arr` and `lst` are legacy two-level lists whose repeated group is annotated (`MAP` and `LIST`), so it is the
+# element too, whatever its name (`array` and `item`).
 DATA_FILE="${CUR_DIR}/data_parquet/05872_parquet_two_level_list_annotated.parquet"
 
 ${CLICKHOUSE_LOCAL} --query "
