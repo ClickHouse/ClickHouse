@@ -75,12 +75,24 @@ size_t getQueryWorkloadHardRoom()
     return reservation->getHardLimitRoom(query->getMemoryTracker()->get());
 }
 
+/// The bytes that the query can still allocate within the query and workload hard memory limits.
+size_t getQueryHardRoom()
+{
+    const size_t query_room = static_cast<size_t>(getCurrentQueryAvailableMemory().value_or(std::numeric_limits<UInt64>::max()));
+    return std::min(query_room, getQueryWorkloadHardRoom());
+}
+
+/// The keys or hashes that the arrival of a block may keep for its insert: they only save building them again, so they leave
+/// the query at least as much memory as they take.
+size_t arrivalMaxKeptBytes()
+{
+    return getQueryHardRoom() / 2;
+}
+
 /// Admits `bytes` into `budget` only if `smallest` also fits within the query and workload hard memory limits.
 bool tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t also_fits, size_t smallest)
 {
-    const size_t query_room = static_cast<size_t>(getCurrentQueryAvailableMemory().value_or(std::numeric_limits<UInt64>::max()));
-    const size_t room = std::min(query_room, getQueryWorkloadHardRoom());
-    return smallest <= room && budget.tryAcquire(bytes, also_fits);
+    return smallest <= getQueryHardRoom() && budget.tryAcquire(bytes, also_fits);
 }
 
 size_t keyColumnBytes(const ColumnRawPtrs & key_columns)
@@ -462,7 +474,8 @@ HashJoinWaitingBlock HashJoin::prepareWaitingBlock(
             kind,
             strictness,
             getMapsKind(),
-            [&]<JoinKind, JoinStrictness, typename Maps>() { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch); });
+            [&]<JoinKind, JoinStrictness, typename Maps>()
+            { data->tables.front()->arrive<Maps>(insert_rows, waiting.arrived, &sketch, arrivalMaxKeptBytes()); });
     }
 
     const bool keys_built = !waiting.arrived.prebuilt_keys.empty();
@@ -687,7 +700,8 @@ void HashJoin::insertOnArrival(
             kind,
             strictness,
             getMapsKind(),
-            [&]<JoinKind, JoinStrictness, typename Maps>() { data->tables.front()->arrive<Maps>(insert_rows, arrived, nullptr); });
+            [&]<JoinKind, JoinStrictness, typename Maps>()
+            { data->tables.front()->arrive<Maps>(insert_rows, arrived, nullptr, arrivalMaxKeptBytes()); });
     }
 
     /// The tables do not grow below the fill limit of the round, so only the block is checked.

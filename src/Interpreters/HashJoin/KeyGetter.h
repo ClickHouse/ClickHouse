@@ -199,7 +199,8 @@ struct LowCardinalityKeyGetterForJoin
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
 /// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the selector of a block lists. The slot scatter
 ///   of a parallel build calls `buildAllKeys`, and so does the arrival of a block in a two-phase build if the keys take less
-///   memory than the key columns. The slot inserts pass the keys built there to `usePrebuiltKeys`;
+///   memory than the key columns and at most half of the memory the query has left. The slot inserts pass the keys built
+///   there to `usePrebuiltKeys`;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
 ///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
