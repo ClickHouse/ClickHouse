@@ -202,12 +202,12 @@ ManifestsToMerge ManifestCompactionSearcher::getManifestsForMerge(const Row & pa
     {
         if (!isSamePartition(it->partition, partition))
             continue;
-        auto files = read_if_mergeable(it->manifest);
-        if (!files)
+        auto data_files = read_if_mergeable(it->manifest);
+        if (!data_files)
             continue;
         if (total_size + it->manifest.manifest_file_byte_size > settings.target_size_bytes)
             break;
-        result.push_back({it->manifest, std::move(*files)});
+        result.push_back({it->manifest, std::move(*data_files)});
         total_size += it->manifest.manifest_file_byte_size;
     }
     if (result.size() + 1 < settings.min_count_to_merge)
@@ -215,7 +215,7 @@ ManifestsToMerge ManifestCompactionSearcher::getManifestsForMerge(const Row & pa
     return result;
 }
 
-std::optional<ManifestFileIterator::ManifestFileEntriesHandle> readManifestIfMergeable(
+std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManifestIfMergeable(
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
@@ -240,18 +240,17 @@ std::optional<ManifestFileIterator::ManifestFileEntriesHandle> readManifestIfMer
         });
     if (!mergeable)
         return std::nullopt;
-    return files_handle;
+    return VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>(files.begin(), files.end());
 }
 
 void mergeManifests(Manifest & target, const ManifestsToMerge & manifests)
 {
     auto log = getLogger("IcebergManifestMerge");
-    for (const auto & [manifest, files_handle] : manifests)
+    for (const auto & [manifest, data_files] : manifests)
     {
-        const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
-        for (const auto & file : files)
+        for (const auto & file : data_files)
             target.addEntry(makeExistingManifestEntry(*file, manifest));
-        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), files.size(), target.getPath().serialize());
+        LOG_DEBUG(log, "Merged manifest file {} with {} data files into {}", manifest.manifest_file_path.serialize(), data_files.size(), target.getPath().serialize());
     }
 }
 

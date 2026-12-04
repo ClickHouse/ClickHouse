@@ -8,7 +8,6 @@
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestWriter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -40,12 +39,12 @@ std::optional<ManifestMergeSettings> getManifestMergeSettings(const Poco::JSON::
 struct ManifestToMerge
 {
     ManifestFileCacheKey manifest;
-    ManifestFileIterator::ManifestFileEntriesHandle files;
+    VectorWithMemoryTracking<ProcessedManifestFileEntryPtr> data_files;
 };
 
 using ManifestsToMerge = VectorWithMemoryTracking<ManifestToMerge>;
 using ReadManifestIfMergeable
-    = std::function<std::optional<ManifestFileIterator::ManifestFileEntriesHandle>(const ManifestFileCacheKey &)>;
+    = std::function<std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>>(const ManifestFileCacheKey &)>;
 
 class ManifestCompactionSearcher
 {
@@ -54,7 +53,7 @@ public:
 
     void addManifest(const ManifestFileCacheKey & manifest);
 
-    ManifestsToMerge getManifestsForMerge(const Row & partition, const ReadManifestIfMergeable & read_if_mergeable) const;
+    [[nodiscard]] ManifestsToMerge getManifestsForMerge(const Row & partition, const ReadManifestIfMergeable & read_if_mergeable) const;
 
 private:
     struct SinglePartitionManifest
@@ -69,7 +68,7 @@ private:
     std::vector<SinglePartitionManifest> manifests;
 };
 
-std::optional<ManifestFileIterator::ManifestFileEntriesHandle> readManifestIfMergeable(
+std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManifestIfMergeable(
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
