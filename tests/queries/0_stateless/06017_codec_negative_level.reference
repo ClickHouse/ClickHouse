@@ -12,3 +12,4 @@ CREATE TABLE default.t_codec_negative_level\n(\n    `a` UInt64 CODEC(ZSTD(-5)),\
 CREATE TABLE default.t_codec_negative_level_stored\n(\n    `a` UInt64 CODEC(ZSTD(-5)),\n    `b` UInt64 CODEC(LZ4HC(-3)),\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY tuple()\nSETTINGS default_compression_codec = \'ZSTD(18446744073709551611)\', index_granularity = 8192
 ZSTD(-5)
 1	2	3
+Compact	a9877152139a0e4d361527a5449c4589
