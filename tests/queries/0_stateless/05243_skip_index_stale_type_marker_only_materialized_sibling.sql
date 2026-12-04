@@ -26,7 +26,7 @@ CREATE TABLE t_sibling_marker_materialized (k UInt64, d DateTime, c String TTL d
 ENGINE = MergeTree ORDER BY k
 SETTINGS add_minmax_index_for_numeric_columns = 0, index_granularity = 4, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     ratio_of_defaults_for_sparse_serialization = 1.0,
-    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns', min_bytes_for_full_part_storage = 0;
 -- `m` is all type-default, so the part records it as a marker only.
 INSERT INTO t_sibling_marker_materialized SELECT number, '2000-01-01 00:00:00', toString(number * 3), number + 1, 0 FROM numbers(64);
 SELECT count() = 0 FROM system.parts_columns WHERE database = currentDatabase()

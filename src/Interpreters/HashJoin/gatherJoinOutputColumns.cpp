@@ -1128,7 +1128,7 @@ void resolveGatherNode(
         /// The emit writes into the type's own column class, so the stored class has to be it.
         const MutableColumnPtr emit_column = type->createColumn();
         const IColumn & emit_column_ref = *emit_column;
-        if (typeid(emit_column_ref) != typeid(column))
+        if (!typeidEquals(typeid(emit_column_ref), typeid(column)))
             throwTypeDisagrees(*type, column);
         node.column_type = &typeid(column);
     }
