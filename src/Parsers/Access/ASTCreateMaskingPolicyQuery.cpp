@@ -47,15 +47,18 @@ String ASTCreateMaskingPolicyQuery::getID(char) const
 ASTPtr ASTCreateMaskingPolicyQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateMaskingPolicyQuery>(*this);
+    res->children.clear();
+    res->update_assignments.reset();
+    res->where_condition.reset();
 
     if (roles)
         res->roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(roles->clone());
 
     if (update_assignments)
-        res->update_assignments = update_assignments->clone();
+        res->set(res->update_assignments, update_assignments->clone());
 
     if (where_condition)
-        res->where_condition = where_condition->clone();
+        res->set(res->where_condition, where_condition->clone());
 
     return res;
 }
@@ -105,14 +108,6 @@ void ASTCreateMaskingPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSet
 
     if (priority)
         formatPriority(*priority, ostr, settings);
-}
-
-
-bool ASTCreateMaskingPolicyQuery::hasSecretParts() const
-{
-    return (update_assignments && update_assignments->hasSecretParts())
-        || (where_condition && where_condition->hasSecretParts())
-        || childrenHaveSecretParts();
 }
 
 
