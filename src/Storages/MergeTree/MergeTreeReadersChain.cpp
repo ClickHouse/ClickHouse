@@ -598,7 +598,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             MergeTreeRangeReader::filterColumns(part_offsets, result.final_filter);
 
         if (!result.columns_for_patches.has("_part_offset"))
-            result.columns_for_patches.insert({std::move(part_offsets.front()), std::make_shared<DataTypeUInt64>(), "_part_offset"});
+            result.columns_for_patches.insert({part_offsets.front(), std::make_shared<DataTypeUInt64>(), "_part_offset"});
     }
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);
