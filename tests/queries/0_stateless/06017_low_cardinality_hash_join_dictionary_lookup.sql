@@ -10,19 +10,20 @@ DROP TABLE IF EXISTS lcd_l_pl;
 DROP TABLE IF EXISTS lcd_r_pl;
 DROP TABLE IF EXISTS lcd_hc_lc;
 DROP TABLE IF EXISTS lcd_hc_pl;
--- 300 left keys in two blocks of 10,000 and 3,000 rows: the first block takes three search batches. The dictionary has more
--- than 255 values, so its indexes take two bytes. Keys longer than 15 bytes are hashed in the packed maps. `kv` and `kw` are
--- the same for all rows of a key: an ANY join picks an unspecified matching row.
+-- 300 left keys in two blocks of 10,000 and 3,000 rows. The first block takes three search batches and its keys 200 to 299
+-- first occur in the second one, so a wrong search there changes even the joins that return one row per key. The dictionary
+-- has more than 255 values, so its indexes take two bytes. Keys longer than 15 bytes are hashed in the packed maps. `kv` and
+-- `kw` are the same for all rows of a key: an ANY join picks an unspecified matching row.
 CREATE TABLE lcd_l_lc (k LowCardinality(String), v UInt64, kv UInt64) ENGINE = Memory;
 CREATE TABLE lcd_r_lc (k LowCardinality(String), w UInt64, kw UInt64) ENGINE = Memory;
 CREATE TABLE lcd_l_pl (k String, v UInt64, kv UInt64) ENGINE = Memory;
 CREATE TABLE lcd_r_pl (k String, w UInt64, kw UInt64) ENGINE = Memory;
 CREATE TABLE lcd_hc_lc (k LowCardinality(String), v UInt64) ENGINE = Memory;
 CREATE TABLE lcd_hc_pl (k String, v UInt64) ENGINE = Memory;
-INSERT INTO lcd_l_lc SELECT concat('a_rather_long_join_key_', toString(intHash32(number) % 300)), number, intHash32(number) % 300 + 1 FROM numbers(10000);
+INSERT INTO lcd_l_lc SELECT concat('a_rather_long_join_key_', toString(x)), number, x + 1 FROM (SELECT number, if(number < 4000, intHash32(number) % 200, intHash32(number) % 300) AS x FROM numbers(10000));
 INSERT INTO lcd_l_lc SELECT concat('a_rather_long_join_key_', toString((intHash32(number) + 7) % 300)), number + 10000, (intHash32(number) + 7) % 300 + 1 FROM numbers(3000);
 INSERT INTO lcd_r_lc SELECT concat('a_rather_long_join_key_', toString(number % 250)), number, number % 250 + 1 FROM numbers(2500);
-INSERT INTO lcd_l_pl SELECT concat('a_rather_long_join_key_', toString(intHash32(number) % 300)), number, intHash32(number) % 300 + 1 FROM numbers(10000);
+INSERT INTO lcd_l_pl SELECT concat('a_rather_long_join_key_', toString(x)), number, x + 1 FROM (SELECT number, if(number < 4000, intHash32(number) % 200, intHash32(number) % 300) AS x FROM numbers(10000));
 INSERT INTO lcd_l_pl SELECT concat('a_rather_long_join_key_', toString((intHash32(number) + 7) % 300)), number + 10000, (intHash32(number) + 7) % 300 + 1 FROM numbers(3000);
 INSERT INTO lcd_r_pl SELECT concat('a_rather_long_join_key_', toString(number % 250)), number, number % 250 + 1 FROM numbers(2500);
 -- Every key distinct: fewer than two rows per dictionary value, so the probe keeps the search per row.
@@ -76,6 +77,8 @@ SELECT 'par_asof_packed', (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r
 SET hash_join_layout = 'serial', enable_packed_string_keys_in_hash_join = 0;
 SELECT 'ser_asof_inner', (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_lc AS l ASOF JOIN lcd_asof_r_lc AS r ON l.s = r.s AND l.t >= r.t) = (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_pl AS l ASOF JOIN lcd_asof_r_pl AS r ON l.s = r.s AND l.t >= r.t);
 SELECT 'ser_asof_left',  (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_lc AS l ASOF LEFT JOIN lcd_asof_r_lc AS r ON l.s = r.s AND l.t >= r.t) = (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_pl AS l ASOF LEFT JOIN lcd_asof_r_pl AS r ON l.s = r.s AND l.t >= r.t);
+SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0;
+SELECT 'ser_asof_packed', (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_lc AS l ASOF JOIN lcd_asof_r_lc AS r ON l.s = r.s AND l.t >= r.t) = (SELECT (count(), sum(cityHash64(toString(l.s), l.t, r.t)), sum(w)) FROM lcd_asof_l_pl AS l ASOF JOIN lcd_asof_r_pl AS r ON l.s = r.s AND l.t >= r.t);
 
 -- D: rows that an ON condition on the left table skips, output split by the row limit, join_use_nulls.
 SET hash_join_layout = 'parallel', enable_packed_string_keys_in_hash_join = 0;
@@ -110,5 +113,7 @@ INSERT INTO lcd_mem_l SELECT toLowCardinality(materialize(concat(repeat('x', 655
 INSERT INTO lcd_mem_r SELECT toLowCardinality(materialize(concat(repeat('x', 65536), toString(number % 2)))), number, number FROM numbers(4);
 SELECT 'mem_parallel', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ALL INNER JOIN lcd_mem_r AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel', max_memory_usage = 30000000;
 SELECT 'mem_asof', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ASOF JOIN lcd_mem_r AS r ON l.k = r.k AND l.t >= r.t SETTINGS hash_join_layout = 'serial', max_memory_usage = 30000000;
+SELECT 'mem_parallel_packed', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ALL INNER JOIN lcd_mem_r AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel', enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0, max_memory_usage = 30000000;
+SELECT 'mem_asof_packed', count(), sum(l.v), sum(r.w) FROM lcd_mem_l AS l ASOF JOIN lcd_mem_r AS r ON l.k = r.k AND l.t >= r.t SETTINGS hash_join_layout = 'serial', enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0, max_memory_usage = 30000000;
 DROP TABLE lcd_mem_l;
 DROP TABLE lcd_mem_r;
