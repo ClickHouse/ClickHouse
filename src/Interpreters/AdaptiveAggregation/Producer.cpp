@@ -385,16 +385,16 @@ namespace
 
             /// Does for `row`, which repeats the key of the last probed row, what that row did.
             template <typename Stager>
-            void ALWAYS_INLINE repeat(size_t row, const Rows & rows, Stager & stager, AdaptiveLocalProbes & probes) const
+            void ALWAYS_INLINE repeat(size_t row, const Rows & kernel_rows, Stager & stager, AdaptiveLocalProbes & probes) const
             {
                 if (outcome == Outcome::hit)
                 {
                     ++probes.hits;
-                    rows.hit(row, found);
+                    kernel_rows.hit(row, found);
                 }
                 else
                 {
-                    rows.miss(row);
+                    kernel_rows.miss(row);
                     stager.add(static_cast<UInt32>(row), hash, key);
                 }
             }
