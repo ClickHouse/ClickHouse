@@ -1491,6 +1491,51 @@ SELECT queryStringAndFragment('https://clickhouse.com/docs?query=value&param=123
 └─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+## removeGarbageParametersFromURL {#removeGarbageParametersFromURL}
+
+Introduced in: v26.12.0
+
+Removes URL parameters whose values look like random tokens, such as session IDs, signatures, hashes and JWTs.
+
+A value is removed when both hold:
+- It is hex of at least 16 digits, or base64 of at least 11 characters without padding. A value of hex digits only is checked as hex. Base64 can use the standard or the URL-safe alphabet, with up to two `=` of padding. It can be split by `.` into parts of at least 11 characters each, as in JWT, and the last part can be empty.
+- Its symbol histogram is close to uniform. Letters, digits and other symbols occur in the proportions of a random string, and no symbol repeats much more often than in one.
+
+A removed parameter goes together with one `&` next to it. The `?` and `#` delimiters stay, as with `cutURLParameter`.
+
+Parameters without `=` are kept. Values are not decoded, so `%2B`, `%2F` and `%3D` are not base64 symbols.
+
+Short values that mix letters and digits, such as `BlackFriday2024`, can look random and be removed.
+    
+
+**Syntax**
+
+```sql
+removeGarbageParametersFromURL(url)
+```
+
+**Arguments**
+
+- `url` — URL. [`String`](/reference/data-types/string)
+
+**Returned value**
+
+Returns the URL without the parameters whose values look random. [`String`](/reference/data-types/string)
+
+**Examples**
+
+**Usage example**
+
+```sql title=Query
+SELECT removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e&lang=en&ts=1458904227333') AS url;
+```
+
+```response title=Response
+┌─url───────────────────────────────────────────┐
+│ https://example.com/?lang=en&ts=1458904227333 │
+└───────────────────────────────────────────────┘
+```
+
 ## topLevelDomain {#topLevelDomain}
 
 Introduced in: v1.1.0

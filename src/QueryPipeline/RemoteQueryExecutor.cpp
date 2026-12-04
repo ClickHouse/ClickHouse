@@ -5,6 +5,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
@@ -78,6 +79,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int SYSTEM_ERROR;
     extern const int UNKNOWN_TABLE;
     extern const int UNKNOWN_DATABASE;
@@ -314,7 +316,8 @@ RemoteQueryExecutor::RemoteQueryExecutor(
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(current_settings);
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        if (current_settings[Setting::use_hedged_requests])
+        /// `HedgedConnections` reads in coroutines, which are resumed by whichever thread calls it.
+        if (can_resume_async_tasks_on_another_thread && current_settings[Setting::use_hedged_requests])
         {
             std::shared_ptr<QualifiedTableName> table_to_check = nullptr;
             if (main_table)
@@ -1123,6 +1126,16 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
             break;
 
         case Protocol::Server::Extremes:
+            /// Extremes are two rows: the minimums and the maximums. Everything that takes them further
+            /// (an output format, or a client of this server with its own output format) relies on it,
+            /// so a block with another number of rows must not get past this point.
+            if (!packet.block.empty() && packet.block.rows() != 2)
+                throw Exception(
+                    ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "Received extremes with {} rows instead of 2 from one of the following replicas: {}",
+                    packet.block.rows(),
+                    connections->dumpAddresses());
+
             extremes = std::move(packet.block);
             if (!extremes.empty())
                 extremes = adaptBlock(std::move(extremes));

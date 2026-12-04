@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/Jemalloc.h>
 #include <Common/filesystemHelpers.h>
+#include <Server/CloudPlacementInfo.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Glob.h>
@@ -176,6 +177,7 @@ public:
         addDisks();
         addKeeper();
         addDistributedCache();
+        addPlacementFiles();
         addLogs();
         addCertificates();
         addKerberosProfiles();
@@ -798,6 +800,28 @@ private:
         addKeyLocation("distributed_cache_client.certificate_chain_path", Access::ReadOnly, runtime_directory);
     }
 
+    /// The files with the availability zone and the region, which `PlacementInfo` reads after the filesystem is
+    /// isolated. Without them the availability zone is empty, and everything that uses it, as the distributed cache
+    /// client, runs as if there was none. The directory of each file, as a node agent can write it again, except in
+    /// `/` or `/tmp`, where only the file is. An empty path is no file for `PlacementInfo`, so nothing is visible for it.
+    void addPlacementFiles()
+    {
+        const std::string prefix = PlacementInfo::PLACEMENT_CONFIG_PREFIX;
+        if (!config.has(prefix) || config.getBool(prefix + ".use_imds", false))
+            return;
+        auto add_file = [&](const std::string & value_key, const std::string & file_key, const std::string & default_file)
+        {
+            if (!config.getString(prefix + "." + value_key, "").empty())
+                return;
+            const std::string file = config.getString(prefix + "." + file_key, default_file);
+            if (!file.empty())
+                addLocation(absolute(file, runtime_directory), Access::ReadOnly, fmt::format("`{}.{}`", prefix, file_key),
+                    /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
+        };
+        add_file("availability_zone", "availability_zone_from_file", PlacementInfo::DEFAULT_AZ_FILE_PATH);
+        add_file("region", "region_from_file", PlacementInfo::DEFAULT_REGION_FILE_PATH);
+    }
+
     /// With the targets of the links, as a log file can be a link to another directory.
     /// The paths of the logs are relative to the directories that `BaseDaemon::initialize` opens them in: `stderr` and
     /// `stdout` in `startup_directory`, and the logs and the pid file after it has changed to `logDirectory`.
@@ -1071,6 +1095,11 @@ private:
             addKey(key, Access::ReadOnly, runtime_directory);
         for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write"))
             addKey(key, Access::ReadWrite, runtime_directory);
+        /// Writable, and executable: what the server writes there can be run, which the isolation otherwise prevents.
+        /// For a path that the server also writes to on its own, such as `dynamic_user_defined_executable_functions_path`
+        /// for the programs that drivers generate, this one wins (see `planMounts`).
+        for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write_executable"))
+            addKey(key, Access::ReadWriteExecutable, runtime_directory);
     }
 };
 
