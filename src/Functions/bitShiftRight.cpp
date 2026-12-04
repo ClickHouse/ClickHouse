@@ -20,6 +20,9 @@ struct BitShiftRightImpl
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = true;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// Documentation-only: the legacy validator stays authoritative, including
     /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
     static constexpr auto signature_documentation =

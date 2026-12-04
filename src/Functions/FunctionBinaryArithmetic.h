@@ -627,6 +627,13 @@ struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_divi
   * them (unwrapping the argument columns, allocating the result, folding the constants) is the same for all
   * the pairs and is done by `executeNumericKernels`, which is compiled once. Otherwise that code would be
   * repeated for every pair of types of every operation, which was several times more code than the loops.
+  *
+  * A loop over two columns can calculate everything: `executeNumericKernels` repeats a constant argument
+  * in a small buffer and gives it to the loop as a column, block by block. A separate loop for a constant
+  * argument only saves reading the constant from that buffer for every row, and it is two more loops for every
+  * pair of types. So it is compiled only for the operations that say that the case is frequent for them, with
+  * `static constexpr bool has_left_constant_loop = true` and `has_right_constant_loop = true` in the structure
+  * of the operation: `x + 1` and `1 - x` are, `gcd(10, x)` is not.
   */
 struct NumericKernels
 {
@@ -637,6 +644,7 @@ struct NumericKernels
     using DivisionNullMapLoop = void (*)(const void * a, size_t a_step, const void * b, size_t b_step, UInt8 * null_map, size_t size);
 
     Loop vector_vector;
+    /// The loops for a constant left argument and for a constant right argument: nullptr if the operation does not have them.
     Loop constant_vector;
     Loop vector_constant;
     DivisionNullMapLoop division_null_map;
@@ -3311,6 +3319,33 @@ template <typename LeftColumnType, typename A, typename B>
             return nullptr;
     }
 
+    /// The loop for a constant argument, if the operation has it (see `NumericKernels`).
+    template <OpCase op_case, typename T0, typename T1, typename ResultType>
+    static constexpr NumericKernels::Loop getConstantLoop()
+    {
+        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
+
+        static constexpr bool has_loop = []
+        {
+            if constexpr (op_case == OpCase::LeftConstant)
+            {
+                if constexpr (requires { Op<T0, T1>::has_left_constant_loop; })
+                    return bool(Op<T0, T1>::has_left_constant_loop);
+            }
+            else
+            {
+                if constexpr (requires { Op<T0, T1>::has_right_constant_loop; })
+                    return bool(Op<T0, T1>::has_right_constant_loop);
+            }
+            return false;
+        }();
+
+        if constexpr (has_loop)
+            return numericKernel<OpImpl, op_case, T0, T1, ResultType>;
+        else
+            return nullptr;
+    }
+
     template <typename T0, typename T1, typename ResultType>
     static const NumericKernels & getNumericKernels()
     {
@@ -3319,8 +3354,8 @@ template <typename LeftColumnType, typename A, typename B>
         static constexpr NumericKernels kernels
         {
             .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = numericKernel<OpImpl, OpCase::LeftConstant, T0, T1, ResultType>,
-            .vector_constant = numericKernel<OpImpl, OpCase::RightConstant, T0, T1, ResultType>,
+            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType>(),
+            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType>(),
             .division_null_map = getDivisionNullMapLoop<T0, T1>(),
             .left = TypeToTypeIndex<T0>,
             .right = TypeToTypeIndex<T1>,

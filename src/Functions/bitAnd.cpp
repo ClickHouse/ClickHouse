@@ -18,6 +18,9 @@ struct BitAndImpl
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
     static constexpr bool allow_fixed_string = true;
     static constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// Documentation-only: the legacy `BinaryArithmeticOverloadResolver`
     /// validator stays authoritative. It additionally casts `IPv4`/`IPv6`
     /// arguments to `UInt32`/`UInt128` (e.g. `bitAnd(ipv6, mask)`), which the
