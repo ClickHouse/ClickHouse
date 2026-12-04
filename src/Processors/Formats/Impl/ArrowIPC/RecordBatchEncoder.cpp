@@ -64,6 +64,15 @@ namespace
         bytes, MAX_ARROW_BUFFER_SIZE);
 }
 
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwRowDoesNotFitArrowList(UInt64 offset)
+{
+    throw Exception(
+        ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+        "Cannot write a row of {} elements to Arrow IPC: `List` offsets are 32-bit, so a single row "
+        "cannot hold more than {} elements",
+        offset, MAX_ARROW_BUFFER_SIZE);
+}
+
 
 /// Pack one bit per input byte into `out` (size (num_rows + 7) / 8, zero-initialised by the caller):
 /// bit = 1 where the byte is non-zero, optionally inverted. Arrow validity uses invert = true (1 = not-null),
@@ -131,21 +140,20 @@ void RecordBatchEncoder::appendOffsets(const IColumn::Offsets & ch_offsets, size
 {
     const size_t num_rows = end - begin;
     const UInt64 base = ch_offsets[static_cast<ssize_t>(begin) - 1];
+    /// The row limit bounds the element count of `Array`/`Map` exactly, so only a row too large on its
+    /// own gets here. The offsets do not decrease, so the last one is the largest.
+    if (ch_offsets[static_cast<ssize_t>(end) - 1] - base > MAX_ARROW_BUFFER_SIZE)
+    {
+        const auto * first_too_large = std::partition_point(
+            ch_offsets.begin() + begin, ch_offsets.begin() + end, [base](UInt64 offset) { return offset - base <= MAX_ARROW_BUFFER_SIZE; });
+        throwRowDoesNotFitArrowList(*first_too_large - base);
+    }
     PODArray<Int32> arrow_offsets(num_rows + 1);
     arrow_offsets[0] = 0;
+    const UInt64 * const offsets = ch_offsets.data() + begin;
+    Int32 * const out = arrow_offsets.data() + 1;
     for (size_t i = 0; i < num_rows; ++i)
-    {
-        const UInt64 offset = ch_offsets[begin + i] - base;
-        /// The row limit bounds the element count of `Array`/`Map` exactly, so only a row too large on its
-        /// own gets here.
-        if (offset > MAX_ARROW_BUFFER_SIZE)
-            throw Exception(
-                ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                "Cannot write a row of {} elements to Arrow IPC: `List` offsets are 32-bit, so a single row "
-                "cannot hold more than {} elements",
-                offset, MAX_ARROW_BUFFER_SIZE);
-        arrow_offsets[i + 1] = static_cast<Int32>(offset);
-    }
+        out[i] = static_cast<Int32>(offsets[i] - base);
     appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
 }
 
