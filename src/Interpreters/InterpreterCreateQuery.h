@@ -96,13 +96,26 @@ public:
 
     static void prepareOnClusterQuery(ASTCreateQuery & create, ContextPtr context, const String & cluster_name);
 
-    /// The engine of a table created from the table function, when its `TABLE ENGINE` grant is required, i.e. when the
-    /// engine has a source. A definition that cannot be a table is refused.
-    static std::optional<String> getSourceEngineOfTableFunction(const ASTPtr & table_function_ast, const ContextPtr & query_context);
+    /// The grant needed to create a table from the table function, besides `CREATE TABLE`: `TABLE ENGINE` on its engine
+    /// when the engine has a source, or `READ` and `WRITE` on the source of a function that has no engine.
+    /// A definition that cannot be a table is refused. `is_replayed_definition` is passed on to
+    /// `ITableFunction::setReplayedDefinition`: a definition the server stored itself has to load under the rules it was
+    /// accepted by.
+    /// Returns the named collection that the source of a dictionary refers to with the key `name`, if any.
+    /// The constant expressions of the source must be already evaluated.
+    static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
+
+    static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
+
+    /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
+    /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
+    /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
+    static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
     static void processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view = false, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE);
@@ -127,14 +140,16 @@ private:
 
     /// Calculate list of columns, constraints, indices, etc... of table. Rewrite query in canonical way.
     TableProperties getTablePropertiesAndNormalizeCreateQuery(ASTCreateQuery & create, LoadingStrictnessLevel mode);
-    void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties) const;
+    void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
+    /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
+    [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
-    /// The part of `getRequiredAccess` for settings that send the table's data elsewhere, checked again once
+    /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once
     /// `setEngine` has resolved an engine inherited through `AS`, which `getRequiredAccess` cannot see.
-    void checkExportAccess(const ASTCreateQuery & create) const;
+    void checkEngineSettingsAccess(const ASTCreateQuery & create) const;
 
     /// A `Dictionary` table, including the inner table of a materialized view and a table created `AS dictionary(...)`,
     /// needs access to the dictionary it reads, see `StorageDictionary::checkDictionaryAccess`. Checked here, while the
@@ -230,6 +245,7 @@ private:
     bool load_database_without_tables = false;
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
+    bool sql_security_processed = false;
     bool is_metadata_replay = false;
 
     String as_database_saved;

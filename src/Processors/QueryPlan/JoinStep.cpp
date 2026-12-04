@@ -33,6 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -212,6 +213,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 join,
                 join_algorithm_header,
                 max_block_size,
+                /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
                 &processors);
         }
@@ -248,6 +250,16 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                     header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes));
             });
     }
+    else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))
+    {
+        /// A merge join emits a chunk each time one of its input chunks ends, and nothing re-chunks the shard
+        /// streams before the next join, so in a chain the chunks would get smaller with every join.
+        joined_pipeline->addSimpleTransform(
+            [&](const SharedHeader & header)
+            {
+                return tag_tail(std::make_shared<ProgressiveSquashingChunksTransform>(header, min_block_size_rows, min_block_size_bytes));
+            });
+    }
 
     const auto & pipeline_output_header = joined_pipeline->getHeader();
     const auto & expected_output_header = getOutputHeader();
@@ -278,40 +290,48 @@ UnorderedSetWithMemoryTracking<const IJoin *> collectExecutedJoins(StepProcessor
     return joins;
 }
 
-StepAnalysisReport buildShardedHashJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
+/// The report of a join executed by shards, from the reports of the joins of its shards.
+///
+/// A quantity is the sum over the shards which report it: what only some shards report, such as the
+/// buckets of the shards which spilled to disk, is none for the others. A quantity which a shard could
+/// not measure is not known for the join either: a sum without it would understate it. A name is kept
+/// if the shards agree on it.
+StepAnalysisReport buildShardedJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
 {
-    JoinAnalysisCounters counters;
-    MatchedRowsAccumulator matched_left;
-    MatchedRowsAccumulator matched_right;
-    UInt64 unique_keys = 0;
-    UInt64 memory = 0;
+    StepAnalysisReport report;
 
     for (const auto * shard_join : shard_joins)
     {
-        const auto * hash_join = typeid_cast<const HashJoin *>(shard_join);
-        if (!hash_join)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected join type {} in a pipeline sharded by primary key ranges", shard_join->getName());
+        for (auto & shard_group : shard_join->getAnalysisReport())
+        {
+            auto * group = findGroup(report, shard_group.key);
+            if (!group)
+            {
+                report.push_back(std::move(shard_group));
+                continue;
+            }
 
-        const auto * stats = hash_join->getMatchStats();
-        const UInt64 right_rows = hash_join->getRightTableRowCount();
-        counters.left_rows += stats->getInputLeft();
-        counters.right_rows += right_rows;
-        matched_left.add(stats->getMatchedLeft());
-        matched_right.add(stats->getMatchedRight(right_rows));
+            for (auto & shard_metric : shard_group.metrics)
+            {
+                auto metric = std::ranges::find(group->metrics, shard_metric.key, &StepMetric::key);
+                if (metric == group->metrics.end())
+                {
+                    group->metrics.push_back(std::move(shard_metric));
+                    continue;
+                }
 
-        unique_keys += hash_join->getTotalRowCount();
-        memory += hash_join->getPeakBuildBytes();
+                const auto * sum = std::get_if<UInt64>(&metric->value);
+                const auto * quantity = std::get_if<UInt64>(&shard_metric.value);
+                const auto * name = std::get_if<std::string>(&metric->value);
+                const auto * shard_name = std::get_if<std::string>(&shard_metric.value);
+
+                if (sum && quantity)
+                    metric->value = *sum + *quantity;
+                else if (!(name && shard_name && *name == *shard_name))
+                    metric->value = std::monostate{};
+            }
+        }
     }
-
-    counters.matched_left = matched_left.get();
-    counters.matched_right = matched_right.get();
-
-    StepAnalysisReport report = buildMatchedRowsReport(counters);
-
-    MetricList hash_table_metrics;
-    hash_table_metrics.emplace_back(MetricKey::UniqueKeys, unique_keys);
-    hash_table_metrics.emplace_back(MetricKey::Memory, memory);
-    report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;
 }
@@ -387,7 +407,7 @@ StepAnalyzer JoinStep::makeAnalyzer() const
         auto executed_joins = collectExecutedJoins(step_processors);
         const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join_ptr.get());
         if (executed_by_shard_clones)
-            return buildShardedHashJoinReport(executed_joins);
+            return buildShardedJoinReport(executed_joins);
 
         chassert(executed_joins.size() == 1);
 
@@ -554,12 +574,69 @@ void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
     updateOutputHeader();
 }
 
+QueryPlanStepPtr JoinStep::clone() const
+{
+    /// Deep-clone the underlying `IJoin`. A shallow copy of `JoinPtr` would let the
+    /// cloned plan and the original share one `IJoin` instance, so executing both
+    /// (e.g. an in-place build followed by a deferred build on silent failure)
+    /// would accumulate join state across runs. For join algorithms that do not
+    /// support clone, throw `NOT_IMPLEMENTED` so callers like
+    /// `FutureSetFromSubquery::buildOrderedSetInplace` take their non-clonable
+    /// fallback (consume `source` directly) instead of running on shared state.
+    ///
+    /// The contract is deliberately limited to the algorithms that already implement
+    /// `IJoin::clone`: `HashJoin`, `ConcurrentHashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
+    /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
+    /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
+    /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
+    /// the behavior of every join shape before this change, not a regression introduced here.
+    /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
+    /// also gates plan optimizations (`optimizeJoin`, `convertOuterJoinToInnerJoin`) and
+    /// `QueryPipelineBuilder`, so flipping it would silently enable join swapping and outer-to-inner
+    /// conversion for algorithms that were never validated for them. Those algorithms are also the
+    /// stateful, spilling ones, for which a "fresh instance from the same `TableJoin`" clone is not
+    /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
+    /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
+    if (!join->isCloneSupported())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for {}", join->getName());
+
+    /// A physical plan is already optimized, so its runtime filters already have their identities: the
+    /// `BuildRuntimeFilterStep` under this join, the `__applyFilter` conditions on the probe side, the
+    /// shared fixed hash table descriptors and the seal gate all name the same random lookup key, and
+    /// cloning copies that key into the clone. Two executions of the original and the clone would then
+    /// register the same filter twice in the query-wide lookup, and the second run would insert into a
+    /// filter the first one already finished. Such a plan stays non-clonable until the identities can be
+    /// isolated per execution. A logical plan is not affected: it gets fresh keys when it is optimized.
+    if (has_runtime_filters)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for a JOIN with runtime filters");
+
+    auto cloned = std::make_unique<JoinStep>(*this);
+
+    /// When `swap_streams` is set (e.g. after `optimizeJoinLegacy`), the underlying `IJoin` was
+    /// built with reversed sample blocks: the optimizer calls `join->clone(table_join, right_header,
+    /// left_header)` and `updatePipeline` swaps the child pipelines before execution. Reproduce the
+    /// same post-swap header order here, otherwise the cloned join would be rebuilt with the original
+    /// (unswapped) header order and execute against metadata for the wrong build side.
+    const auto & left_sample_header = swap_streams ? input_headers[1] : input_headers[0];
+    const auto & right_sample_header = swap_streams ? input_headers[0] : input_headers[1];
+    cloned->join = join->clone(
+        std::make_shared<TableJoin>(join->getTableJoin()),
+        left_sample_header,
+        right_sample_header);
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+        cloned->join->keepLeftPipelineInOrder();
+    cloned->join_algorithm_header.reset();
+    cloned->updateOutputHeader();
+    return cloned;
+}
+
 void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
 {
     join_readable_relation_name = std::move(logical_join_info.readable_relation_name);
     estimation = logical_join_info.estimation;
     locality = logical_join_info.locality;
     cluster_id = logical_join_info.cluster_id;
+    has_runtime_filters = logical_join_info.has_runtime_filters;
 }
 
 void JoinStep::updateOutputHeader()
