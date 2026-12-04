@@ -30,7 +30,8 @@ namespace
 /// still matches a narrower element. `has` compares either the String supertype, which strips
 /// trailing NULs, or raw Fields, which are not padded. The two therefore agree only when the
 /// element and needle types are identical, and a container agrees only when its members do.
-bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+/// `has` over a constant array also compares raw Fields, which can not compare `IPv4` with a number.
+bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
 {
     auto element = removeNullable(removeLowCardinality(element_type));
     auto needle = removeNullable(removeLowCardinality(needle_type));
@@ -45,7 +46,7 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
             return false;
 
         for (size_t i = 0; i < element_elements.size(); ++i)
-            if (stringFamilyPairIsNotEqualityEquivalent(element_elements[i], needle_elements[i]))
+            if (pairIsNotEqualityEquivalent(element_elements[i], needle_elements[i]))
                 return true;
 
         return false;
@@ -54,13 +55,16 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
     const auto * element_array = typeid_cast<const DataTypeArray *>(element.get());
     const auto * needle_array = typeid_cast<const DataTypeArray *>(needle.get());
     if (element_array && needle_array)
-        return stringFamilyPairIsNotEqualityEquivalent(element_array->getNestedType(), needle_array->getNestedType());
+        return pairIsNotEqualityEquivalent(element_array->getNestedType(), needle_array->getNestedType());
 
     const auto * element_map = typeid_cast<const DataTypeMap *>(element.get());
     const auto * needle_map = typeid_cast<const DataTypeMap *>(needle.get());
     if (element_map && needle_map)
-        return stringFamilyPairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType())
-            || stringFamilyPairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
+        return pairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType())
+            || pairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
+
+    if (isIPv4(element) != isIPv4(needle))
+        return true;
 
     return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
 }
@@ -165,7 +169,7 @@ public:
 
         /// Such a pair has a supertype, so the check below admits it, but the two spellings
         /// still disagree.
-        if (stringFamilyPairIsNotEqualityEquivalent(nested_type, constant_type))
+        if (pairIsNotEqualityEquivalent(nested_type, constant_type))
             return;
 
         bool types_compatible = (isNativeNumber(nested_type) || isEnum(nested_type)) && isNativeNumber(constant_type);
