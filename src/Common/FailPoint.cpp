@@ -599,6 +599,7 @@ namespace DB
     ONCE(postgresql_output_format_cancel_mid_loop) \
     PAUSEABLE_ONCE(external_distinct_suppression_run_prepared_pause) \
     ONCE(hash_join_throw_after_data_release) \
+    ONCE(spilling_hash_join_halving_does_not_fit) \
     ONCE(stored_columns_index_throw_on_add) \
     ONCE(grpc_call_start_thread_fail) \
     REGULAR(smt_force_takeover_predicate_true) \

@@ -2046,23 +2046,62 @@ void NO_INLINE Aggregator::executeImplBatch(
 
                     if (!has_arrays && !hasSparseArguments(aggregate_instructions))
                     {
+                        /// The hash table is a lookup table of the pointers to the states.
+                        AggregateDataPtr * map = reinterpret_cast<AggregateDataPtr *>(method.data.data());
+                        const UInt8 * key = state.getKeyData();
+
+                        auto create_states = [&](AggregateDataPtr & aggregate_data)
+                        {
+                            AggregateDataPtr place
+                                = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+                            createAggregateStates(place);
+                            aggregate_data = place;
+                        };
+
+                        /// A few functions with small states (`sum`, `count`, ...) add the rows to temporary tables of states,
+                        /// see `IAggregateFunctionDataHelperWithLookupTable8`. The other functions get the states of the rows,
+                        /// as with the other types of keys. These states are found once for all such functions.
+                        PODArray<AggregateDataPtr> places;
+                        bool places_are_found = false;
+
                         for (AggregateFunctionInstruction * inst = aggregate_instructions; inst->that; ++inst)
                         {
-                            inst->batch_that->addBatchLookupTable8(
-                                row_begin,
-                                row_end,
-                                reinterpret_cast<AggregateDataPtr *>(method.data.data()),
-                                inst->state_offset,
-                                [&](AggregateDataPtr & aggregate_data)
+                            if (inst->batch_that->hasAddBatchLookupTable8())
+                            {
+                                inst->batch_that->addBatchLookupTable8(
+                                    row_begin, row_end, map, inst->state_offset, create_states, key, inst->batch_arguments, aggregates_pool);
+                                continue;
+                            }
+
+                            if (!places_are_found)
+                            {
+                                places.resize(row_end);
+
+                                /// If all rows of the block have the same key (the data is sorted by the key),
+                                /// there is one state for all of them, and nothing to look up.
+                                /// The comparison of the keys with themselves, shifted by one row, stops at the first other key.
+                                const size_t num_rows = row_end - row_begin;
+                                if (num_rows > 1 && 0 == memcmp(key + row_begin, key + row_begin + 1, num_rows - 1))
                                 {
-                                    AggregateDataPtr place
-                                        = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                                    createAggregateStates(place);
-                                    aggregate_data = place;
-                                },
-                                state.getKeyData(),
-                                inst->batch_arguments,
-                                aggregates_pool);
+                                    AggregateDataPtr & place = map[key[row_begin]];
+                                    if (!place)
+                                        create_states(place);
+                                    std::fill(places.begin() + row_begin, places.end(), place);
+                                }
+                                else
+                                {
+                                    for (size_t i = row_begin; i < row_end; ++i)
+                                    {
+                                        AggregateDataPtr & place = map[key[i]];
+                                        if (unlikely(!place))
+                                            create_states(place);
+                                        places[i] = place;
+                                    }
+                                }
+                                places_are_found = true;
+                            }
+
+                            addBatch(row_begin, row_end, inst, places.data(), aggregates_pool, /* all_places_are_non_null= */ true);
                         }
                         return;
                     }
