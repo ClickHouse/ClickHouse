@@ -383,7 +383,7 @@ bool Pool::Entry::tryForceConnected() const
     const auto prev_connection_id = mysql_thread_id(mysql_driver);
 
     LOG_TRACE(pool->log, "Entry(connection {}): sending PING to check if it is alive.", prev_connection_id);
-    if (data->conn.ping())  /// Attempts to reestablish lost connection
+    if (data->conn.ping())
     {
         const auto current_connection_id = mysql_thread_id(mysql_driver);
         if (prev_connection_id != current_connection_id)
