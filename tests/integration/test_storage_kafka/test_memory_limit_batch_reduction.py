@@ -41,9 +41,9 @@ MESSAGES = 256
 BLOCK_SIZE = 256
 POLL_SIZE = 64
 
-# Half of what a full block of rows holds, so a full block cannot fit whatever a build flavour adds
-# on top of the payload, while a halved one soon does and the reduction converges.
-HEADROOM_BYTES = BLOCK_SIZE * ROW_BYTES // 2
+# What a full block of rows holds. A column grows by doubling, so a full block needs about twice
+# this and cannot fit whatever a build flavour adds, while a block a few halvings smaller fits.
+HEADROOM_BYTES = BLOCK_SIZE * ROW_BYTES
 
 # While the memory is pinned the server has no room for the test's own queries, so every
 # observation made in that window is read from the server log instead.
@@ -312,7 +312,7 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
     instance.rotate_logs()
     topic_name = f"kafka_mem_reduce_{k.random_string(6)}"
     events_before = reductions_event()
-    asan = instance.is_built_with_address_sanitizer()
+    sanitizer = instance.is_built_with_sanitizer()
 
     with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
         produce_wide_messages(kafka_cluster, topic_name)
@@ -333,9 +333,9 @@ def test_batch_size_is_reduced_after_memory_limit(kafka_cluster):
         assert max(polled) <= POLL_SIZE // 2, polled
 
         # The point of the reduction: rows reach the views while the memory is still pinned. Not
-        # under ASan: its resident memory moves by more than the headroom and stays up once a block
-        # has failed, so no size fits any more.
-        if not asan:
+        # under a sanitizer: its resident memory is over the pin by the first failure and only
+        # grows, so whether any size still fits is a race.
+        if not sanitizer:
             delivered = wait_for_delivery_at_reduced_size(after=REDUCTION_LINE)
             assert delivered, "no cycle delivered rows at a reduced size while memory was pinned"
 
