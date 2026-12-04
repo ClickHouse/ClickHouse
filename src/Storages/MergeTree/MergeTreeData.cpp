@@ -6182,6 +6182,15 @@ scope_guard MergeTreeData::getTemporaryPartDirectoryHolder(const String & part_d
     return [this, part_dir_name]() { temporary_parts.remove(part_dir_name); };
 }
 
+std::function<bool()> MergeTreeData::getRemovalGuardOfFailedCopy() const
+{
+    /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+    return [this, epoch = currentLeadershipEpoch()]
+    {
+        return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
+    };
+}
+
 void MergeTreeData::removeSharedTemporaryDirectory(const DiskPtr & disk, const String & relative_path) const
 {
     /// A temporary part could be downloaded with zero-copy replication, and we don't control the amount
@@ -16295,6 +16304,10 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
     params_with_invalidated_columns.invalidated_columns_to_write.insert(
         src_part->invalidated_system_columns.begin(), src_part->invalidated_system_columns.end());
 
+    /// The temporary directory of the clone has a name that the next leader would use too.
+    if (!params_with_invalidated_columns.may_remove_after_failure)
+        params_with_invalidated_columns.may_remove_after_failure = getRemovalGuardOfFailedCopy();
+
     /// A clone that rewrites the archive of a packed part buffers the whole part, the same as writing a new part.
     params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part];
 
@@ -16764,6 +16777,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                     .make_source_readonly = true,
                     .temporary_data = local_context->getTempDataOnDisk(),
                     .max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part],
+                    .may_remove_after_failure = getRemovalGuardOfFailedCopy(),
                 };
 
                 auto new_storage = data_part_storage->freeze(

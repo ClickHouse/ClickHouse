@@ -952,6 +952,19 @@ public:
     /// with `leader_election` (see the override there), where 0 also means "no lease".
     virtual UInt64 currentLeadershipEpoch() const { return 0; }
 
+    /// A copy of a part made by `IDataPartStorage::freeze` or `freezeRemote` (the copy of a part in `detached/`,
+    /// the temporary copy of a part that is taken from another table or cloned by a mutation, a frozen part)
+    /// removes its destination if it fails. The destination is removed by its name, and under `leader_election`
+    /// it is on a storage shared with other servers. If this server stalls in the middle of the copy for longer
+    /// than its lease, the next leader may remove that directory, create its own one under the same name and
+    /// rename it to its final name, and this server still finds that directory by the old name while its view
+    /// of the disk is not refreshed. The removal would delete what the next leader has written and acknowledged.
+    ///
+    /// The predicate returned here allows the removal only while this server holds the lease in the leadership
+    /// epoch of this call, so it must be called before the copy creates its destination. Otherwise the
+    /// destination is left as is. Without `leader_election` the removal is always allowed.
+    std::function<bool()> getRemovalGuardOfFailedCopy() const;
+
     /// Whether this table coordinates writes via `leader_election`. Write paths that publish
     /// parts outside `Transaction::renameParts` (insert, merge, mutation) use it to decide
     /// whether to arm the transaction's publish fence (`Transaction::setPublishFenceEpoch`).

@@ -311,6 +311,9 @@ public:
         /// It is not moved if `max_bytes_to_buffer_for_packed_part` is 0.
         TemporaryDataOnDiskScopePtr temporary_data = nullptr;
         size_t max_bytes_to_buffer_for_packed_part = 0;
+        /// If the copy fails, the directory it was written to is removed, unless this is set and returns false:
+        /// see `MergeTreeData::getRemovalGuardOfFailedCopy`.
+        std::function<bool()> may_remove_after_failure = {};
     };
 
     /// For packed storage the whole data.packed archive is rewritten (copied) during a clone whenever

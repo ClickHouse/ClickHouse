@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <base/types.h>
 #include <Disks/IDisk.h>
@@ -23,6 +24,10 @@ struct WriteSettings;
   *  So, if max_level=0 than only direct file child are copied.
   *
   * If `transaction` is provided, the changes will be added to it instead of performend on disk.
+  *
+  * If the copy fails, the destination directory is removed, unless `may_remove_after_failure` is set
+  *  and returns false: the destination is removed by its name, and on a storage shared by several servers
+  *  the name may refer to a directory of another server by then (see `MergeTreeData::getRemovalGuardOfFailedCopy`).
   */
     void Backup(
         const DiskPtr & src_disk,
@@ -35,6 +40,7 @@ struct WriteSettings;
         std::optional<size_t> max_level = {},
         bool copy_instead_of_hardlinks = false,
         const NameSet & files_to_copy_intead_of_hardlinks = {},
-        DiskTransactionPtr disk_transaction = nullptr);
+        DiskTransactionPtr disk_transaction = nullptr,
+        const std::function<bool()> & may_remove_after_failure = {});
 
 }

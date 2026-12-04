@@ -93,6 +93,7 @@
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/thread_local_rng.h>
 
 
 namespace ProfileEvents
@@ -5509,10 +5510,19 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
         ///
         /// If a check fails, the copy stays under the `clone_` name. It is not removed: this node may no longer
         /// be the leader, and it must not remove anything by name then.
-        const auto clone_path = part->getRelativePathForDetachedPart("clone", /* broken= */ false);
-        chassert(clone_path);
-        auto clone_holder = getTemporaryPartDirectoryHolder(*clone_path);
-        part->makeCloneAt(*clone_path, /*disk_transaction*/ {});
+        ///
+        /// The `clone_` name is the one of a repeated attempt, `clone_<part>_try<N>`, with a random number: no other
+        /// command, on this node or on another one, writes under it. With a name that the next leader would use
+        /// too, a former leader that continues its copy after a stall could put its files into the copy of the next
+        /// leader. And if that fails, the copy removes its destination by name, which this node may still resolve
+        /// to the directory that the next leader has already renamed to a detached part (a rename keeps the
+        /// directory, and this node sees the rename only after it refreshes its view of the disk). The removal of a
+        /// failed copy is fenced as well (see `MergeTreeData::getRemovalGuardOfFailedCopy`), but the fence is a check
+        /// followed by an action, while such a name cannot refer to a directory of another command at all.
+        const String clone_path = fs::path(DETACHED_DIR_NAME)
+            / fmt::format("clone_{}{}{}", fs::path(part_dir).filename().string(), DetachedPartInfo::TRY_N_SUFFIX, thread_local_rng());
+        auto clone_holder = getTemporaryPartDirectoryHolder(clone_path);
+        part->makeCloneAt(clone_path, /*disk_transaction*/ {});
 
         try
         {
@@ -5522,14 +5532,14 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
         catch (Exception & e)
         {
             e.addMessage("The parts are already removed from the table; the copy of part {} was left in `{}`, which is not a detached part, "
-                "and the parts after it were not copied to `detached/`", part->name, *clone_path);
+                "and the parts after it were not copied to `detached/`", part->name, clone_path);
             throw;
         }
 
         const auto detached_path = part->getRelativePathForDetachedPart("", /* broken= */ false);
         chassert(detached_path);
         auto disk = getStoragePolicy()->getDiskByName(part->getDataPartStorage().getDiskName());
-        disk->moveDirectory(fs::path(relative_data_path) / *clone_path, fs::path(relative_data_path) / *detached_path);
+        disk->moveDirectory(fs::path(relative_data_path) / clone_path, fs::path(relative_data_path) / *detached_path);
     }
 }
 

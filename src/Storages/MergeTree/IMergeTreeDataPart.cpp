@@ -3589,6 +3589,7 @@ DataPartStoragePtr IMergeTreeDataPart::makeCloneAt(const String & relative_dir_n
         .external_transaction = disk_transaction,
         /// Make the detached/ clone durable so an acknowledged DETACH is not lost on power loss (#111382).
         .fsync_part_directory = (*storage_settings)[MergeTreeSetting::fsync_part_directory],
+        .may_remove_after_failure = storage.getRemovalGuardOfFailedCopy(),
     };
     return getDataPartStorage().freeze(
         storage.relative_data_path,
