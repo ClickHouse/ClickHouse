@@ -1495,19 +1495,21 @@ CancellationCode ProcessList::sendCancelToQueryImpl(
     /// The ProcessListEntry cannot be destroy if is_cancelling is true.
     {
         LockAndBlocker lock(mutex);
-        elem = tryGetProcessListElement(current_query_id, current_user);
-        if (!elem)
+
+        /// The query may still be waiting for admission, before it is registered in `processes`. Cancel such
+        /// waiters even when a running query with this id is found: a `replace_running_query` replacement
+        /// waits under the id of the query it replaces, and would otherwise start once that query is gone.
+        const size_t cancelled_waiters = cancelAdmissionWaitersLocked([&](const AdmissionWaiter & waiter)
         {
-            /// The query may still be waiting for admission, before it is registered in `processes`.
-            const size_t cancelled = cancelAdmissionWaitersLocked([&](const AdmissionWaiter & waiter)
-            {
-                return waiter.query_id == current_query_id && waiter.user == current_user
-                    && (!expected_user_id || waiter.user_id == *expected_user_id);
-            });
-            return cancelled ? CancellationCode::CancelSent : CancellationCode::NotFound;
-        }
-        if (expected_user_id && elem->user_id != *expected_user_id)
-            return CancellationCode::NotFound;
+            return waiter.query_id == current_query_id && waiter.user == current_user
+                && (!expected_user_id || waiter.user_id == *expected_user_id);
+        });
+
+        elem = tryGetProcessListElement(current_query_id, current_user);
+        if (elem && expected_user_id && elem->user_id != *expected_user_id)
+            elem = nullptr;
+        if (!elem)
+            return cancelled_waiters ? CancellationCode::CancelSent : CancellationCode::NotFound;
         elem->is_cancelling = true;
     }
 
@@ -1586,21 +1588,22 @@ CancellationCode ProcessList::sendCancelToPostgreSQLQuery(Int32 process_id, UInt
             return CancellationCode::NotFound;
 
         const String & current_query_id = cancellation_key->second;
-        auto query_user = queries_to_user.find(current_query_id);
-        if (query_user == queries_to_user.end())
+
+        /// The query may still be waiting for admission, before it is registered in `queries_to_user`. Cancel
+        /// such waiters even when a running query with this id is found, because a `replace_running_query`
+        /// replacement waits under the id of the query it replaces (see `sendCancelToQueryImpl`).
+        const size_t cancelled_waiters = cancelAdmissionWaitersLocked([&](const AdmissionWaiter & waiter)
         {
-            /// The query may still be waiting for admission, before it is registered in `queries_to_user`.
-            const size_t cancelled = cancelAdmissionWaitersLocked([&](const AdmissionWaiter & waiter)
-            {
-                return waiter.query_id == current_query_id && waiter.interface == ClientInfo::Interface::POSTGRESQL;
-            });
-            return cancelled ? CancellationCode::CancelSent : CancellationCode::NotFound;
-        }
+            return waiter.query_id == current_query_id && waiter.interface == ClientInfo::Interface::POSTGRESQL;
+        });
 
         /// Other interfaces can forge this query-id shape, so only cancel PostgreSQL queries.
-        elem = tryGetProcessListElement(current_query_id, query_user->second);
-        if (!elem || elem->getClientInfo().interface != ClientInfo::Interface::POSTGRESQL)
-            return CancellationCode::NotFound;
+        if (auto query_user = queries_to_user.find(current_query_id); query_user != queries_to_user.end())
+            elem = tryGetProcessListElement(current_query_id, query_user->second);
+        if (elem && elem->getClientInfo().interface != ClientInfo::Interface::POSTGRESQL)
+            elem = nullptr;
+        if (!elem)
+            return cancelled_waiters ? CancellationCode::CancelSent : CancellationCode::NotFound;
 
         /// Keep the verified entry by pointer to prevent query-id reuse races.
         elem->is_cancelling = true;
