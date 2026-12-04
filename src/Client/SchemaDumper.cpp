@@ -1005,7 +1005,8 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
     return std::move(result);
 }
 
-/// The named collections a CREATE passes by name to an engine, a table function or a dictionary source.
+/// The named collections a CREATE passes by name to an engine, a table function or a dictionary source, or names in the
+/// `collection_name` setting of a `Replicated` database.
 std::set<String> namedCollectionUses(const ASTCreateQuery & create, const std::set<String> & collections)
 {
     std::set<String> uses;
@@ -1022,7 +1023,14 @@ std::set<String> namedCollectionUses(const ASTCreateQuery & create, const std::s
         if (const auto * table = node.as<ASTTableExpression>())
             add_arguments(table->table_function.get());
         else if (const auto * storage = node.as<ASTStorage>())
+        {
             add_arguments(storage->engine);
+            if (storage->settings)
+                for (const auto & change : storage->settings->changes)
+                    if (change.name == "collection_name" && change.value.getType() == Field::Types::String
+                        && collections.contains(change.value.safeGet<String>()))
+                        uses.insert(change.value.safeGet<String>());
+        }
     });
     add_arguments(create.as_table_function);
     if (create.dictionary && create.dictionary->source && create.dictionary->source->elements)
