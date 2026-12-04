@@ -14,17 +14,12 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
+#include <AggregateFunctions/AggregateFunctionGeoHelpers.h>
+#include <Common/Geometry/Measures.h>
 #include <Functions/geometry.h>
 #include <Functions/geometryConverters.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/io/wkt/wkt.hpp>
-
-#include <iomanip>
-#include <limits>
 #include <optional>
-#include <sstream>
 
 namespace DB
 {
@@ -32,22 +27,20 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
-extern const int INCORRECT_DATA;
 }
 
-template <typename Point>
 struct AggregateFunctionGroupPolygonData
 {
-    MultiPolygon<Point> accumulated;
+    Geo::MultiPolygon accumulated;
     bool has_value = false;
 };
 
-template <typename Point, typename Policy>
+template <typename Policy>
 class AggregateFunctionGroupPolygonOp final
-    : public IAggregateFunctionDataHelper<AggregateFunctionGroupPolygonData<Point>, AggregateFunctionGroupPolygonOp<Point, Policy>>
+    : public IAggregateFunctionDataHelper<AggregateFunctionGroupPolygonData, AggregateFunctionGroupPolygonOp<Policy>>
 {
 private:
-    using Data = AggregateFunctionGroupPolygonData<Point>;
+    using Data = AggregateFunctionGroupPolygonData;
     GeometryColumnType input_type;
     bool correct_geometry = true;
 
@@ -70,37 +63,37 @@ private:
             type->getName());
     }
 
-    static std::optional<MultiPolygon<Point>> extractMultiPolygon(const Field & field, GeometryColumnType type, bool should_correct)
+    static std::optional<Geo::MultiPolygon> extractMultiPolygon(const Field & field, GeometryColumnType type, bool should_correct)
     {
-        MultiPolygon<Point> result;
+        Geo::MultiPolygon result;
         switch (type)
         {
             case GeometryColumnType::Ring: {
-                auto ring = getRingFromField<Point>(field);
+                auto ring = GeoAggregate::getPointsFromField<Geo::Ring>(field);
                 if (ring.empty())
                     return std::nullopt;
-                Polygon<Point> polygon;
-                polygon.outer() = std::move(ring);
+                Geo::Polygon polygon;
+                polygon.outer = std::move(ring);
                 if (should_correct)
-                    boost::geometry::correct(polygon);
+                    Geo::correct<Geo::Cartesian>(polygon);
                 result.emplace_back(std::move(polygon));
                 break;
             }
             case GeometryColumnType::Polygon: {
-                auto polygon = getPolygonFromField<Point>(field);
-                if (polygon.outer().empty())
+                auto polygon = GeoAggregate::getPolygonFromField(field);
+                if (polygon.outer.empty())
                     return std::nullopt;
                 if (should_correct)
-                    boost::geometry::correct(polygon);
+                    Geo::correct<Geo::Cartesian>(polygon);
                 result.emplace_back(std::move(polygon));
                 break;
             }
             case GeometryColumnType::MultiPolygon: {
-                result = getMultiPolygonFromField<Point>(field);
+                result = GeoAggregate::getMultiPolygonFromField(field);
                 if (result.empty())
                     return std::nullopt;
                 if (should_correct)
-                    boost::geometry::correct(result);
+                    Geo::correct<Geo::Cartesian>(result);
                 break;
             }
             default: UNREACHABLE();
@@ -110,7 +103,7 @@ private:
 
 public:
     explicit AggregateFunctionGroupPolygonOp(const DataTypes & argument_types_, bool correct_geometry_ = true)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupPolygonOp<Point, Policy>>(
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupPolygonOp<Policy>>(
               argument_types_, {}, DataTypeFactory::instance().get("MultiPolygon"))
         , input_type(resolveInputType(argument_types_.at(0)))
         , correct_geometry(correct_geometry_)
@@ -148,9 +141,7 @@ public:
         }
         else
         {
-            MultiPolygon<Point> combined;
-            Policy::combine(state.accumulated, *current, combined);
-            state.accumulated = std::move(combined);
+            Policy::combine(state.accumulated, *current);
         }
     }
 
@@ -172,9 +163,7 @@ public:
             if (Policy::tryShortCircuitMerge(state.accumulated, rhs_state.accumulated))
                 return;
 
-            MultiPolygon<Point> combined;
-            Policy::combine(state.accumulated, rhs_state.accumulated, combined);
-            state.accumulated = std::move(combined);
+            Policy::combine(state.accumulated, rhs_state.accumulated);
         }
     }
 
@@ -186,13 +175,7 @@ public:
         if (!state.has_value)
             return;
 
-        std::stringstream wkt_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        wkt_stream.exceptions(std::ios::failbit);
-        wkt_stream << std::setprecision(std::numeric_limits<double>::max_digits10) << boost::geometry::wkt(state.accumulated);
-        std::string wkt_str = wkt_stream.str();
-
-        writeVarUInt(wkt_str.size(), buf);
-        buf.write(wkt_str.data(), wkt_str.size());
+        GeoAggregate::writeMultiPolygonState(state.accumulated, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -203,18 +186,7 @@ public:
         if (!state.has_value)
             return;
 
-        /// The same layout as `writeVarUInt` + raw bytes in `serialize`, but with a check of the size.
-        String wkt_str;
-        readStringBinary(wkt_str, buf);
-
-        try
-        {
-            boost::geometry::read_wkt(wkt_str, state.accumulated);
-        }
-        catch (const boost::geometry::read_wkt_exception & e)
-        {
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize the state of aggregate function {}: {}", getName(), e.what());
-        }
+        GeoAggregate::readMultiPolygonState(state.accumulated, buf, getName());
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -229,7 +201,7 @@ public:
             return;
         }
 
-        MultiPolygonSerializer<Point> serializer;
+        MultiPolygonSerializer serializer;
         serializer.add(state.accumulated);
         auto result_column = serializer.finalize();
 

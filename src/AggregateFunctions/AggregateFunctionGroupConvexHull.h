@@ -18,16 +18,11 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
+#include <AggregateFunctions/AggregateFunctionGeoHelpers.h>
+#include <Common/Geometry/ConvexHull.h>
+#include <Common/Geometry/Measures.h>
 #include <Functions/geometry.h>
 #include <Functions/geometryConverters.h>
-
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/io/wkt/wkt.hpp>
-
-#include <iomanip>
-#include <limits>
-#include <sstream>
 
 namespace DB
 {
@@ -36,22 +31,19 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
-extern const int INCORRECT_DATA;
 }
 
-template <typename Point>
 struct AggregateFunctionGroupConvexHullData
 {
-    MultiPolygon<Point> accumulated;
+    Geo::MultiPolygon accumulated;
     bool has_value = false;
 };
 
-template <typename Point>
 class AggregateFunctionGroupConvexHull final
-    : public IAggregateFunctionDataHelper<AggregateFunctionGroupConvexHullData<Point>, AggregateFunctionGroupConvexHull<Point>>
+    : public IAggregateFunctionDataHelper<AggregateFunctionGroupConvexHullData, AggregateFunctionGroupConvexHull>
 {
 private:
-    using Data = AggregateFunctionGroupConvexHullData<Point>;
+    using Data = AggregateFunctionGroupConvexHullData;
     /// `std::nullopt` means `Geometry`.
     std::optional<GeometryColumnType> input_type;
     bool correct_geometry = true;
@@ -61,30 +53,24 @@ public:
     static constexpr size_t kDefaultPruneInterval = 200;
 
 private:
-    static MultiPolygon<Point> computeHull(const MultiPolygon<Point> & accumulated)
+    /// The convex hull of the exterior rings of the accumulated polygons; empty if they have no points.
+    static Geo::Ring computeHullRing(const Geo::MultiPolygon & accumulated)
     {
-        if (accumulated.empty())
-            return {};
+        Geo::Ring hull;
+        Geo::convexHull(Geo::GeometryParts(accumulated), hull);
+        return hull;
+    }
 
-        /// `boost::geometry::convex_hull` over only zero-vertex ranges never assigns its extreme
-        /// points, and the output ring would contain uninitialized coordinates.
-        bool any_points = false;
-        for (const auto & poly : accumulated)
-        {
-            if (!poly.outer().empty())
-            {
-                any_points = true;
-                break;
-            }
-        }
-        if (!any_points)
-            return {};
+    static Geo::MultiPolygon computeHull(const Geo::MultiPolygon & accumulated)
+    {
+        Geo::MultiPolygon result;
+        Geo::Ring hull = computeHullRing(accumulated);
+        if (hull.empty())
+            return result;
 
-        Polygon<Point> hull;
-        boost::geometry::convex_hull(accumulated, hull);
-
-        MultiPolygon<Point> result;
-        result.emplace_back(std::move(hull));
+        Geo::Polygon polygon;
+        polygon.outer = std::move(hull);
+        result.emplace_back(std::move(polygon));
         return result;
     }
 
@@ -124,7 +110,7 @@ public:
         const Array & parameters_,
         bool correct_geometry_ = true,
         size_t prune_interval_ = kDefaultPruneInterval)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupConvexHull<Point>>(
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionGroupConvexHull>(
               argument_types_, parameters_, DataTypeFactory::instance().get("Ring"))
         , input_type(resolveInputType(argument_types_.at(0)))
         , correct_geometry(correct_geometry_)
@@ -145,7 +131,7 @@ public:
     [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         return std::make_shared<DataTypeAggregateFunction>(
-            std::make_shared<AggregateFunctionGroupConvexHull<Point>>(this->argument_types, Array{}, correct_geometry),
+            std::make_shared<AggregateFunctionGroupConvexHull>(this->argument_types, Array{}, correct_geometry),
             this->argument_types,
             Array{});
     }
@@ -153,86 +139,86 @@ public:
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// Accumulation helpers — shared by the main switch and the Geometry variant switch.
-    static void accumulatePoint(Data & state, Point && point, bool should_correct)
+    static void accumulatePoint(Data & state, Geo::Point && point, bool should_correct)
     {
-        Polygon<Point> polygon;
-        polygon.outer().push_back(std::move(point));
+        Geo::Polygon polygon;
+        polygon.outer.push_back(std::move(point));
         if (should_correct)
-            boost::geometry::correct(polygon);
+            Geo::correct<Geo::Cartesian>(polygon);
         state.accumulated.emplace_back(std::move(polygon));
         state.has_value = true;
     }
 
-    static void accumulateMultiPoint(Data & state, MultiPoint<Point> && multipoint, bool should_correct)
+    static void accumulateMultiPoint(Data & state, Geo::MultiPoint && multipoint, bool should_correct)
     {
         if (multipoint.empty())
             return;
-        Polygon<Point> polygon;
-        polygon.outer().assign(multipoint.begin(), multipoint.end());
+        Geo::Polygon polygon;
+        polygon.outer.assign(multipoint.begin(), multipoint.end());
         if (should_correct)
-            boost::geometry::correct(polygon);
+            Geo::correct<Geo::Cartesian>(polygon);
         state.accumulated.emplace_back(std::move(polygon));
         state.has_value = true;
     }
 
-    static void accumulateRing(Data & state, Ring<Point> && ring, bool should_correct)
+    static void accumulateRing(Data & state, Geo::Ring && ring, bool should_correct)
     {
         /// Empty inputs contribute no points and would leave zero-vertex shells in the accumulator.
         if (ring.empty())
             return;
-        Polygon<Point> polygon;
-        polygon.outer() = std::move(ring);
+        Geo::Polygon polygon;
+        polygon.outer = std::move(ring);
         if (should_correct)
-            boost::geometry::correct(polygon);
+            Geo::correct<Geo::Cartesian>(polygon);
         state.accumulated.emplace_back(std::move(polygon));
         state.has_value = true;
     }
 
-    static void accumulatePolygon(Data & state, Polygon<Point> && poly, bool should_correct)
+    static void accumulatePolygon(Data & state, Geo::Polygon && poly, bool should_correct)
     {
-        if (poly.outer().empty())
+        if (poly.outer.empty())
             return;
         if (should_correct)
-            boost::geometry::correct(poly);
+            Geo::correct<Geo::Cartesian>(poly);
         state.accumulated.emplace_back(std::move(poly));
         state.has_value = true;
     }
 
-    static void accumulateMultiPolygon(Data & state, MultiPolygon<Point> && mpoly, bool should_correct)
+    static void accumulateMultiPolygon(Data & state, Geo::MultiPolygon && mpoly, bool should_correct)
     {
         for (auto & poly : mpoly)
         {
-            if (poly.outer().empty())
+            if (poly.outer.empty())
                 continue;
             if (should_correct)
-                boost::geometry::correct(poly);
+                Geo::correct<Geo::Cartesian>(poly);
             state.accumulated.emplace_back(std::move(poly));
             state.has_value = true;
         }
     }
 
-    static void accumulateLineString(Data & state, LineString<Point> && ls, bool should_correct)
+    static void accumulateLineString(Data & state, Geo::LineString && ls, bool should_correct)
     {
         if (ls.empty())
             return;
-        Polygon<Point> polygon;
-        polygon.outer().assign(ls.begin(), ls.end());
+        Geo::Polygon polygon;
+        polygon.outer.assign(ls.begin(), ls.end());
         if (should_correct)
-            boost::geometry::correct(polygon);
+            Geo::correct<Geo::Cartesian>(polygon);
         state.accumulated.emplace_back(std::move(polygon));
         state.has_value = true;
     }
 
-    static void accumulateMultiLineString(Data & state, MultiLineString<Point> && mls, bool should_correct)
+    static void accumulateMultiLineString(Data & state, Geo::MultiLineString && mls, bool should_correct)
     {
         for (auto & ls : mls)
         {
             if (ls.empty())
                 continue;
-            Polygon<Point> polygon;
-            polygon.outer().assign(ls.begin(), ls.end());
+            Geo::Polygon polygon;
+            polygon.outer.assign(ls.begin(), ls.end());
             if (should_correct)
-                boost::geometry::correct(polygon);
+                Geo::correct<Geo::Cartesian>(polygon);
             state.accumulated.emplace_back(std::move(polygon));
             state.has_value = true;
         }
@@ -278,20 +264,20 @@ public:
 
         switch (geometry_type)
         {
-            case GeometryColumnType::Point: accumulatePoint(state, getPointFromField<Point>(field), should_correct); break;
+            case GeometryColumnType::Point: accumulatePoint(state, GeoAggregate::getPointFromField(field), should_correct); break;
             case GeometryColumnType::MultiPoint:
-                accumulateMultiPoint(state, getMultiPointFromField<Point>(field), should_correct);
+                accumulateMultiPoint(state, GeoAggregate::getPointsFromField<Geo::MultiPoint>(field), should_correct);
                 break;
-            case GeometryColumnType::Ring: accumulateRing(state, getRingFromField<Point>(field), should_correct); break;
-            case GeometryColumnType::Polygon: accumulatePolygon(state, getPolygonFromField<Point>(field), should_correct); break;
+            case GeometryColumnType::Ring: accumulateRing(state, GeoAggregate::getPointsFromField<Geo::Ring>(field), should_correct); break;
+            case GeometryColumnType::Polygon: accumulatePolygon(state, GeoAggregate::getPolygonFromField(field), should_correct); break;
             case GeometryColumnType::MultiPolygon:
-                accumulateMultiPolygon(state, getMultiPolygonFromField<Point>(field), should_correct);
+                accumulateMultiPolygon(state, GeoAggregate::getMultiPolygonFromField(field), should_correct);
                 break;
             case GeometryColumnType::Linestring:
-                accumulateLineString(state, getLineStringFromField<Point>(field), should_correct);
+                accumulateLineString(state, GeoAggregate::getPointsFromField<Geo::LineString>(field), should_correct);
                 break;
             case GeometryColumnType::MultiLinestring:
-                accumulateMultiLineString(state, getMultiLineStringFromField<Point>(field), should_correct);
+                accumulateMultiLineString(state, GeoAggregate::getMultiLineStringFromField(field), should_correct);
                 break;
             case GeometryColumnType::Null:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected geometry type in {}", getName());
@@ -335,15 +321,7 @@ public:
         if (!state.has_value)
             return;
 
-        MultiPolygon<Point> hull = computeHull(state.accumulated);
-
-        std::stringstream wkt_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        wkt_stream.exceptions(std::ios::failbit);
-        wkt_stream << std::setprecision(std::numeric_limits<double>::max_digits10) << boost::geometry::wkt(hull);
-        std::string wkt_str = wkt_stream.str();
-
-        writeVarUInt(wkt_str.size(), buf);
-        buf.write(wkt_str.data(), wkt_str.size());
+        GeoAggregate::writeMultiPolygonState(computeHull(state.accumulated), buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -354,18 +332,7 @@ public:
         if (!state.has_value)
             return;
 
-        /// The same layout as `writeVarUInt` + raw bytes in `serialize`, but with a check of the size.
-        String wkt_str;
-        readStringBinary(wkt_str, buf);
-
-        try
-        {
-            boost::geometry::read_wkt(wkt_str, state.accumulated);
-        }
-        catch (const boost::geometry::read_wkt_exception & e)
-        {
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize the state of aggregate function {}: {}", getName(), e.what());
-        }
+        GeoAggregate::readMultiPolygonState(state.accumulated, buf, getName());
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -381,32 +348,9 @@ public:
             return;
         }
 
-        /// Compute the convex hull of the accumulated multi-polygon.
-        /// Zero-vertex input never assigns the extreme points inside `boost::geometry::convex_hull`,
-        /// so the output ring would contain uninitialized coordinates.
-        bool any_points = false;
-        for (const auto & poly : state.accumulated)
-        {
-            if (!poly.outer().empty())
-            {
-                any_points = true;
-                break;
-            }
-        }
-        if (!any_points)
-        {
-            column_array.insertDefault();
-            return;
-        }
-
-        Polygon<Point> hull_polygon;
-        boost::geometry::convex_hull(state.accumulated, hull_polygon);
-
-        /// The result is the outer ring of the convex hull polygon.
-        const Ring<Point> & hull_ring = hull_polygon.outer();
-
-        RingSerializer<Point> serializer;
-        serializer.add(hull_ring);
+        /// The result is the convex hull ring; it is empty if the accumulated geometries have no points.
+        RingSerializer serializer;
+        serializer.add(computeHullRing(state.accumulated));
         auto result_column = serializer.finalize();
 
         column_array.insertFrom(*result_column, 0);

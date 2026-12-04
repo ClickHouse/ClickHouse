@@ -29,8 +29,6 @@ All input geometry types are internally converted to polygons before the hull is
 
 If no rows are aggregated, an empty `Ring` is returned.
 
-The function uses [Boost.Geometry](https://www.boost.org/doc/libs/release/libs/geometry/) to compute the convex hull.
-
 See also:
 - [Geo Types](/sql-reference/data-types/geo)
     )";
@@ -40,7 +38,7 @@ See also:
             "Column to compute the convex hull of.",
             {"Point", "MultiPoint", "Ring", "Polygon", "MultiPolygon", "LineString", "MultiLineString", "Geometry"}},
            {"correct_geometry",
-            "Optional. A [UInt8](/sql-reference/data-types/int-uint) value that controls whether `boost::geometry::correct` is applied to "
+            "Optional. A [UInt8](/sql-reference/data-types/int-uint) value that controls whether the geometry correction is applied to "
             "input geometries (e.g. ensuring correct ring orientation and closure). `1` (default) enables correction, `0` disables it.",
             {"UInt8"}}};
     FunctionDocumentation::Parameters doc_parameters
@@ -117,7 +115,7 @@ SELECT wkt(groupConvexHull(polygon)) AS hull FROM geo_polygons;
                      name,
                      parameters.size());
 
-             size_t prune_interval = AggregateFunctionGroupConvexHull<CartesianPoint>::kDefaultPruneInterval;
+             size_t prune_interval = AggregateFunctionGroupConvexHull::kDefaultPruneInterval;
              if (parameters.size() == 1)
              {
                  auto type = parameters[0].getType();
@@ -153,7 +151,7 @@ SELECT wkt(groupConvexHull(polygon)) AS hull FROM geo_polygons;
                          ErrorCodes::BAD_ARGUMENTS, "Second argument (correct_geometry) for aggregate function {} must be UInt8", name);
              }
 
-             return std::make_shared<AggregateFunctionGroupConvexHull<CartesianPoint>>(
+             return std::make_shared<AggregateFunctionGroupConvexHull>(
                  argument_types, parameters, correct_geometry, prune_interval);
          },
          documentation,

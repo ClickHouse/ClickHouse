@@ -24,8 +24,6 @@ If no rows are aggregated, an empty `MultiPolygon` is returned.
 
 Input geometries of type `Ring` or `Polygon` are internally upcast to `MultiPolygon` before the union is computed.
 
-The function uses [Boost.Geometry](https://www.boost.org/doc/libs/release/libs/geometry/) to compute the geometric union.
-
 See also:
 - [Geo Types](/sql-reference/data-types/geo)
     )";
@@ -33,7 +31,7 @@ See also:
     FunctionDocumentation::Arguments arguments
         = {{"geometry", "Column to compute the union of.", {"Ring", "Polygon", "MultiPolygon"}},
            {"correct_geometry",
-            "Optional. A [UInt8](/sql-reference/data-types/int-uint) value that controls whether `boost::geometry::correct` is applied to "
+            "Optional. A [UInt8](/sql-reference/data-types/int-uint) value that controls whether the geometry correction is applied to "
             "input geometries (e.g. ensuring correct ring orientation and closure). `1` (default) enables correction, `0` disables it.",
             {"UInt8"}}};
     FunctionDocumentation::Parameters doc_parameters = {};
@@ -87,7 +85,7 @@ SELECT wkt(groupPolygonUnion(geom)) AS result FROM test_polygons;
                          ErrorCodes::BAD_ARGUMENTS, "Second argument (correct_geometry) for aggregate function {} must be UInt8", name);
              }
 
-             return std::make_shared<AggregateFunctionGroupPolygonUnion<CartesianPoint>>(argument_types, correct_geometry);
+             return std::make_shared<AggregateFunctionGroupPolygonUnion>(argument_types, correct_geometry);
          },
          documentation,
          AggregateFunctionProperties{}});
