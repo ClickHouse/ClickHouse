@@ -466,17 +466,14 @@ bool ObjectStorageQueueMetadata::updateLockOwner()
         if (lock_owner_id != owner_id)
             return false;
         lock_owner_id.clear();
-        /// Drop the cached statuses which the lost locks could leave wrong: files which this
-        /// server was processing, and failed files (their retry count is raised before the commit).
-        /// A new owner then asks keeper and does not skip a file because of them.
+        /// Keep only the `Processed` statuses, they are final. Every other status can belong to
+        /// a lost lock or to a file which is being taken right now, so a new owner must not share it.
         using FileStatus = ObjectStorageQueueIFileMetadata::FileStatus;
-        std::function<bool(const UInt128 &, const std::shared_ptr<FileStatus> &)> is_stale = [](const auto &, const auto & status)
+        std::function<bool(const UInt128 &, const std::shared_ptr<FileStatus> &)> is_not_final = [](const auto &, const auto & status)
         {
-            const auto state = status->state.load();
-            return state == FileStatus::State::Failed
-                || (state == FileStatus::State::Processing && !status->processing_observed_in_keeper_time);
+            return status->state.load() != FileStatus::State::Processed;
         };
-        local_file_statuses.remove(is_stale);
+        local_file_statuses.remove(is_not_final);
         /// Under the mutex, so that a new owner is always seen together with the new generation.
         ++lock_owner_generation;
     }
