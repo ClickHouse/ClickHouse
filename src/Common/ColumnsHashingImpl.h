@@ -377,10 +377,13 @@ public:
     }
 
     /// Like `emplaceKey` for a key in the table; a new key is reported as not found and leaves the state unchanged.
+    /// It repeats `emplaceKey` of this class, so it serves only a state without an `emplaceKey` of its own.
     template <typename Data>
     ALWAYS_INLINE FindResult findKnownKey(Data & data, size_t row, Arena & pool)
     {
         static_assert(!FindResult::has_offset && !Derived::has_pre_computed_hashes);
+        static_assert(std::is_same_v<
+            decltype(&Derived::template emplaceKey<Data>), decltype(&HashMethodBase::template emplaceKey<Data>)>);
 
         if constexpr (nullable)
         {
