@@ -568,7 +568,16 @@ void FileCache::initialize()
 
         if (load_metadata_asynchronously)
         {
-            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata] { initializeImpl(need_to_load_metadata); });
+            load_metadata_main_thread = std::make_unique<ThreadFromGlobalPool>([this, need_to_load_metadata]
+            {
+                try
+                {
+                    initializeImpl(need_to_load_metadata);
+                }
+                catch (...) // NOLINT(bugprone-empty-catch) Ok: the error is kept in `init_exception`, it must not reach the global thread pool
+                {
+                }
+            });
         }
         else
         {
