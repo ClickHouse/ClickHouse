@@ -798,6 +798,10 @@ The 8 columns, in this exact order:
 | 7 | source                  | String   | Logger name |
 | 8 | text                    | String   | Log message text |
 
+<Note>
+A server that receives the packet from another server of a distributed query forwards the rows to its own client only if the block has exactly this schema: the same number, order, names and types of the columns, each in the default [serialization kind](/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding). It drops a block of any other structure and logs a warning.
+</Note>
+
 ### ProfileEvents (packet type 14) {#profileevents}
 
 Server → Client. Carries per-query performance counters.
@@ -819,12 +823,14 @@ The 6 columns:
 | 1 | host_name    | String   | Server hostname |
 | 2 | current_time | DateTime | Event timestamp |
 | 3 | thread_id    | UInt64   | Thread ID |
-| 4 | type         | Enum8    | Event type: 1 = Increment (counter), 2 = Gauge. The underlying storage is one signed byte. |
+| 4 | type         | Enum8    | Event type: 1 = Increment (counter), 2 = Gauge. The underlying storage is one signed byte. The full type is `Enum8('increment' = 1, 'gauge' = 2)`. |
 | 5 | name         | String   | Event name (e.g., `"Query"`, `"NetworkReceiveBytes"`) |
 | 6 | value        | Int64    | Counter value or gauge reading |
 
 <Note>
-The `value` column's element type is not fixed across packets — older servers emit `UInt64`, newer ones `Int64`. Read the column's type string from the block header rather than assuming one width.
+A server at revision 54450 emits the `value` column as `UInt64` and fills it with the total values of the counters instead of their increments. ClickHouse reads such a packet and discards its contents.
+
+From revision 54451 the schema is exact. ClickHouse, both as a client and as a server that receives the packet from another server of a distributed query, refuses a block that differs from it in the number, the order, the names or the types of the columns, or that carries a column in a non-default [serialization kind](/resources/develop-contribute/native-protocol/format#kind-stack-and-sparse-encoding), with the `UNEXPECTED_PACKET_FROM_SERVER` error.
 </Note>
 
 ### TableColumns (packet type 11) {#tablecolumns}
