@@ -2059,6 +2059,10 @@ class PerfDashboardError(Exception):
     """The performance dashboard could not deliver a verdict for this shard."""
 
 
+class PerfDashboardRejected(PerfDashboardError):
+    """The dashboard refused the request itself, so sending it again cannot help."""
+
+
 class PerfDashboardUnavailable(PerfDashboardError):
     """The dashboard, or the CIDB tables it reads, did not answer for this shard before the deadline."""
 
@@ -2089,7 +2093,8 @@ def dashboard_api_request(path, params=None, body=None, *, deadline):
     Every failure, transport or HTTP, is raised as `PerfDashboardError` so the
     caller can retry the whole step or fail the check with the reason. It is a
     `PerfDashboardUnavailable` when the dashboard did not answer: a transport
-    failure, or an HTTP error that `dashboard_did_not_answer` recognizes.
+    failure, or an HTTP error that `dashboard_did_not_answer` recognizes. It is
+    a `PerfDashboardRejected` for any other HTTP 4xx.
     No request starts after `deadline`. Each socket operation of a request
     waits at most 60 s, or the time that was left when the request started."""
     url = f"{PERF_DASHBOARD_API_URL}{path}"
@@ -2111,7 +2116,10 @@ def dashboard_api_request(path, params=None, body=None, *, deadline):
             body = e.read().decode("utf-8", errors="replace").strip()
         except (OSError, http.client.IncompleteRead) as read_error:
             raise PerfDashboardUnavailable(f"HTTP {e.code} for [{url}], body cut short: {read_error!r}") from e
-        error_type = PerfDashboardUnavailable if dashboard_did_not_answer(e.code, body) else PerfDashboardError
+        if dashboard_did_not_answer(e.code, body):
+            error_type = PerfDashboardUnavailable
+        else:
+            error_type = PerfDashboardRejected if 400 <= e.code < 500 else PerfDashboardError
         raise error_type(f"HTTP {e.code} for [{url}]: {body[:300]}") from e
     except urllib.error.URLError as e:
         transport = isinstance(e.reason, OSError)
@@ -2302,10 +2310,10 @@ def perf_dashboard_gate(
     measurements (`read_shard_measurements`) to the dashboard, which judges them together with what
     other shards of the run have uploaded, against the history it keeps, and stores nothing. Returns
     the slowdown rows of this shard and arch whose confidence tier is in `DASHBOARD_BLOCKING_TIERS`.
+    A failed request is repeated until `deadline`, except one the dashboard rejected (`PerfDashboardRejected`).
     Raises `PerfDashboardUnavailable` when no verdict could be obtained because CIDB or the dashboard
-    did not answer until `deadline`, and a plain `PerfDashboardError` for every other reason; the caller
-    fails the check on the latter rather than passing a run nobody has judged. No request starts once
-    `deadline` has passed."""
+    did not answer, and another `PerfDashboardError` for every other reason; the caller fails the check
+    on the latter rather than passing a run nobody has judged. No request starts once `deadline` has passed."""
     if missing_inputs:
         reasons = missing_inputs.values()
         unavailable = any(isinstance(r, CIDBUnavailableReason) for r in reasons) and all(
@@ -2330,18 +2338,28 @@ def perf_dashboard_gate(
         "queries": queries,
     }
 
+    hard_reason = None
+    reason = "it was spent before the first request"
     while True:
+        if time.monotonic() >= deadline:
+            if hard_reason not in (None, reason):
+                reason = f"{reason}; earlier: {hard_reason}"
+            raise (PerfDashboardError if hard_reason else PerfDashboardUnavailable)(
+                f"dashboard did not judge this shard within the upload budget: {reason}"
+            )
         try:
             rows = dashboard_slowdowns(
                 dashboard_api_request("/judge", body=request, deadline=deadline), arch, shard_queries
             )
             break
+        except PerfDashboardRejected:
+            raise
         except PerfDashboardUnavailable as e:
-            if time.monotonic() >= deadline:
-                raise PerfDashboardUnavailable(
-                    f"dashboard did not judge this shard within the upload budget: {e}"
-                ) from e
-            print(f"Waiting for the performance dashboard: {e}")
+            reason = str(e)
+        except PerfDashboardError as e:
+            reason = str(e)
+            hard_reason = hard_reason or reason
+        print(f"Waiting for the performance dashboard: {reason}")
         time.sleep(min(DASHBOARD_POLL_INTERVAL_SEC, max(0, deadline - time.monotonic())))
 
     for row in rows:
