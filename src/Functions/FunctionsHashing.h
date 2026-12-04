@@ -1008,85 +1008,147 @@ public:
 private:
     using ToType = typename Impl::ReturnType;
 
-    template <typename FromType, bool first>
-    void executeIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    /// The functions read only the bytes of a value of a number, a decimal, a `UUID`, an `IPv4` or an `IPv6`. So the code
+    /// that hashes a column of such values is compiled for the size of the value, not for its type: the same code hashes
+    /// the columns of `Int32`, `UInt32`, `Float32`, `IPv4` and `Decimal32`. The structures below tell how a value is hashed.
+
+    /// The bytes of the value. On big-endian they are hashed in the little-endian order, so `reverse_bytes` is set there
+    /// for every type but `IPv6`.
+    ///
+    /// With `in_register` the value, which is of up to 8 bytes, is read as an integer first, and the function hashes
+    /// the bytes of this integer. A function that is inlined here then takes the parts of the value out of the register:
+    /// `xxh3` reads the two halves of an 8-byte value, which is one load and a rotation this way, and two loads and
+    /// a shift if it reads them from the column.
+    template <size_t size, bool reverse_bytes, bool in_register>
+    struct ValueBytesHash
     {
-        using ColVecType = ColumnVectorOrDecimal<FromType>;
+        static constexpr size_t value_size = size;
+
+        static ALWAYS_INLINE ToType apply(const KeyType & key, const char * pos)
+        {
+            if constexpr (in_register)
+            {
+                static_assert(size == 1 || size == 2 || size == 4 || size == 8);
+                using Value = std::conditional_t<size == 1, UInt8,
+                    std::conditional_t<size == 2, UInt16, std::conditional_t<size == 4, UInt32, UInt64>>>;
+
+                Value value = 0;
+                memcpy(&value, pos, sizeof(value));
+                if constexpr (reverse_bytes)
+                    value = std::byteswap(value);
+                return applyFixedSize<size>(key, reinterpret_cast<const char *>(&value));
+            }
+            else if constexpr (reverse_bytes)
+            {
+                char reversed[size];
+                std::reverse_copy(pos, pos + size, reversed);
+                return applyFixedSize<size>(key, reversed);
+            }
+            else
+                return applyFixedSize<size>(key, pos);
+        }
+    };
+
+    /// `intHash64` of the value extended with zeros to 64 bits, as `bit_cast<UInt64>` does: for the integers and
+    /// the floats of up to 8 bytes in the functions with `use_int_hash_for_pods`.
+    template <size_t size>
+    struct ValueIntHash
+    {
+        static constexpr size_t value_size = size;
+
+        static ALWAYS_INLINE ToType apply(const KeyType &, const char * pos)
+        {
+            static_assert(std::is_same_v<ToType, UInt64>);
+            static_assert(size <= sizeof(UInt64));
+
+            UInt64 value = 0;
+            if constexpr (std::endian::native == std::endian::little)
+                memcpy(&value, pos, size);
+            else
+                memcpy(reinterpret_cast<char *>(&value) + sizeof(value) - size, pos, size);
+            return IntHash64Impl::apply(value);
+        }
+    };
+
+    /// `javaHash` is the only function that depends on the type: a signed integer of up to 32 bits is its own hash,
+    /// and the unsigned integers are not supported.
+    template <typename FromType>
+    struct ValueJavaHash
+    {
+        static constexpr size_t value_size = sizeof(FromType);
+
+        static ALWAYS_INLINE ToType apply(const KeyType &, const char * pos)
+        {
+            FromType value{};
+            memcpy(&value, pos, sizeof(value));
+            return JavaHashImpl::apply(value);
+        }
+    };
+
+    /// Whether it is a column of values of this size that are stored one after another, such as a `ColumnVector`
+    /// or a `ColumnDecimal`.
+    static bool hasValuesOfSize(const IColumn & column, size_t value_size)
+    {
+        return dynamic_cast<const ColumnFixedSizeHelper *>(&column) && column.sizeOfValueIfFixed() == value_size;
+    }
+
+    /// The loop of `executeFixedSizeType` over the values of a full column. The hashes are in another column, which
+    /// `__restrict` tells to the compiler: it knew that while the values were read through a pointer to their type,
+    /// and it interleaves the iterations of the loops of the cheap functions only when it knows.
+    template <typename ValueHash, bool first>
+    static ALWAYS_INLINE void hashValues(
+        const KeyColumnsType & key_cols, KeyType key, const char * __restrict values, size_t size, ToType * __restrict hashes)
+    {
+        /// The values as an array, so that the address of a value is one step of the index, as with a pointer to their type.
+        const auto * value_array = reinterpret_cast<const char (*)[ValueHash::value_size]>(values);
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            if constexpr (Keyed)
+                if (!key_cols.is_const && i != 0)
+                    key = Impl::getKey(key_cols, i);
+
+            const ToType hash = ValueHash::apply(key, value_array[i]);
+
+            if constexpr (first)
+                hashes[i] = hash;
+            else
+                hashes[i] = combineHashes(key, hashes[i], hash);
+        }
+    }
+
+    template <typename ValueHash, bool first>
+    void executeFixedSizeType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        static constexpr size_t value_size = ValueHash::value_size;
+
         KeyType key{};
         if constexpr (Keyed)
             key = Impl::getKey(key_cols, 0);
 
-        if (const ColVecType * col_from = checkAndGetColumn<ColVecType>(column))
+        if (hasValuesOfSize(*column, value_size))
         {
-            const typename ColVecType::Container & vec_from = col_from->getData();
-            const size_t size = vec_from.size();
-            if (hashManyValuesInPlace<first>(*col_from, vec_to))
+            if (hashManyValuesInPlace<first>(*column, vec_to))
                 return;
-            for (size_t i = 0; i < size; ++i)
-            {
-                ToType hash;
 
-                if constexpr (Keyed)
-                    if (!key_cols.is_const && i != 0)
-                        key = Impl::getKey(key_cols, i);
-
-                if constexpr (Impl::use_int_hash_for_pods)
-                {
-                    static_assert(std::is_same_v<ToType, UInt64>, "");
-                    hash = IntHash64Impl::apply(bit_cast<UInt64>(vec_from[i]));
-                }
-                else
-                {
-                    if constexpr (std::is_same_v<Impl, JavaHashImpl>)
-                        hash = JavaHashImpl::apply(vec_from[i]);
-                    else
-                    {
-                        auto value = vec_from[i];
-                        transformEndianness<std::endian::little>(value);
-                        hash = applyValue(key, value);
-                    }
-                }
-
-                if constexpr (first)
-                    vec_to[i] = hash;
-                else
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-            }
+            const char * values = column->getRawData().data();
+            hashValues<ValueHash, first>(key_cols, key, values, column->size(), vec_to.data());
         }
-        else if (auto col_from_const = checkAndGetColumnConst<ColVecType>(column))
+        else if (const auto * col_const = checkAndGetColumn<ColumnConst>(column);
+            col_const && hasValuesOfSize(col_const->getDataColumn(), value_size))
         {
             if constexpr (Keyed)
             {
                 if (!key_cols.is_const)
                 {
-                    ColumnPtr full_column = col_from_const->convertToFullColumn();
-                    return executeIntType<FromType, first>(key_cols, full_column.get(), vec_to);
-                }
-            }
-            FromType value;
-            if constexpr (std::is_same_v<FromType, float>)
-                /// Float32 doesn't reliably roundtrip through Field (which only has Float64) in practice.
-                value = assert_cast<const ColumnFloat32 &>(col_from_const->getDataColumn()).getData()[0];
-            else
-                value = col_from_const->template getValue<FromType>();
-
-            ToType hash;
-            if constexpr (Impl::use_int_hash_for_pods)
-            {
-                static_assert(std::is_same_v<ToType, UInt64>, "");
-                hash = IntHash64Impl::apply(bit_cast<UInt64>(value));
-            }
-            else
-            {
-                if constexpr (std::is_same_v<Impl, JavaHashImpl>)
-                    hash = JavaHashImpl::apply(value);
-                else
-                {
-                    transformEndianness<std::endian::little>(value);
-                    hash = applyValue(key, value);
+                    ColumnPtr full_column = col_const->convertToFullColumn();
+                    return executeFixedSizeType<ValueHash, first>(key_cols, full_column.get(), vec_to);
                 }
             }
 
+            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
+            const char * value = col_const->getDataColumn().getRawData().data();
+            const ToType hash = ValueHash::apply(key, value);
             const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
@@ -1107,81 +1169,23 @@ private:
     }
 
     template <typename FromType, bool first>
+    void executeIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        if constexpr (std::is_same_v<Impl, JavaHashImpl>)
+            executeFixedSizeType<ValueJavaHash<FromType>, first>(key_cols, column, vec_to);
+        else if constexpr (Impl::use_int_hash_for_pods)
+            executeFixedSizeType<ValueIntHash<sizeof(FromType)>, first>(key_cols, column, vec_to);
+        else
+            executeFixedSizeType<ValueBytesHash<sizeof(FromType), std::endian::native == std::endian::big, true>, first>(key_cols, column, vec_to);
+    }
+
+    template <typename FromType, bool first>
     void executeBigIntType(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
     {
-        using ColVecType = ColumnVectorOrDecimal<FromType>;
-        KeyType key{};
-        if constexpr (Keyed)
-            key = Impl::getKey(key_cols, 0);
-
-        static const auto to_little_endian = [](auto & value)
-        {
-            // IPv6 addresses are parsed into four 32-bit components in big-endian ordering on both platforms, so no change is necessary.
-            // Reference: `parseIPv6orIPv4` in src/Common/formatIPv6.h.
-            if constexpr (std::endian::native == std::endian::big && std::is_same_v<std::remove_reference_t<decltype(value)>, IPv6>)
-                return;
-
-            transformEndianness<std::endian::little>(value);
-        };
-
-        if (const ColVecType * col_from = checkAndGetColumn<ColVecType>(column))
-        {
-            const typename ColVecType::Container & vec_from = col_from->getData();
-            size_t size = vec_from.size();
-            if (hashManyValuesInPlace<first>(*col_from, vec_to))
-                return;
-            for (size_t i = 0; i < size; ++i)
-            {
-                ToType hash;
-                if constexpr (Keyed)
-                    if (!key_cols.is_const && i != 0)
-                        key = Impl::getKey(key_cols, i);
-                if constexpr (std::endian::native == std::endian::little)
-                    hash = applyValue(key, vec_from[i]);
-                else
-                {
-                    auto value = vec_from[i];
-                    to_little_endian(value);
-
-                    hash = applyValue(key, value);
-                }
-                if constexpr (first)
-                    vec_to[i] = hash;
-                else
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-            }
-        }
-        else if (auto col_from_const = checkAndGetColumnConst<ColVecType>(column))
-        {
-            if constexpr (Keyed)
-            {
-                if (!key_cols.is_const)
-                {
-                    ColumnPtr full_column = col_from_const->convertToFullColumn();
-                    return executeBigIntType<FromType, first>(key_cols, full_column.get(), vec_to);
-                }
-            }
-            auto value = col_from_const->template getValue<FromType>();
-            to_little_endian(value);
-
-            const auto hash = applyValue(key, value);
-            const size_t size = vec_to.size();
-            if constexpr (first)
-                vec_to.assign(size, hash);
-            else if (!combineManyWith(vec_to, hash))
-            {
-                for (size_t i = 0; i < size; ++i)
-                {
-                    if constexpr (Keyed)
-                        if (!key_cols.is_const && i != 0)
-                            key = Impl::getKey(key_cols, i);
-                    vec_to[i] = combineHashes(key, vec_to[i], hash);
-                }
-            }
-        }
-        else
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
-                column->getName(), getName());
+        /// IPv6 addresses are parsed into four 32-bit components in big-endian ordering on both platforms, so no change is necessary.
+        /// Reference: `parseIPv6orIPv4` in src/Common/formatIPv6.h.
+        static constexpr bool reverse_bytes = std::endian::native == std::endian::big && !std::is_same_v<FromType, IPv6>;
+        executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
     }
 
     template <bool first>
@@ -2013,14 +2017,14 @@ public:
             return Impl::apply(begin, size);
     }
 
-    /// For a value of a fixed-size type.
-    template <typename T>
-    static ToType applyValue(const KeyType & key, const T & value)
+    /// For a value of a fixed-size type, which takes `size` bytes.
+    template <size_t size>
+    static ToType applyFixedSize(const KeyType & key, const char * value)
     {
-        if constexpr (!Keyed && requires { Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value)); })
-            return Impl::template applyFixedSize<sizeof(T)>(reinterpret_cast<const char *>(&value));
+        if constexpr (!Keyed && requires { Impl::template applyFixedSize<size>(value); })
+            return Impl::template applyFixedSize<size>(value);
         else
-            return apply(key, reinterpret_cast<const char *>(&value), sizeof(value));
+            return apply(key, value, size);
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
