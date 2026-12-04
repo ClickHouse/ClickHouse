@@ -123,7 +123,7 @@ constexpr UInt64 usual_magnitude_end = static_cast<UInt64>(1023 + Geo::TopologyD
 /// A row of zeros and of empty geometries has no magnitude: it is computed as it is.
 inline bool isOfUsualMagnitude(UInt64 magnitude)
 {
-    return magnitude - least_usual_magnitude < usual_magnitude_end - least_usual_magnitude || magnitude == 0;
+    return (magnitude >= least_usual_magnitude && magnitude < usual_magnitude_end) || magnitude == 0;
 }
 
 /// Closes and orients the rings of an areal geometry. `buffer` is the memory for the corrected geometry.
