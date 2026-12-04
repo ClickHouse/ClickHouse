@@ -455,6 +455,54 @@ TEST(KafkaClientCluster, FetchRoutesByTopicNameAgainstPre31Brokers)
     EXPECT_TRUE(r.empty());
 }
 
+TEST(KafkaClientCluster, FetchRoutesByTopicNameWhenTheMetadataHasNoTopicId)
+{
+    /// The broker speaks `Fetch` v13, which tells a topic by its id, and the metadata has no id of the topic:
+    /// a cluster that is upgraded, with `inter.broker.protocol.version` still below 2.8.
+    auto md = metadataResponse(1);
+    md.topics[0].topic_id = TopicID{};
+
+    FetchResponse fetch_response;
+    FetchPartitionResponse presp;
+    presp.partition_index = 0;
+    presp.error_code = 0;
+    presp.high_watermark = 1;
+    presp.log_start_offset = 0;
+    BatchRecord record;
+    record.value = Bytes{"by-name"};
+    const String blob = encodeBatches({RecordBatch::make(0, {record})}); // outlives the view
+    presp.records = blob;
+    FetchTopicResponse topic_response;
+    topic_response.name = "t";
+    topic_response.partitions = {presp};
+    fetch_response.responses = {topic_response};
+
+    Rig rig({
+        {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { md.encode(w, 12); })},
+        {apiVersionsFrame(), frameResponse(2, true, [&](Writer & w) { fetch_response.encode(w, 12); })},
+    });
+
+    FetchSpec spec;
+    spec.topic = "t";
+    spec.partition = 0;
+    spec.offset = 0;
+    const auto result = Ops::fetch(rig.cluster, spec, forever);
+    ASSERT_EQ(result.records.size(), 1);
+    EXPECT_EQ(result.records[0].value, Bytes{"by-name"});
+
+    /// The request is of v12, the last version with the names.
+    const auto frames = rig.transports[1]->writtenFrames();
+    ASSERT_EQ(frames.size(), 2);
+    Reader r(frames[1]);
+    const auto header = RequestHeader::decode(r, true);
+    EXPECT_EQ(header.api_version, 12);
+    const auto request = FetchRequest::decode(r, 12);
+    ASSERT_EQ(request.topics.size(), 1);
+    EXPECT_EQ(request.topics[0].name, "t");
+    EXPECT_TRUE(request.topics[0].topic_id.isZero());
+    EXPECT_TRUE(r.empty());
+}
+
 TEST(KafkaClientCluster, ProduceEncodesOneBatchAndReturnsTheAssignedBaseOffset)
 {
     ProduceResponse scripted;

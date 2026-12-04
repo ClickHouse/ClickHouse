@@ -95,14 +95,15 @@ public:
     };
 
     /// Pipelined send: write the request frame, do not wait for the response.
+    /// `max_version` is for a request whose content the newest version of the API cannot carry.
     template <typename Req>
-    PendingResponse sendRequest(const Req & request, const Net::Deadline & deadline)
+    PendingResponse sendRequest(const Req & request, const Net::Deadline & deadline, Int16 max_version = Req::max_version)
     {
         if (!transport->isOpen())
             throw Exception(ErrorKind::Connection, "Connection is not open");
         if (poisoned)
             throw Exception(ErrorKind::Connection, "Connection is poisoned by an earlier failure");
-        const Int16 version = negotiateVersion(Req::api_key, Req::min_version, Req::max_version);
+        const Int16 version = negotiateVersion(Req::api_key, Req::min_version, max_version);
         const Int32 correlation_id = takeCorrelationId();
         const String frame = Protocol::buildFrame([&](Protocol::Writer & w)
         {
@@ -156,12 +157,12 @@ public:
     /// fields (Fetch/Produce record blobs, typed string_view) stay views into
     /// that buffer — valid until the next request on this connection.
     template <typename Req>
-    typename Req::Response call(const Req & request, const Net::Deadline & deadline)
+    typename Req::Response call(const Req & request, const Net::Deadline & deadline, Int16 max_version = Req::max_version)
     {
         if (outstanding > 0)
             throw Exception(
                 ErrorKind::Connection, "Connection has pipelined responses outstanding; synchronous call is not allowed");
-        const Int16 version = negotiateVersion(Req::api_key, Req::min_version, Req::max_version);
+        const Int16 version = negotiateVersion(Req::api_key, Req::min_version, max_version);
         const std::string_view payload = roundTrip(
             Protocol::toWire(Req::api_key),
             version,

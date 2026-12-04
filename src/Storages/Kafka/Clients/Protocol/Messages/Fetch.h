@@ -110,6 +110,10 @@ struct FetchRequest
     static constexpr bool responseHeaderFlexible(Int16 version) { return version >= 12; }
     /// True when this version routes by topic UUID instead of topic name.
     static constexpr bool usesTopicIds(Int16 version) { return version >= 13; }
+    /// The newest version for a request, by whether the metadata has the ids of all its topics. It can have
+    /// none when `inter.broker.protocol.version` of the cluster is below 2.8, whatever versions the brokers
+    /// speak: the request is of the last version with the names then, as in librdkafka.
+    static constexpr Int16 maxVersion(bool topics_have_ids) { return topics_have_ids ? max_version : Int16{12}; }
 
     Int32 replica_id = -1;
     Int32 max_wait_ms = 500;

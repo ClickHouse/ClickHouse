@@ -1057,9 +1057,6 @@ void GroupConsumer::sendFetches(Clock::time_point now)
                 fetcher.lease.emplace(cluster.acquire(node_id, draft.address, connectDeadline()));
             auto & connection = **fetcher.lease;
 
-            const Int16 version = connection.negotiateVersion(
-                Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
-
             Protocol::FetchRequest request;
             request.max_wait_ms = static_cast<Int32>(config.fetch_max_wait.count());
             request.min_bytes = config.fetch_min_bytes;
@@ -1090,8 +1087,6 @@ void GroupConsumer::sendFetches(Clock::time_point now)
                 const String & name = draft.fetched[index].partition.topic;
                 if (request.topics.empty() || request.topics.back().name != name)
                 {
-                    if (Protocol::FetchRequest::usesTopicIds(version) && draft.topic_ids[index].isZero())
-                        throw Exception(ErrorKind::Protocol, "The broker wants topic ids in fetch requests, but the metadata has none for '{}'", name);
                     auto & topic = request.topics.emplace_back();
                     topic.name = name;
                     topic.topic_id = draft.topic_ids[index];
@@ -1099,7 +1094,11 @@ void GroupConsumer::sendFetches(Clock::time_point now)
                 request.topics.back().partitions.push_back(draft.asked[index]);
             }
 
-            fetcher.pending = connection.sendRequest(request, requestDeadline());
+            /// A request of the newest version tells a topic by its id, and the metadata may have none.
+            const bool topics_have_ids = std::none_of(
+                draft.topic_ids.begin(), draft.topic_ids.end(), [](const TopicID & id) { return id.isZero(); });
+
+            fetcher.pending = connection.sendRequest(request, requestDeadline(), Protocol::FetchRequest::maxVersion(topics_have_ids));
             fetcher.sent_at = Clock::now();
             fetcher.last_start = draft.fetched[start].partition;
             fetcher.fetched = std::move(draft.fetched);

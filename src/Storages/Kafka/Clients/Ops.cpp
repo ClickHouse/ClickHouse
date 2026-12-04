@@ -83,15 +83,13 @@ FetchResult fetchFrom(
 {
     const bool from_replica = node_id != leader.node_id;
     auto lease = cluster.acquire(node_id, address, deadline);
-    /// v13+ routes by topic UUID, v4-v12 by name. Decide once per call so
-    /// the response matcher agrees with the request shape. Fields that the
-    /// negotiated version lacks (the leader epoch below v9, the session
-    /// below v7, ...) are skipped by the codec.
-    const Int16 fetch_version = lease->negotiateVersion(
-        Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, Protocol::FetchRequest::max_version);
+    /// v13+ routes by topic UUID, v4-v12 by name, and a topic that has no id in the metadata is asked for
+    /// by name. Decide once per call so the response matcher agrees with the request shape. Fields that
+    /// the negotiated version lacks (the leader epoch below v9, the session below v7, ...) are skipped by
+    /// the codec.
+    const Int16 max_fetch_version = Protocol::FetchRequest::maxVersion(!leader.topic_id.isZero());
+    const Int16 fetch_version = lease->negotiateVersion(Protocol::APIKey::Fetch, Protocol::FetchRequest::min_version, max_fetch_version);
     const bool by_id = Protocol::FetchRequest::usesTopicIds(fetch_version);
-    if (by_id && leader.topic_id.isZero())
-        throw Exception(ErrorKind::Protocol, "Broker speaks Fetch v13+ but metadata carried no topic id for '{}'", spec.topic);
 
     const bool read_committed = cluster.getConfig().isolation_level == IsolationLevel::ReadCommitted;
 
@@ -116,7 +114,7 @@ FetchResult fetchFrom(
     topic_entry.partitions = {partition};
     request.topics = {std::move(topic_entry)};
 
-    const auto response = lease->call(request, deadline);
+    const auto response = lease->call(request, deadline, max_fetch_version);
     if (response.error_code != BrokerError::NONE)
         throw Exception(BrokerCode{response.error_code}, "Fetch failed");
 

@@ -46,6 +46,9 @@ struct BrokerVersions
     std::map<APIKey, Int16> max_versions;
     /// Brokers before Kafka 2.4 answer `APIVersions` v3 with `UNSUPPORTED_VERSION` in the v0 layout.
     Int16 api_versions_max = 3;
+    /// A cluster whose `inter.broker.protocol.version` is below 2.8 has no ids of the topics, whatever
+    /// versions its brokers speak.
+    bool topic_ids = true;
 };
 
 /// Apache Kafka 3.7: some of the APIs are newer than what the client speaks.
@@ -492,7 +495,8 @@ private:
             }
             else
             {
-                topic.topic_id = topicID(it->first);
+                if (versions.topic_ids)
+                    topic.topic_id = topicID(it->first);
                 for (size_t i = 0; i < it->second.size(); ++i)
                 {
                     MetadataPartition partition;
@@ -2050,6 +2054,29 @@ TEST(KafkaClientGroupConsumer, TheLeaderStartsARebalanceWhenThePartitionsOfTheTo
     ASSERT_EQ(joins.size(), 2);
     EXPECT_EQ(joins[1].request.member_id, "member-1");
     EXPECT_TRUE(rig.errors.empty());
+}
+
+TEST(KafkaClientGroupConsumer, TopicsWithoutIdsAreFetchedByName)
+{
+    /// The brokers speak the versions of `Fetch` that tell a topic by its id, and the metadata has no ids:
+    /// a cluster that is upgraded, with `inter.broker.protocol.version` still below 2.8.
+    auto versions = modernBrokers();
+    versions.topic_ids = false;
+    Rig rig(consumerConfig(), versions);
+    rig.brokers.topics["t"] = {1, 1};
+    rig.expectJoin(1, {{"t", {0, 1}}});
+    rig.brokers.replyFetch({fetched("t", 0, 0, {"a"}), fetched("t", 1, 0, {"b"})});
+
+    EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a", "t[1]@0=b"}));
+    EXPECT_TRUE(rig.errors.empty());
+
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 1);
+    EXPECT_EQ(fetches[0].version, 12);
+    ASSERT_EQ(fetches[0].request.topics.size(), 1);
+    EXPECT_EQ(fetches[0].request.topics[0].name, "t");
+    EXPECT_TRUE(fetches[0].request.topics[0].topic_id.isZero());
+    ASSERT_EQ(fetches[0].request.topics[0].partitions.size(), 2);
 }
 
 TEST(KafkaClientGroupConsumer, WorksWithKafka22)
