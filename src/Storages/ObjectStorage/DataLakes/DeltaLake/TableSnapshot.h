@@ -169,7 +169,8 @@ private:
         const DB::ActionsDAG * filter,
         bool enable_engine_predicate,
         std::exception_ptr & engine_predicate_exception,
-        DB::ContextPtr context);
+        DB::ContextPtr context,
+        const DB::NamesAndTypesList & table_schema);
 
     struct ScanSchema;
     bool visitDataFileStatisticsImpl(

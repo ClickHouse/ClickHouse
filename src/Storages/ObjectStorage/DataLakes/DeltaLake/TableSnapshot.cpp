@@ -12,7 +12,6 @@
 #include <Core/Settings.h>
 
 #include <Columns/IColumn.h>
-#include <Common/assert_cast.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -28,17 +27,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/DataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/getSchemaFromSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/PartitionPruner.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/ExpressionVisitor.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/EnginePredicate.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <Processors/Formats/Impl/ArrowBufferedStreams.h>
-#include <Processors/Formats/Impl/ArrowColumnToCHColumn.h>
-#include <arrow/array.h>
-#include <arrow/c/bridge.h>
-#include <arrow/record_batch.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 #include <roaring/roaring.hh>
@@ -48,7 +44,6 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
     extern const int LOGICAL_ERROR;
-    extern const int UNKNOWN_EXCEPTION;
 }
 
 namespace DB::Setting
@@ -130,6 +125,7 @@ public:
         , captured_credentials_fingerprint(helper_->getCredentialsFingerprint())
         , helper(helper_)
         , read_schema(read_schema_)
+        , table_schema(table_schema_)
         , expression_schema(table_schema_)
         , partition_columns(partition_columns_)
         , callback(callback_)
@@ -159,21 +155,25 @@ public:
 
         if (!physical_names_map_.empty())
         {
-            for (auto & [name, value] : expression_schema)
-                name = getPhysicalName(appendToLogicalPath({}, name), physical_names_map_);
+            /// The fields of structs have physical names too, as in the columns read from the data files: a requested
+            /// subcolumn (e.g. `c-t.c-t-x` for `t.x`) is found by its physical name in the type of the transform output.
+            for (auto & [name, type] : expression_schema)
+            {
+                const auto logical_path = appendToLogicalPath({}, name);
+                name = getPhysicalName(logical_path, physical_names_map_);
+                type = replaceTypeNamesToPhysicalRecursively(type, logical_path, name, physical_names_map_);
+            }
 
             for (auto & name : partition_columns)
                 name = getPhysicalName(appendToLogicalPath({}, name), physical_names_map_);
         }
 
         thread = ThreadFromGlobalPool(
-            [&, thread_group = DB::CurrentThread::getGroup()]
+            DB::attachedJob(DB::ThreadName::DATALAKE_TABLE_SNAPSHOT, [&]
             {
-                /// Attach to current query thread group, to be able to
-                /// have query id in logs and metrics from scanDataFunc.
-                DB::ThreadGroupSwitcher switcher(thread_group, DB::ThreadName::DATALAKE_TABLE_SNAPSHOT);
+                /// Attached to the query thread group, to have the query id in logs and metrics from scanDataFunc.
                 scanDataFunc();
-            });
+            }));
     }
 
     ~Iterator() override
@@ -210,7 +210,8 @@ public:
             filter.has_value() ? &filter.value() : nullptr,
             enable_engine_predicate,
             engine_predicate_exception,
-            getContext());
+            getContext(),
+            table_schema);
 
         scan_data_iterator = KernelUtils::unwrapResult(
             ::scan_metadata_iter_init(kernel_snapshot_state->engine.get(), scan.get()),
@@ -648,6 +649,8 @@ private:
 
     KernelHelperPtr helper;
     DB::NamesAndTypesList read_schema;
+    /// The logical schema of the table, for the engine predicate.
+    const DB::NamesAndTypesList table_schema;
     DB::NamesAndTypesList expression_schema;
     DB::Names partition_columns;
     const DB::IDataLakeMetadata::FileProgressCallback callback;
@@ -977,11 +980,12 @@ TableSnapshot::KernelScan TableSnapshot::createScan(
     const DB::ActionsDAG * filter,
     bool enable_engine_predicate,
     std::exception_ptr & engine_predicate_exception,
-    DB::ContextPtr context)
+    DB::ContextPtr context,
+    const DB::NamesAndTypesList & table_schema)
 {
     if (filter && enable_engine_predicate)
     {
-        auto predicate = getEnginePredicate(*filter, engine_predicate_exception, context);
+        auto predicate = getEnginePredicate(*filter, engine_predicate_exception, context, table_schema);
         return KernelScan(KernelUtils::unwrapResult(
             ::scan(state.snapshot.get(), state.engine.get(), predicate.get(), /* schema */nullptr),
             "scan"));
@@ -1055,31 +1059,63 @@ bool TableSnapshot::visitDataFileStatistics(
 namespace
 {
 
-std::optional<std::string_view> getArrowString(const arrow::Array & array, int64_t row)
+/// A field of a struct array of the Arrow C data interface.
+struct ArrowField
 {
-    if (array.IsNull(row))
-        return std::nullopt;
-    switch (array.type_id())
+    const ::ArrowArray * array = nullptr;
+    const ::ArrowSchema * schema = nullptr;
+
+    [[nodiscard]] bool hasFormat(std::string_view format) const { return schema->format && format == schema->format; }
+
+    /// `index` counts from the start of the buffers, so it includes the offsets of the array and of its parents.
+    [[nodiscard]] bool isNull(int64_t index) const
     {
-        case arrow::Type::STRING:
-            return assert_cast<const arrow::StringArray &>(array).GetView(row);
-        case arrow::Type::LARGE_STRING:
-            return assert_cast<const arrow::LargeStringArray &>(array).GetView(row);
-        default:
-            throw DB::Exception(
-                DB::ErrorCodes::LOGICAL_ERROR, "Unexpected Arrow type {} of the stats of a scan file", array.type()->ToString());
+        if (array->null_count == 0 || array->n_buffers < 1 || !array->buffers[0])
+            return false;
+        const auto * validity = static_cast<const uint8_t *>(array->buffers[0]);
+        return !((validity[index / 8] >> (index % 8)) & 1);
     }
+};
+
+/// The field `name` of the struct `parent`, which has at least `rows` rows after its offset.
+ArrowField getArrowField(const ArrowField & parent, std::string_view name, int64_t rows)
+{
+    if (!parent.hasFormat("+s") || parent.schema->n_children != parent.array->n_children)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata is not an Arrow struct");
+
+    for (int64_t i = 0; i < parent.schema->n_children; ++i)
+    {
+        const ArrowField field{parent.array->children[i], parent.schema->children[i]};
+        if (!field.schema->name || name != field.schema->name)
+            continue;
+        if (field.array->length < rows)
+            throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "The column {} of scan metadata is shorter than the batch", name);
+        return field;
+    }
+    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata has no column {}", name);
 }
 
-std::shared_ptr<arrow::Array> getArrowColumn(const arrow::RecordBatch & batch, const std::string & name, arrow::Type::type type)
+/// The value at `index` of a string array; nullopt for NULL.
+std::optional<std::string_view> getArrowString(const ArrowField & field, int64_t index)
 {
-    auto column = batch.GetColumnByName(name);
-    if (!column)
-        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata has no column {}", name);
-    if (type != arrow::Type::NA && column->type_id() != type)
-        throw DB::Exception(
-            DB::ErrorCodes::LOGICAL_ERROR, "Unexpected Arrow type {} of the column {} of scan metadata", column->type()->ToString(), name);
-    return column;
+    if (field.array->n_buffers != 3)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Unexpected layout of an Arrow string array in scan metadata");
+    if (field.isNull(index))
+        return std::nullopt;
+
+    const auto * data = static_cast<const char *>(field.array->buffers[2]);
+    if (field.hasFormat("u"))
+    {
+        const auto * offsets = static_cast<const int32_t *>(field.array->buffers[1]);
+        return std::string_view(data + offsets[index], static_cast<size_t>(offsets[index + 1] - offsets[index]));
+    }
+    if (field.hasFormat("U"))
+    {
+        const auto * offsets = static_cast<const int64_t *>(field.array->buffers[1]);
+        return std::string_view(data + offsets[index], static_cast<size_t>(offsets[index + 1] - offsets[index]));
+    }
+    throw DB::Exception(
+        DB::ErrorCodes::LOGICAL_ERROR, "Unexpected Arrow type {} of the stats of a scan file", field.schema->format ? field.schema->format : "");
 }
 
 }
@@ -1106,7 +1142,12 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
 
     std::exception_ptr engine_predicate_exception;
     auto scan = createScan(
-        state, filter_dag, settings[DB::Setting::delta_lake_enable_engine_predicate], engine_predicate_exception, context);
+        state,
+        filter_dag,
+        settings[DB::Setting::delta_lake_enable_engine_predicate],
+        engine_predicate_exception,
+        context,
+        scan_schema.table_schema);
     if (engine_predicate_exception && settings[DB::Setting::delta_lake_throw_on_engine_predicate_error])
         std::rethrow_exception(engine_predicate_exception);
 
@@ -1129,25 +1170,25 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
             break;
         SCOPE_EXIT({ ::free_scan_metadata_arrow_result(scan_metadata); });
 
-        if (scan_metadata->arrow_data.array.length == 0)
+        /// Read in place and released by `free_scan_metadata_arrow_result`.
+        const ArrowField batch{
+            reinterpret_cast<const ::ArrowArray *>(&scan_metadata->arrow_data.array),
+            reinterpret_cast<const ::ArrowSchema *>(&scan_metadata->arrow_data.schema)};
+        const int64_t num_rows = batch.array->length;
+        if (num_rows == 0)
             continue;
 
-        auto imported_batch = arrow::ImportRecordBatch(
-            reinterpret_cast<ArrowArray *>(&scan_metadata->arrow_data.array),
-            reinterpret_cast<ArrowSchema *>(&scan_metadata->arrow_data.schema));
-        if (!imported_batch.ok())
-            DB::throwFromArrowStatus(imported_batch.status(), DB::ErrorCodes::UNKNOWN_EXCEPTION, "Failed to import scan metadata");
-        const auto & batch = **imported_batch;
-        DB::ArrowColumnToCHColumn::checkRecordBatchValidityBitmaps(batch);
-
-        const auto stats = getArrowColumn(batch, "stats", arrow::Type::NA);
-        const auto deletion_vectors = getArrowColumn(batch, "deletionVector", arrow::Type::STRUCT);
-        const auto cardinalities = assert_cast<const arrow::StructArray &>(*deletion_vectors).GetFieldByName("cardinality");
-        if (!cardinalities || cardinalities->type_id() != arrow::Type::INT64)
+        /// A child of a struct has the rows of the struct after the offset of the struct, then its own offset.
+        const int64_t batch_offset = batch.array->offset;
+        const auto stats = getArrowField(batch, "stats", batch_offset + num_rows);
+        const auto deletion_vectors = getArrowField(batch, "deletionVector", batch_offset + num_rows);
+        const int64_t deletion_vectors_offset = batch_offset + deletion_vectors.array->offset;
+        const auto cardinalities = getArrowField(deletion_vectors, "cardinality", deletion_vectors_offset + num_rows);
+        if (!cardinalities.hasFormat("l") || cardinalities.array->n_buffers != 2)
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Scan metadata has no cardinality of deletion vectors");
 
         const auto & selection_vector = scan_metadata->selection_vector;
-        for (int64_t row = 0; row < batch.num_rows(); ++row)
+        for (int64_t row = 0; row < num_rows; ++row)
         {
             if (static_cast<size_t>(row) >= selection_vector.len || !selection_vector.ptr[row])
                 continue;
@@ -1173,9 +1214,10 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
                 }
             }
 
-            file.stats = getArrowString(*stats, row);
-            if (!deletion_vectors->IsNull(row) && !cardinalities->IsNull(row))
-                file.deleted_rows = assert_cast<const arrow::Int64Array &>(*cardinalities).Value(row);
+            file.stats = getArrowString(stats, batch_offset + stats.array->offset + row);
+            const int64_t cardinality_index = deletion_vectors_offset + cardinalities.array->offset + row;
+            if (!deletion_vectors.isNull(deletion_vectors_offset + row) && !cardinalities.isNull(cardinality_index))
+                file.deleted_rows = static_cast<const int64_t *>(cardinalities.array->buffers[1])[cardinality_index];
 
             ++visited_files;
             if (!visitor(file))
