@@ -7,7 +7,8 @@
 /** Reading of geometries in the Well-Known Text format (WKT).
   *
   * The accepted syntax is the one of the reader of Boost.Geometry (`boost::geometry::read_wkt`) for the same kind
-  * of geometry, with its liberties, and the result is the same geometry. In short:
+  * of geometry, with its liberties, and the result is the same geometry, except that every subnormal coordinate is read.
+  * In short:
   *
   * - The text is split into tokens by spaces, tabs, line feeds and carriage returns (no other whitespace);
   *   a comma and a parenthesis is a token by itself.
