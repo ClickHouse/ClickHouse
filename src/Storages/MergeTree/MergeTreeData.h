@@ -570,6 +570,15 @@ public:
         /// thrown from it stops the batch, and only the directories renamed so far are rolled back.
         void tryRenameAll(const std::function<void(size_t index, const String & old_dir)> & before_each_rename = {});
 
+        /// Under `leader_election` the directories are on a storage shared with other servers, and the rollback
+        /// finds a directory by the temporary name that this server gave it. Once this server has lost the lease
+        /// of the leadership epoch that admitted the command, the next leader may have removed that directory or
+        /// created another one under the old name, while this server still sees the names as it left them until
+        /// its view of the disk is refreshed. So the rollback renames a directory back only while this server holds
+        /// the lease in that epoch (`MergeTreeData::holdsLeaseOfEpoch`), and otherwise leaves it under the temporary
+        /// name, as a server that stopped in the middle of the command does.
+        void fenceRollbackByEpoch(UInt64 admission_epoch) { rollback_fence_epoch = admission_epoch; }
+
         void rollBackAll();
 
         /// Renames all added parts from new_name to old_name if old name is not empty
@@ -588,6 +597,8 @@ public:
         const String source_dir;
         std::vector<RenameInfo> old_and_new_names;
         bool renamed = false;
+        /// See `fenceRollbackByEpoch`.
+        std::optional<UInt64> rollback_fence_epoch;
     };
 
     /// Journal of the permanent changes an `ATTACH PARTITION` makes to the shared `detached/`
@@ -598,13 +609,21 @@ public:
     /// prepared. The journal replays them in reverse in the destructor unless `commit` was called,
     /// so a rejected command leaves the shared `detached/` contents byte-identical.
     ///
+    /// That holds while this server is still the leader in the leadership epoch that admitted the
+    /// command (`admission_epoch`). If it has lost the lease of that epoch, the undo is not done and
+    /// the changes stay: the undo finds a directory by the name that this server gave it, and the next
+    /// leader may have attached that directory (`ATTACH PART ... FROM 'inactive_...'`) or removed it
+    /// meanwhile, which this server does not see until its view of the disk is refreshed. Renaming the
+    /// directory "back" would then move the data of a command that the next leader has acknowledged.
+    ///
     /// Only armed under `leader_election`: with the journal disarmed the methods below are plain
     /// pass-throughs to the disk, so the behaviour of every other engine is unchanged.
     struct DetachedNamespaceRollback : private boost::noncopyable
     {
-        DetachedNamespaceRollback(const MergeTreeData & storage_, bool armed_)
+        DetachedNamespaceRollback(const MergeTreeData & storage_, bool armed_, UInt64 admission_epoch_)
             : storage(storage_)
             , armed(armed_)
+            , admission_epoch(admission_epoch_)
         {
         }
 
@@ -639,6 +658,8 @@ public:
 
         const MergeTreeData & storage;
         const bool armed;
+        /// The leadership epoch (see `currentLeadershipEpoch`) that admitted the command.
+        const UInt64 admission_epoch;
         std::vector<Change> changes;
     };
 
@@ -970,6 +991,13 @@ public:
     /// epoch of this call, so it must be called before the copy creates its destination. Otherwise the
     /// destination is left as is. Without `leader_election` the removal is always allowed.
     std::function<bool()> getRemovalGuardOfFailedCopy() const;
+
+    /// Whether this server holds the lease, and holds it in the leadership epoch `epoch` (see
+    /// `currentLeadershipEpoch`). Only then may it take back a change that it made to the shared storage in that
+    /// epoch: the directories of the change are found by their names, and after the lease was lost, even if it was
+    /// taken again, the names may belong to what another leader has written. Always true without `leader_election`,
+    /// where the epoch is 0.
+    bool holdsLeaseOfEpoch(UInt64 epoch) const;
 
     /// Whether this table coordinates writes via `leader_election`. Write paths that publish
     /// parts outside `Transaction::renameParts` (insert, merge, mutation) use it to decide

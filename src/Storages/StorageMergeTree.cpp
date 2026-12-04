@@ -5873,11 +5873,17 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     assertNotReadonly();
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
+    /// Both rollbacks below write to `detached/` through the names that this node gave to the directories,
+    /// so they are done only while this node holds the lease in the epoch of the command: a node that has
+    /// lost it leaves the directories as they are (`attaching_`, `inactive_`, `ignored_`), because the next
+    /// leader may already have taken them (see `DetachedNamespaceRollback`).
+    if (leader_election_ptr)
+        renamed_parts.fenceRollbackByEpoch(admission_epoch);
 
     /// Declared after `renamed_parts` on purpose: the journal restores files inside the
     /// `attaching_` directories, so it has to run before `renamed_parts` renames them back.
     /// Armed only under `leader_election`; for every other table it records nothing.
-    DetachedNamespaceRollback detached_rollback(*this, leader_election_ptr != nullptr);
+    DetachedNamespaceRollback detached_rollback(*this, leader_election_ptr != nullptr, admission_epoch);
     MutableDataPartsVector loaded_parts
         = tryLoadPartsToAttach(command, local_context, renamed_parts, admission_epoch, &detached_rollback);
 
@@ -5935,7 +5941,8 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
             /// cannot collide). Remove the parts from the working set; they were never visible
             /// to anyone. `is_temp` is deliberately NOT set: the directories belong to the
             /// user's `detached/` namespace, and `renamed_parts`'s destructor restores their
-            /// original names because `old_dir` is cleared only on success below.
+            /// original names because `old_dir` is cleared only on success below (while this
+            /// node still holds the lease in the epoch of the command, see above).
             if (!local_context->getCurrentTransaction())
                 transaction.rollbackPartsToTemporaryState(&lock);
             throw;

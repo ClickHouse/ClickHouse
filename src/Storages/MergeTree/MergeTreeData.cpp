@@ -6182,12 +6182,17 @@ scope_guard MergeTreeData::getTemporaryPartDirectoryHolder(const String & part_d
     return [this, part_dir_name]() { temporary_parts.remove(part_dir_name); };
 }
 
-std::function<bool()> MergeTreeData::getRemovalGuardOfFailedCopy() const
+bool MergeTreeData::holdsLeaseOfEpoch(UInt64 epoch) const
 {
     /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+    return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
+}
+
+std::function<bool()> MergeTreeData::getRemovalGuardOfFailedCopy() const
+{
     return [this, epoch = currentLeadershipEpoch()]
     {
-        return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
+        return holdsLeaseOfEpoch(epoch);
     };
 }
 
@@ -9383,6 +9388,16 @@ void MergeTreeData::PartsTemporaryRename::rollBackAll()
 
         try
         {
+            /// See `fenceRollbackByEpoch`. Checked before every rename: the lease can be lost in the middle.
+            if (rollback_fence_epoch && !storage.holdsLeaseOfEpoch(*rollback_fence_epoch))
+            {
+                LOG_WARNING(storage.log,
+                    "Leaving directory {} in {} under this name instead of renaming it back to {}: "
+                    "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                    new_dir, source_dir, old_dir);
+                continue;
+            }
+
             const String full_path = fs::path(storage.relative_data_path) / source_dir;
             /// The renamed entries are part directories; `moveDirectory` (symmetric with
             /// `tryRenameAll`) is required for disks where a directory is not a file,
@@ -9483,6 +9498,28 @@ MergeTreeData::DetachedNamespaceRollback::~DetachedNamespaceRollback()
     {
         try
         {
+            /// The undo is a write to the shared storage like any other, made through the names that this server
+            /// gave to the directories. After this server has lost the lease of the epoch that admitted the command,
+            /// the next leader may have attached such a directory or removed it, and this server still sees it under
+            /// the old name until its view of the disk is refreshed: the rename would move the data of a command
+            /// that the next leader has acknowledged, and the restored file would be written into it. So the
+            /// changes stay, as after a server that stopped in the middle of the command. Checked before every
+            /// change: the lease can be lost in the middle of the undo.
+            if (!storage.holdsLeaseOfEpoch(admission_epoch))
+            {
+                if (!it->removed_path.empty())
+                    LOG_WARNING(storage.log,
+                        "Not restoring detached file {} removed by a rejected command: "
+                        "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                        it->removed_path);
+                else
+                    LOG_WARNING(storage.log,
+                        "Leaving detached directory {} under this name instead of renaming it back to {}: "
+                        "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                        it->renamed_to, it->renamed_from);
+                continue;
+            }
+
             if (!it->removed_path.empty())
             {
                 LOG_INFO(storage.log, "Restoring detached file {} removed by a rejected command (leader_election)", it->removed_path);
@@ -14141,6 +14178,9 @@ void MergeTreeData::assertLeaseFreshForDetachedOperation(
 void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr local_context, std::optional<UInt64> admission_epoch)
 {
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
+    /// The `deleting_` renames are taken back only while this node holds the lease in the epoch of the command.
+    if (admission_epoch)
+        renamed_parts.fenceRollbackByEpoch(*admission_epoch);
 
     if (part)
     {
@@ -14169,7 +14209,9 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr
     /// above take arbitrary time), and the lease can go stale in the middle of the batch. A stale
     /// leader must not keep moving shared `detached/` directories under the `deleting_` prefix,
     /// which the detached-part scans skip. A failure here (or below) leaves the temporary
-    /// `deleting_` renames done so far to be rolled back by the `PartsTemporaryRename` destructor.
+    /// `deleting_` renames done so far to be rolled back by the `PartsTemporaryRename` destructor,
+    /// which does that only while this node still holds the lease in the epoch of the command: a node
+    /// that has lost it leaves the directories under the `deleting_` names (see `fenceRollbackByEpoch`).
     renamed_parts.tryRenameAll([&](size_t index, const String & old_dir)
     {
         /// Test hook: the lease goes stale after the batch already renamed a directory.
@@ -14187,7 +14229,8 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr
     {
         /// The deletion is irreversible, so re-check the lease before EACH removed directory:
         /// once the lease goes stale mid-sequence, the remaining (still renamed) directories are
-        /// rolled back instead of deleted by a possibly stale leader.
+        /// not deleted by a possibly stale leader. They are renamed back if the command fails for
+        /// another reason, and left under the `deleting_` names if the lease is lost.
         ///
         /// Unlike `ATTACH PARTITION`, a partially executed `DROP DETACHED` cannot be undone: the
         /// directories already deleted are gone. Name them in the exception so that the operator
@@ -14410,7 +14453,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
     /// rollback journal when there is one, so that a command rejected afterwards — including by
     /// the publish fence, which can only reject after some of these changes succeeded — leaves the
     /// namespace exactly as it found it. Without a journal the helpers are plain disk calls.
-    DetachedNamespaceRollback unrecorded_changes(*this, /*armed*/ false);
+    DetachedNamespaceRollback unrecorded_changes(*this, /*armed*/ false, /*admission_epoch*/ 0);
     DetachedNamespaceRollback & detached_changes = detached_rollback ? *detached_rollback : unrecorded_changes;
 
     /// Let's compose a list of parts that should be added.
@@ -14523,7 +14566,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
     /// Re-fence before each rename: a stale leader must not take `attaching_` ownership of
     /// directories the new leader may be operating on, also when the lease goes stale in the middle
     /// of the batch. A failure here or below rolls the temporary renames done so far back via the
-    /// caller's `PartsTemporaryRename` destructor.
+    /// caller's `PartsTemporaryRename` destructor, unless the lease of the admission epoch is lost
+    /// by then (see `fenceRollbackByEpoch`).
     renamed_parts.tryRenameAll([&](size_t index, const String & old_dir)
     {
         /// Test hook: the lease goes stale after the batch already renamed a directory.
