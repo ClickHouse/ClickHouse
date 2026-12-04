@@ -2664,6 +2664,8 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 
     <Note>
     Implicit `uniq` and `uniq_v2` statistics (from the MergeTree setting `auto_statistics_types`) are not created for `Float32` and `Float64` columns, also inside `Nullable`, if the MergeTree setting `auto_statistics_assume_floats_distinct` is enabled (the default) and `auto_statistics_types` also contains `basic`: the values of such columns are almost always distinct, and the optimizer assumes so instead (see the setting). An explicitly declared `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` still builds a sketch, which the optimizer then uses. `BFloat16` and `LowCardinality` columns are not affected.
+
+    Likewise, a part leaves out the implicit `uniq` and `uniq_v2` statistics of a `String` or `Nullable(String)` column whose values in the part are on average at least as long as the MergeTree setting `auto_statistics_assume_strings_distinct_min_avg_length` (zero, disabled, by default), if `auto_statistics_types` also contains `basic`.
     </Note>
 
 - `countmin`

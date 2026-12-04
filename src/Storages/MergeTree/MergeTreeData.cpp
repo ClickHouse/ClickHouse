@@ -1337,6 +1337,25 @@ AssumeDistinctSettings MergeTreeData::getAssumeDistinctSettings() const
     };
 }
 
+void MergeTreeData::leaveOutImplicitUniqOfLongStringsOfParts(
+    ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const DataPartsVector & source_parts)
+{
+    if (!min_avg_length)
+        return;
+
+    const NameSet column_names = getColumnsWithImplicitUniqOfStrings(statistics, columns);
+    if (column_names.empty())
+        return;
+
+    /// Only the sizes are kept, not the statistics of all parts at once.
+    StringValuesSizes sizes;
+    for (const auto & part : source_parts)
+        if (!part->isEmpty())
+            addStringValuesSizes(sizes, part->loadStatistics(column_names));
+
+    leaveOutImplicitUniqOfLongStrings(statistics, columns, min_avg_length, sizes);
+}
+
 ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator(
     const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const
 {

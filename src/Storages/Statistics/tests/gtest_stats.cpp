@@ -1916,6 +1916,143 @@ TEST(Statistics, AssumedDistinctLongStrings)
     }
 }
 
+namespace
+{
+
+String statisticsTypes(const ColumnsStatistics & statistics, const String & column_name)
+{
+    String result;
+    for (const auto & [type, _] : statistics.at(column_name)->getStats())
+        result += (result.empty() ? "" : ",") + statisticsTypeToString(type);
+    return result;
+}
+
+ColumnWithTypeAndName stringColumn(const String & name, const String & type_name, const std::vector<Field> & values)
+{
+    auto data_type = DataTypeFactory::instance().get(type_name);
+    MutableColumnPtr column = data_type->createColumn();
+    for (const auto & value : values)
+        column->insert(convertFieldToType(value, *data_type));
+    return {std::move(column), data_type, name};
+}
+
+}
+
+TEST(Statistics, LeaveOutImplicitUniqOfLongStrings)
+{
+    tryRegisterAggregateFunctions();
+
+    ColumnsDescription columns;
+    for (const auto & [name, type] : std::vector<std::pair<String, String>>{
+             {"s", "String"}, {"ns", "Nullable(String)"}, {"lcs", "LowCardinality(String)"}, {"fs", "FixedString(200)"}})
+        columns.add(ColumnDescription(name, DataTypeFactory::instance().get(type)));
+    ColumnDescription explicit_uniq("s_explicit", std::make_shared<DataTypeString>());
+    explicit_uniq.statistics.data_type = explicit_uniq.type;
+    explicit_uniq.statistics.types_to_desc.emplace(
+        StatisticsType::UniqV2,
+        SingleStatisticsDescription(StatisticsType::UniqV2, make_intrusive<ASTIdentifier>("uniq_v2"), /*is_implicit_=*/false));
+    columns.add(std::move(explicit_uniq));
+    addImplicitStatistics(columns, "basic, uniq_v2", /*assume_floats_distinct=*/true);
+
+    auto make_block = [](size_t length)
+    {
+        std::vector<Field> nullable_values = distinctStrings(50, length);
+        nullable_values.insert(nullable_values.end(), 50, Field());
+        return Block{
+            stringColumn("s", "String", distinctStrings(100, length)),
+            stringColumn("ns", "Nullable(String)", nullable_values),
+            stringColumn("lcs", "LowCardinality(String)", distinctStrings(100, length)),
+            stringColumn("fs", "FixedString(200)", distinctStrings(100, std::min<size_t>(length, 200))),
+            stringColumn("s_explicit", "String", distinctStrings(100, length)),
+        };
+    };
+
+    const ColumnsStatistics declared(columns);
+    EXPECT_EQ(getColumnsWithImplicitUniqOfStrings(declared, columns), (NameSet{"s", "ns"}));
+
+    {
+        StringValuesSizes sizes;
+        addStringValuesSizes(sizes, make_block(100), {"s", "ns"});
+        EXPECT_EQ(sizes.at("s").values, 100u);
+        EXPECT_EQ(sizes.at("s").averageLength(), 100u);
+        EXPECT_EQ(sizes.at("ns").values, 50u);
+        EXPECT_EQ(sizes.at("ns").averageLength(), 100u);
+
+        ColumnsStatistics statistics = declared;
+        leaveOutImplicitUniqOfLongStrings(statistics, columns, /*min_avg_length=*/100, sizes);
+        EXPECT_EQ(statisticsTypes(statistics, "s"), "basic");
+        EXPECT_EQ(statisticsTypes(statistics, "ns"), "basic");
+        EXPECT_EQ(statisticsTypes(statistics, "lcs"), "basic,uniq_v2");
+        EXPECT_EQ(statisticsTypes(statistics, "fs"), "basic,uniq_v2");
+        EXPECT_EQ(statisticsTypes(statistics, "s_explicit"), "basic,uniq_v2");
+        /// The statistics are replaced, not changed.
+        EXPECT_EQ(statisticsTypes(declared, "s"), "basic,uniq_v2");
+
+        /// The built statistics have the structure of the declared ones, without the uniq statistics.
+        statistics.build(make_block(100));
+        EXPECT_EQ(statistics.at("s")->getNumRows(), 100u);
+        EXPECT_TRUE(statistics.at("s")->structureEqualsExceptUniq(*declared.at("s")));
+        EXPECT_EQ(statistics.at("s")->cloneEmpty()->getStats().size(), 1u);
+
+        for (UInt64 min_avg_length : {0, 101})
+        {
+            ColumnsStatistics kept = declared;
+            leaveOutImplicitUniqOfLongStrings(kept, columns, min_avg_length, sizes);
+            EXPECT_EQ(statisticsTypes(kept, "s"), "basic,uniq_v2") << min_avg_length;
+            EXPECT_EQ(statisticsTypes(kept, "ns"), "basic,uniq_v2") << min_avg_length;
+        }
+    }
+
+    /// From the values the statistics count, as when the part is written.
+    {
+        ColumnsStatistics statistics = declared.cloneEmpty();
+        statistics.build(make_block(150));
+        leaveOutImplicitUniqOfLongStrings(statistics, columns, /*min_avg_length=*/100);
+        EXPECT_EQ(statisticsTypes(statistics, "s"), "basic");
+        EXPECT_EQ(statisticsTypes(statistics, "ns"), "basic");
+
+        ColumnsStatistics short_strings = declared.cloneEmpty();
+        short_strings.build(make_block(10));
+        leaveOutImplicitUniqOfLongStrings(short_strings, columns, /*min_avg_length=*/100);
+        EXPECT_EQ(statisticsTypes(short_strings, "s"), "basic,uniq_v2");
+    }
+
+    /// A column without `basic` keeps its uniq statistics: nothing measures its values.
+    {
+        ColumnsDescription uniq_only;
+        uniq_only.add(ColumnDescription("s", std::make_shared<DataTypeString>()));
+        addImplicitStatistics(uniq_only, "uniq_v2", /*assume_floats_distinct=*/true);
+        ColumnsStatistics statistics(uniq_only);
+        EXPECT_TRUE(getColumnsWithImplicitUniqOfStrings(statistics, uniq_only).empty());
+    }
+}
+
+TEST(Statistics, StructureEqualsExceptUniq)
+{
+    tryRegisterAggregateFunctions();
+    auto with_types = [](const std::vector<StatisticsType> & types)
+    { return buildStats(types, "String", distinctStrings(10, 100)); };
+
+    const auto basic = with_types({StatisticsType::Basic});
+    const auto basic_uniq_v2 = with_types({StatisticsType::Basic, StatisticsType::UniqV2});
+    const auto basic_uniq = with_types({StatisticsType::Basic, StatisticsType::Uniq});
+
+    EXPECT_TRUE(basic->structureEqualsExceptUniq(*basic_uniq_v2));
+    EXPECT_TRUE(basic_uniq_v2->structureEqualsExceptUniq(*basic));
+    EXPECT_TRUE(basic->structureEqualsExceptUniq(*basic_uniq));
+    EXPECT_FALSE(basic->structureEqualsExceptUniq(*basic));
+    EXPECT_FALSE(basic_uniq->structureEqualsExceptUniq(*basic_uniq_v2));
+    EXPECT_FALSE(basic->structureEqualsExceptUniq(*with_types({StatisticsType::UniqV2})));
+    EXPECT_FALSE(basic->structureEqualsExceptUniq(*buildStats({StatisticsType::Basic, StatisticsType::UniqV2}, "Nullable(String)", {})));
+
+    auto merged = basic->cloneEmpty();
+    merged->merge(basic);
+    merged->mergeIgnoringUniq(basic_uniq_v2);
+    EXPECT_EQ(merged->getNumRows(), 20u);
+    EXPECT_FALSE(merged->hasUniq());
+    EXPECT_EQ(merged->getStringValuesSize()->values, 20u);
+}
+
 #if USE_DATASKETCHES
 
 TEST(Statistics, CountMinSketchRoundTrip)

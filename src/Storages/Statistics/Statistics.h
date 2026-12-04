@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Core/Range.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -276,9 +277,20 @@ public:
 
     [[nodiscard]] const StatsMap & getStats() const { return stats; }
     [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
+    /// Whether `other` has the same structure, except that exactly one of the two has `Uniq` or `UniqV2` statistics.
+    [[nodiscard]] bool structureEqualsExceptUniq(const ColumnStatistics & other) const;
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
+    /// Whether there are `Uniq` or `UniqV2` statistics.
+    [[nodiscard]] bool hasUniq() const;
+    void removeStatistics(StatisticsType type);
+    /// Merges `other` with `structureEqualsExceptUniq`, when only `other` has uniq statistics: they are left out.
+    void mergeIgnoringUniq(const ColumnStatisticsPtr & other);
+
 private:
+    /// Merges the statistics of `other` that this one has as well.
+    void mergeCommon(const ColumnStatistics & other);
+
     /// Whether `settings` assume the non-NULL values of the column to be distinct without a uniq sketch: the column is a
     /// `Float32` / `Float64` or a `String` column with long enough values, and has `Basic`.
     [[nodiscard]] bool canAssumeDistinct(const AssumeDistinctSettings & settings) const;
@@ -354,6 +366,28 @@ private:
 
 void removeImplicitStatistics(ColumnsDescription & columns);
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
+
+/// The values of `String` columns by the name of the column.
+using StringValuesSizes = std::unordered_map<String, StringValuesSize>;
+
+/// The `String` and `Nullable(String)` columns of `statistics`, the statistics of a part, with the implicit `uniq` or
+/// `uniq_v2` statistics of `columns`, the columns of the table. See `leaveOutImplicitUniqOfLongStrings`.
+NameSet getColumnsWithImplicitUniqOfStrings(const ColumnsStatistics & statistics, const ColumnsDescription & columns);
+
+/// Adds the values that the `basic` statistics in `statistics` count to `sizes`.
+void addStringValuesSizes(StringValuesSizes & sizes, const ColumnsStatistics & statistics);
+/// Adds the values of the columns `column_names` of `block` to `sizes`.
+void addStringValuesSizes(StringValuesSizes & sizes, const Block & block, const NameSet & column_names);
+
+/// Leaves out of `statistics`, the statistics of a part, the implicit `uniq` and `uniq_v2` statistics of the `String`
+/// columns whose values are on average at least `min_avg_length` bytes long according to `sizes`, see the MergeTree setting
+/// `auto_statistics_assume_strings_distinct_min_avg_length`. `columns` are the columns of the table, which tell which
+/// statistics are implicit. The statistics of such a column are replaced with a copy that shares the other statistics
+/// objects, so that the objects in `statistics` are not changed. A column without values keeps its statistics.
+void leaveOutImplicitUniqOfLongStrings(
+    ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const StringValuesSizes & sizes);
+/// The same with the values that the `basic` statistics in `statistics` count.
+void leaveOutImplicitUniqOfLongStrings(ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`

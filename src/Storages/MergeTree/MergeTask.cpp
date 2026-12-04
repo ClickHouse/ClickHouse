@@ -172,6 +172,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool materialize_statistics_on_merge;
+    extern const MergeTreeSettingsUInt64 auto_statistics_assume_strings_distinct_min_avg_length;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
 }
@@ -1016,7 +1017,15 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge])
     {
-        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns());
+        const auto & columns = global_ctx->metadata_snapshot->getColumns();
+        global_ctx->gathered_data.statistics = ColumnsStatistics(columns);
+        /// Before the statistics of the source parts are merged: the uniq statistics of a source part are then not merged,
+        /// and those that a source part does not have are not built from its rows.
+        MergeTreeData::leaveOutImplicitUniqOfLongStringsOfParts(
+            global_ctx->gathered_data.statistics,
+            columns,
+            (*merge_tree_settings)[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length],
+            global_ctx->future_part->parts);
     }
 
     if (global_ctx->merge_may_reduce_rows)
@@ -1063,11 +1072,15 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             {
                 auto it = part_statistics.find(column_name);
 
-                if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
-                    || (column_stats->hasSum() && !it->second->hasSum()))
+                if (it == part_statistics.end() || (column_stats->hasSum() && !it->second->hasSum()))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
-                else
+                else if (column_stats->structureEquals(*it->second))
                     column_stats->merge(it->second);
+                /// The new part leaves out the uniq statistics of the source part.
+                else if (!column_stats->hasUniq() && column_stats->structureEqualsExceptUniq(*it->second))
+                    column_stats->mergeIgnoringUniq(it->second);
+                else
+                    global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
             }
         }
     }

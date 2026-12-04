@@ -28,6 +28,7 @@ namespace ErrorCodes
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool enable_index_granularity_compression;
+    extern const MergeTreeSettingsUInt64 auto_statistics_assume_strings_distinct_min_avg_length;
 }
 
 namespace FailPoints
@@ -543,7 +544,12 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         });
     }
 
-    const auto & statistics = gathered_data.statistics;
+    /// The values of the part are known only now when its statistics were built during a merge or a mutation.
+    auto statistics = gathered_data.statistics;
+    leaveOutImplicitUniqOfLongStrings(
+        statistics,
+        metadata_snapshot->getColumns(),
+        (*storage_settings)[MergeTreeSetting::auto_statistics_assume_strings_distinct_min_avg_length]);
     new_part->setEstimates(statistics.getEstimates());
 
     if (!statistics.empty())

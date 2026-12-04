@@ -1,6 +1,7 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Core/Block.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -372,17 +373,74 @@ void ColumnStatistics::merge(const ColumnStatisticsPtr & other)
     }
 }
 
+void ColumnStatistics::mergeCommon(const ColumnStatistics & other)
+{
+    rows += other.rows;
+    for (const auto & [type, single_stats] : stats)
+        if (auto it = other.stats.find(type); it != other.stats.end())
+            single_stats->merge(it->second);
+}
+
+void ColumnStatistics::mergeIgnoringUniq(const ColumnStatisticsPtr & other)
+{
+    chassert(!hasUniq() && structureEqualsExceptUniq(*other));
+    mergeCommon(*other);
+}
+
+bool ColumnStatistics::hasUniq() const
+{
+    return findUniqStats(stats) != nullptr;
+}
+
+void ColumnStatistics::removeStatistics(StatisticsType type)
+{
+    stats.erase(type);
+    stats_desc.types_to_desc.erase(type);
+}
+
+/// A collector is built once from the declared column type, so merging a part statistic built on a
+/// different type (e.g. a MODIFY COLUMN that flips nullability) feeds mismatched aggregate-state
+/// layouts to ColumnStatistics::merge. Treat a different declared type as a different structure so
+/// the merge path rebuilds the statistics instead of merging incompatible states. Compare type
+/// names rather than equals(): custom-named types like Bool share UInt8's typeid and compare equal
+/// under equals(), but carry a distinct serialized statistics layout, so a name difference matters.
+static bool haveSameDataType(const ColumnStatisticsDescription & lhs, const ColumnStatisticsDescription & rhs)
+{
+    return lhs.data_type && rhs.data_type && lhs.data_type->getName() == rhs.data_type->getName();
+}
+
+static bool isUniqType(StatisticsType type)
+{
+    return type == StatisticsType::Uniq || type == StatisticsType::UniqV2;
+}
+
+bool ColumnStatistics::structureEqualsExceptUniq(const ColumnStatistics & other) const
+{
+    if (!haveSameDataType(stats_desc, other.stats_desc) || hasUniq() == other.hasUniq())
+        return false;
+
+    auto skip_uniq = [](auto it, auto end)
+    {
+        while (it != end && isUniqType(it->first))
+            ++it;
+        return it;
+    };
+
+    auto i = skip_uniq(stats.begin(), stats.end());
+    auto j = skip_uniq(other.stats.begin(), other.stats.end());
+    while (i != stats.end() && j != other.stats.end())
+    {
+        if (i->first != j->first || !i->second->isCompatibleWith(*j->second))
+            return false;
+        i = skip_uniq(std::next(i), stats.end());
+        j = skip_uniq(std::next(j), other.stats.end());
+    }
+    return i == stats.end() && j == other.stats.end();
+}
+
 bool ColumnStatistics::structureEquals(const ColumnStatistics & other) const
 {
-    /// A collector is built once from the declared column type, so merging a part statistic built on a
-    /// different type (e.g. a MODIFY COLUMN that flips nullability) feeds mismatched aggregate-state
-    /// layouts to ColumnStatistics::merge. Treat a different declared type as a different structure so
-    /// the merge path rebuilds the statistics instead of merging incompatible states. Compare type
-    /// names rather than equals(): custom-named types like Bool share UInt8's typeid and compare equal
-    /// under equals(), but carry a distinct serialized statistics layout, so a name difference matters.
-    const auto & lhs_type = stats_desc.data_type;
-    const auto & rhs_type = other.stats_desc.data_type;
-    if (!lhs_type || !rhs_type || lhs_type->getName() != rhs_type->getName())
+    if (!haveSameDataType(stats_desc, other.stats_desc))
         return false;
 
     if (stats.size() != other.stats.size())
@@ -1313,6 +1371,95 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
                 { column_desc.statistics.merge(stats_desc, column.name, column.type, /*if_not_exists=*/true); });
         }
     }
+}
+
+static bool isImplicit(const ColumnStatisticsDescription & declared, StatisticsType type)
+{
+    auto it = declared.types_to_desc.find(type);
+    return it != declared.types_to_desc.end() && it->second.is_implicit;
+}
+
+NameSet getColumnsWithImplicitUniqOfStrings(const ColumnsStatistics & statistics, const ColumnsDescription & columns)
+{
+    NameSet result;
+    for (const auto & [column_name, column_statistics] : statistics)
+    {
+        /// Without `Basic` the values are not measured, and the optimizer cannot assume them to be distinct.
+        if (!column_statistics || !isLongStringType(column_statistics->getDataType())
+            || !column_statistics->getStats().contains(StatisticsType::Basic))
+            continue;
+
+        const auto * column = columns.tryGet(column_name);
+        if (!column)
+            continue;
+
+        for (auto type : {StatisticsType::Uniq, StatisticsType::UniqV2})
+        {
+            if (isImplicit(column->statistics, type) && column_statistics->getStats().contains(type))
+            {
+                result.insert(column_name);
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+void addStringValuesSizes(StringValuesSizes & sizes, const ColumnsStatistics & statistics)
+{
+    for (const auto & [column_name, column_statistics] : statistics)
+        if (column_statistics)
+            if (auto size = column_statistics->getStringValuesSize())
+                sizes[column_name].add(*size);
+}
+
+void addStringValuesSizes(StringValuesSizes & sizes, const Block & block, const NameSet & column_names)
+{
+    for (const auto & column_name : column_names)
+    {
+        const auto * column = block.findByName(column_name);
+        if (!column || !isLongStringType(column->type))
+            continue;
+
+        /// As `basic` statistics count them: the default of a `Nullable` column is NULL.
+        const UInt64 nulls = column->type->isNullable() ? column->column->getNumberOfDefaultRows() : 0;
+        sizes[column_name].add({
+            .values = column->column->size() - std::min<UInt64>(nulls, column->column->size()),
+            .bytes = StatisticsBasic::sumNonNullStringBytes(column->column),
+        });
+    }
+}
+
+void leaveOutImplicitUniqOfLongStrings(
+    ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length, const StringValuesSizes & sizes)
+{
+    if (!min_avg_length)
+        return;
+
+    for (const auto & column_name : getColumnsWithImplicitUniqOfStrings(statistics, columns))
+    {
+        auto size = sizes.find(column_name);
+        if (size == sizes.end() || !size->second.values || size->second.averageLength() < min_avg_length)
+            continue;
+
+        auto & column_statistics = statistics.at(column_name);
+        auto copy = std::make_shared<ColumnStatistics>(*column_statistics);
+        const auto & declared = columns.get(column_name).statistics;
+        for (auto type : {StatisticsType::Uniq, StatisticsType::UniqV2})
+            if (isImplicit(declared, type))
+                copy->removeStatistics(type);
+        column_statistics = std::move(copy);
+    }
+}
+
+void leaveOutImplicitUniqOfLongStrings(ColumnsStatistics & statistics, const ColumnsDescription & columns, UInt64 min_avg_length)
+{
+    if (!min_avg_length)
+        return;
+
+    StringValuesSizes sizes;
+    addStringValuesSizes(sizes, statistics);
+    leaveOutImplicitUniqOfLongStrings(statistics, columns, min_avg_length, sizes);
 }
 
 bool canStatisticsTrackMinMax(const DataTypePtr & data_type)
