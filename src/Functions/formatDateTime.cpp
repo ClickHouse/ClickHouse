@@ -275,16 +275,6 @@ public:
         return total_bytes;
     }
 
-    size_t mysqlDayOfMonthSpacePadded(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
-    {
-        auto day = ToDayOfMonthImpl::execute(source, timezone);
-        if (day < 10)
-            dest[1] = '0' + day;
-        else
-            writeNumber2(dest, day);
-        return 2;
-    }
-
     size_t mysqlISO8601Date(char * dest, Time source, const DateLUTImpl & timezone)
     {
         writeNumber4(dest, ToYearImpl::execute(source, timezone));
@@ -302,7 +292,12 @@ public:
     {
         auto day = ToDayOfMonthImpl::execute(source, timezone);
         if (day < 10)
+        {
+            /// The space has to be written here: the result is filled with the template in advance
+            /// only if all formatters of the format have a fixed width.
+            dest[0] = ' ';
             dest[1] = '0' + day;
+        }
         else
             writeNumber2(dest, day);
         return 2;
