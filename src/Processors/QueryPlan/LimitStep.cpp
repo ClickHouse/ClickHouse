@@ -108,8 +108,6 @@ void LimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQu
     if (is_shard_limit)
         transform->markAsShardLimit();
     pipeline.addTransform(std::move(transform));
-    /// The limit does not make an unbounded stream bounded: a step below it, such as `DISTINCT` or a filter,
-    /// can return fewer rows than the limit and keep reading forever, so the limit may never be reached.
 }
 
 void LimitStep::describeActions(FormatSettings & settings) const

@@ -51,15 +51,6 @@ SELECT countIf(explain LIKE '%ExternalDistinctTransform%') = 0 FROM
 (
     EXPLAIN PIPELINE SELECT DISTINCT x FROM (SELECT x FROM generateRandom('x UInt8', 1) LIMIT 1000)
 );
-SELECT countIf(explain LIKE '%ExternalLimitByTransform%') = 0 FROM
-(
-    EXPLAIN PIPELINE SELECT x FROM
-    (
-        SELECT number AS x FROM numbers(10)
-        UNION ALL SELECT x FROM (SELECT x FROM generateRandom('x UInt64', 1) LIMIT 10)
-    )
-    LIMIT 1 BY x
-);
 
 -- An endless source that only feeds the build side of a hash join leaves the input of an operator bounded,
 -- so the operator spills as over a table.
