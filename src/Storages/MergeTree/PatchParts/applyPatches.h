@@ -97,9 +97,11 @@ bool canApplyPatchInplace(const IColumn & column);
 /// The name of the column of a versions block with the data versions of `column_name`.
 String getDataVersionColumnName(const String & column_name);
 IColumn::Versions & addDataVersionForColumn(Block & block, const String & column_name, UInt64 num_rows, UInt64 data_version);
-Block getUpdatedHeader(const PatchesIndices & patches);
+/// If `updated_columns` is set, the header has only these columns.
+Block getUpdatedHeader(const PatchesIndices & patches, const NameSet * updated_columns = nullptr);
 /// Adds to `patched_columns` the columns of `result_block` with data that `patches` update in at least one row.
-void addPatchedColumns(const Block & result_block, const PatchesIndices & patches, NameSet & patched_columns);
+/// If `updated_columns` is set, only these columns are considered, as in `getUpdatedHeader`.
+void addPatchedColumns(const Block & result_block, const PatchesIndices & patches, NameSet & patched_columns, const NameSet * updated_columns = nullptr);
 
 /// Applies each patch as-is, without combining row indices across patches.
 /// Patches may have multiple source blocks (e.g. built by applyPatchesMergeOnKey).
