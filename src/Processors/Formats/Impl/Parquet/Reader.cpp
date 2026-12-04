@@ -1100,8 +1100,7 @@ static bool statisticsKeepStrippedZeroBytes(const Reader::PrimitiveColumnInfo & 
 
 void Reader::prepareFilterPassCondition()
 {
-    const auto & prewhere_info = format_filter_info->prewhere_info;
-    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down || !prewhere_info)
+    if (!options.format.parquet.skip_prewhere_for_matching_row_groups || !options.format.parquet.filter_push_down)
         return;
 
     /// Do not skip a row policy on the statistics of the file. Wrong statistics would show the rows that
@@ -1110,32 +1109,12 @@ void Reader::prepareFilterPassCondition()
     if (format_filter_info->row_level_filter)
         return;
 
-    /// Without `need_filter` PREWHERE only computes columns, and a step that computes a column
-    /// of the result has to run in every row group.
-    if (!prewhere_info->need_filter)
-        return;
     if (!std::ranges::all_of(sample_block_to_output_columns_idx, [](const auto & idx) { return idx.has_value(); }))
         return;
 
-    auto ctx = format_filter_info->context.lock();
-    if (!ctx)
-        return;
-
-    const auto * filter_node = prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name);
-    if (!filter_node)
-        return;
-
-    /// The same key columns as in `FormatFilterInfo::key_condition`, so that the condition
-    /// can be checked against the hyperrectangle of a row group.
-    ActionsDAGWithInversionPushDown inverted_dag(filter_node, ctx, /*boolean_context=*/ true);
-    auto condition = std::make_shared<const KeyCondition>(
-        inverted_dag, ctx, extended_sample_block.getNames(),
-        std::make_shared<ExpressionActions>(ActionsDAG(extended_sample_block.getColumnsWithTypeAndName())),
-        /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
-
-    /// A relaxed condition can tell that no row passes, but not that every row does,
-    /// see `KeyCondition::isRelaxed`.
-    if (condition->isRelaxed() || condition->mayClaimNestedNullOrNaN(extended_sample_block_data_types))
+    /// All the files of the query share the condition. Only the checks of the columns of this file are done here.
+    auto condition = format_filter_info->getPrewherePassCondition(*sample_block);
+    if (!condition)
         return;
 
     for (size_t idx_in_output_block : condition->getUsedColumns())
