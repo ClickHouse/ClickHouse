@@ -19,6 +19,7 @@
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
+using DB::Kafka::Tests::SharedScriptedTransport;
 
 namespace
 {
@@ -78,22 +79,22 @@ String produceAckFrame(Int32 correlation_id, Int64 base_offset, Int16 error = 0)
 
 struct Rig
 {
-    std::shared_ptr<std::deque<std::unique_ptr<ScriptedTransport>>> pending;
-    std::vector<ScriptedTransport *> transports;
+    std::shared_ptr<std::deque<std::shared_ptr<ScriptedTransport>>> pending;
+    std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Cluster cluster;
 
     explicit Rig(std::vector<std::vector<String>> scripts, bool leader_readable = true)
-        : pending(std::make_shared<std::deque<std::unique_ptr<ScriptedTransport>>>())
+        : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
         , cluster(makeConfig(), [this] { return next(); })
     {
         for (size_t i = 0; i < scripts.size(); ++i)
         {
-            auto transport = std::make_unique<ScriptedTransport>();
+            auto transport = std::make_shared<ScriptedTransport>();
             for (auto & frame : scripts[i])
                 transport->script(std::move(frame));
             if (i > 0 && !leader_readable)
                 transport->setReadableProbe(false);
-            transports.push_back(transport.get());
+            transports.push_back(transport);
             pending->push_back(std::move(transport));
         }
     }
@@ -111,7 +112,7 @@ struct Rig
             throw Exception(ErrorKind::Connection, "Test scripted no further connections");
         auto transport = std::move(pending->front());
         pending->pop_front();
-        return transport;
+        return std::make_unique<SharedScriptedTransport>(std::move(transport));
     }
 };
 

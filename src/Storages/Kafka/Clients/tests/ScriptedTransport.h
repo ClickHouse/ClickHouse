@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -105,6 +106,30 @@ private:
     String written;
     bool open = false;
     bool readable_enabled = true;
+};
+
+/// What a connection owns when the test keeps the `ScriptedTransport`: a connection that fails
+/// is destroyed together with its transport, and the test still looks at what was written to it.
+class SharedScriptedTransport final : public Net::Transport
+{
+public:
+    explicit SharedScriptedTransport(std::shared_ptr<ScriptedTransport> impl_)
+        : impl(std::move(impl_))
+    {
+    }
+
+    ~SharedScriptedTransport() override { impl->close(); }
+
+    void connect(const String & host, UInt16 port, const Net::Deadline & deadline) override { impl->connect(host, port, deadline); }
+    void confirmPeer() override { impl->confirmPeer(); }
+    size_t readSome(char * data, size_t size, const Net::Deadline & deadline) override { return impl->readSome(data, size, deadline); }
+    void writeAll(std::string_view data, const Net::Deadline & deadline) override { impl->writeAll(data, deadline); }
+    bool readable() override { return impl->readable(); }
+    void close() override { impl->close(); }
+    [[nodiscard]] bool isOpen() const override { return impl->isOpen(); }
+
+private:
+    std::shared_ptr<ScriptedTransport> impl;
 };
 
 }

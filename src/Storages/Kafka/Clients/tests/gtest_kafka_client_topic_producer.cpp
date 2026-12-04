@@ -23,6 +23,7 @@
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
+using DB::Kafka::Tests::SharedScriptedTransport;
 
 namespace
 {
@@ -84,12 +85,12 @@ String produceAckFrame(Int32 correlation_id, Int32 partition, Int64 base_offset)
 
 struct Rig
 {
-    std::shared_ptr<std::deque<std::unique_ptr<ScriptedTransport>>> pending;
-    std::vector<ScriptedTransport *> transports;
+    std::shared_ptr<std::deque<std::shared_ptr<ScriptedTransport>>> pending;
+    std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Cluster cluster;
 
     explicit Rig(std::vector<std::vector<String>> scripts)
-        : pending(std::make_shared<std::deque<std::unique_ptr<ScriptedTransport>>>())
+        : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
         , cluster(makeConfig(), [this] { return next(); })
     {
         for (auto & frames : scripts)
@@ -99,10 +100,10 @@ struct Rig
     /// One more connection that the cluster can open.
     void add(std::vector<String> frames)
     {
-        auto transport = std::make_unique<ScriptedTransport>();
+        auto transport = std::make_shared<ScriptedTransport>();
         for (auto & frame : frames)
             transport->script(std::move(frame));
-        transports.push_back(transport.get());
+        transports.push_back(transport);
         pending->push_back(std::move(transport));
     }
 
@@ -119,7 +120,7 @@ struct Rig
             throw Exception(ErrorKind::Connection, "Test scripted no further connections");
         auto transport = std::move(pending->front());
         pending->pop_front();
-        return transport;
+        return std::make_unique<SharedScriptedTransport>(std::move(transport));
     }
 };
 
@@ -248,7 +249,7 @@ TEST(KafkaClientTopicProducer, UnkeyedRecordsStickToOnePartition)
         if (const auto produce = decodeProduce(*rig.transports[i]))
         {
             sent.push_back(*produce);
-            used.push_back(rig.transports[i]);
+            used.push_back(rig.transports[i].get());
         }
     ASSERT_EQ(sent.size(), 1u);
     EXPECT_GE(sent[0].partition, 0);
@@ -303,7 +304,7 @@ TEST(KafkaClientTopicProducer, MixedKeysAndUnkeyed)
         if (const auto produce = decodeProduce(*rig.transports[i]))
         {
             wire[produce->partition] = produce->values;
-            transport_by_partition[produce->partition] = rig.transports[i];
+            transport_by_partition[produce->partition] = rig.transports[i].get();
         }
 
     /// Keyed records land on their murmur2 partitions...

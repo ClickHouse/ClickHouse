@@ -21,6 +21,7 @@
 using namespace DB::Kafka;
 using namespace DB::Kafka::Protocol;
 using DB::Kafka::Tests::ScriptedTransport;
+using DB::Kafka::Tests::SharedScriptedTransport;
 
 namespace
 {
@@ -126,20 +127,20 @@ String fetchFrame(
 /// creation order.
 struct Rig
 {
-    std::shared_ptr<std::deque<std::unique_ptr<ScriptedTransport>>> pending;
-    std::vector<ScriptedTransport *> transports;
+    std::shared_ptr<std::deque<std::shared_ptr<ScriptedTransport>>> pending;
+    std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Cluster cluster;
 
     explicit Rig(std::vector<std::vector<String>> scripts, ClientConfig config = makeConfig())
-        : pending(std::make_shared<std::deque<std::unique_ptr<ScriptedTransport>>>())
+        : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
         , cluster(std::move(config), [this] { return next(); })
     {
         for (auto & frames : scripts)
         {
-            auto transport = std::make_unique<ScriptedTransport>();
+            auto transport = std::make_shared<ScriptedTransport>();
             for (auto & frame : frames)
                 transport->script(std::move(frame));
-            transports.push_back(transport.get());
+            transports.push_back(transport);
             pending->push_back(std::move(transport));
         }
     }
@@ -157,34 +158,34 @@ struct Rig
             throw Exception(ErrorKind::Connection, "Test scripted no further connections");
         auto transport = std::move(pending->front());
         pending->pop_front();
-        return transport;
+        return std::make_unique<SharedScriptedTransport>(std::move(transport));
     }
 };
 
 /// The same for a `Client`, which is what a `PartitionReader` reads through.
 struct ClientRig
 {
-    std::shared_ptr<std::deque<std::unique_ptr<ScriptedTransport>>> pending;
-    std::vector<ScriptedTransport *> transports;
+    std::shared_ptr<std::deque<std::shared_ptr<ScriptedTransport>>> pending;
+    std::vector<std::shared_ptr<ScriptedTransport>> transports;
     Client client;
 
     ClientRig(std::vector<std::vector<String>> scripts, ClientConfig config)
-        : pending(std::make_shared<std::deque<std::unique_ptr<ScriptedTransport>>>())
+        : pending(std::make_shared<std::deque<std::shared_ptr<ScriptedTransport>>>())
         , client(std::move(config), [queue = pending]() -> std::unique_ptr<Net::Transport>
           {
               if (queue->empty())
                   throw Exception(ErrorKind::Connection, "Test scripted no further connections");
               auto transport = std::move(queue->front());
               queue->pop_front();
-              return transport;
+              return std::make_unique<SharedScriptedTransport>(std::move(transport));
           })
     {
         for (auto & frames : scripts)
         {
-            auto transport = std::make_unique<ScriptedTransport>();
+            auto transport = std::make_shared<ScriptedTransport>();
             for (auto & frame : frames)
                 transport->script(std::move(frame));
-            transports.push_back(transport.get());
+            transports.push_back(transport);
             pending->push_back(std::move(transport));
         }
     }
@@ -317,7 +318,7 @@ TEST(KafkaClientCluster, EnsureTopicPollsUntilPartitionsAppear)
     EXPECT_EQ(rig.transports[1]->connected_host, "host-two");
 
     /// Both metadata requests asked for auto-creation.
-    for (const auto * transport : rig.transports)
+    for (const auto & transport : rig.transports)
     {
         const auto frames = transport->writtenFrames();
         ASSERT_EQ(frames.size(), 2);
