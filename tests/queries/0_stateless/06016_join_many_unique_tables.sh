@@ -8,17 +8,18 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A chain of `INNER JOIN`s over many distinct tables (no self-joins).
 #
 # Query analysis used to recurse once per JOIN with a large stack frame, so the release build
-# failed with `TOO_DEEP_RECURSION` ("Stack size too large") starting from 871 tables.
+# failed with `TOO_DEEP_RECURSION` ("Stack size too large") starting from 871 tables in the official 26.11
+# build and from 1003 tables in a local `RelWithDebInfo` build of master.
 # The query is parsed fine (`EXPLAIN AST` works), the exception was thrown from
 # `QueryAnalyzer::resolveQueryJoinTreeNode` and `QueryAnalyzer::resolveJoin`.
 #
 # The JOIN order optimization of the query plan still recurses once per JOIN, which limits
-# the chain to about 1480 tables in the debug build. Sanitizer builds have larger stack frames,
-# and `checkStackSize` allows only 5% of the stack under TSan, so 1000 tables do not fit there.
+# the chain to about 1480 tables in the debug build and about 1610 tables in the release build. Sanitizer builds have larger stack frames,
+# and `checkStackSize` allows only 5% of the stack under TSan, so 1300 tables do not fit there.
 #
 # Run with another number of tables to find the limit: TABLES=1500 ./06016_join_many_unique_tables.sh
 
-TABLES=${TABLES:-1000}
+TABLES=${TABLES:-1300}
 
 function join_query()
 {
