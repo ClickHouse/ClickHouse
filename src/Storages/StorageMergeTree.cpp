@@ -3707,12 +3707,11 @@ void StorageMergeTree::dropPartsNoWaitNoThrow(const Strings & part_names)
 
 void StorageMergeTree::dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & part)
 {
-    /// `dropPart` drops every entry the part covers. A merged or mutated part also covers the entries of its sources,
-    /// which may outlive the rollback; a level 0 part without a mutation covers only its own.
-    if (!deduplication_log || part.info.level != 0 || part.info.mutation != 0)
+    if (!deduplication_log)
         return;
 
-    deduplication_log->dropPart(part.info);
+    /// Only the part's own entries: a rolled back merge or mutation must keep the entries of its committed sources.
+    deduplication_log->dropPart(part.info, /*sync_to_disk=*/ false, /*include_covered_parts=*/ false);
 }
 
 struct FutureNewEmptyPart
