@@ -46,6 +46,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Core/Types.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnString.h>
 
@@ -853,18 +854,15 @@ void PrometheusHTTPProtocolAPI::getLabels(
     UInt64 limit,
     QueryFinishCallback query_finish_callback)
 {
-    /// SELECT arraySort(groupUniqArrayArray(tupleElement(timeSeriesIdToTags(series_id), 1))) AS labels FROM (<series_ids_query>)
+    /// SELECT arraySort(groupUniqArrayArray(mapKeys(timeSeriesIdToTags(series_id)))) AS labels FROM (<series_ids_query>)
     /// timeSeriesIdToTags returns the tags registered by the inner query (including `__name__`), so the label names
-    /// are the first elements of the returned pairs; groupUniqArrayArray dedups them across all the matched series,
+    /// are the keys of the returned map; groupUniqArrayArray dedups them across all the matched series,
     /// and arraySort returns them in sorted order like Prometheus does.
     auto labels_expression = makeASTFunction(
         "arraySort",
         makeASTFunction(
             "groupUniqArrayArray",
-            makeASTFunction(
-                "tupleElement",
-                makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")),
-                make_intrusive<ASTLiteral>(1u))));
+            makeASTFunction("mapKeys", makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")))));
 
     getLabelsOrLabelValues(response, std::move(labels_expression), match_params, start_param, end_param, limit, query_finish_callback);
 }
@@ -884,31 +882,23 @@ void PrometheusHTTPProtocolAPI::getLabelValues(
     if (label_name.empty() || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(label_name.data()), label_name.size()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid label name {}", quoteString(label_name_param));
 
-    /// SELECT arraySort(groupUniqArrayArray(arrayMap(tag -> tag.2, arrayFilter(tag -> tag.1 = <label_name> AND tag.2 != '', timeSeriesIdToTags(series_id))))) AS labels
+    /// SELECT arraySort(groupUniqArrayArray(arrayFilter(value -> value != '', [timeSeriesIdToTags(series_id)[<label_name>]]))) AS labels
     /// FROM (<series_ids_query>)
-    /// timeSeriesIdToTags returns the (name, value) pairs of the tags registered by the inner query (including `__name__`),
-    /// so the values of the requested label are the second elements of the pairs whose first element is the label name.
+    /// timeSeriesIdToTags returns the map of the tags registered by the inner query (including `__name__`),
+    /// so the value of the requested label is the element of this map with the label name as its key.
     /// An empty value means an absent label in Prometheus, so it's never returned.
-    auto tag_element = [](UInt32 index)
-    {
-        return makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("tag"), make_intrusive<ASTLiteral>(index));
-    };
+    auto label_value = makeASTFunction(
+        "arrayElement",
+        makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")),
+        make_intrusive<ASTLiteral>(label_name));
 
-    auto filtered_tags = makeASTFunction(
+    auto non_empty_label_values = makeASTFunction(
         "arrayFilter",
         makeASTLambda(
-            {"tag"},
-            makeASTFunction(
-                "and",
-                makeASTFunction("equals", tag_element(1), make_intrusive<ASTLiteral>(label_name)),
-                makeASTFunction("notEquals", tag_element(2), make_intrusive<ASTLiteral>(String{})))),
-        makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")));
+            {"value"}, makeASTFunction("notEquals", make_intrusive<ASTIdentifier>("value"), make_intrusive<ASTLiteral>(String{}))),
+        makeASTFunction("array", std::move(label_value)));
 
-    auto values_expression = makeASTFunction(
-        "arraySort",
-        makeASTFunction(
-            "groupUniqArrayArray",
-            makeASTFunction("arrayMap", makeASTLambda({"tag"}, tag_element(2)), std::move(filtered_tags))));
+    auto values_expression = makeASTFunction("arraySort", makeASTFunction("groupUniqArrayArray", std::move(non_empty_label_values)));
 
     getLabelsOrLabelValues(response, std::move(values_expression), match_params, start_param, end_param, limit, query_finish_callback);
 }
@@ -1045,10 +1035,10 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
         {
             if (block.rows() == 0)
                 continue;
-            const auto & tags_column = typeid_cast<const ColumnArray &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
-            const auto & offsets = tags_column.getOffsets();
-            const auto & tag_names = typeid_cast<const ColumnTuple &>(tags_column.getData()).getColumn(0);
-            const auto & tag_values = typeid_cast<const ColumnTuple &>(tags_column.getData()).getColumn(1);
+            const auto & tags_column = typeid_cast<const ColumnMap &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
+            const auto & offsets = tags_column.getNestedColumn().getOffsets();
+            const auto & tag_names = tags_column.getNestedData().getColumn(0);
+            const auto & tag_values = tags_column.getNestedData().getColumn(1);
             const auto & value_column = block.getByName("last_value").column;
             const auto & timestamp_column = block.getByName("last_timestamp").column;
 
@@ -1118,12 +1108,10 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
 
 void PrometheusHTTPProtocolAPI::writeTags(WriteBuffer & response, const Block & result_block, size_t row_index)
 {
-    const auto & tags_column = result_block.getByName(TimeSeriesColumnNames::Tags).column;
-    const auto & array_column = typeid_cast<const ColumnArray &>(*tags_column);
-    const auto & offsets = array_column.getOffsets();
-    const auto & tuple_column = typeid_cast<const ColumnTuple &>(array_column.getData());
-    const auto & key_column = tuple_column.getColumn(0);
-    const auto & value_column = tuple_column.getColumn(1);
+    const auto & tags_column = typeid_cast<const ColumnMap &>(*result_block.getByName(TimeSeriesColumnNames::Tags).column);
+    const auto & offsets = tags_column.getNestedColumn().getOffsets();
+    const auto & key_column = tags_column.getNestedData().getColumn(0);
+    const auto & value_column = tags_column.getNestedData().getColumn(1);
 
     writeString("{", response);
 
