@@ -36,6 +36,50 @@ struct SubcolumnsFrame
 
 }
 
+/** reads the subcolumns of a column in place of the whole column, where the plan uses nothing else of it
+  *
+  * example, tab is (id UInt64, t Tuple(a UInt64, b String)):
+  *     SELECT t.a FROM (SELECT * FROM tab ORDER BY id LIMIT 2)
+  *
+  *           getNeededSubcolumns                     replaceColumnsWithSubcolumns
+  *           goes down the plan                      comes back up
+  *
+  *                    {} |                                               9 ^ {}
+  *                       v                                                 |
+  *         +--------------------------------------------------------------------------------+
+  *         | Expression          getSubcolumn(__table2.t, 'a')  =>  the input __table2.t.a  |
+  *         +--------------------------------------------------------------------------------+
+  *                       | 1                                             8 ^
+  *       __table2.t: {a} |                                                 | __table2.t: {a -> __table2.t.a}
+  *                       v                                                 |
+  *         +--------------------------------------------------------------------------------+
+  *         | Limit               [__table2.id, __table2.t]  =>  [__table2.id, __table2.t.a] |
+  *         +--------------------------------------------------------------------------------+
+  *                       | 2                                             7 ^
+  *       __table2.t: {a} |                                                 | __table2.t: {a -> __table2.t.a}
+  *                       v                                                 |
+  *         +--------------------------------------------------------------------------------+
+  *         | Sorting             by __table2.id, the same change of the header              |
+  *         +--------------------------------------------------------------------------------+
+  *                       | 3                                             6 ^
+  *       __table2.t: {a} |                                                 | __table2.t: {a -> __table2.t.a}
+  *                       v                                                 |
+  *         +--------------------------------------------------------------------------------+
+  *         | Expression          t AS __table2.t  =>  t.a AS __table2.t.a                   |
+  *         +--------------------------------------------------------------------------------+
+  *                       | 4                                             5 ^
+  *                t: {a} |                                                 | t: {a -> t.a}
+  *                       v                                                 |
+  *         +--------------------------------------------------------------------------------+
+  *         | ReadFromMergeTree   reads [id, t]  =>  reads [id, t.a]                         |
+  *         +--------------------------------------------------------------------------------+
+  *
+  * 1-4  getNeededSubcolumns(needed): the step says which columns of its child may come as subcolumns only,
+  *      needed is what the step above said about this step
+  * 5    ReadFromMergeTree::replaceColumnsWithSubcolumns: the read takes t.a in place of t, if that is safe
+  * 6-9  replaceColumnsWithSubcolumns(needed, replaced): the step gets what its child replaced, adapts to it,
+  *      and says what it replaced in its own output; after each call the walker updates the input headers
+  */
 bool removeUnusedSubcolumns(QueryPlan::Node & root)
 {
     StackWithMemoryTracking<SubcolumnsFrame> stack;
