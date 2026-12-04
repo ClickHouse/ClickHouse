@@ -29,8 +29,12 @@ CREATE TABLE $db.t_in (id UInt64, v UInt8 DEFAULT id IN $db.ids) ENGINE = MergeT
 CREATE TABLE $db.ids_mt (id UInt64, m UInt64 MATERIALIZED id + 1) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_in_mt (id UInt64, v UInt8 DEFAULT id IN $db.ids_mt) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_in_column (id UInt64, n Nested(v UInt64), v UInt8 DEFAULT id IN n.v) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.nb_src (ngram String, class_id UInt32, count UInt64) ENGINE = MergeTree ORDER BY ngram;
+CREATE DICTIONARY $db.nb (ngram String, class_id UInt32 DEFAULT 0, count UInt64 DEFAULT 0) PRIMARY KEY ngram SOURCE(CLICKHOUSE(DB '$db' TABLE 'nb_src')) LAYOUT(NAIVE_BAYES(class_attribute 'class_id' n 1 mode 'token')) LIFETIME(0);
+CREATE TABLE $db.t_bayes (text String, cls UInt32 DEFAULT naiveBayesClassifier('$db.nb', text)) ENGINE = MergeTree ORDER BY text;
+CREATE TABLE $db.t_ai (x String, y String DEFAULT aiGenerate(x)) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
-BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -49,6 +53,9 @@ echo "--- no grants"
 restore t_dict dict_1
 restore t_join join_1
 restore t_in in_1
+restore t_bayes bayes_1
+# A function can check a privilege when it is created.
+restore t_ai ai_1
 restore t_dict dict_2 "ON CLUSTER test_shard_localhost"
 # A function that the settings of the session disable is not an obstacle.
 restore t_plain plain_1
@@ -71,7 +78,9 @@ echo "--- with grants"
 ${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON $db.d TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON $db.j TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON $db.ids TO $user"
+${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON $db.nb TO $user"
 restore t_dict dict_3
+restore t_bayes bayes_3
 restore t_join join_3
 restore t_in in_3
 restore t_dict dict_4 "ON CLUSTER test_shard_localhost"

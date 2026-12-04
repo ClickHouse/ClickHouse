@@ -1136,7 +1136,7 @@ namespace
 /// The position of the argument that names a dictionary, for a function that reads one.
 std::optional<size_t> getPositionOfDictionaryName(const String & function_name)
 {
-    if (functionIsDictGet(function_name) || function_name == "predictXGBoost")
+    if (functionIsDictGet(function_name) || function_name == "predictXGBoost" || function_name.starts_with("naiveBayesClassifier"))
         return 0;
     if (function_name == "assignCentroid")
         return 1;
@@ -1258,9 +1258,11 @@ void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create,
             {
                 resolver = function_factory.tryGet(function->name, context);
             }
-            catch (const Exception &) /// NOLINT(bugprone-empty-catch)
+            catch (const Exception & e)
             {
-                /// The creator checks no privileges. It throws for a function that the settings of the session disable.
+                /// Apart from a privilege, the creator checks only that the settings of the session allow the function.
+                if (e.code() == ErrorCodes::ACCESS_DENIED)
+                    throw;
             }
 
             if (resolver)

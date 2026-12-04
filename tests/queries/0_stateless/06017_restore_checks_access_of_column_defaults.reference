@@ -8,6 +8,12 @@ ACCESS_DENIED
 t_in AS in_1
 ACCESS_DENIED
 0
+t_bayes AS bayes_1
+ACCESS_DENIED
+0
+t_ai AS ai_1
+ACCESS_DENIED
+0
 t_dict AS dict_2 ON CLUSTER test_shard_localhost
 ACCESS_DENIED
 0
@@ -27,6 +33,8 @@ t_in_mt AS in_mt_2
 1
 --- with grants
 t_dict AS dict_3
+1
+t_bayes AS bayes_3
 1
 t_join AS join_3
 1
