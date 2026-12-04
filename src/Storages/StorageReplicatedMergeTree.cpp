@@ -2943,6 +2943,20 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                     replica.clear();
                 }
 
+                /// When the fetch is region-constrained, the covering-part lookup above only looked at the
+                /// in-region replicas. A part covering the quorum part (e.g. the result of a merge) may still
+                /// exist out of region, and it satisfies the quorum entry like the exact part does (see
+                /// `updateQuorumIfWeHavePart`), so the quorum must not be marked as failed: defer instead.
+                if (replica.empty() && !part_exists_only_out_of_region && only_fetch_within_region
+                    && findReplicaHavingCoveringPart(entry.new_part_name, true))
+                {
+                    LOG_DEBUG(
+                        log,
+                        "A part covering {} needed for quorum exists only out of region, will not fetch it cross-region",
+                        entry.new_part_name);
+                    part_exists_only_out_of_region = true;
+                }
+
                 if (replica.empty() && !part_exists_only_out_of_region)
                 {
                     Coordination::Stat quorum_stat;
