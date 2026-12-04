@@ -32,6 +32,7 @@ namespace DB::Kafka
 
 struct BrokerAddress
 {
+    /// A name or a literal address. An IPv6 literal is without the brackets: they belong to the `host:port` notation.
     String host;
     UInt16 port = 0;
 };
@@ -169,7 +170,8 @@ private:
     friend class Lease;
 };
 
-/// Parse "host:port" (port optional, default 9092).
+/// Parse "host:port" (port optional, default 9092). An IPv6 literal is in brackets, `[2001:db8::1]:9092`,
+/// and the host of the result is without them.
 BrokerAddress parseBrokerAddress(const String & entry);
 
 }

@@ -5,6 +5,7 @@
 #if USE_SSL
 
 #include <Poco/Exception.h>
+#include <Poco/Net/IPAddress.h>
 #include <Poco/Net/Utility.h>
 #include <Poco/Timespan.h>
 
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string_view>
 #include <tuple>
 
 #include <poll.h>
@@ -39,6 +41,42 @@ int keyPasswordCallback(char * buf, int size, int /*rwflag*/, void * userdata)
     const size_t length = std::min(password.size(), static_cast<size_t>(size));
     std::memcpy(buf, password.data(), length);
     return static_cast<int>(length);
+}
+
+/// The name of the peer in TLS: the server name that the client sends (SNI), and what the certificate is checked against.
+struct PeerName
+{
+    String name;
+    /// A literal address is not sent as the server name, and it is matched against the addresses of the certificate.
+    bool is_address = false;
+};
+
+/// The host of a connection is what a user or a broker wrote, and what the resolver takes. TLS wants less of it:
+/// - The brackets of an IPv6 literal (`[2001:db8::1]`) separate the address from a port. They are not a part of it,
+///   and `[2001:db8::1]` is neither a name nor an address of a certificate.
+/// - The zone of a scoped address (`fe80::1%eth0`) names an interface of this host. A certificate cannot have it.
+/// - The dot at the end of a fully qualified name (`broker.example.com.`) is not in the names of a certificate.
+/// The server name of RFC 6066 is "without a trailing dot", and "literal IPv4 and IPv6 addresses are not permitted" in it.
+/// It matters in practice: the TLS of Java, which a broker of Apache Kafka uses, ends the handshake with the alert
+/// `illegal_parameter` if the server name is an IPv6 literal, with the brackets or without, or ends with the dot.
+PeerName peerNameOf(const String & host)
+{
+    std::string_view name = host;
+    if (name.size() >= 2 && name.starts_with('[') && name.ends_with(']'))
+        name = name.substr(1, name.size() - 2);
+
+    /// A host name has no colons, so this is an IPv6 literal.
+    if (name.contains(':'))
+        name = name.substr(0, name.find('%'));
+
+    /// The same test as in the resolver, which connects to such a host without a lookup.
+    Poco::Net::IPAddress address;
+    if (Poco::Net::IPAddress::tryParse(String(name), address))
+        return {String(name), true};
+
+    if (name.size() > 1 && name.ends_with('.'))
+        name.remove_suffix(1);
+    return {String(name), false};
 }
 
 struct BIODeleter
@@ -239,8 +277,12 @@ void TLSTransport::connect(const String & host, UInt16 port, const Deadline & de
 
         /// Attaching to a non-blocking socket defers the handshake instead of
         /// performing it inline (the Connection::adoptSocket pattern). The
-        /// host name is passed for SNI and the post-handshake host-name check.
-        secure_socket = Poco::Net::SecureStreamSocket::attach(socket, host, context);
+        /// name given here is what Poco sends as the server name (SNI), so a
+        /// literal address is not given.
+        const PeerName peer = peerNameOf(host);
+        secure_socket = peer.is_address
+            ? Poco::Net::SecureStreamSocket::attach(socket, context)
+            : Poco::Net::SecureStreamSocket::attach(socket, peer.name, context);
 
         /// The socket timeouts are Poco's handshake budget only when it drives
         /// the polling itself, i.e. on a blocking socket
@@ -291,12 +333,14 @@ void TLSTransport::connect(const String & host, UInt16 port, const Deadline & de
         /// On a non-blocking socket completeHandshake skips the post-connect
         /// peer checks (SecureStreamSocket.h), so the host-name verification
         /// runs explicitly; the certificate chain itself was already verified
-        /// during the handshake (VERIFY_STRICT).
+        /// during the handshake (VERIFY_STRICT). Poco matches the name against
+        /// the names of the certificate and, if it is an address, against its
+        /// addresses.
         if (tls_config.verify && tls_config.verify_hostname)
         {
             try
             {
-                secure_socket->verifyPeerCertificate();
+                secure_socket->verifyPeerCertificate(peer.name);
             }
             catch (const Poco::Exception & e)
             {

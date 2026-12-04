@@ -28,28 +28,31 @@ namespace
 {
 
 /// Self-signed RSA-2048 certificate for CN=127.0.0.1 with
-/// subjectAltName=IP:127.0.0.1, valid for 36500 days. Generated once with:
-///   openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem
-///       -days 36500 -nodes -subj "/CN=127.0.0.1"
-///       -addext "subjectAltName=IP:127.0.0.1"
+/// subjectAltName=IP:127.0.0.1,IP:2001:db8::1,DNS:broker.example.com, valid for 36500 days.
+/// The address of the documentation range and the name are there for the tests of the name that the
+/// certificate is checked against; nothing listens on them. Issued once, for the key below, with:
+///   openssl req -x509 -key key.pem -out cert.pem -days 36500 -subj "/CN=127.0.0.1"
+///       -addext "subjectAltName=IP:127.0.0.1,IP:2001:db8::1,DNS:broker.example.com"
+/// (the key itself: `openssl req -x509 -newkey rsa:2048 -keyout key.pem -nodes`)
 constexpr const char * server_certificate_pem = R"(-----BEGIN CERTIFICATE-----
-MIIDHDCCAgSgAwIBAgIUBytUJo9ATkM3I20F2beGvIFV7vAwDQYJKoZIhvcNAQEL
-BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTEwNjEwMTEyM1oYDzIxMjYx
-MDEzMTAxMTIzWjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwggEiMA0GCSqGSIb3DQEB
+MIIDRDCCAiygAwIBAgIUTvkA/oqAw2ZlP7KtfiUQwpActN4wDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIwNDA5MDU0OVoYDzIxMjYx
+MTEwMDkwNTQ5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwggEiMA0GCSqGSIb3DQEB
 AQUAA4IBDwAwggEKAoIBAQC0mJpTESLcI+jm03As01wBDj1/KxONdqDRu5b2Ua7w
 OMEmuGhku0VQHQdpWeftGGn3n+Zz8AqG2Rknu86T86oT0L6hhXr4LRvjpfyN7cpm
 +TF3JiXr0s+BPhIzD+zZtSf9Exq6Sm00q22cdpfowRgAdknY/tiCGU1car/87rtI
 LDFZ8yGSkoIKBItyCSXcGgrNd0qVDBXLw8D0qoPx+2vkfdYpwrpy9zJ1BhwTvabg
 Hw/44woDU8Ee8Rpg1TRRe/1ksuMX4yIgCspH/r23ovUpR2p4X6Tr0+R98alIZy/Q
-R8guxFcQmwGLSeU7VS7+wy5nzCr3ui3miiNySIMJ+x13AgMBAAGjZDBiMB0GA1Ud
-DgQWBBTic0wYnYzbM9m4fJz/yaWNA0vpgDAfBgNVHSMEGDAWgBTic0wYnYzbM9m4
-fJz/yaWNA0vpgDAPBgNVHRMBAf8EBTADAQH/MA8GA1UdEQQIMAaHBH8AAAEwDQYJ
-KoZIhvcNAQELBQADggEBADLNBBG6cKJWeSHVAzTL5m8xH3yB0TMtCjne8w+funZ1
-opn9Lmn9TvAn4P6t8egP9VBOe7SZHoeZIWbqcjLwx9946i5JdwhHUA+kkvIwz6cd
-nk82oIu0GFg1i6SO6pgNc05tHcoRxT8+lgulTSJUwAablZlxktiRZPUYOqBX5m4V
-QTn8jgpIDubnKLCIYKOo1DeoVvzhYGubPUJ+AQmPVq8I6CeZd3h1MaPPPyWrQVYZ
-hy4QsEJBIELNoaYzHZp4gLse8uTE4RJDjpud6dK4gafK47yIEj1XJ3MigdE1Z/PG
-5njTO7rgCLx3wd2KFBSgw6Xd8PxUGahbqDl9pLIZrcA=
+R8guxFcQmwGLSeU7VS7+wy5nzCr3ui3miiNySIMJ+x13AgMBAAGjgYswgYgwHQYD
+VR0OBBYEFOJzTBidjNsz2bh8nP/JpY0DS+mAMB8GA1UdIwQYMBaAFOJzTBidjNsz
+2bh8nP/JpY0DS+mAMA8GA1UdEwEB/wQFMAMBAf8wNQYDVR0RBC4wLIcEfwAAAYcQ
+IAENuAAAAAAAAAAAAAAAAYISYnJva2VyLmV4YW1wbGUuY29tMA0GCSqGSIb3DQEB
+CwUAA4IBAQCA+J7zB7kbvO1SgGqRO0bR5kTimpKa912JMObZmoplDQ/6h+MdJBXF
+W/ZeFItnZHaan5x0leaJc6OuZrG4fb8HgWzdBn5rWvePJZda5+D7XTw8Yu7MWxQy
+jfcOKWKcKsOCUNcmbmE7Qs9a3kFMEsnF1n1e+S83owHlIV6ti3VN+P6+PUWoQ91l
+zYHgKL4EcdLp8b7CfRL+uQL597+gzB+UwJfibJ/G5fzipxj4zCPgnGLPUKipFzXu
+43OEzx7fGVaWc+Mh8xQf4QQlLQwTMJ1f+7Sw5zGUupRkL7R9EAShpep5DhMY2Xy3
+yrVEveOgXqnHs9XxnpWxiD8NiQ8klMsr
 -----END CERTIFICATE-----
 )";
 
@@ -224,10 +227,67 @@ protected:
             });
     }
 
+    /// Makes the server remember the server names (SNI) of the handshakes. A handshake runs in the thread of
+    /// `echoThread`, so the names are read after that thread is joined.
+    void recordServerNames()
+    {
+        int (*remember)(SSL *, int *, void *) = [](SSL * ssl, int *, void * fixture) -> int
+        {
+            if (const char * name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name))
+                static_cast<KafkaClientTLSTransport *>(fixture)->server_names.emplace_back(name);
+            return SSL_TLSEXT_ERR_OK;
+        };
+        /// The macro of OpenSSL passes the callback through a pointer to a function of another type.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-strict"
+        SSL_CTX_set_tlsext_servername_callback(server_context->sslContext(), remember);
+#pragma clang diagnostic pop
+        SSL_CTX_set_tlsext_servername_arg(server_context->sslContext(), this);
+    }
+
+    /// A transport that connects to the server of the test whatever the host is: the name of the peer is
+    /// made of the host, and the hosts of these tests have no address here.
+    class TransportOfAnyHost : public TLSTransport
+    {
+    public:
+        TransportOfAnyHost(TLSConfig tls, Poco::Net::SocketAddress address_)
+            : TLSTransport(nullptr, std::move(tls))
+            , address(std::move(address_))
+        {
+        }
+
+    protected:
+        std::vector<Poco::Net::SocketAddress> resolve(const String &, UInt16) override { return {address}; }
+
+    private:
+        const Poco::Net::SocketAddress address;
+    };
+
+    /// Whether a client that trusts the certificate and checks the name connects to the server as `host`.
+    bool connectsAs(const String & host)
+    {
+        auto echo = echoThread(1);
+        TransportOfAnyHost transport(trustedConfig(), server->address());
+        bool connected = false;
+        try
+        {
+            transport.connect(host, port(), Deadline::after(5s));
+            connected = true;
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Connection) << e.message();
+        }
+        transport.close();
+        echo.join();
+        return connected;
+    }
+
     Poco::TemporaryFile cert_file;
     Poco::TemporaryFile key_file;
     Poco::Net::Context::Ptr server_context;
     std::optional<Poco::Net::SecureServerSocket> server;
+    std::vector<String> server_names;
 };
 
 TEST_F(KafkaClientTLSTransport, RoundTripWithVerification)
@@ -526,6 +586,41 @@ TEST_F(KafkaClientTLSTransport, RejectsABrokenClientCertificateOrKey)
         tls.key_password = "secret";
         expect_config_error(tls);
     }
+}
+
+TEST_F(KafkaClientTLSTransport, AnIPv6LiteralIsCheckedAgainstTheAddressesOfTheCertificate)
+{
+    /// The certificate has the address 2001:db8::1. The brackets are how a list of brokers writes it before a
+    /// port, and the zone names an interface of the client: neither is a part of the address in the certificate.
+    for (const char * host : {"2001:db8::1", "[2001:db8::1]", "2001:db8::1%eth0", "[2001:db8::1%eth0]"})
+        EXPECT_TRUE(connectsAs(host)) << host;
+
+    /// It is the host that is checked, not the address of the socket, which the certificate has too.
+    for (const char * host : {"2001:db8::2", "[2001:db8::2]", "127.0.0.2"})
+        EXPECT_FALSE(connectsAs(host)) << host;
+}
+
+TEST_F(KafkaClientTLSTransport, ALiteralAddressIsNotSentAsTheServerName)
+{
+    recordServerNames();
+
+    for (const char * host : {"127.0.0.1", "2001:db8::1", "[2001:db8::1]"})
+        EXPECT_TRUE(connectsAs(host)) << host;
+    EXPECT_EQ(server_names, std::vector<String>{});
+
+    EXPECT_TRUE(connectsAs("broker.example.com"));
+    EXPECT_EQ(server_names, std::vector<String>{"broker.example.com"});
+}
+
+TEST_F(KafkaClientTLSTransport, TheDotAtTheEndOfANameIsNotAPartOfTheNameOfThePeer)
+{
+    recordServerNames();
+
+    /// The name of the certificate is `broker.example.com`, and a server name has no dot at the end.
+    EXPECT_TRUE(connectsAs("broker.example.com."));
+    EXPECT_EQ(server_names, std::vector<String>{"broker.example.com"});
+
+    EXPECT_FALSE(connectsAs("other.example.com."));
 }
 
 #endif

@@ -21,11 +21,35 @@ namespace DB::Kafka
 
 BrokerAddress parseBrokerAddress(const String & entry)
 {
-    const auto colon = entry.rfind(':');
-    if (colon == String::npos)
-        return {entry, 9092};
-    const String host = entry.substr(0, colon);
-    const std::string_view port_str = std::string_view(entry).substr(colon + 1);
+    static constexpr UInt16 default_port = 9092;
+
+    String host;
+    std::string_view port_str;
+    if (entry.starts_with('['))
+    {
+        /// An IPv6 literal. The brackets separate the address, which has colons, from the port. The host is the
+        /// address alone: with the brackets it is neither a name nor an address of a TLS certificate, and it is
+        /// not the host of a Kerberos principal.
+        const auto closing = entry.find(']');
+        if (closing == String::npos)
+            throw Exception(ErrorKind::Config, "Invalid broker address '{}'", entry);
+        host = entry.substr(1, closing - 1);
+        const std::string_view rest = std::string_view(entry).substr(closing + 1);
+        if (rest.empty() && !host.empty())
+            return {host, default_port};
+        if (!rest.starts_with(':'))
+            throw Exception(ErrorKind::Config, "Invalid broker address '{}'", entry);
+        port_str = rest.substr(1);
+    }
+    else
+    {
+        const auto colon = entry.rfind(':');
+        if (colon == String::npos)
+            return {entry, default_port};
+        host = entry.substr(0, colon);
+        port_str = std::string_view(entry).substr(colon + 1);
+    }
+
     UInt16 port = 0;
     const auto [parsed_end, error] = std::from_chars(port_str.data(), port_str.data() + port_str.size(), port);
     if (error != std::errc() || parsed_end != port_str.data() + port_str.size() || host.empty() || port == 0)

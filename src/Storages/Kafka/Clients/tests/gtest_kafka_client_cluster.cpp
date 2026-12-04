@@ -220,6 +220,36 @@ TEST(KafkaClientCluster, ParseBrokerAddress)
     EXPECT_THROW(parseBrokerAddress(":123"), Exception);
 }
 
+TEST(KafkaClientCluster, TheHostOfAnIPv6LiteralIsWithoutTheBrackets)
+{
+    const auto with_port = parseBrokerAddress("[2001:db8::1]:9093");
+    EXPECT_EQ(with_port.host, "2001:db8::1");
+    EXPECT_EQ(with_port.port, 9093);
+    const auto without_port = parseBrokerAddress("[::1]");
+    EXPECT_EQ(without_port.host, "::1");
+    EXPECT_EQ(without_port.port, 9092);
+
+    for (const char * entry : {"[2001:db8::1", "[]", "[]:9093", "[::1]9093", "[::1]:", "[::1]:0", "[::1]:port"})
+        EXPECT_THROW(parseBrokerAddress(entry), Exception) << entry;
+}
+
+TEST(KafkaClientCluster, ABootstrapBrokerGivenAsAnIPv6LiteralIsConnectedByTheAddressAlone)
+{
+    /// The transport gets the host that names the broker in TLS and in Kerberos, where the brackets do not belong.
+    ClientConfig config;
+    config.bootstrap_brokers = {"[2001:db8::1]:9093"};
+    Rig rig(
+        {
+            {apiVersionsFrame(), frameResponse(2, true, [](Writer & w) { metadataResponse(1).encode(w, 12); })},
+        },
+        config);
+
+    const auto metadata = Ops::getMetadata(rig.cluster, {"t"}, forever);
+    EXPECT_EQ(metadata.topics.size(), 1);
+    EXPECT_EQ(rig.transports[0]->connected_host, "2001:db8::1");
+    EXPECT_EQ(rig.transports[0]->connected_port, 9093);
+}
+
 TEST(KafkaClientCluster, FetchRoutesToThePartitionLeaderAndFlattensRecords)
 {
     Rig rig({
