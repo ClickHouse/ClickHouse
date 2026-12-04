@@ -694,20 +694,21 @@ bool ParserBackupQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     node = query;
 
     query->kind = kind;
-    query->elements = std::move(elements);
     query->cluster = std::move(cluster);
 
+    /// `ASTBackupQuery::clone` and `ASTBackupQuery::readJSON` keep this order of the children.
     if (backup_name)
         query->set(query->backup_name, backup_name);
-
-    query->settings = std::move(settings);
-    query->cluster_host_ids = std::move(cluster_host_ids);
 
     if (base_backup_name)
         query->set(query->base_backup_name, base_backup_name);
 
     if (base_snapshot_name)
         query->set(query->base_snapshot_name, base_snapshot_name);
+
+    query->setSettings(std::move(settings));
+    query->setClusterHostIDs(std::move(cluster_host_ids));
+    query->setElements(std::move(elements));
 
     return true;
 }
