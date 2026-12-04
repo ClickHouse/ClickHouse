@@ -1135,7 +1135,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     RoundPlan plan = with_old_buffers(planRound(keys));
     /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not.
     std::optional<RoundPlan> sparser;
-    if (last && !round->checks_limits)
+    if (last && checked && !round->checks_limits)
         if (const auto candidate = sparserPlan(keys, plan))
             sparser = with_old_buffers(*candidate);
     if (auto query_context = CurrentThread::tryGetQueryContext())
@@ -1147,7 +1147,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             const size_t bytes = candidate.bytes();
             /// The spill budget counts the arena after each insert of the round, the hard memory limits only here.
             const size_t hard_limit_bytes = JoinSpillBudget::add(bytes, candidate.overflow_node_bytes);
-            if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, hard_limit_bytes))
+            if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, JoinSpillBudget::add(hard_limit_bytes, also_fits)))
                 return false;
             if (!reserveRoundGrowth(*round, hard_limit_bytes))
             {
@@ -1157,8 +1157,9 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             spill_budget->release(candidate.transient_bytes);
             return true;
         };
-        /// The sparser tables also leave room for the row-list nodes, so that they do not make the round run out of the budget.
-        bool admitted = sparser && admit(*sparser, sparser->overflow_node_bytes);
+        /// The sparser tables only make lookups faster, so they are taken only with room for them twice: the round keeps the
+        /// slack that its inserts may need.
+        bool admitted = sparser && admit(*sparser, JoinSpillBudget::add(sparser->bytes(), sparser->overflow_node_bytes));
         if (admitted)
             plan = *sparser;
         else
@@ -1189,8 +1190,6 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
-        if (sparser)
-            plan = *sparser;
         spill_budget->acquireUnchecked(plan.reserved_bytes);
     }
 
