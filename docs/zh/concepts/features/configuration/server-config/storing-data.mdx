@@ -381,7 +381,7 @@ S3 默认值在不同发行版中有所变化：`use_environment_credentials` �
 
 这种磁盘类型可用于保留表的静态版本，因为它不允许
 对现有数据执行 合并，也不允许插入新
-数据。该磁盘类型的一个典型用法是基于它创建 备份，这可以通过
+数据。该磁盘类型的一个典型用例是基于它创建 备份，这可以通过
 `BACKUP TABLE data TO Disk('plain_disk_name', 'backup_name')` 来完成。之后，
 你可以执行 `RESTORE TABLE data AS data_restored FROM Disk('plain_disk_name', 'backup_name')`
 或使用 `ATTACH TABLE data (...) ENGINE = MergeTree() SETTINGS disk = 'plain_disk_name'`。
@@ -397,7 +397,7 @@ S3 默认值在不同发行版中有所变化：`use_environment_credentials` �
 ```
 
 从 `24.1` 起，可以使用
-`plain` 元数据类型配置任何对象存储磁盘 (`s3`、`azure`、`hdfs` (不支持) 、`local`) 。
+`plain` 元数据类型配置任何对象存储磁盘 (`s3`、`azure`、`local`) 。HDFS 磁盘不支持 `plain` 元数据类型。
 
 配置：
 
