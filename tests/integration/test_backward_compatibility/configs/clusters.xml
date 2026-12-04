@@ -1,8 +1,6 @@
 <clickhouse>
     <remote_servers>
         <parallel_replicas>
-            <!-- A plan fragment of parallel replicas is accepted only from a server of a cluster with a secret. -->
-            <secret>parallel_replicas</secret>
             <shard>
                 <replica>
                     <host>node0</host>
