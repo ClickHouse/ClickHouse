@@ -2383,6 +2383,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                 "Data type have to be specified for column {} to add", backQuote(column_name));
 
             validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+            validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
             checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
             if (virtuals.tryGet(column_name, VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
@@ -2498,6 +2499,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
                 /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.

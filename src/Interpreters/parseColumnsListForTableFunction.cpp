@@ -1,4 +1,6 @@
 #include <Core/Settings.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -168,6 +170,15 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         forEachInTypeTree(*type_to_check, validate_callback);
     else
         validate_callback(*type_to_check);
+}
+
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
+{
+    forEachInTypeTree(*type, [&](const IDataType & data_type)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
+            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
+    });
 }
 
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)

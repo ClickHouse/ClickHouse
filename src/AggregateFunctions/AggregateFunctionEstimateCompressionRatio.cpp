@@ -113,6 +113,12 @@ private:
     }
 
 public:
+    void checkAllowedBySettings(const Settings & settings) const override
+    {
+        if (codec.has_value())
+            CompressionCodecFactory::checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(settings));
+    }
+
     [[maybe_unused]] explicit AggregateFunctionEstimateCompressionRatio(
         const DataTypes & arguments, const Array & params, std::optional<String> codec_, std::optional<UInt64> block_size_bytes_)
         : IAggregateFunctionDataHelper(arguments, params, createResultType())
@@ -233,7 +239,7 @@ public:
 }
 
 static AggregateFunctionPtr createAggregateFunctionEstimateCompressionRatio(
-    const std::string & name, const DataTypes & arguments, const Array & parameters, const Settings * settings)
+    const std::string & name, const DataTypes & arguments, const Array & parameters, const Settings *)
 {
     if (arguments.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires exactly one argument", name);
@@ -283,9 +289,6 @@ static AggregateFunctionPtr createAggregateFunctionEstimateCompressionRatio(
                 name);
         }
     }
-
-    if (codec.has_value() && settings)
-        CompressionCodecFactory::checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(*settings));
 
     return std::make_shared<AggregateFunctionEstimateCompressionRatio>(arguments, parameters, codec, block_size_bytes);
 }

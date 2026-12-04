@@ -19,3 +19,14 @@ SELECT estimateCompressionRatio('FirstApplicable(FPC, ZSTD)')(toFloat64(number))
 SELECT estimateCompressionRatio('Wallaby')(toFloat64(number)) > 1 FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
 SELECT estimateCompressionRatio('Delta, ZXC')(number) > 1 FROM numbers(1000) SETTINGS enable_zxc_codec = 1;
 SELECT estimateCompressionRatio('FirstApplicable(Wallaby, ZSTD)')(toFloat64(number)) > 1 FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
+
+-- The settings of the query scope that uses the aggregate are honoured, not those of the outer query.
+SELECT ratio > 1 FROM (SELECT estimateCompressionRatio('Wallaby')(toFloat64(number)) AS ratio FROM numbers(1000) SETTINGS enable_wallaby_codec = 1) SETTINGS enable_wallaby_codec = 0;
+SELECT ratio > 1 FROM (SELECT estimateCompressionRatio('Wallaby')(toFloat64(number)) AS ratio FROM numbers(1000) SETTINGS enable_wallaby_codec = 0) SETTINGS enable_wallaby_codec = 1; -- { serverError BAD_ARGUMENTS }
+
+-- Already stored states stay readable when the codec is disabled.
+DROP TABLE IF EXISTS estimate_wallaby_states;
+CREATE TABLE estimate_wallaby_states (s Dynamic) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO estimate_wallaby_states SELECT estimateCompressionRatioState('Wallaby')(toFloat64(number)) FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
+SELECT dynamicType(s) FROM estimate_wallaby_states;
+DROP TABLE estimate_wallaby_states;

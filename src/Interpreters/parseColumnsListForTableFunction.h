@@ -27,6 +27,10 @@ struct DataTypeValidationSettings
 
 void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings & settings);
 
+/// Throws if an `AggregateFunction` type inside `type` uses a function that `settings` forbid, see `IAggregateFunction::checkAllowedBySettings`.
+/// For a type chosen for storage by a fresh definition (`CREATE`, `ALTER`), not for types of already stored data.
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings);
+
 /// Parses a common argument for table functions such as table structure given in string
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);
 
