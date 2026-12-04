@@ -41,17 +41,23 @@ extern const int LOGICAL_ERROR;
 /// that the built-in masking would change. Runs in the thread that logs, which has the secrets of its query.
 static void maskLogMessage(Poco::Message & msg)
 {
+    const auto & masker = SensitiveDataMasker::getInstance();
+
     /// The arguments of the format string go to `text_log`.
-    if (std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
+    if (masker || std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
     {
         Strings args = msg.getFormatStringArgs();
         for (auto & arg : args)
+        {
+            if (masker)
+                masker->wipeSensitiveDataThrow(arg);
             maskSecretsInText(arg);
+        }
         msg.setFormatStringArgs(args);
     }
 
     std::optional<String> wiped;
-    if (const auto & masker = SensitiveDataMasker::getInstance())
+    if (masker)
     {
         String text = msg.getText();
         if (masker->wipeSensitiveDataThrow(text) > 0)

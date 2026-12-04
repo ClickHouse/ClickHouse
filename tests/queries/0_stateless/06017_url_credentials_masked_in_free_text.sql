@@ -11,6 +11,7 @@ SELECT throwIf(1, 'ipv6 [http://u:SECRET_06017_9@[::1]:8123/?sig=SECRET_06017_10
 SELECT throwIf(1, 'failover http://u:SECRET_06017_13@h/x|http://v:SECRET_06017_14@h/y'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT throwIf(1, 'nested http://h/?next=http://v:SECRET_06017_15@h2/&token=SECRET_06017_16'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT throwIf(1, 'apostrophe https://o\'connor:SECRET_06017_17@example.invalid/report'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+SELECT throwIf(1, 'mongodb mongodb://h/db?authMechanismProperties=AWS_SESSION_TOKEN:SECRET_06017_19'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 -- Out of scope, stays visible: a path segment, a parameter name that is not a credential name.
 SELECT throwIf(1, 'https://host/visible_06017_7/x?mytkn=visible_06017_8'); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }

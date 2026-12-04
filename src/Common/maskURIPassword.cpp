@@ -335,6 +335,8 @@ bool maskPresignedURLParameters(String & url)
 bool maskURICredentials(String & url)
 {
     bool masked = maskURIUserinfo(url);
+    if (url.starts_with("mongodb://") || url.starts_with("mongodb+srv://"))
+        masked |= maskMongoDBConnectionString(url);
     masked |= maskPresignedURLParameters(url);
     if (String without_credentials = maskSensitiveQueryParametersInURI(url); without_credentials != url)
     {
