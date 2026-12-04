@@ -1698,6 +1698,9 @@ try
         return port_name == "keeper_server.tcp_port" || port_name == "keeper_server.tcp_port_secure";
     };
 
+    /// Destroyed after the global context below, so no other process uses the same path while it shuts down.
+    std::optional<StatusFile> status;
+
     /// NOTE: global context should be destroyed *before* GlobalThreadPool::shutdown()
     /// Otherwise GlobalThreadPool::shutdown() will hang, since Context holds some threads.
     SCOPE_EXIT_SAFE({
@@ -1922,7 +1925,7 @@ try
 
     global_context->setPath(path_str);
 
-    StatusFile status{path / "status", StatusFile::write_full_info};
+    status.emplace(path / "status", StatusFile::write_full_info);
 
     ServerUUID::load(path / "uuid", log);
 
