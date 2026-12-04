@@ -311,6 +311,8 @@ private:
     /// before publishing the part.
     UInt64 currentLeadershipEpoch() const override;
 
+    void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
+
     bool hasLeaderElection() const override;
 
     /// Guard called by write paths immediately BEFORE the first irreversible rename that publishes

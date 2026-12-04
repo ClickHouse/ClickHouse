@@ -165,8 +165,11 @@ void MergePlainMergeTreeTask::finish()
 
     /// Also arm the publish fence: `transaction.commit` then re-checks the same epoch (a lease
     /// lost and reacquired between the rename and the commit would pass a plain leadership
-    /// check) and renames the published part back if the check fails, so a failed commit does
-    /// not leave the covering part on shared storage for the next leader to activate.
+    /// check). If the check fails, the merged part is not activated by this leadership epoch.
+    /// It is not renamed back either: it holds the rows of its source parts, and a rename back
+    /// that reaches the storage late could take it away from a leader that has adopted it and
+    /// removed the sources. It stays published, and this node gives up the epoch, so that the
+    /// next takeover loads it from the storage (see `Transaction::undoPublishedRenames`).
     if (storage.hasLeaderElection())
         transaction.setPublishFenceEpoch(admission_epoch);
 

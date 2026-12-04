@@ -437,7 +437,8 @@ public:
         /// lease lost — or lost and reacquired — between the renames and the commit cannot leave
         /// parts of a failed operation visible to the next leader. Direct renames done outside
         /// `renameParts` (insert/merge/mutation with `rename_in_transaction = false`) join the
-        /// same undo journal in `preparePartForCommit`.
+        /// same undo journal in `preparePartForCommit`. What is not renamed back, and why, is
+        /// described at `undoPublishedRenames`.
         void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
 
         /// Run the commit-time leadership checks (the armed publish fence, or the plain
@@ -450,7 +451,14 @@ public:
         /// commits unable to fail independently on the leadership fence, and a failure here is
         /// still undone for the whole command (each transaction undoes its own published
         /// renames, and the caller rolls both of them back).
-        void validateCommitPreconditions();
+        ///
+        /// A two-table operation passes `undo_published_renames_on_failure = false` and undoes
+        /// both publishes itself: the order matters there. The side that retires rows (the empty
+        /// covering parts of the source) has to be undone first, and the side that holds the copy
+        /// of the rows keeps it if the first one could not retract. A transaction that undid its
+        /// own copy right here, before the outcome of the other side is known, could leave the
+        /// rows in neither table.
+        void validateCommitPreconditions(bool undo_published_renames_on_failure = true);
 
         /// Run every step of `commit` that can throw, and stop right before the `noexcept`
         /// bookkeeping that makes the parts active. After this returns, `commit` cannot fail.
@@ -472,6 +480,10 @@ public:
         /// not stay visible under persistent names on shared storage either. Only does anything
         /// when the publish fence is armed (`leader_election`); a no-op otherwise. Best effort:
         /// failures are logged, not thrown, so the original rejection reaches the client.
+        ///
+        /// Not every publish is taken back. The parts are left in place when this node no longer
+        /// holds the lease of the epoch of the publish, and always when a published part with data
+        /// replaces other parts (the result of a merge or of a mutation): see the definition.
         void undoPublishedRenames();
 
         /// Leave every part still published by `renameParts` in place, as `undoPublishedRenames` does
@@ -484,6 +496,12 @@ public:
         /// Whether `undoPublishedRenames` or `abandonPublishedRenames` left some published parts in
         /// place. Valid until the transaction is cleared (by a rollback or commit).
         [[nodiscard]] bool hasAbandonedPublishedParts() const { return published_renames_abandoned && !published_parts_pending_commit.empty(); }
+        /// Whether another leader may have adopted a part that this transaction published: some published
+        /// parts were left in place, or a part was renamed back by a request that returned only after this
+        /// node had lost the lease of the epoch of the publish, so the request may have reached the storage
+        /// after the adoption. The other side of a two-table operation must then keep its publish.
+        /// Valid until the transaction is cleared.
+        [[nodiscard]] bool publishMayHaveBeenAdopted() const { return hasAbandonedPublishedParts() || retraction_outlived_lease; }
         [[nodiscard]] MutableDataPartsVector getAbandonedPublishedParts() const;
         /// Whether the part is one of them. Unlike building the list, it allocates nothing.
         [[nodiscard]] bool isAbandonedPublishedPart(const MutableDataPartPtr & part) const;
@@ -544,6 +562,14 @@ public:
         /// the rollback removes them from the working set without touching their directories.
         /// It is a flag and not a second list, so that recording the decision cannot fail.
         bool published_renames_abandoned = false;
+
+        /// Set under `leader_election` when a part with data that replaces other parts (the result of a
+        /// merge or of a mutation) is added: its publish is never taken back, see `undoPublishedRenames`.
+        bool publish_replaces_parts = false;
+
+        /// Set by `undoPublishedRenames` when a rename back returned after this node had lost the lease of
+        /// the epoch of the publish, see `publishMayHaveBeenAdopted`.
+        bool retraction_outlived_lease = false;
 
         void abandonPublishedParts(std::string_view reason) noexcept;
     };
@@ -998,6 +1024,14 @@ public:
     /// taken again, the names may belong to what another leader has written. Always true without `leader_election`,
     /// where the epoch is 0.
     bool holdsLeaseOfEpoch(UInt64 epoch) const;
+
+    /// A failed operation of the leadership epoch `epoch` left on the shared storage parts that this server no
+    /// longer has in memory (see `Transaction::undoPublishedRenames`). The server must not go on as the leader of
+    /// that epoch with a set of parts that differs from the storage: it stops writing at once, and the takeover
+    /// that follows reads the parts from the storage again. Does not wait for anything, so that it can be called
+    /// from a background operation of the table. A no-op for every engine but `StorageMergeTree` with
+    /// `leader_election`.
+    virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
 
     /// Whether this table coordinates writes via `leader_election`. Write paths that publish
     /// parts outside `Transaction::renameParts` (insert, merge, mutation) use it to decide

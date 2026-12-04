@@ -148,6 +148,35 @@ void MergeTreeLeaderElection::relinquishLeadership()
     demoteToFollower("after a write-side state reconciliation failure");
 }
 
+void MergeTreeLeaderElection::stepDownFromEpoch(UInt64 epoch) noexcept
+{
+    /// The newest epoch is kept: a late request of an operation of an earlier epoch must not replace it.
+    UInt64 requested = step_down_epoch.load(std::memory_order_acquire);
+    while (requested < epoch)
+    {
+        if (step_down_epoch.compare_exchange_weak(requested, epoch, std::memory_order_acq_rel))
+            break;
+    }
+
+    /// Writes are refused from this moment (see `isLeader`). The transition itself waits for the background
+    /// operations of the table, so it is left to the heartbeat task: run it now instead of at the next heartbeat.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task for a requested step-down");
+    }
+}
+
+bool MergeTreeLeaderElection::isStepDownRequested() const
+{
+    const UInt64 requested = step_down_epoch.load(std::memory_order_acquire);
+    return requested != 0 && requested == leadership_epoch.load(std::memory_order_acquire);
+}
+
 void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
 {
     std::lock_guard lock(leadership_change_mutex);
@@ -177,6 +206,11 @@ void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
 bool MergeTreeLeaderElection::isLeader() const
 {
     if (leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower)
+        return false;
+
+    /// This leadership epoch was asked to end (`stepDownFromEpoch`). The heartbeat task publishes `Follower`,
+    /// but nothing may be written from the moment of the request.
+    if (isStepDownRequested())
         return false;
 
     /// Protect against stalled heartbeat thread: if the last successful renewal
@@ -245,6 +279,12 @@ void MergeTreeLeaderElection::run()
 
     try
     {
+        /// See `stepDownFromEpoch`. The lease still carries the id of this node, and it is not renewed below
+        /// once the node is a follower: it expires, and the takeover that follows, by this node or by another
+        /// one, reads the parts from the shared storage again.
+        if (isStepDownRequested())
+            demoteToFollower("because a failed operation left its published parts on the shared storage");
+
         bool became_leader = false;
         /// Whether the successful write (if any) was a renewal of an already-held lease
         /// or a takeover of a missing/expired lease. Used to attribute the operation

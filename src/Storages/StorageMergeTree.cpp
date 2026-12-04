@@ -6665,9 +6665,13 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                 /// the destination while it is still present in the source, even though the
                 /// command returns an exception. Preparing both sides here makes the commits
                 /// below unable to fail at all, and a failure of either preparation is undone for
-                /// the whole command by the handler below.
-                dest_transaction.validateCommitPreconditions();
-                src_transaction.validateCommitPreconditions();
+                /// the whole command by the handler below. A rejected side does not undo its own
+                /// publish here: the handler undoes the source first, and the destination keeps
+                /// its copy of the rows if the source could not retract. If the destination
+                /// renamed its copy back right away, a source that has lost its lease would leave
+                /// its empty covering parts to the next leader, and the rows in neither table.
+                dest_transaction.validateCommitPreconditions(/*undo_published_renames_on_failure=*/ false);
+                src_transaction.validateCommitPreconditions(/*undo_published_renames_on_failure=*/ false);
 
                 /// Both leadership fences have passed; now run the rest of the throw-capable
                 /// commit work of both sides, still before either of them is finalized.
@@ -6709,9 +6713,13 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                     /// covering parts (the source lease was lost, and a successor may adopt them and
                     /// remove the covered source parts), the moved rows survive only in the
                     /// destination copy, so it must stay published too, even though the destination
-                    /// lease is still held. The same holds when the source undo fails. The
-                    /// destination copy then becomes visible when the destination table loads its
-                    /// parts again (a restart or a takeover); a duplicate is preferable to a loss.
+                    /// lease is still held. The same holds when the source undo fails, and when a
+                    /// rename back of the source returned only after the source lease was lost: it
+                    /// may have reached the storage after the successor had adopted the empty part
+                    /// and removed the parts that it covers (`publishMayHaveBeenAdopted`). The
+                    /// destination then gives up its leadership epoch, and its copy becomes visible
+                    /// when the next takeover of the destination table loads the parts from the
+                    /// storage; a duplicate is preferable to a loss.
                     try
                     {
                         src_transaction.undoPublishedRenames();
@@ -6722,7 +6730,7 @@ void StorageMergeTree::movePartitionToTable(const StoragePtr & dest_table, const
                         throw;
                     }
 
-                    if (src_transaction.hasAbandonedPublishedParts())
+                    if (src_transaction.publishMayHaveBeenAdopted())
                         dest_transaction.abandonPublishedRenames();
                     else
                         dest_transaction.undoPublishedRenames();
@@ -7442,6 +7450,12 @@ bool StorageMergeTree::canRunDestructiveCleanup() const
 UInt64 StorageMergeTree::currentLeadershipEpoch() const
 {
     return leader_election_ptr ? leader_election_ptr->leadershipEpoch() : 0;
+}
+
+void StorageMergeTree::stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept
+{
+    if (leader_election_ptr)
+        leader_election_ptr->stepDownFromEpoch(epoch);
 }
 
 bool StorageMergeTree::hasLeaderElection() const

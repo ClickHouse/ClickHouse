@@ -101,6 +101,14 @@ public:
     /// path rebuilds all write-side state before this or another replica serves writes again.
     void relinquishLeadership();
 
+    /// The same for a caller that must not wait for the background operations of the table, because it may be one
+    /// of them: an operation that failed and had to leave its published parts on the shared storage, so that the
+    /// parts of this node no longer match the storage (see `MergeTreeData::Transaction::undoPublishedRenames`).
+    /// `isLeader` is false in the given leadership epoch from this call on, and the heartbeat task does the
+    /// transition to a follower. A request for an epoch that is already over does nothing: the takeover that
+    /// ended it has read the parts from the storage.
+    void stepDownFromEpoch(UInt64 epoch) noexcept;
+
     /// Returns true if this instance currently holds the leader lease
     /// and the heartbeat thread has renewed it recently enough.
     /// Normally the freshness threshold is `2 * heartbeat_interval`, which protects against
@@ -280,6 +288,13 @@ private:
     /// Incremented under `leadership_change_mutex` on every follower -> leader transition.
     /// See `leadershipEpoch`.
     std::atomic<UInt64> leadership_epoch{0};
+
+    /// The newest leadership epoch that `stepDownFromEpoch` asked to end, or 0 if there was no such request
+    /// (the epochs of a leader start from 1).
+    std::atomic<UInt64> step_down_epoch{0};
+
+    /// Whether the current leadership epoch was asked to end.
+    bool isStepDownRequested() const;
 
     /// True while the heartbeat task is synchronously executing the takeover-sync
     /// callback (`on_leadership_change(true)`). Set via `TakeoverSyncScope`.

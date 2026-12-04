@@ -166,9 +166,10 @@ bool MutatePlainMergeTreeTask::executeStep()
                     storage.assertWritableLeaderAtEpoch(admission_epoch);
 
                     /// Also arm the publish fence: `transaction.commit` then re-checks the same
-                    /// epoch and renames the published part back if the check fails, so a failed
-                    /// commit does not leave the mutation result on shared storage for the next
-                    /// leader to activate.
+                    /// epoch. If the check fails, the mutation result is not activated by this
+                    /// leadership epoch, but it is not renamed back either: it stays published,
+                    /// and this node gives up the epoch, so that the next takeover loads it from
+                    /// the storage (see `Transaction::undoPublishedRenames`).
                     if (storage.hasLeaderElection())
                         transaction.setPublishFenceEpoch(admission_epoch);
 
