@@ -767,9 +767,9 @@ HudiMetadata::HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorag
 Strings HudiMetadata::getDataFiles(const ActionsDAG *, const ContextPtr & local_context) const
 {
     std::lock_guard lock(data_files_mutex);
-    if (data_files.empty())
+    if (!data_files)
         data_files = getDataFilesImpl(local_context);
-    return data_files;
+    return *data_files;
 }
 
 void HudiMetadata::pauseBeforeIterate()
@@ -780,7 +780,7 @@ void HudiMetadata::pauseBeforeIterate()
 Strings HudiMetadata::getDataFilesIfListed() const
 {
     std::lock_guard lock(data_files_mutex);
-    return data_files;
+    return data_files.value_or(Strings{});
 }
 
 ObjectIterator HudiMetadata::iterate(
