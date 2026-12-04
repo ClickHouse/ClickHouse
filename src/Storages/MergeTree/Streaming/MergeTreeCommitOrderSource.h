@@ -85,6 +85,8 @@ private:
     /// Whether the cursor of the bounded read was reported to the query, see `surfaceFinalCursor`.
     /// It is read by `onUpdatePorts`, which is called from another thread.
     std::atomic<bool> final_cursor_surfaced = false;
+    /// The identity of the table recorded in the cursor that the read reports, see `getStreamingCursorTableID`.
+    Int64 table_id = 0;
     /// A bounded read for an incremental refresh is pending until it reports its cursor or finishes.
     StreamingCursor::PendingReport pending_report;
 

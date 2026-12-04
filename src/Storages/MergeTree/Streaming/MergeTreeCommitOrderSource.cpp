@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 
@@ -69,7 +70,15 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     , log(getLogger(fmt::format("MergeTreeCommitOrderSource::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
 {
-    if (!stream_settings.subscribe_for_updates)
+    /// A cursor reported by a read for an incremental refresh records the table it belongs to.
+    const bool reports_cursor = !stream_settings.subscribe_for_updates && reading_context.context->getStreamingCursor();
+    if (reports_cursor || (stream_settings.cursor && stream_settings.cursor->hasValue(STREAMING_CURSOR_TABLE_ID_KEY)))
+    {
+        table_id = getStreamingCursorTableID(storage_);
+        checkStreamingCursorTableID(stream_settings.cursor, table_id, storage_.getStorageID());
+    }
+
+    if (reports_cursor)
         pending_report = StreamingCursor::PendingReport(reading_context.context->getStreamingCursor());
 }
 
@@ -237,7 +246,7 @@ void MergeTreeCommitOrderSource::surfaceFinalCursor()
         return;
 
     final_cursor_surfaced = true;
-    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors()));
+    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors(), table_id));
     pending_report.finish();
 }
 
