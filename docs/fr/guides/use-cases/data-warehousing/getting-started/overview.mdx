@@ -234,7 +234,7 @@ ClickHouse propose trois façons de lire des formats de table ouverts : les fonc
     Écrire les résultats agrégés :
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ ClickHouse propose trois façons de lire des formats de table ouverts : les fonc
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      Dans les versions 25.7 à 26.1, le paramètre s’appelle `allow_experimental_insert_into_iceberg`.
+    </Note>
 
     La table Iceberg obtenue peut être lue par tout moteur compatible avec Iceberg.
 

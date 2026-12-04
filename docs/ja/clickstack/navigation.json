@@ -360,6 +360,7 @@
           "group": "Onboarding guides",
           "hidden": true,
           "pages": [
+            "ja/clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
             "ja/clickstack/managed-onboarding/instrument-application-serverless",
             "ja/clickstack/managed-onboarding/instrument-application",
             "ja/clickstack/managed-onboarding/managed-getting-started",

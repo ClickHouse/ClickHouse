@@ -58,6 +58,20 @@ Cette même syntaxe de recherche est également utilisée pour filtrer les évé
   jusqu’à maintenant.
 * L’intervalle de temps sera toujours converti en intervalle de temps interprété lors de la recherche, afin de faciliter le débogage des requêtes temporelles.
 * Vous pouvez également sélectionner une barre de l’histogramme pour zoomer sur un intervalle de temps spécifique.
+* Dans la recherche et les tableaux de bord, les heures sont affichées et saisies selon le time zone défini dans **User preferences → Time zone**.
+* Pour utiliser un autre time zone sur une seule page, sélectionnez-le sous **Time zone** dans le sélecteur de période.
+* Lorsque l’option **Plages de suivi en temps réel** est activée dans le sélecteur de période, le suivi en temps réel peut démarrer à partir de n’importe quel préréglage, jusqu’à **Last 6 hours**.
+
+### Histogramme {#histogram}
+
+L&#39;histogramme situé au-dessus des résultats affiche le volume d&#39;événements au fil du temps.
+
+Pour ventiler ce volume, utilisez le contrôle **Regrouper Par** situé au-dessus de l&#39;histogramme :
+
+* **Champs** : sélectionnez un ou plusieurs champs de type chaîne, y compris les clés des colonnes `Map` telles que `LogAttributes`.
+* **SQL** : saisissez une expression SQL pour un champ qui ne figure pas dans la liste ou pour une valeur calculée.
+
+Cliquez sur **Appliquer** pour mettre à jour l&#39;histogramme. Pour supprimer le regroupement, cliquez sur **Effacer**, puis sur **Appliquer**. **Rétablir la valeur par défaut** rétablit le regroupement par défaut de la source.
 
 <div id="sql-syntax">
   ### Syntaxe de recherche SQL {#sql-syntax}

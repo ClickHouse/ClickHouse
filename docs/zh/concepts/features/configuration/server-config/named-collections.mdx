@@ -11,7 +11,7 @@ doc_type: 'reference'
 字典、表、表函数和对象存储。
 
 <Note>
-  可以在部分 ClickHouse Cloud 服务上启用通过 DDL 创建的命名集合。请联系 Support 确认可用性。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
+  通过 DDL 创建的命名集合目前在 ClickHouse Cloud 中处于私有预览阶段。请联系 Support 为您的服务启用该功能。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
 
   ClickHouse Cloud 备份目前尚不支持命名集合，因此恢复使用了命名集合的表或字典会失败。如需恢复备份，请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility#named-collections) 了解处理方法。
 </Note>
@@ -24,7 +24,7 @@ ClickHouse 启动时生效。它们可以简化对象的创建，并向
 函数、表引擎、数据库等的参数名称匹配。下面的示例中，
 每种类型都链接到了对应的参数列表。
 
-要覆盖配置命名集合中存储的参数，必须对该集合拥有 `SHOW NAMED COLLECTIONS SECRETS` 特权，即使该参数已标记为 `OVERRIDABLE` 也不例外。在 SQL 中标记为 `NOT OVERRIDABLE` 或在 XML 中标记为 `overridable="false"` 的键无法被覆盖配置。添加集合中未存储的参数则无需此额外特权。使用别名 (例如 `host` 的别名 `addresses_expr`) 同样视为覆盖配置已存储的参数。
+要覆盖配置命名集合中存储的参数，必须对该集合拥有 `SHOW NAMED COLLECTIONS SECRETS` 特权，即使该参数已标记为 `OVERRIDABLE` 也不例外。在 SQL 中标记为 `NOT OVERRIDABLE` 或在 XML 中标记为 `overridable="false"` 的键无法被覆盖。添加集合中未存储的参数则无需此额外特权。使用别名 (例如 `host` 的别名 `addresses_expr`) 同样视为覆盖配置已存储的参数。
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;

@@ -117,7 +117,7 @@ import CloudUnsupportedFeatures from '/snippets/ar/_cloud_unsupported_features.m
 
 ### المجموعات المسماة {#named-collections}
 
-يمكن تمكين [المجموعات المسماة](/ar/concepts/features/configuration/server-config/named-collections) التي أُنشئت باستخدام DDL في بعض خدمات ClickHouse Cloud. تواصل مع فريق الدعم لتأكيد التوافر. لا تتوفر المجموعات المسماة المُعرَّفة في ملفات التكوين لأن المستخدمين لا يمكنهم تعديل ملفات تكوين الخادم في ClickHouse Cloud.
+تتوفر [المجموعات المسماة](/ar/concepts/features/configuration/server-config/named-collections) التي أُنشئت باستخدام DDL في مرحلة المعاينة الخاصة في ClickHouse Cloud. تواصل مع فريق الدعم لتمكينها في خدمتك. لا تتوفر المجموعات المسماة المُعرَّفة في ملفات التكوين لأن المستخدمين لا يمكنهم تعديل ملفات تكوين الخادم في ClickHouse Cloud.
 
 لا تدعم النسخ الاحتياطية المجموعات المسماة حتى الآن، لذا ستفشل استعادة أي نسخة احتياطية تحتوي على جداول أو قواميس تستخدمها. للتحقق مما إذا كانت خدمتك تستخدم مجموعات مسماة، نفّذ `SELECT name FROM system.named_collections` بصفتك مستخدمًا يملك امتياز `SHOW NAMED COLLECTIONS`. إذا أعاد الاستعلام أي صفوف، فتواصل مع فريق الدعم لاستعادة النسخة الاحتياطية. ستُحَل هذه المشكلة في ClickHouse 26.12.
 

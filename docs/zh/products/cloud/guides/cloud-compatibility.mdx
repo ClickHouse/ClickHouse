@@ -117,7 +117,7 @@ SQL 用户自定义函数和可执行用户自定义函数现已在 ClickHouse C
 
 ### 命名集合 {#named-collections}
 
-部分 ClickHouse Cloud 服务支持启用通过 DDL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)。请联系技术支持确认可用性。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
+通过 DDL 创建的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)目前在 ClickHouse Cloud 中处于私有预览阶段。请联系技术支持为您的服务启用该功能。由于用户无法修改 ClickHouse Cloud 中的服务器配置文件，因此无法使用在配置文件中定义的命名集合。
 
 备份目前尚不支持命名集合。如果备份中的表或字典使用了命名集合，恢复该备份将会失败。要检查您的服务是否使用了命名集合，请以拥有 `SHOW NAMED COLLECTIONS` 特权的用户身份运行 `SELECT name FROM system.named_collections`。如果查询返回了任何行，请联系技术支持恢复备份。此问题将在 ClickHouse 26.12 中修复。
 

@@ -234,7 +234,7 @@ doc_type: 'guide'
     اكتب النتائج المجمَّعة:
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ doc_type: 'guide'
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      في الإصدارات من 25.7 إلى 26.1، يحمل الإعداد الاسم `allow_experimental_insert_into_iceberg`.
+    </Note>
 
     يمكن لأي محرّك متوافق مع Iceberg قراءة جدول Iceberg الناتج.
 

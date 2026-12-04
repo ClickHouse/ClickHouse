@@ -117,7 +117,7 @@ SQL ユーザー定義関数と実行可能ユーザー定義関数は、ClickHo
 
 ### 名前付きコレクション {#named-collections}
 
-DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、一部の ClickHouse Cloud サービスで有効にできます。利用可否についてはサポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
+DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、ClickHouse Cloud でプライベートプレビューとして提供されています。サービスで有効にするには、サポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
 
 バックアップは現時点で名前付きコレクションに対応していないため、名前付きコレクションを使用するテーブルやDictionaryを含むバックアップは復元に失敗します。サービスで名前付きコレクションが使用されているかどうかを確認するには、`SHOW NAMED COLLECTIONS` 権限を持つユーザーとして `SELECT name FROM system.named_collections` を実行してください。行が返された場合、バックアップの復元についてはサポートにお問い合わせください。この問題は ClickHouse 26.12 で解決される予定です。
 

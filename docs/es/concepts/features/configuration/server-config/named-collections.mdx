@@ -8,12 +8,12 @@ doc_type: 'reference'
 
 Las colecciones con nombre ofrecen una forma de almacenar colecciones de pares clave-valor para
 configurar integraciones con fuentes externas. Puede usar colecciones con nombre con
-diccionarios, tablas, funciones de tabla y almacenamiento de objetos.
+diccionarios, tables, funciones de table y almacenamiento de objetos.
 
 <Note>
-  Las colecciones con nombre creadas mediante DDL pueden habilitarse en determinados servicios de ClickHouse Cloud. Póngase en contacto con Support para confirmar la disponibilidad. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
+  Las colecciones con nombre creadas mediante DDL están en vista previa privada en ClickHouse Cloud. Póngase en contacto con Support para habilitarlas en su servicio. Las colecciones con nombre definidas en archivos de configuración no están disponibles porque los usuarios no pueden modificar los archivos de configuración del servidor en ClickHouse Cloud.
 
-  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tablas o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
+  Las copias de seguridad de ClickHouse Cloud aún no admiten colecciones con nombre, por lo que la restauración de tables o diccionarios que las utilizan falla. Consulte [compatibilidad de Cloud](/es/products/cloud/guides/cloud-compatibility#named-collections) para saber qué hacer si necesita restaurar una copia de seguridad.
 </Note>
 
 Las colecciones con nombre pueden configurarse mediante DDL o en archivos de configuración, y se aplican
@@ -21,7 +21,7 @@ cuando se inicia ClickHouse. Simplifican la creación de objetos y permiten ocul
 a usuarios sin acceso administrativo.
 
 Las claves de una colección con nombre deben coincidir con los nombres de los parámetros de la
-función, el motor de tabla, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
+función, el motor de table, la base de datos, etc. correspondientes. En los ejemplos de abajo, se
 enlaza la lista de parámetros para cada tipo.
 
 Para sobrescribir un parámetro almacenado en una colección con nombre se requiere el privilegio `SHOW NAMED COLLECTIONS SECRETS` sobre esa colección, incluso cuando el parámetro está marcado como `OVERRIDABLE`. Las claves marcadas como `NOT OVERRIDABLE` en SQL o con `overridable="false"` en XML no pueden sobrescribirse. Añadir un parámetro que la colección no almacena no requiere este privilegio adicional. Los alias, como `addresses_expr` para `host`, cuentan como sobrescrituras del parámetro almacenado.

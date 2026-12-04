@@ -60,6 +60,20 @@ Esta misma sintaxis de búsqueda también se utiliza para filtrar eventos en Das
 * Al realizar la búsqueda, el rango de tiempo siempre se convertirá en el rango de tiempo interpretado para
   facilitar la depuración de las consultas de tiempo.
 * También puedes resaltar una barra del histograma para ampliar un rango de tiempo específico.
+* Las horas en la búsqueda y en los dashboards se muestran e introducen en la zona horaria configurada en **User preferences → Zona horaria**.
+* Para usar otra zona horaria solo en una página concreta, selecciónala en **Zona horaria** dentro del selector de tiempo.
+* Con **Live tail ranges** activado en el selector de tiempo, el seguimiento en tiempo real puede comenzar desde cualquier preajuste hasta **Last 6 hours**.
+
+### Histograma {#histogram}
+
+El histograma situado sobre los resultados muestra el volumen de eventos a lo largo del tiempo.
+
+Para desglosar el volumen, utilice el control **Agrupar Por** situado sobre el histograma:
+
+* **Campos**: seleccione uno o varios campos de cadena, incluidas las claves de las columnas `Map`, como `LogAttributes`.
+* **SQL**: introduzca una expresión SQL para un campo que no aparezca en la lista o para un valor calculado.
+
+Haga clic en **Aplicar** para actualizar el histograma. Para quitar la agrupación, haga clic en **Borrar** y, a continuación, en **Aplicar**. **Restablecer valores predeterminados** restaura la agrupación predeterminada de la fuente.
 
 <div id="sql-syntax">
   ### Sintaxis de búsqueda SQL {#sql-syntax}

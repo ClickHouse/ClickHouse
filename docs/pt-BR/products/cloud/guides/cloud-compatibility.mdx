@@ -117,7 +117,7 @@ Os recursos experimentais são desativados nos serviços do ClickHouse Cloud par
 
 ### Coleções nomeadas {#named-collections}
 
-[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL podem ser habilitadas em determinados serviços do ClickHouse Cloud. Entre em contato com o Suporte para confirmar a disponibilidade. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
+[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL estão em prévia privada no ClickHouse Cloud. Entre em contato com o Suporte para habilitá-las no seu serviço. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
 
 Os backups ainda não oferecem suporte a coleções nomeadas; por isso, a restauração de um backup com tabelas ou dicionários que as utilizem falhará. Para verificar se o seu serviço usa coleções nomeadas, execute `SELECT name FROM system.named_collections` com um usuário que tenha o privilégio `SHOW NAMED COLLECTIONS`. Se a consulta retornar alguma linha, entre em contato com o Suporte para restaurar o backup. Isso será resolvido no ClickHouse 26.12.
 

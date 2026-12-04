@@ -234,7 +234,7 @@ ClickHouse предлагает три способа читать открыт�
     Запишите агрегированные результаты:
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ ClickHouse предлагает три способа читать открыт�
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      В версиях с 25.7 по 26.1 эта настройка называется `allow_experimental_insert_into_iceberg`.
+    </Note>
 
     Получившаяся таблица Iceberg может читаться любым движком, совместимым с Iceberg.
 

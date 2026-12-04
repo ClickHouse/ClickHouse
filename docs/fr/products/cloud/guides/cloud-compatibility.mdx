@@ -117,9 +117,9 @@ Les fonctionnalités expérimentales sont désactivées dans les services ClickH
 
 ### Collections nommées {#named-collections}
 
-Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées avec DDL peuvent être activées sur certains services ClickHouse Cloud. Contactez l’Assistance pour confirmer leur disponibilité. Les collections nommées définies dans des fichiers de configuration ne sont pas disponibles, car les utilisateurs ne peuvent pas modifier les fichiers de configuration du serveur dans ClickHouse Cloud.
+Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées avec DDL sont en aperçu privé dans ClickHouse Cloud. Contactez l’Assistance pour les activer sur votre service. Les collections nommées définies dans des fichiers de configuration ne sont pas disponibles, car les utilisateurs ne peuvent pas modifier les fichiers de configuration du serveur dans ClickHouse Cloud.
 
-Les sauvegardes ne prennent pas encore en charge les collections nommées : la restauration d’une sauvegarde contenant des tables ou des dictionnaires qui en utilisent échouera donc. Pour vérifier si votre service utilise des collections nommées, exécutez `SELECT name FROM system.named_collections` en tant qu’utilisateur disposant du privilège `SHOW NAMED COLLECTIONS`. Si la requête renvoie des lignes, contactez l’Assistance pour restaurer une sauvegarde. Ce problème sera résolu dans ClickHouse 26.12.
+Les sauvegardes ne prennent pas encore en charge les collections nommées : la restauration d’une sauvegarde contenant des tables ou des dictionnaires qui en utilisent échouera donc. Pour vérifier si votre service utilise des collections nommées, exécutez `SELECT name FROM system.named_collections` en tant qu’utilisateur disposant du privilège `SHOW NAMED COLLECTIONS`. Si la requête renvoie des lignes, contactez l’Assistance pour restaurer une sauvegarde. Ce problème sera résolu dans ClickHouse 26.12.
 
 ## Valeurs par défaut et considérations opérationnelles {#operational-defaults-and-considerations}
 
