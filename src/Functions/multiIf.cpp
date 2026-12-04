@@ -473,8 +473,7 @@ public:
 
         if (!unconverted_sources.empty())
         {
-            PaddedPODArray<UInt32> branch_of_row(input_rows_count, static_cast<UInt32>(instructions.size()));
-            calculateInserts(instructions, input_rows_count, branch_of_row);
+            const auto branch_of_row = calculateBranchOfRows(instructions, input_rows_count);
             for (const auto & [instruction_index, source_col] : unconverted_sources)
             {
                 IColumn::Filter selected(input_rows_count);
@@ -658,6 +657,40 @@ private:
                 }
             }
         }
+    }
+
+    /// The number of the instruction that gives the result of each row: the first one whose condition holds.
+    /// It is `instructions.size()` in a row where no condition holds. Like `calculateInserts`, but for any number of instructions.
+    static PaddedPODArray<UInt32> calculateBranchOfRows(const VectorWithMemoryTracking<Instruction> & instructions, size_t rows)
+    {
+        PaddedPODArray<UInt32> branch_of_row(rows, static_cast<UInt32>(instructions.size()));
+        /// From the last instruction to the first: an earlier instruction overwrites a later one.
+        for (size_t i = instructions.size(); i-- > 0;)
+        {
+            const auto & instruction = instructions[i];
+            if (instruction.condition_always_true)
+            {
+                for (size_t row = 0; row < rows; ++row)
+                    branch_of_row[row] = static_cast<UInt32>(i);
+            }
+            else if (!instruction.condition_is_nullable)
+            {
+                const auto & cond_data = assert_cast<const ColumnUInt8 &>(*instruction.condition).getData();
+                for (size_t row = 0; row < rows; ++row)
+                    if (cond_data[row])
+                        branch_of_row[row] = static_cast<UInt32>(i);
+            }
+            else
+            {
+                const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
+                const auto & condition_nested_data = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn()).getData();
+                const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                for (size_t row = 0; row < rows; ++row)
+                    if (!condition_null_map[row] && condition_nested_data[row])
+                        branch_of_row[row] = static_cast<UInt32>(i);
+            }
+        }
+        return branch_of_row;
     }
 
     /// We should read source from which instruction on each row?

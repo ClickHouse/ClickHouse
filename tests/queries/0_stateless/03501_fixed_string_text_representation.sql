@@ -486,3 +486,4 @@ SELECT CASE WHEN s = '6162' THEN CAST('6162' AS FixedString(2, 'Hex')) ELSE lowe
 SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364']) AS s) SETTINGS short_circuit_function_evaluation = 'disable';
 SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', 'zz']) AS s); -- { serverError INCORRECT_DATA }
 SELECT multiIf(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), s = '6364', CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364', 'zz']) AS s); -- { serverError INCORRECT_DATA }
+SELECT multiIf(c, CAST('6162' AS FixedString(2, 'Hex')), c2, CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM VALUES('c Nullable(UInt8), c2 UInt8, s String', (1, 0, 'x'), (NULL, 1, 'y'), (NULL, 0, '6364'), (0, 0, '6465'));
