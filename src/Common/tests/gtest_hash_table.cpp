@@ -1142,7 +1142,7 @@ struct DenseKeysMap : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, Hash,
         for (UInt64 key : keys)
         {
             const size_t cells = this->getBufferSizeInCells();
-            (*this)[key] = key * 10;
+            (*this)[key] = common::mulIgnoreOverflow(key, 10);
             growths += this->getBufferSizeInCells() != cells;
         }
         return growths;
@@ -1151,7 +1151,7 @@ struct DenseKeysMap : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, Hash,
     void insertKeys(const std::vector<UInt64> & keys)
     {
         for (UInt64 key : keys)
-            (*this)[key] = key * 10;
+            (*this)[key] = common::mulIgnoreOverflow(key, 10);
     }
 
     void checkKeys(const std::vector<UInt64> & keys) const
@@ -1161,7 +1161,7 @@ struct DenseKeysMap : HashTableWithInvariantsCheck<HashMap<UInt64, UInt64, Hash,
         {
             const auto * it = this->find(key);
             ASSERT_TRUE(it) << key;
-            ASSERT_EQ(it->getMapped(), key * 10);
+            ASSERT_EQ(it->getMapped(), common::mulIgnoreOverflow(key, 10));
         }
     }
 };
@@ -1232,7 +1232,7 @@ TEST(HashTableRobinHood, DenseKeysLeaveWhenFar)
     size_t left_at = 0;
     for (UInt64 key : randomKeys(3000))
     {
-        map[key] = key * 10;
+        map[key] = common::mulIgnoreOverflow(key, 10);
         keys.push_back(key);
         if (!left_at && !map.isRobinHoodMode())
             left_at = map.size();
