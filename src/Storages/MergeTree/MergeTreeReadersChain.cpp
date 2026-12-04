@@ -529,7 +529,14 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     /// it, rejected every surviving row, and no synthesized dynamic filter contaminated it (which would mean
     /// the user predicate alone cannot be shown to empty the granule).
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
+    {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
+        const size_t mark = *prewhere_pending_mark;
+        if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
+            ++prewhere_dropped_marks.back().end;
+        else
+            prewhere_dropped_marks.emplace_back(mark, mark + 1);
+    }
 
     prewhere_pending_mark.reset();
     prewhere_pending_read = false;

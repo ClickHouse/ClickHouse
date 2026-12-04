@@ -216,6 +216,11 @@ private:
     /// applies; then PREWHERE results are not cached.
     std::optional<std::pair<UInt64, String>> prewhere_condition_for_query_condition_cache;
 
+    /// The PREWHERE holds a join runtime filter and the key above is the WHERE key of
+    /// `MergeTreeReaderSettings::query_condition_cache_key_for_runtime_filtered_prewhere`: record only the granules
+    /// the query conjuncts of the PREWHERE empty on their own.
+    bool prewhere_query_condition_cache_records_dropped_marks = false;
+
     /// Current task to read from.
     MergeTreeReadTaskPtr task;
     /// A result of getHeader(). A chunk which this header is returned from read().

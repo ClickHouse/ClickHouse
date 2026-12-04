@@ -533,6 +533,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         .unmatched_mark_ranges = readers.main->getMergeTreeReaderSettings().use_query_condition_cache
             ? read_result.computeUnmatchedMarkRanges()
             : MarkRanges{},
+        .prewhere_dropped_mark_ranges = readers_chain.takePrewhereDroppedMarks(),
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
         .num_read_bytes = num_read_bytes };
