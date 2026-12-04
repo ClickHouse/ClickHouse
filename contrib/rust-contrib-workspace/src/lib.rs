@@ -6,6 +6,8 @@ pub use _ch_rust_chdig;
 pub use _ch_rust_delta_kernel;
 #[cfg(feature = "lance")]
 pub use _ch_rust_lance;
+#[cfg(feature = "dwarf")]
+pub use _ch_rust_dwarf;
 #[cfg(feature = "pco")]
 pub use _ch_rust_pco;
 #[cfg(feature = "polyglot")]

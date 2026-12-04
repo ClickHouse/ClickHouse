@@ -815,6 +815,29 @@ def _resolve_workflow_start_time(env):
     return Utils.timestamp()
 
 
+def _store_change_diff(env):
+    """Publish the diff of the pull request under test for `Info.get_change_diff`.
+
+    A failure is a workflow warning: GitHub refuses to generate a very large diff,
+    and each job that reads the diff decides what to do without it."""
+    try:
+        if env.PR_NUMBER > 0:
+            change_diff = GH.get_change_diff(env.PR_NUMBER, head_sha=env.SHA)
+        else:
+            # The merge group commit is the PR merged onto the queue base, not the
+            # PR head, and a PR cannot change while it is queued (a push removes it
+            # from the queue). Store the PR's own diff.
+            change_diff = GH.get_change_diff(env.LINKED_PR_NUMBER)
+        Info().store_change_diff(change_diff)
+        print(
+            f"NOTE: Stored the change diff [{change_diff['merge_base_sha']}...{change_diff['head_sha']}]"
+        )
+    except Exception as e:
+        message = f"Failed to store the change diff: {e}"
+        print(f"WARNING: {message}")
+        env.add_workflow_warning(message)
+
+
 def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
     stop_watch = Utils.Stopwatch()
     # debug info
@@ -922,6 +945,12 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
                 print("PR draft state has been changed")
                 env.PR_IS_DRAFT = is_draft
             env.dump()
+
+    if workflow.ext.get("enable_change_diff") and (
+        env.PR_NUMBER > 0
+        or (env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE and env.LINKED_PR_NUMBER > 0)
+    ):
+        _store_change_diff(env)
 
     if workflow.enable_report:
         print("Push pending CI report")

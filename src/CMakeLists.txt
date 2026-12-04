@@ -155,6 +155,7 @@ add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
+add_headers_and_sources(clickhouse_common_io Common/Geometry)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
 add_headers_and_sources(clickhouse_common_io Common/Silk)
@@ -222,6 +223,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Iceberg)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/DeltaLake)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Paimon)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Lance)
+add_headers_and_sources(dbms Common/ColumnsHashing)
 add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
@@ -705,20 +707,12 @@ target_link_libraries(clickhouse_common_io
             Poco::Foundation
 )
 
-if (TARGET ch_contrib::libdeflate)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libdeflate)
-endif()
-
 if (TARGET ch_contrib::libfiu)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libfiu)
 endif()
 
 if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
-endif()
-
-if (TARGET ch_contrib::cpuid)
-    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::cpuid)
 endif()
 
 if (TARGET ch_contrib::crc32-vpmsum)
@@ -779,7 +773,6 @@ target_link_libraries(
         boost::system
         clickhouse_compression
         clickhouse_common_io
-        Poco::Redis
 )
 
 if (TARGET ch_contrib::jwt-cpp)
@@ -850,6 +843,14 @@ if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
 endif ()
 
+if (TARGET ch_rust::dwarf)
+    target_link_libraries(dbms PRIVATE ch_rust::dwarf)
+    set_source_files_properties(
+        Processors/Formats/Impl/DWARFBlockInputFormat.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/dwarf-cmake/include"
+    )
+endif ()
+
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
 target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
 
@@ -917,10 +918,6 @@ endif()
 
 if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
-endif()
-
-if (TARGET ch_contrib::bcrypt)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::bcrypt)
 endif()
 
 if (TARGET ch_contrib::msgpack)
@@ -1021,10 +1018,6 @@ if (TARGET ch_rust::vortex)
     target_link_libraries(clickhouse_common_io PRIVATE ch_rust::vortex)
     target_link_libraries(dbms PRIVATE ch_rust::vortex)
 endif ()
-
-if (TARGET ch_contrib::sha3iuf)
-    target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
-endif()
 
 if (TARGET ch_contrib::arrow_flight_proto)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
