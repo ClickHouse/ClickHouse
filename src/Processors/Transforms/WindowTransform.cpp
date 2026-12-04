@@ -165,7 +165,7 @@ WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output
         && params.window_description.frame.begin_type != WindowFrame::BoundaryType::Unbounded
         && std::ranges::any_of(aggregate_functions, [](const auto & slot) { return slot.function->recalculatesFrames(); });
     if (count_batch_frame_rows)
-        batch_frame_rows_next_check = batch_frame_rows_check_interval;
+        next_periodic_check = periodic_check_interval;
 }
 
 WindowTransform::~WindowTransform()
@@ -190,11 +190,14 @@ void WindowTransform::computeReadyRows()
     /// once its estimated work is large: otherwise a single batch with a moving frame (e.g.
     /// `quantileExact(x) OVER (ROWS BETWEEN 50000 PRECEDING AND CURRENT ROW)`, which recalculates the aggregate
     /// over the whole frame on each row) would keep running long after the processor is cancelled.
-    while (!isCancelledOrOuterCancelled())
+    /// Everything else is checked by `runPeriodicCheck`, every `periodic_check_interval` rows: any other per-row
+    /// work here is a measurable slowdown of cheap functions such as `count`.
+    while (!isCancelled())
     {
-        if (bounds.rows != 0
-            && (peers.current().location.block != batch_start.block
-                || (bounds.rows >= batch_frame_rows_next_check && updateBatchFrameRows())))
+        if (bounds.rows >= next_periodic_check && !runPeriodicCheck())
+            break;
+
+        if (bounds.rows != 0 && peers.current().location.block != batch_start.block)
             evaluateRowsBatch();
 
         if (peers.current().location == partition.bounds().end)
@@ -243,21 +246,40 @@ void WindowTransform::recordCurrentRowBounds()
     ++bounds.rows;
 }
 
+bool WindowTransform::runPeriodicCheck()
+{
+    if (outer_cancellation_flag && outer_cancellation_flag->load(std::memory_order_acquire))
+        return false;
+
+    next_periodic_check = bounds.rows + periodic_check_interval;
+    if (count_batch_frame_rows && updateBatchFrameRows())
+        evaluateRowsBatch();
+    return true;
+}
+
 bool WindowTransform::updateBatchFrameRows()
 {
     /// Mirrors `AggregateWindowFunctionRecalculate`: it adds the whole frame when the frame start moves,
-    /// and the rows the frame end advanced by otherwise.
-    for (Int64 row = batch_frame_rows_counted; row < bounds.rows; ++row)
+    /// and the rows the frame end advanced by otherwise. Locals, because the members could alias the bounds.
+    const Int64 rows = bounds.rows;
+    const Int64 * frame_starts = bounds.frame_start.data();
+    const Int64 * frame_ends = bounds.frame_end.data();
+    Int64 previous_start = previous_frame_start;
+    Int64 previous_end = previous_frame_end;
+    Int64 added = 0;
+    for (Int64 row = batch_frame_rows_counted; row < rows; ++row)
     {
-        const Int64 frame_start = bounds.frame_start[row];
-        const Int64 frame_end = bounds.frame_end[row];
-        const Int64 added_from = frame_start != previous_frame_start ? frame_start : previous_frame_end;
-        batch_frame_rows += std::max<Int64>(frame_end - added_from, 0);
-        previous_frame_start = frame_start;
-        previous_frame_end = frame_end;
+        const Int64 frame_start = frame_starts[row];
+        const Int64 frame_end = frame_ends[row];
+        const Int64 added_from = frame_start != previous_start ? frame_start : previous_end;
+        added += std::max<Int64>(frame_end - added_from, 0);
+        previous_start = frame_start;
+        previous_end = frame_end;
     }
-    batch_frame_rows_counted = bounds.rows;
-    batch_frame_rows_next_check = bounds.rows + batch_frame_rows_check_interval;
+    previous_frame_start = previous_start;
+    previous_frame_end = previous_end;
+    batch_frame_rows += added;
+    batch_frame_rows_counted = rows;
     return batch_frame_rows >= max_batch_frame_rows;
 }
 
@@ -283,8 +305,9 @@ void WindowTransform::evaluateRowsBatch()
         previous_frame_end = bounds.frame_end[bounds.rows - 1];
         batch_frame_rows = 0;
         batch_frame_rows_counted = 0;
-        batch_frame_rows_next_check = batch_frame_rows_check_interval;
     }
+    if (count_batch_frame_rows || outer_cancellation_flag)
+        next_periodic_check = periodic_check_interval;
 
     clearBounds(bounds);
 }
@@ -387,8 +410,9 @@ void WindowTransform::computeQueryResultPreview()
         /// a workload limited to one concurrent thread, forever).
         WindowTransform transform(
             inputs.front().getSharedHeader(), outputs.front().getSharedHeader(), params);
-        /// The executor cancels this transform only, so the one-shot one observes its flag in its per-row check.
+        /// The executor cancels this transform only, so the one-shot one observes its flag in its periodic check.
         transform.outer_cancellation_flag = &getCancellationFlag();
+        transform.next_periodic_check = periodic_check_interval;
         OutputPort source(inputs.front().getSharedHeader());
         InputPort sink(outputs.front().getSharedHeader());
         connect(source, transform.getInputs().front());
