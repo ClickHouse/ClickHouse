@@ -47,8 +47,10 @@ public:
     /// A short status line for the bare `?` command.
     [[nodiscard]] String status() const;
 
-    /// What answers the questions, e.g. `anthropic (claude-sonnet-4-5)`.
-    [[nodiscard]] String backend() const { return transport->description(); }
+    /// What answers the questions, e.g. `anthropic (claude-sonnet-4-5)`, for the user to read.
+    /// The name of the model may be one that the provider has listed, and the address comes from
+    /// a configuration or from the environment, so the text is made safe for a terminal.
+    [[nodiscard]] String backend() const { return AIAgentDisplay::sanitizeForTerminal(transport->description()); }
 
     [[nodiscard]] bool schemaAccessEnabled() const { return config.enable_schema_access; }
 

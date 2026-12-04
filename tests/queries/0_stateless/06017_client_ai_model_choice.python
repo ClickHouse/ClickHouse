@@ -19,6 +19,9 @@
 # - `? logout` forgets the saved provider also when another session has removed its file already.
 # - A model is not saved into a provider that another session has saved since, and it does not
 #   bring back a file that another session has removed.
+# - What a provider answers is not trusted with the terminal: the text of its error to the request
+#   for the models is printed without control characters, and a model with one in its name is not
+#   offered.
 #
 # The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
 # names that no real provider uses, so that the default model of the client is never among them.
@@ -111,6 +114,17 @@ NO_LIST = "/nolist"
 MANY = "/many"
 MANY_MODELS = [f"model-{number:02}" for number in range(1, 26)]
 
+# The C1 control CSI, U+009B: it opens a control sequence without an `ESC`.
+CSI = chr(0x9B)
+
+# Under this prefix the mock refuses to list its models, with terminal controls in the answer.
+HOSTILE_ERROR = "/hostile-error"
+HOSTILE_ERROR_TEXT = "red: " + ESC + "[31mRED" + ESC + "[0m and " + CSI + "32mGREEN"
+
+# Under this prefix it lists models with such controls in the names of some.
+HOSTILE_NAMES = "/hostile-names"
+HOSTILE_MODELS = ["good-1", "bad" + ESC + "[31m-esc", "bad" + CSI + "32m-c1", "good-2"]
+
 requests = []
 
 # The address of the mock provider. Its port is different in every run, so it is not printed.
@@ -160,7 +174,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append({"method": "GET", "path": self.path, "model": None})
 
-        if self.path.startswith(MANY + "/v1/models"):
+        if self.path.startswith(HOSTILE_ERROR):
+            # Not JSON: the client has nothing to take out of it, and says all of it.
+            body = HOSTILE_ERROR_TEXT.encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.startswith(HOSTILE_NAMES + "/v1/models"):
+            self.reply(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"id": model, "object": "model", "created": 1, "owned_by": "mock"} for model in HOSTILE_MODELS],
+                },
+            )
+        elif self.path.startswith(MANY + "/v1/models"):
             self.reply(
                 200,
                 {
@@ -870,6 +900,56 @@ def model_after_another_session_changed_the_saved_provider(base, url):
         session.close()
 
 
+def show_controls_of_provider(raw, sequence):
+    """Whether the controls that the mock has put into its answer reached the terminal: the
+    sequence that it has started with an `ESC`, and the C1 control. The client writes sequences of
+    its own to the terminal, so the one of the mock is looked for with the text that follows it."""
+    show(f"  ESC of the provider: {'yes' if sequence in raw else 'no'}")
+    show(f"  C1 control of the provider: {'yes' if CSI in raw else 'no'}")
+
+
+def provider_answers_with_terminal_controls(base, url):
+    """What a provider answers is not trusted with the terminal, like the answer of a model is
+    not: it could recolor the screen, move the cursor, or write to the clipboard."""
+    session = Session(
+        "provider_error_with_terminal_controls",
+        base,
+        configuration={"provider": "openai", "api_key": "configured-key", "base_url": url + HOSTILE_ERROR},
+    )
+    try:
+        session.send("? model")
+        session.expect(re.compile(r"Type `\? model <name>`[^\n]*\n"))
+        raw = session.last_read
+        show(f"  said why: {'yes' if 'The models to choose from are not known' in raw else 'no'}")
+        show(f"  text of the provider: {'yes' if 'red: [31mRED[0m and 32mGREEN' in raw else 'no'}")
+        show_controls_of_provider(raw, ESC + "[31mRED")
+
+        # With a name, the same reason is why the name is not checked.
+        session.send("? model my-model")
+        session.expect(SAVED, NOT_SAVED)
+        raw = session.last_read
+        show(f"  said the name is not checked: {'yes' if 'The name is not checked' in raw else 'no'}")
+        show(f"  text of the provider: {'yes' if 'red: [31mRED[0m and 32mGREEN' in raw else 'no'}")
+        show_controls_of_provider(raw, ESC + "[31mRED")
+    finally:
+        session.close()
+
+    session = Session(
+        "model_names_with_terminal_controls",
+        base,
+        configuration={"provider": "openai", "api_key": "configured-key", "base_url": url + HOSTILE_NAMES},
+    )
+    try:
+        session.send("? model")
+        session.expect(MENU_HINT)
+        session.show_menu()
+        show_controls_of_provider(session.last_read, ESC + "[31m-esc")
+        session.press(ESC)
+        session.expect("The model is not changed")
+    finally:
+        session.close()
+
+
 def main():
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)
@@ -891,6 +971,7 @@ def main():
         tool_call_over_the_responses_api(base, url)
         logout_after_the_saved_file_is_gone(base, url)
         model_after_another_session_changed_the_saved_provider(base, url)
+        provider_answers_with_terminal_controls(base, url)
     finally:
         server.shutdown()
         shutil.rmtree(WORK_DIR, ignore_errors=True)

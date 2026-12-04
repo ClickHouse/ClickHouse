@@ -96,8 +96,9 @@ public:
     };
 
     /// The model ids of the answer of `GET /v1/models`, or nothing if the text is not such an
-    /// answer. Ids that cannot be shown in a terminal as they are (control characters, an
-    /// excessive length) are left out. Exposed for tests.
+    /// answer. Ids that cannot be shown in a terminal as they are (control characters, the C1
+    /// controls among them, bytes that are not UTF-8, an excessive length) are left out. Exposed
+    /// for tests.
     static std::optional<ModelList> parseModelList(const String & response);
 
     /// Where the Ollama server is: the `OLLAMA_HOST` environment variable in the forms Ollama

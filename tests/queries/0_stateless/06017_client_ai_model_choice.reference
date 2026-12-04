@@ -123,3 +123,17 @@ model_after_another_session_changed_the_saved_provider:
   uses: The AI agent uses openai (luna-1) at http://MOCK.
   said saved: no
   saved: no file
+provider_error_with_terminal_controls:
+  said why: yes
+  text of the provider: yes
+  ESC of the provider: no
+  C1 control of the provider: no
+  said the name is not checked: yes
+  text of the provider: yes
+  ESC of the provider: no
+  C1 control of the provider: no
+model_names_with_terminal_controls:
+  offered: good-1  <- selected
+  offered: good-2
+  ESC of the provider: no
+  C1 control of the provider: no

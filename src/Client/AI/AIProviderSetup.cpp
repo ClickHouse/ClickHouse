@@ -423,7 +423,8 @@ std::optional<AIProviderSetup::ModelList> AIProviderSetup::parseModelList(const 
 
             /// The name is printed to the terminal and comes from whatever answers on the port.
             const String id = model->getValue<String>("id");
-            if (id.empty() || id.size() > MAX_MODEL_NAME_BYTES || std::ranges::any_of(id, isControlOrDeleteASCII))
+            if (id.empty() || id.size() > MAX_MODEL_NAME_BYTES || std::ranges::any_of(id, isControlOrDeleteASCII)
+                || !AIAgentDisplay::isSafeForTerminal(id))
                 continue;
 
             models.push_back(id);
@@ -617,8 +618,9 @@ std::optional<AIProviderSetup::Result> AIProviderSetup::run(std::string_view hea
         }
         catch (const Exception & e)
         {
-            /// The choice does not work: say why and let the user make another one.
-            writeString(fmt::format("\n{}\n", e.message()), out);
+            /// The choice does not work: say why and let the user make another one. The reason
+            /// may quote what a program or a server has answered.
+            writeString(fmt::format("\n{}\n", AIAgentDisplay::sanitizeForTerminal(e.message())), out);
         }
 
         if (provider)
@@ -667,7 +669,7 @@ std::optional<AIConfiguration> AIProviderSetup::setUpAnthropicCLI(const String &
         if (cannotOpenBrowser())
             login_command += " --no-browser";
 
-        writeString(fmt::format("\nThe `ant` tool has no sign-in to use. {}\n", reason), out);
+        writeString(fmt::format("\nThe `ant` tool has no sign-in to use. {}\n", AIAgentDisplay::sanitizeForTerminal(reason)), out);
         if (!ask(fmt::format("Run `{}` now, to sign in with your Claude Console account? [Y/n] ", login_command), in, out, /*default_yes=*/ true))
             return {};
 

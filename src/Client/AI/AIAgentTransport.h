@@ -98,7 +98,9 @@ public:
     static bool isModelUnavailableError(std::string_view error);
 
     /// Whether a model name can be shown in a terminal as it is and offered for a choice: the
-    /// names come from whatever answers at the address of the provider.
+    /// names come from whatever answers at the address of the provider. A name with anything
+    /// that `AIAgentDisplay::sanitizeForTerminal` drops - an ASCII control, a C1 control, a byte
+    /// that belongs to no character - is not such a name.
     static bool isPresentableModelName(std::string_view name);
 
 private:

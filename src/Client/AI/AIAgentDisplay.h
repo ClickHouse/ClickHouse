@@ -192,6 +192,9 @@ public:
         return result;
     }
 
+    /// Whether `text` goes to a terminal as it is: `sanitizeForTerminal` would drop nothing of it.
+    static bool isSafeForTerminal(const std::string & text) { return sanitizeForTerminal(text) == text; }
+
     void showNotice(const std::string & message)
     {
         if (use_colors)

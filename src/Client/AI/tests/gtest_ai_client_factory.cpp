@@ -598,6 +598,13 @@ TEST(AIClientTransport, PresentableModelNames)
 
     EXPECT_FALSE(AIClientTransport::isPresentableModelName(""));
     EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\x1b[2J"));
+    /// A C1 control opens a control sequence without an `ESC`: U+009B is CSI. A byte that belongs
+    /// to no character can be taken for one by a terminal that is not in UTF-8.
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xc2\x9b" "31m"));
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\xc2\x85" "extra"));
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\x9b" "31m"));
+    /// The other characters outside of ASCII are a part of a name.
+    EXPECT_TRUE(AIClientTransport::isPresentableModelName("mod\xc3\xa8le-1"));
     /// `? model <name>` takes one word.
     EXPECT_FALSE(AIClientTransport::isPresentableModelName("two words"));
     EXPECT_FALSE(AIClientTransport::isPresentableModelName(std::string(1000, 'a')));
@@ -728,6 +735,11 @@ TEST(AIProviderSetup, ModelList)
 
     /// The names are printed to the terminal, and they come from whatever listens on the port.
     models = AIProviderSetup::parseModelList(R"({"data":[{"id":"good"},{"id":"bad\u001b[2J"},{"id":""},{"name":"no id"}]})");
+    ASSERT_TRUE(models.has_value());
+    EXPECT_EQ((AIProviderSetup::ModelList{"good"}), *models);
+
+    /// The C1 controls among them: U+009B opens a control sequence without an `ESC`.
+    models = AIProviderSetup::parseModelList(R"({"data":[{"id":"bad\u009b31m"},{"id":"bad\u0085extra"},{"id":"good"}]})");
     ASSERT_TRUE(models.has_value());
     EXPECT_EQ((AIProviderSetup::ModelList{"good"}), *models);
 

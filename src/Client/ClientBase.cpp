@@ -5144,7 +5144,8 @@ bool ClientBase::processAIChat(const String & text_)
         }
         catch (...)
         {
-            error_stream << "Failed to set up the AI provider: " << getCurrentExceptionMessage(false) << std::endl << std::endl;
+            error_stream << "Failed to set up the AI provider: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
+                         << std::endl << std::endl;
             return true;
         }
 
@@ -5206,7 +5207,8 @@ bool ClientBase::processAIChat(const String & text_)
         }
         catch (...)
         {
-            error_stream << "Failed to choose the model: " << getCurrentExceptionMessage(false) << std::endl << std::endl;
+            error_stream << "Failed to choose the model: " << AIAgentDisplay::sanitizeForTerminal(getCurrentExceptionMessage(false))
+                         << std::endl << std::endl;
         }
         return true;
     }
@@ -5226,7 +5228,7 @@ bool ClientBase::processAIChat(const String & text_)
             const String model = ai_agent->getModel();
             const String reason = model.empty()
                 ? String("The model is not available.")
-                : fmt::format("The model `{}` is not available with this credential.", model);
+                : fmt::format("The model `{}` is not available with this credential.", AIAgentDisplay::sanitizeForTerminal(model));
 
             if (chooseAIModel({}, reason))
                 ai_agent->retry();
@@ -7400,6 +7402,15 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
         progress_indication.clearProgressOutput(*tty_buf, lock);
     }
 
+    /// The answer of a provider is not trusted with the terminal, like the answer of a model is
+    /// not: its error is printed without the control characters. An error of nothing else is
+    /// still an error.
+    const auto readable = [](const String & message)
+    {
+        String text = AIAgentDisplay::sanitizeForTerminal(message);
+        return text.empty() ? String("the provider did not say why") : text;
+    };
+
     AIModelList models;
     String list_error;
     try
@@ -7409,11 +7420,11 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
     catch (const Exception & e)
     {
         /// What the provider answered, or why the backend has no list.
-        list_error = e.message();
+        list_error = readable(e.message());
     }
     catch (...)
     {
-        list_error = getCurrentExceptionMessage(false);
+        list_error = readable(getCurrentExceptionMessage(false));
     }
 
     if (!reason.empty())

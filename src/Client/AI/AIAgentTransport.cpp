@@ -1,5 +1,7 @@
 #include <Client/AI/AIAgentTransport.h>
 
+#include <Client/AI/AIAgentDisplay.h>
+
 #include <Client/AI/AITextTruncation.h>
 
 #include <Common/Exception.h>
@@ -92,7 +94,8 @@ bool AIClientTransport::isModelUnavailableError(std::string_view error)
 bool AIClientTransport::isPresentableModelName(std::string_view name)
 {
     return !name.empty() && name.size() <= MAX_MODEL_NAME_BYTES
-        && std::ranges::none_of(name, [](char c) { return isControlOrDeleteASCII(c) || isWhitespaceASCII(c); });
+        && std::ranges::none_of(name, [](char c) { return isControlOrDeleteASCII(c) || isWhitespaceASCII(c); })
+        && AIAgentDisplay::isSafeForTerminal(String(name));
 }
 
 AIModelList AIClientTransport::listModels()
