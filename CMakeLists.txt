@@ -710,18 +710,19 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         # - an internal function is replaced by the remaining copy in its direct callers, and everywhere if it is a
         #   virtual method, a constructor or a destructor (clang marks their addresses as not significant). If the
         #   address of another function is taken, the function remains as a jump to the copy;
-        # - a function that other modules refer to has to remain as a symbol. With `-mergefunc-use-aliases` it is an
-        #   alias of the copy if it is a virtual method, a constructor or a destructor, which costs nothing, and
-        #   a jump to the copy otherwise. Of two equal functions the pass keeps the one with the smaller mangled name;
+        # - a function that other modules refer to has to remain as a symbol, so it becomes a jump to the copy.
+        #   Of two equal functions the pass keeps the one with the smaller mangled name;
         # - when both functions are instances of templates or inline functions, which other modules can define too,
-        #   both become aliases of, or jumps to, the common code, which has no name in the symbol table.
+        #   both become jumps to the common code, which has no name in the symbol table.
         # So a call of a merged function from another module can cost a jump. `AllocationInterceptors.cpp` is written
         # so that `operator new` and `operator delete` do not get one.
+        # The pass can make a function an alias instead of a jump when its address is not significant
+        # (`-mergefunc-use-aliases`), but lld 23 crashes in the pass with that option in the x86-64 build.
         # The cost in diagnostics is the one of `--icf=all`: a stack trace or a profile attributes a merged function
         # to the remaining copy, or to no function in the last case.
         option (ENABLE_MERGE_FUNCTIONS "Merge identical functions in the ThinLTO backend of lld" ON)
         if (ENABLE_MERGE_FUNCTIONS)
-            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions -Wl,-mllvm,-mergefunc-use-aliases")
+            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
         endif ()
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
