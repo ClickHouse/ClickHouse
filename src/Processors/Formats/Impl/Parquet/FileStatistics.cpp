@@ -18,6 +18,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -148,7 +149,7 @@ std::optional<T> readStatisticsValue(std::string_view value)
     if (value.size() != sizeof(T))
         return std::nullopt;
     T result;
-    std::memcpy(&result, value.data(), sizeof(T));
+    std::copy_n(value.begin(), sizeof(T), reinterpret_cast<char *>(&result));
     if constexpr (std::is_floating_point_v<T>)
         if (std::isnan(result))
             return std::nullopt;
