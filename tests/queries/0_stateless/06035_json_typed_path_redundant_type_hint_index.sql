@@ -1,7 +1,6 @@
 -- A type hint on a typed `JSON` path of the hinted type reads the same subcolumn as the name without it,
 -- so index analysis matches it to the indexes over that subcolumn.
 
-SET enable_analyzer = 1;
 SET enable_parallel_replicas = 0;
 SET explain_query_plan_default = 'legacy';
 SET use_query_condition_cache = 0;
