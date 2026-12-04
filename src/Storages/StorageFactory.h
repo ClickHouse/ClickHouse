@@ -204,6 +204,11 @@ private:
 
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
 
+/// The state of some aggregate functions cannot outlive a query, so a table, a view, a projection
+/// and `TTL ... GROUP BY` cannot use it. Example: a WebAssembly user-defined aggregate function.
+/// `checkAllTypesAreAllowedInTable` includes this check.
+void checkAggregateFunctionStatesAreStorable(const NamesAndTypesList & names_and_types);
+
 /// Rejects a `SETTINGS` name that is neither a setting of this engine nor a query setting. Judges only a fresh definition.
 void checkStorageSettingNames(const StorageFactory::Arguments & args);
 

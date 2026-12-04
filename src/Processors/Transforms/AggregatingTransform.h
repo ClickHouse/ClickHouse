@@ -73,6 +73,9 @@ struct AggregatingTransformParams
     [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
 
     [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+
+    /// For `onCancel` of the processors that run these aggregate functions.
+    void cancelExecution() const noexcept;
 };
 
 struct ManyAggregatedData
@@ -182,6 +185,7 @@ public:
     Status prepare() override;
     void work() override;
     void updatePipeline(PipelineUpdate & update) override;
+    void onCancel() noexcept override { params->cancelExecution(); }
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
     std::span<ISpillable * const> getSpillables() override { return {spillables.data(), adaptive_spillable ? 2uz : 1uz}; }

@@ -254,7 +254,7 @@ CREATE FUNCTION my_func ARGUMENTS (Int32, UInt64, Float32) RETURNS Float64 ...
 
 WebAssembly does not distinguish between signed and unsigned arguments, but rather uses different instructions to interpret the values. Thus, size of the argument should match exactly, while signedness is determined by the operations inside the function.
 
-### ABI BUFFERED_V1
+### ABI BUFFERED_V1 {#abi-buffered-v1}
 
 <Note>
 This ABI is experimental and subject to change in future releases.
@@ -484,6 +484,194 @@ pub fn some_udf(data: String) -> HashMap<String, String> {
 
 Macros will generate wrapper function accepting and returning buffer structures and handle serialization/deserialization automatically using `serde`.
 
+## Aggregate functions {#aggregate-functions}
+
+<Note>
+WebAssembly aggregate functions are experimental and subject to change in future releases.
+</Note>
+
+A WebAssembly module can implement an aggregate function.
+
+**Syntax**:
+
+```sql
+CREATE [OR REPLACE] AGGREGATE FUNCTION function_name
+LANGUAGE WASM
+FROM 'module_name' [:: 'export_prefix']
+ARGUMENTS ( name type[, ...] | type[, ...] )
+[STATE state_type]
+[RETURNS return_type]
+[DETERMINISTIC]
+[SHA256_HASH 'hex']
+[SETTINGS key = value[, ...]];
+```
+
+**Parameters**:
+
+- `FROM 'module_name' :: 'export_prefix'`: The module and the prefix of the names of its exported functions. The default prefix is `function_name`.
+- `ARGUMENTS`: The argument types. The function must have at least one argument. An argument type cannot be `Nullable` or `LowCardinality`, and an argument cannot have the name `state`.
+- `STATE`: The type of the state of one group. The default is `String`. The type can be a number, `Decimal`, `String`, `FixedString`, a date or time type, `UUID`, `IPv4`, `IPv6`, `Enum`, or an `Array`, `Tuple`, `Map` or `Nullable` of these types.
+- `RETURNS`: The result type. Without `RETURNS`, the result is the state value. `RETURNS` is necessary when `STATE` is omitted.
+- `DETERMINISTIC`, `SHA256_HASH`, `SETTINGS`: The same as for a regular function.
+
+The ABI is always `BUFFERED_V1`.
+
+### Functions of the module {#aggregate-functions-module-functions}
+
+ClickHouse owns the states. The module keeps nothing between calls: it gets states as values and returns new states.
+The initial state of a group is the default value of the `STATE` type, for example `0` or an empty string.
+
+The module exports one function for each step. Each function is an ordinary [`BUFFERED_V1`](#abi-buffered-v1) function, with the same buffers and the same `serialization_format`.
+One row of a call is one group, so one call processes many groups.
+
+| Exported function | Input columns | Result column | Necessary |
+|---|---|---|---|
+| `<prefix>_accumulate` | `state S`, then one `Array(T)` column for each argument | `S` | Always |
+| `<prefix>_merge` | `state S`, `others Array(S)` | `S` | Always |
+| `<prefix>_finalize` | `state S` | `R` | With `RETURNS` |
+
+`S` is the `STATE` type, `T` is the type of an argument, and `R` is the `RETURNS` type.
+
+- `accumulate` adds new rows to a state. All arrays of one row have the same length. The element `i` of each array is one input row.
+- `merge` adds other states of the same group to a state.
+- `finalize` calculates the result from the state.
+
+Rules for the module:
+
+- A function returns exactly one row for each input row.
+- The functions are pure: the result depends only on the input.
+- The initial state is neutral for `merge`. ClickHouse does not call `merge` when one of the states is the initial state.
+- `merge` is associative and commutative. ClickHouse can divide the rows of a group between many `accumulate` calls, in any order, and then merge the states.
+
+ClickHouse skips the rows where an argument is `NULL`, as it does for built-in aggregate functions.
+Combinators such as `-If`, `-Array`, `-State` and `-Merge` are available.
+
+### Example {#aggregate-functions-example}
+
+The function `wasm_avg` calculates the average. The state is the sum and the number of values.
+The code uses `ClickHouseBuffer`, `clickhouse_create_buffer`, `clickhouse_destroy_buffer` and `read_varint` from the [`BUFFERED_V1` example](#abi-buffered-v1).
+In `RowBinary`, an `Array` is its length as a varint and then its elements, and a `Tuple` is its elements one after another.
+
+```c
+static double read_f64(const uint8_t ** pp)
+{
+    double value;
+    __builtin_memcpy(&value, *pp, 8);
+    *pp += 8;
+    return value;
+}
+
+static uint64_t read_u64(const uint8_t ** pp)
+{
+    uint64_t value;
+    __builtin_memcpy(&value, *pp, 8);
+    *pp += 8;
+    return value;
+}
+
+/* Input row: state Tuple(Float64, UInt64), x Array(Float64). Result row: Tuple(Float64, UInt64). */
+__attribute__((export_name("wasm_avg_accumulate")))
+ClickHouseBuffer * wasm_avg_accumulate(ClickHouseBuffer * input, uint32_t num_rows)
+{
+    ClickHouseBuffer * out = clickhouse_create_buffer(num_rows * 16);
+    if (!out)
+        return 0;
+    const uint8_t * in = input->data;
+    uint8_t * o = out->data;
+    for (uint32_t row = 0; row < num_rows; ++row)
+    {
+        double sum = read_f64(&in);
+        uint64_t count = read_u64(&in);
+        uint64_t num_values = read_varint(&in);
+        for (uint64_t i = 0; i < num_values; ++i)
+            sum += read_f64(&in);
+        count += num_values;
+        __builtin_memcpy(o, &sum, 8);
+        __builtin_memcpy(o + 8, &count, 8);
+        o += 16;
+    }
+    return out;
+}
+
+/* Input row: state Tuple(Float64, UInt64), others Array(Tuple(Float64, UInt64)). Result row: Tuple(Float64, UInt64). */
+__attribute__((export_name("wasm_avg_merge")))
+ClickHouseBuffer * wasm_avg_merge(ClickHouseBuffer * input, uint32_t num_rows)
+{
+    ClickHouseBuffer * out = clickhouse_create_buffer(num_rows * 16);
+    if (!out)
+        return 0;
+    const uint8_t * in = input->data;
+    uint8_t * o = out->data;
+    for (uint32_t row = 0; row < num_rows; ++row)
+    {
+        double sum = read_f64(&in);
+        uint64_t count = read_u64(&in);
+        uint64_t num_others = read_varint(&in);
+        for (uint64_t i = 0; i < num_others; ++i)
+        {
+            sum += read_f64(&in);
+            count += read_u64(&in);
+        }
+        __builtin_memcpy(o, &sum, 8);
+        __builtin_memcpy(o + 8, &count, 8);
+        o += 16;
+    }
+    return out;
+}
+
+/* Input row: state Tuple(Float64, UInt64). Result row: Float64. */
+__attribute__((export_name("wasm_avg_finalize")))
+ClickHouseBuffer * wasm_avg_finalize(ClickHouseBuffer * input, uint32_t num_rows)
+{
+    ClickHouseBuffer * out = clickhouse_create_buffer(num_rows * 8);
+    if (!out)
+        return 0;
+    const uint8_t * in = input->data;
+    uint8_t * o = out->data;
+    for (uint32_t row = 0; row < num_rows; ++row)
+    {
+        double sum = read_f64(&in);
+        uint64_t count = read_u64(&in);
+        double result = count ? sum / (double)count : 0;
+        __builtin_memcpy(o, &result, 8);
+        o += 8;
+    }
+    return out;
+}
+```
+
+```sql
+CREATE AGGREGATE FUNCTION wasm_avg LANGUAGE WASM
+FROM 'wasm_avg'
+ARGUMENTS (x Float64)
+STATE Tuple(Float64, UInt64)
+RETURNS Float64
+SETTINGS serialization_format = 'RowBinary';
+
+SELECT number % 2 AS k, wasm_avg(number) FROM numbers(10) GROUP BY k ORDER BY k;
+```
+
+```text
+0	4
+1	5
+```
+
+### Limitations {#aggregate-functions-limitations}
+
+The state exists only in memory, inside one query on one server. ClickHouse cannot write it or send it. So these operations are not available:
+
+- A column of the type `AggregateFunction(function_name, ...)` in a table or in a view, also in a materialized view.
+- A projection or a `TTL ... GROUP BY` expression that uses the function.
+- Distributed queries, where a remote server sends states to the initiator.
+- External aggregation and external sort, when they must write states to disk.
+- A query result with a state value, for example `SELECT wasm_avgState(x)`. Use the state inside the query, for example with `finalizeAggregation` or the `-Merge` combinator.
+- A state as a `GROUP BY` or `DISTINCT` key, and a conversion between a state and `String`.
+
+The function does not accept parameters or the `RESPECT NULLS` modifier.
+
+The limits in [Settings](#settings) apply to each call of an exported function.
+When a query is cancelled, ClickHouse stops the calls of the module that run at that moment.
+
 ## Host API available to modules
 
 The following host functions may be imported and used by modules:
@@ -494,7 +682,7 @@ The following host functions may be imported and used by modules:
 - `clickhouse_random(ptr: i32, size: i32)` — fills memory with random bytes.
 - `env.abort(message: i32, fileName: i32, line: i32, column: i32)` — supplied for AssemblyScript-compatible modules. Calling it (or triggering an AssemblyScript runtime trap that calls it) terminates the UDF with a `WASM_ERROR` exception containing the decoded message and source location. Modules that do not import `env.abort` are unaffected.
 
-## Settings
+## Settings {#settings}
 
 The following query-level settings control WebAssembly UDF execution:
 

@@ -102,15 +102,39 @@ protected:
     bool is_deterministic = false;
 };
 
+/// An aggregate function made of guest functions. Each one is an ordinary `BUFFERED_V1` function.
+/// The guest keeps no data between calls: a state is a value of `state_type` that ClickHouse owns.
+struct UserDefinedWebAssemblyAggregateFunction
+{
+    Strings argument_names;
+    DataTypes argument_types;
+    DataTypePtr state_type;
+    /// Equal to `state_type` when `finalize` is absent.
+    DataTypePtr result_type;
+
+    /// `(state, Array(argument)...) -> state`. One input row is one group and its new rows.
+    std::shared_ptr<UserDefinedWebAssemblyFunction> accumulate;
+    /// `(state, Array(state)) -> state`. One input row is one group and the states to add to it.
+    std::shared_ptr<UserDefinedWebAssemblyFunction> merge;
+    /// `(state) -> result`. Absent when the function returns the state value.
+    std::shared_ptr<UserDefinedWebAssemblyFunction> finalize;
+
+    bool is_deterministic = false;
+};
+
+using UserDefinedWebAssemblyAggregateFunctionPtr = std::shared_ptr<const UserDefinedWebAssemblyAggregateFunction>;
+
 class WasmModuleManager;
 
 class UserDefinedWebAssemblyFunctionFactory
 {
 public:
+    /// Exactly one of `function` and `aggregate_function` is set.
     struct RegisteredFunction
     {
         String sql_name;
         std::shared_ptr<UserDefinedWebAssemblyFunction> function;
+        UserDefinedWebAssemblyAggregateFunctionPtr aggregate_function;
         ASTPtr create_query;
     };
 
@@ -132,6 +156,9 @@ public:
     /// Returns nullptr if the function is not registered. Useful for non-throwing rewrite-candidate checks.
     FunctionOverloadResolverPtr tryGet(const String & function_name, ContextPtr context);
 
+    /// Returns nullptr if no aggregate function has this name.
+    UserDefinedWebAssemblyAggregateFunctionPtr tryGetAggregate(const String & function_name) const;
+
     /// Returns true if function was removed
     bool dropIfExists(const String & function_name);
 
@@ -143,11 +170,19 @@ private:
     struct RegistryEntry
     {
         std::shared_ptr<UserDefinedWebAssemblyFunction> function;
+        UserDefinedWebAssemblyAggregateFunctionPtr aggregate_function;
         ASTPtr create_query;
     };
 
+    /// Call it with the exclusive lock, after each change of `registry`.
+    void updateNumAggregateFunctions();
+
     mutable DB::SharedMutex registry_mutex;
     UnorderedMapWithMemoryTracking<String, RegistryEntry> registry;
+
+    /// `AggregateFunctionFactory` asks about each function name that is not a built-in aggregate function.
+    /// The counter lets it skip the lock when no aggregate function is registered.
+    std::atomic<size_t> num_aggregate_functions = 0;
 };
 
 }

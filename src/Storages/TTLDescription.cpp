@@ -1636,7 +1636,13 @@ TTLDescription TTLDescription::getTTLFromAST(
                 result.set_parts.emplace_back(set_part);
 
                 for (const auto & descr : expr_analyzer.getAnalyzedData().aggregate_descriptions)
+                {
+                    /// The table keeps the function object, and background merges run it.
+                    if (!descr.function->isStateStorable())
+                        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+                            "Aggregate function `{}` cannot be used in TTL GROUP BY: a table cannot keep it", descr.function->getName());
                     result.aggregate_descriptions.push_back(descr);
+                }
             }
         }
         else if (ttl_element->mode == TTLMode::RECOMPRESS)

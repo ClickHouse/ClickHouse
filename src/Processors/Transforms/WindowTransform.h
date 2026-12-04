@@ -75,6 +75,7 @@ public:
 
     Status prepare() override;
     void work() override;
+    void onCancel() noexcept override;
 
 private:
     const WindowTransformParams params;

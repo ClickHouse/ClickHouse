@@ -43,6 +43,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
 namespace DB
@@ -309,6 +310,9 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     {
         fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
     }
+
+    /// An aggregate projection stores the states of its aggregate functions in the projection parts.
+    checkAggregateFunctionStatesAreStorable(result.sample_block.getNamesAndTypesList());
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
     if (isFreshTableDefinition(mode, attach_short_syntax))

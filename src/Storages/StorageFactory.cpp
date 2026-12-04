@@ -1,5 +1,6 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
@@ -51,12 +52,23 @@ namespace ErrorCodes
 }
 
 
+void checkAggregateFunctionStatesAreStorable(const NamesAndTypesList & names_and_types)
+{
+    for (const auto & elem : names_and_types)
+        if (const auto * aggregate_type = findNonStorableAggregateFunctionType(*elem.type))
+            throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_TABLES,
+                "Data type {} of column '{}' cannot be used in tables and views: the state of aggregate function `{}` cannot be stored",
+                elem.type->getName(), elem.name, aggregate_type->getFunctionName());
+}
+
 /// Some types are only for intermediate values of expressions and cannot be used in tables.
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types)
 {
     for (const auto & elem : names_and_types)
         if (elem.type->cannotBeStoredInTables())
             throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_TABLES, "Data type {} of column '{}' cannot be used in tables", elem.type->getName(), elem.name);
+
+    checkAggregateFunctionStatesAreStorable(names_and_types);
 }
 
 
@@ -257,6 +269,9 @@ StoragePtr StorageFactory::get(
     {
         if (query.storage)
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Specifying ENGINE is not allowed for a View");
+
+        /// A view stores no data, but its column types keep the aggregate function objects while the view exists.
+        checkAggregateFunctionStatesAreStorable(columns.getAll());
 
         name = "View";
     }

@@ -118,6 +118,8 @@ public:
         return result_holder;
     }
 
+    void cancelExecution() const override { aggregate_function->cancelExecution(); }
+
 private:
     AggregateFunctionPtr aggregate_function;
 };

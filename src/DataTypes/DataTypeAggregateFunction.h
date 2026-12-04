@@ -109,6 +109,10 @@ void pinCurrentStateVersionToAggregateFunctions(DataTypePtr & type);
 /// Checks type of any nested type is DataTypeAggregateFunction.
 bool hasAggregateFunctionType(const DataTypePtr & type);
 
+/// Returns the first `AggregateFunction` type in `type` whose state a table cannot keep
+/// (see `IAggregateFunction::isStateStorable`), or nullptr.
+const DataTypeAggregateFunction * findNonStorableAggregateFunctionType(const IDataType & type);
+
 /// Whether all `AggregateFunction` types nested in `lhs` and `rhs` have the same state versions.
 /// `IDataType::equals` ignores the state version, so two equal types may still disagree here.
 bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs);

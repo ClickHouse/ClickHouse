@@ -533,6 +533,19 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return WhichDataType(t).isAggregateFunction(); });
 }
 
+const DataTypeAggregateFunction * findNonStorableAggregateFunctionType(const IDataType & type)
+{
+    const DataTypeAggregateFunction * res = nullptr;
+    anyInTypeTree(type, [&](const IDataType & child)
+    {
+        const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child);
+        if (aggregate_type && !aggregate_type->getFunction()->isStateStorable())
+            res = aggregate_type;
+        return res != nullptr;
+    });
+    return res;
+}
+
 namespace
 {
 

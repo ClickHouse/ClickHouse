@@ -15,6 +15,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/AggregateFunctionUserDefinedWasm.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
@@ -371,6 +372,26 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
         return function;
     }
 
+    /// User-defined aggregate functions (`CREATE AGGREGATE FUNCTION ... LANGUAGE WASM`).
+    /// They come before combinators, so a combinator added later cannot change the meaning of an existing name.
+    if (auto user_defined_function = UserDefinedWebAssemblyFunctionFactory::instance().tryGetAggregate(name))
+    {
+        if (action == NullsAction::RESPECT_NULLS)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support RESPECT NULLS", name);
+
+        out_properties = {};
+        if (query_context && query_context->getSettingsRef()[Setting::log_queries])
+            query_context->addQueryFactoriesInfo(Context::QueryLogFactories::AggregateFunction, name);
+
+        /// As for built-in functions, the result is NULL when an argument is always NULL. The `get` method handles it.
+        if (has_null_arguments)
+            return nullptr;
+
+        /// The function object owns its WebAssembly instances and reads their limits here.
+        const Settings & settings = query_context ? query_context->getSettingsRef() : Context::getGlobalContextInstance()->getSettingsRef();
+        return createAggregateFunctionUserDefinedWasm(name, std::move(user_defined_function), argument_types, parameters, settings);
+    }
+
     /// Combinators of aggregate functions.
     /// For every aggregate function 'agg' and combiner '-Comb' there is a combined aggregate function with the name 'aggComb',
     ///  that can have different number and/or types of arguments, different result type and different behaviour.
@@ -482,6 +503,9 @@ std::optional<AggregateFunctionProperties> AggregateFunctionFactory::tryGetPrope
                 return associated->properties;
             return found->properties;
         }
+
+        if (UserDefinedWebAssemblyFunctionFactory::instance().tryGetAggregate(name))
+            return AggregateFunctionProperties{};
 
         /// Combinators of aggregate functions.
         /// For every aggregate function 'agg' and combiner '-Comb' there is a combined aggregate function with the name 'aggComb',
@@ -642,6 +666,10 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
     if (case_insensitive_aggregate_functions.contains(name_lowercase) || isAlias(name_lowercase))
         return true;
 
+    const auto & user_defined_functions = UserDefinedWebAssemblyFunctionFactory::instance();
+    if (user_defined_functions.tryGetAggregate(name_))
+        return true;
+
     String name = name_;
     while (AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
     {
@@ -649,7 +677,7 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
         name_lowercase = name_lowercase.substr(0, name_lowercase.size() - combinator->getName().size());
 
         if (aggregate_functions.contains(name) || isAlias(name) || case_insensitive_aggregate_functions.contains(name_lowercase)
-            || isAlias(name_lowercase))
+            || isAlias(name_lowercase) || user_defined_functions.tryGetAggregate(name))
             return true;
     }
     return false;

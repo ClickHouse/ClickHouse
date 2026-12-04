@@ -1,0 +1,108 @@
+-- system.functions
+avg	1	WasmUserDefined	avg(x Float64) -> Float64	Float64
+maxlen	1	WasmUserDefined	maxlen(s String) -> UInt64	UInt64
+maxstr	1	WasmUserDefined	maxstr(s String) -> String	String
+wsum	1	WasmUserDefined	wsum(x Int64, w Int64) -> Int64	Int64
+CREATE AGGREGATE FUNCTION avg LANGUAGE WASM ARGUMENTS (x Float64) STATE Tuple(Float64, UInt64) RETURNS Float64 FROM 'aggregate_abi' :: 'avg' DETERMINISTIC SETTINGS serialization_format = 'RowBinary'
+-- no key
+999000	499.5	999	3
+Int64	Float64	String	UInt64
+-- empty input
+0	0		0
+-- keys
+0	99500	497.5	995	3
+1	99700	498.5	996	3
+2	99900	499.5	997	3
+3	100100	500.5	998	3
+4	100300	501.5	999	3
+-- many keys, two-level aggregation
+50000	0	0	0
+-- small blocks and small guest calls
+0	1683	49.5	99
+1	1617	49	97
+2	1650	50	98
+0	1683	49.5	99
+1	1617	49	97
+2	1650	50	98
+-- argument types
+90	4.5	4.5
+10	2	a
+9
+9
+-- NULL arguments
+25	5
+\N	\N	\N
+\N	\N
+-- combinators
+20	1	4
+60	3
+\N	0
+1.5
+[6,12]
+49.5	4950
+AggregateFunction(avg, UInt64)
+1
+-- functions that use states
+0	4.5
+1	4
+2	5
+3	60
+[30,50]
+5
+0
+1
+3
+6
+10
+-- window
+0	0	0	5
+1	1	1	5
+2	3	1	5
+3	5	2	5
+4	7	2	5
+5	9	3	5
+-- totals, rollup, cube, grouping sets
+0	20	4
+1	25	5
+
+0	45	4.5
+0	0	6	3
+0	0	30	5
+0	0	66	5.5
+0	1	14	7
+0	2	10	5
+1	0	12	6
+1	0	36	6
+1	1	8	4
+1	2	16	8
+0	0	6
+0	0	30
+0	0	18
+0	0	66
+0	1	14
+0	1	22
+0	2	10
+0	2	26
+1	0	12
+1	0	36
+1	1	8
+1	2	16
+0	0	30
+0	0	18
+0	1	22
+0	2	26
+1	0	36
+1	1225
+2	1250
+3	1275
+-- aggregation in order
+0	99000	495
+1	99200	496
+2	99400	497
+3	99600	498
+4	99800	499
+5	100000	500
+6	100200	501
+7	100400	502
+8	100600	503
+9	100800	504

@@ -1,6 +1,8 @@
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 
+#include <AggregateFunctions/IAggregateFunction.h>
+
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/FilterDescription.h>
 #include <Columns/ColumnsCommon.h>
@@ -231,6 +233,16 @@ void TotalsHavingTransform::onCancel() noexcept
             if (node.type == ActionsDAG::ActionType::FUNCTION && node.function)
                 node.function->cancelExecution();
         }
+    }
+
+    /// The transform merges and finalizes the states of these columns.
+    const Block & input_header = getInputPort().getHeader();
+    for (size_t i = 0; i < input_header.columns(); ++i)
+    {
+        if (!aggregates_mask[i])
+            continue;
+        if (const auto * type = typeid_cast<const DataTypeAggregateFunction *>(input_header.getByPosition(i).type.get()))
+            type->getFunction()->cancelExecution();
     }
 }
 

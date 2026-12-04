@@ -21,6 +21,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     ParserKeyword s_create(Keyword::CREATE);
     ParserKeyword s_attach(Keyword::ATTACH);
     ParserKeyword s_function(Keyword::FUNCTION);
+    ParserKeyword s_aggregate(Keyword::AGGREGATE);
     ParserKeyword s_or_replace(Keyword::OR_REPLACE);
     ParserKeyword s_if_not_exists(Keyword::IF_NOT_EXISTS);
     ParserKeyword s_on(Keyword::ON);
@@ -38,6 +39,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     bool or_replace = false;
     bool if_not_exists = false;
     bool is_attach = false;
+    bool is_aggregate = false;
 
     if (s_create.ignore(pos, expected))
         is_attach = false;
@@ -48,6 +50,10 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
 
     if (s_or_replace.ignore(pos, expected))
         or_replace = true;
+
+    /// Only `LANGUAGE WASM` functions can be aggregate.
+    if (!is_attach && s_aggregate.ignore(pos, expected))
+        is_aggregate = true;
 
     if (!s_function.ignore(pos, expected))
         return false;
@@ -67,6 +73,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     /// Driver-based form:
     ///     CREATE FUNCTION name [ARGUMENTS (...)] [RETURNS T] ENGINE = DriverName(k=v, ...) AS '...'
     /// `ATTACH FUNCTION ...` form ends up here too.
+    if (!is_aggregate)
     {
         IParser::Pos saved_pos = pos;
 
@@ -206,7 +213,7 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
         return false;
     }
 
-    if (s_as.ignore(pos, expected))
+    if (!is_aggregate && s_as.ignore(pos, expected))
     {
         /// CREATE FUNCTION func AS x -> x + 1;
         ParserExpression lambda_p;
@@ -239,6 +246,13 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
           *     SHA256_HASH 'cafe42...'
           *     ABI ROW_DIRECT
           *     SETTINGS key1 = value1, key2 = value2
+          *
+          * CREATE AGGREGATE FUNCTION func LANGUAGE WASM
+          *     ARGUMENTS (a Int32, b UInt8)
+          *     [STATE Tuple(sum Int64, count UInt64)]
+          *     [RETURNS Float64]
+          *     FROM 'some_module' [:: 'export_prefix']
+          *     ...
           */
 
         ASTPtr lang_literal;
@@ -251,12 +265,16 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
         auto create_function_query = make_intrusive<ASTCreateWasmFunctionQuery>();
         create_function_query->or_replace = or_replace;
         create_function_query->if_not_exists = if_not_exists;
+        create_function_query->is_aggregate = is_aggregate;
         create_function_query->cluster = std::move(cluster_str);
 
         create_function_query->setName(function_name);
 
         std::optional<ParserKeyword> s_arguments{Keyword::ARGUMENTS};
         std::optional<ParserKeyword> s_returns{Keyword::RETURNS};
+        std::optional<ParserKeyword> s_state;
+        if (is_aggregate)
+            s_state.emplace(Keyword::STATE);
         std::optional<ParserKeyword> s_from{Keyword::FROM};
         std::optional<ParserKeyword> s_hash{Keyword::SHA256_HASH};
         std::optional<ParserKeyword> s_abi{Keyword::ABI};
@@ -312,6 +330,15 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
                     return false;
                 create_function_query->setReturnType(return_type);
             }
+            else if (s_state && s_state->ignore(pos, expected))
+            {
+                s_state.reset();
+
+                ASTPtr state_type;
+                if (!ParserDataType{}.parse(pos, state_type, expected))
+                    return false;
+                create_function_query->setStateType(state_type);
+            }
             else if (s_from && s_from->ignore(pos, expected))
             {
                 s_from.reset();
@@ -352,7 +379,9 @@ bool ParserCreateFunctionQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
         /// Check that mandatory fields were parsed
         if (s_arguments)
             return s_arguments->ignore(pos, expected);
-        if (s_returns)
+        /// An aggregate function with a `STATE` clause and no `RETURNS` clause returns the state value.
+        const bool returns_state = is_aggregate && !s_state;
+        if (s_returns && !returns_state)
             return s_returns->ignore(pos, expected);
         if (s_from)
             return s_from->ignore(pos, expected);

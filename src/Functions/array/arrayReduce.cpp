@@ -83,6 +83,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
+    void cancelExecution() const override { aggregate_function->cancelExecution(); }
+
 private:
     AggregateFunctionPtr aggregate_function;
 };

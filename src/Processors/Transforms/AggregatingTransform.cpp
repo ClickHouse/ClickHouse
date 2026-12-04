@@ -51,6 +51,12 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+void AggregatingTransformParams::cancelExecution() const noexcept
+{
+    for (const auto & aggregate : params.aggregates)
+        aggregate.function->cancelExecution();
+}
+
 ManyAggregatedData::~ManyAggregatedData()
 {
     try

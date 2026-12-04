@@ -258,7 +258,7 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
 
             size_t i = 0;
             res_columns[i++]->insert(function_name);
-            res_columns[i++]->insert(UInt64(0)); // is_aggregate
+            res_columns[i++]->insert(UInt64(ast->as<ASTCreateWasmFunctionQuery &>().is_aggregate)); // is_aggregate
             res_columns[i++]->insert(UInt8{0}); // is_window
             res_columns[i++]->insert(false); // case_insensitive
             res_columns[i++]->insertDefault(); // alias_to
@@ -299,10 +299,10 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
     const auto & wasm_functions_factory = UserDefinedWebAssemblyFunctionFactory::instance();
     for (const auto & registered : wasm_functions_factory.getAllFunctions())
     {
-        const auto & func = *registered.function;
-        const auto & arg_names = func.getArgumentNames();
-        const auto & arg_types = func.getArguments();
-        const auto & result_type = func.getResultType();
+        const bool is_aggregate = registered.aggregate_function != nullptr;
+        const auto & arg_names = is_aggregate ? registered.aggregate_function->argument_names : registered.function->getArgumentNames();
+        const auto & arg_types = is_aggregate ? registered.aggregate_function->argument_types : registered.function->getArguments();
+        const auto & result_type = is_aggregate ? registered.aggregate_function->result_type : registered.function->getResultType();
 
         String create_query;
         if (registered.create_query)
@@ -330,7 +330,7 @@ void StorageSystemFunctions::fillData(MutableColumns & res_columns, ContextPtr c
 
         size_t i = 0;
         res_columns[i++]->insert(registered.sql_name);
-        res_columns[i++]->insert(UInt64(0)); // is_aggregate
+        res_columns[i++]->insert(UInt64(is_aggregate)); // is_aggregate
         res_columns[i++]->insert(UInt8{0}); // is_window
         res_columns[i++]->insert(false); // case_insensitive
         res_columns[i++]->insertDefault(); // alias_to

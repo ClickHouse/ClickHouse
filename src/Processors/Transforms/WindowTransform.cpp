@@ -157,6 +157,15 @@ WindowTransform::~WindowTransform()
     destroyStates(general_functions);
 }
 
+void WindowTransform::onCancel() noexcept
+{
+    for (const auto & function : params.functions)
+    {
+        if (function.aggregate_function)
+            function.aggregate_function->cancelExecution();
+    }
+}
+
 void WindowTransform::addInputBlock(Chunk chunk)
 {
     auto rows_count = static_cast<int64_t>(chunk.getNumRows());
