@@ -1534,9 +1534,16 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
     {
         const auto & [keys, values] = *target.dictionary;
         QValue result = atomic("@", {index},
-            [&](const ASTs & asts)
+            [&](const ASTs & asts) -> ASTPtr
             {
-                return makeASTFunction("arrayElement", values.ast, makeASTFunction("indexOf", keys.ast, asts[0]));
+                /// A key that is not in the dictionary gives a null, not the default value of `arrayElement`.
+                /// A value that is a list cannot be a null of ClickHouse, so it is empty then.
+                ASTPtr position = makeASTFunction("indexOf", keys.ast, asts[0]);
+                ASTPtr element = makeASTFunction("arrayElement", values.ast, position);
+                if (values.depth > 1)
+                    return element;
+                return makeASTFunction("if", makeASTFunction("equals", position, makeLiteral(Field(static_cast<UInt64>(0)))),
+                    makeLiteral(Field()), element);
             },
             scope);
         result.depth += values.depth - 1;
@@ -1562,9 +1569,19 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
     {
         QValue list = target;
         QValue result = atomic("@", {index},
-            [&](const ASTs & asts)
+            [&](const ASTs & asts) -> ASTPtr
             {
-                return makeASTFunction("arrayElement", list.ast, makeASTFunction("plus", asts[0], makeLiteral(Field(static_cast<UInt64>(1)))));
+                /// An index that is out of the bounds of the list, a negative one included, gives a null; `arrayElement`
+                /// would count a negative index from the end and give the default value for the others.
+                /// An item that is a list cannot be a null of ClickHouse, so it is empty then.
+                ASTPtr in_bounds = makeASTFunction("and",
+                    makeASTFunction("greaterOrEquals", asts[0], makeLiteral(Field(static_cast<UInt64>(0)))),
+                    makeASTFunction("less", asts[0], makeASTFunction("length", list.ast)));
+                ASTPtr position = makeASTFunction("plus", asts[0], makeLiteral(Field(static_cast<UInt64>(1))));
+                if (list.depth > 1)
+                    return makeASTFunction("arrayElement", list.ast,
+                        makeASTFunction("if", in_bounds, position, makeLiteral(Field(static_cast<UInt64>(0)))));
+                return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), makeLiteral(Field()));
             },
             scope);
         if (target.kind == QValueKind::Column)
@@ -1619,11 +1636,13 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
         QValue high = compile(node->children[2]->children[1], env, scope);
         QValue low = compile(node->children[2]->children[0], env, scope);
         QValue value = compile(node->children[1], env, scope);
+        /// The bounds are compared by the rules of q: a null is in the range that starts with a null.
+        bool plain = isNotNull(value.ast) && isNotNull(low.ast) && isNotNull(high.ast);
         QValues args{std::move(value), std::move(low), std::move(high)};
         return atomic("within", std::move(args),
-            [](const ASTs & asts)
+            [plain](const ASTs & asts)
             {
-                return makeASTFunction("and", makeASTFunction("greaterOrEquals", asts[0], asts[1]), makeASTFunction("lessOrEquals", asts[0], asts[2]));
+                return makeASTFunction("and", compare("greaterOrEquals", asts[0], asts[1], plain), compare("lessOrEquals", asts[0], asts[2], plain));
             },
             scope);
     }
@@ -2330,8 +2349,12 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
     {
         /// One row of atoms; the lists become the rows of the result, the atoms are repeated.
         bool any_aggregate = false;
+        bool any_list = false;
         for (const auto & value : values)
+        {
             any_aggregate |= value.aggregated;
+            any_list |= value.depth > 0;
+        }
         for (size_t i = 0; i < values.size(); ++i)
         {
             String inner = newName();
@@ -2340,11 +2363,17 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
             if (values[i].depth > 0)
                 outer.array_join.push_back(makeIdentifier(inner));
         }
-        if (!any_aggregate && sql.kind == QSQLTemplate::Kind::Select)
+        if (!any_aggregate && !any_list && sql.kind == QSQLTemplate::Kind::Select)
         {
             /// Atoms only, like `select 1 from t`: q repeats them for each row of the table.
             aggregate_mode = false;
             outer.array_join.clear();
+        }
+        else if (!any_aggregate && any_list)
+        {
+            /// A list without aggregates, like `select y:10 20 from t`: the list is the column of the result, and the
+            /// atoms are repeated for each of its items. The values do not depend on the rows, so one row is enough.
+            main.limit = makeLiteral(Field(static_cast<UInt64>(1)));
         }
         if (single_atom)
             *single_atom = aggregate_mode && values.size() == 1 && values.front().depth == 0 && values.front().aggregated;

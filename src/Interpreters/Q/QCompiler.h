@@ -327,6 +327,11 @@ ASTPtr cloneForQuery(const ASTPtr & ast);
 /// An expression with an alias.
 ASTPtr withAlias(ASTPtr ast, const String & alias);
 
+/// A comparison by the rules of q: the nulls are equal to each other and are less than every other value.
+/// `function` is `equals`, `notEquals`, `less`, `greater`, `lessOrEquals`, or `greaterOrEquals`.
+/// `plain`: both values are known to have no nulls, so the function of ClickHouse is used as it is.
+ASTPtr compare(const String & function, ASTPtr left, ASTPtr right, bool plain);
+
 /// The ClickHouse type for a q type.
 String qTypeToClickHouseType(QType type);
 

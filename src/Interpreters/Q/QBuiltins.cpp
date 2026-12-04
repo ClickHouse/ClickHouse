@@ -275,10 +275,10 @@ QValue binaryFunction(Call & call, const String & function, std::optional<QType>
     return binary(call, [&](ASTPtr a, ASTPtr b) { return fn(function, std::move(a), std::move(b)); }, qtype);
 }
 
-/// A comparison by the rules of q: the nulls are equal to each other and are less than every other value.
+}
+
 /// In ClickHouse a comparison with a `NULL` is a `NULL`, so `0N=0N` would not be true and `where x=0N` would select nothing.
-/// `plain`: both values are known to have no nulls. Then the function of ClickHouse is used as it is,
-/// which also lets a filter use the indices of the table.
+/// The plain function of ClickHouse also lets a filter use the indices of the table.
 ASTPtr compare(const String & function, ASTPtr left, ASTPtr right, bool plain)
 {
     if (plain)
@@ -300,6 +300,9 @@ ASTPtr compare(const String & function, ASTPtr left, ASTPtr right, bool plain)
         with_null = fn("isNull", right);
     return fn("ifNull", fn(function, left, right), std::move(with_null));
 }
+
+namespace
+{
 
 QValue comparison(Call & call, const String & function)
 {
@@ -977,7 +980,10 @@ QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable
             table_join->strictness = JoinStrictness::Any;
             break;
         case QJoinKind::Inner:
-            table_join->kind = JoinKind::Inner;
+            /// Every matching row of the left table is kept, even when its key repeats, with the first matching row of
+            /// the right table. `INNER ANY JOIN` would also keep only one row of the left table for each key, so this is
+            /// a `LEFT ANY JOIN` without the rows that do not match (see below).
+            table_join->kind = JoinKind::Left;
             table_join->strictness = JoinStrictness::Any;
             break;
         case QJoinKind::Equi:
@@ -1004,6 +1010,8 @@ QValue joinTables(Call & call, QJoinKind kind, const QTable & left, const QTable
 
     std::unordered_set<String> key_set(keys.begin(), keys.end());
     ASTPtr matched = fn("equals", qualified(right_alias, match), one());
+    if (kind == QJoinKind::Inner)
+        builder.where = cloneForQuery(matched);
     for (const auto & column : left.columns)
     {
         /// The keys are equal in the matched rows, except the last key of an as-of join: the matched row of the right
@@ -1507,7 +1515,8 @@ QValue inValue(Call & call)
     }
     QValue list = call.scalarArg(1);
     if (list.depth == 0)
-        return binaryFunction(call, "equals", QType::Boolean);
+        /// A null is in a null, as it is in a list with a null.
+        return comparison(call, "equals");
     if (list.kind == QValueKind::Column)
         call.unsupported("'in' with a column on the right");
     QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return fn("has", list.ast, asts[0]); }, call.scope);
@@ -1972,11 +1981,13 @@ const std::unordered_map<String, Handler> & handlers()
             QValue range = c.scalarArg(1);
             if (range.depth != 1 || range.kind != QValueKind::Scalar)
                 c.fail(ErrorCodes::TYPE_MISMATCH, "the right argument must be a pair (low; high)");
+            /// The bounds are compared by the rules of q: a null is in the range that starts with a null.
+            bool plain = c.compiler.isNotNull(value.ast) && c.compiler.isNotNull(range.ast);
             QValue result = c.compiler.atomic(c.name, {value},
                 [&](const ASTs & asts)
                 {
-                    return fn("and", fn("greaterOrEquals", asts[0], fn("arrayElement", range.ast, one())),
-                        fn("lessOrEquals", asts[0], fn("arrayElement", range.ast, lit(Field(static_cast<UInt64>(2))))));
+                    return fn("and", compare("greaterOrEquals", asts[0], fn("arrayElement", range.ast, one()), plain),
+                        compare("lessOrEquals", asts[0], fn("arrayElement", range.ast, lit(Field(static_cast<UInt64>(2)))), plain));
                 },
                 c.scope);
             result.qtype = QType::Boolean;
@@ -2262,8 +2273,12 @@ const std::unordered_map<String, Handler> & handlers()
                     {
                         String index = c.compiler.newLambdaParameter();
                         String item = c.compiler.newLambdaParameter();
-                        /// The nulls are the first in the ascending order, as for `asc`.
-                        ASTPtr key = descending ? ident(item) : fn("tuple", fn("isNotNull", ident(item)), ident(item));
+                        /// The nulls are the first in the ascending order, as for `asc`, and the last in the descending one.
+                        /// The sort of ClickHouse is not stable, while the equal items keep their order in a grade of q,
+                        /// so the index is the last part of the key.
+                        ASTPtr key = descending
+                            ? fn("tuple", fn("isNotNull", ident(item)), ident(item), fn("negate", ident(index)))
+                            : fn("tuple", fn("isNotNull", ident(item)), ident(item), ident(index));
                         ASTPtr sorted = fn(descending ? "arrayReverseSort" : "arraySort",
                             makeLambda({index, item}, key), fn("arrayEnumerate", list), list);
                         String position = c.compiler.newLambdaParameter();
