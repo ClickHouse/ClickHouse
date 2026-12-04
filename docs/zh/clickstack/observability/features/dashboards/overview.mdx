@@ -160,35 +160,37 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
   </Step>
 
   <Step title="添加跨度耗时热力图卡片" id="create-a-tile-heatmap">
-    热力图卡片以彩色网格的形式，展示落入每个 (时间, 值) 桶中的事件数量。如果您想了解分布随时间变化的**形态**，而不仅仅是平均值或某个百分位数，就可以使用热力图。延迟热力图能够揭示双峰耗时模式、慢尾聚集或突发的离散情况，而这些特征在折线图中会被平均值掩盖。
+    热力图卡片以彩色网格的形式，绘制落入每个 (时间，值) 桶中的事件数量。如果您不仅想了解平均值或某个百分位数，还想观察分布随时间变化的**形态**，就应使用热力图。延迟热力图能够揭示双峰耗时模式、慢尾聚集或突发的分布扩散，而这些特征在折线图中会被平均掉。
+
+    新建的热力图默认处于 **Distribution** 模式，下面的步骤即基于该模式。若要基于日志或指标创建热力图，请参阅 [Series 模式](#heatmap-series-mode)。
 
     添加热力图卡片的步骤如下：
 
     1. 选择 `Add`。
-    2. 从顶部菜单中选择 `Heatmap` 可视化类型。数据源下拉列表仅显示 [source 类型为 `Traces`](/zh/clickstack/observability/managing/config#datasource-settings) 的数据源。日志、指标和会话数据源会被过滤掉，因为热力图需要 span 耗时列，而只有链路追踪数据源提供该列。
-    3. 按名称选择任意一个链路追踪数据源。名称本身可以随意设定，起决定作用的只是类型。
+    2. 从顶部菜单中选择 `Heatmap` 可视化类型。数据源下拉列表只显示[数据源类型为 `Traces`](/zh/clickstack/observability/managing/config#datasource-settings) 的数据源，因为分布热力图需要 span 耗时列，而只有链路追踪数据源才提供该列。
+    3. 按名称选择任意一个链路追踪数据源。名称可以随意设置，关键在于类型。
 
-    选择数据源后，热力图会自动预填以下内容：
+    选定数据源后，热力图会在编辑器中预填两个输入项：
 
-    * **Value**：数据源的 `Duration Expression`，并按当前显示单位进行换算 (例如 `(Duration)/1e6`，将每个事件的跨度耗时从纳秒转换为毫秒)
-    * **Count**：`count()`
+    * **Value** (y 轴) ：数据源的 `Duration Expression`，并按当前显示单位进行换算 (例如使用 `(Duration)/1e6` 将每个事件的跨度耗时从纳秒转换为毫秒)
+    * **Count** (颜色深浅) ：`count()`
 
-    4. 设置图表名称，并使用 `Where` 将热力图限定在您希望观察其性能的特定服务或一组操作上。
-    5. 根据关注的时段调整时间范围。较宽的范围能够暴露分布偏移和双峰延迟模式，而较短的时间窗口可能会掩盖这些现象。
+    4. 设置图表名称，并使用 `Where` 将热力图限定到您希望观察其性能的特定服务或一组操作。
+    5. 调整时间范围，使其覆盖您关注的时段。范围越宽，越容易发现分布偏移和双峰延迟模式，而较短的时间窗口可能会掩盖这些现象。
 
     下面的示例展示了 `payment` 服务的 span 耗时：大多数 span 集中在 1 毫秒左右，上方零散分布着一些较慢的 span。
 
-    如需进一步自定义热力图，请点击 **Display Settings** 打开抽屉面板，配置 **Scale** (Log 或 Linear) 、**Value** 和 **Count** 表达式。完整的选项说明请参阅事件差异页面中的[自定义热力图](/zh/clickstack/observability/features/event-deltas#customize)，两处使用的是同一个抽屉面板。
+    如需更改 y 轴刻度，请点击 **Display Settings**，并将 **Y axis scale** 设置为 **Log** 或 **Linear**。
 
     点击 `Run` 预览图表，然后点击 `Save`。
 
     <div className="ch-image-lg">
       <Frame>
-        ![热力图编辑器，显示带有 ServiceName 过滤器和 Display Settings 按钮的 payment 服务 span 耗时](/images/clickstack/observability-dashboard-heatmap-editor.png)
+        ![热力图编辑器，显示 payment 服务的 span 耗时，带有 ServiceName 过滤条件和 Display Settings 按钮](/images/clickstack/observability-dashboard-heatmap-editor.png)
       </Frame>
     </div>
 
-    保存后，该卡片会在仪表盘上渲染为热力图。将鼠标悬停在任意单元上，即可查看该桶的范围和事件数量。
+    保存后的卡片会以热力图形式显示在仪表盘上。将鼠标悬停在任意单元上，即可查看该桶的范围和事件数量。
 
     <div className="ch-image-lg">
       <Frame>
@@ -197,14 +199,14 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
     </div>
 
     <Tip>
-      **每个热力图对应两条 ClickHouse 查询**
+      **每个分布热力图执行两条 ClickHouse 查询**
 
-      热力图会依次执行两条查询：先执行一条轻量的 **bounds 查询**来确定值的范围，再执行一条 **heatmap 查询**来统计每个桶中的事件数。如需检查或复制这两条查询，可在编辑器的 **Generated SQL** 下查看。
+      分布热力图会依次执行两条查询：先执行一条小型的**范围查询**以确定值的范围，再执行一条**热力图查询**以统计每个桶中的事件数。如需检查或复制这两条查询，可在编辑器的 **Generated SQL** 下查看。
     </Tip>
 
 #### 下钻到事件差异 {#heatmap-tile-drilldown}
 
-    点击已渲染热力图卡片中的任意单元，即可调出 **View in Event Deltas** 操作。
+    点击已渲染的分布热力图卡片上的任意单元，即可调出 **View in Event Deltas** 操作。
 
     <div className="ch-image-lg">
       <Frame>
@@ -212,7 +214,13 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
       </Frame>
     </div>
 
-    选择该操作后，将打开[事件差异](/zh/clickstack/observability/features/event-deltas)视图，并自动沿用卡片的数据源、`Where` 子句和时间范围。在该视图中，您无需手动重建查询，即可交互式地分析同一分布、按属性切分以找出慢 span 与快 span 的差异，并查看任意单元背后的具体 span。
+    选择该操作后，将打开[事件差异](/zh/clickstack/observability/features/event-deltas)视图，并沿用该卡片的数据源、`Where` 子句和时间范围。在该视图中，您可以交互式地查看同一分布，按属性切分以找出慢 span 与快 span 的差异，并检查任意单元背后的各个 span，无需手动重建查询。
+
+#### Series 模式 {#heatmap-series-mode}
+
+    将热力图从 **Distribution** 模式切换为 **Series** 模式后，每个分组会绘制为一行：选择一种聚合方式 (例如 `Count of Events`) 以及一个 **Group By** 表达式 (例如 `ServiceName`) 。Series 模式适用于链路追踪、日志和指标数据源。
+
+    当分组返回的数据系列过多时，热力图只会显示峰值最高的若干数据系列，并在卡片工具栏中显示警告图标，提示被隐藏的数据系列数量。
   </Step>
 
   <Step title="筛选仪表盘" id="filter-dashboards">
@@ -246,9 +254,21 @@ ClickHouse Observability 支持对事件进行可视化，并在 UI 中内置了
   </Frame>
 </div>
 
+### 卡片描述 {#tile-descriptions}
+
+如需说明某个卡片展示的内容，请在仪表板卡片编辑器 (而非 Chart Explorer) 中，在 **Chart Name** 旁输入 **Description**。在仪表盘上，该描述会以工具提示的形式显示在卡片标题旁的信息图标上。也可以通过 [API](/zh/clickstack/observability/api-reference) 设置描述。
+
 ### 卡片显示设置 {#tile-display-settings}
 
 每个卡片都有一个 **Display Settings** 抽屉面板，其中的选项用于控制卡片中数值的显示方式。在卡片编辑器中点击 **Display Settings** 即可打开该面板。可用选项因可视化类型而异。
+
+#### 堆叠折线与线条插值 {#line-interpolation}
+
+`Time Series` 卡片可以绘制为折线图、堆叠条形图或堆叠折线图，通过图表预览上方的显示切换器进行选择。堆叠折线图既能显示总值，也能显示每个数据系列所占的份额。当图表与上一周期进行对比时，无法使用堆叠折线图。
+
+对于折线图和堆叠折线图，可通过 **Display Settings** 中的 **Line interpolation** 设置线条连接数据点的方式：**Smooth**、**Linear** 或 **Step**。**Step** 适用于呈离散跳变的值，例如运行中的副本数量。
+
+堆叠折线显示方式和线条插值也可以通过 [API](/zh/clickstack/observability/api-reference) 进行设置。
 
 #### 数值卡片颜色 {#number-tile-color}
 

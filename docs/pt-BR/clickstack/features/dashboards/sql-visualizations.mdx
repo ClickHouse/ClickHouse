@@ -42,7 +42,7 @@ A conexão e a fonte de dados também podem ser definidas como uma [variável de
 
 Os parâmetros disponíveis dependem do tipo de gráfico:
 
-**Gráficos de Linha e Barra Empilhada:**
+**Gráficos de série temporal (incluindo barras empilhadas e linhas empilhadas):**
 
 | Parâmetro                       | Tipo  | Descrição                                                               |
 | ------------------------------- | ----- | ----------------------------------------------------------------------- |
@@ -99,18 +99,16 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-<div id="time-interval-macros">
-  ### Macros de intervalo de tempo {#time-interval-macros}
-</div>
+### Macros de intervalo de tempo {#time-interval-macros}
 
-Essas macros agrupam uma coluna de `timestamp` em intervalos que correspondem à granularidade do dashboard. Elas geralmente são usadas nas cláusulas `SELECT` e `GROUP BY` para gráficos de séries temporais. Estão disponíveis apenas para visualizações de linha e de barras empilhadas.
+Essas macros agrupam uma coluna de `timestamp` em intervalos que correspondem à granularidade do dashboard. Elas geralmente são usadas nas cláusulas `SELECT` e `GROUP BY` para gráficos de séries temporais. Estão disponíveis apenas para visualizações de **série temporal**, incluindo barras empilhadas e linhas empilhadas.
 
 | Macro                        | Descrição                                                              |
 | ---------------------------- | ---------------------------------------------------------------------- |
 | `$__timeInterval(column)`    | Agrupa uma coluna `DateTime` em intervalos de `intervalSeconds`        |
 | `$__timeInterval_ms(column)` | Agrupa uma coluna `DateTime64` em intervalos de `intervalMilliseconds` |
 
-**Expansão de exemplo** de `$__timeInterval(TimestampTime)`:
+**Exemplo de expansão** de `$__timeInterval(TimestampTime)`:
 
 ```sql
 toStartOfInterval(toDateTime(TimestampTime), INTERVAL {intervalSeconds:Int64} second)
@@ -150,10 +148,10 @@ Os valores de uma variável também podem ser interpolados diretamente como `$na
 O ClickStack mapeia automaticamente as colunas do resultado para elementos do gráfico com base nos tipos de coluna. As regras de mapeamento variam conforme o tipo de gráfico.
 
 <div id="line-and-stacked-bar-charts">
-  ### Gráficos de linha e de barras empilhadas {#line-and-stacked-bar-charts}
+  ### Gráficos de série temporal {#line-and-stacked-bar-charts}
 </div>
 
-| Papel              | Tipo de coluna                       | Descrição                                                                                   |
+| Função              | Tipo de coluna                       | Descrição                                                                                   |
 | ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------- |
 | **Timestamp**      | Primeira coluna `Date` ou `DateTime` | Usada como eixo x.                                                                          |
 | **Valor da série** | Todas as colunas numéricas           | Cada coluna numérica é plotada como uma série separada. Normalmente, são valores agregados. |

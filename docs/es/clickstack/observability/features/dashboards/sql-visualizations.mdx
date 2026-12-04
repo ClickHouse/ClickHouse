@@ -38,7 +38,7 @@ Los [parámetros de consulta](/es/reference/syntax#defining-and-using-query-para
 
 Los parámetros disponibles dependen del tipo de gráfico:
 
-**Gráficos de serie temporal (incluidas las barras apiladas):**
+**Gráficos de serie temporal (incluidas las barras apiladas y las líneas apiladas):**
 
 | Parámetro                       | Tipo  | Descripción                                                                |
 | ------------------------------- | ----- | -------------------------------------------------------------------------- |
@@ -91,7 +91,7 @@ AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:In
 
 ### Macros de intervalo de tiempo {#time-interval-macros}
 
-Estas macros agrupan una columna de marca de tiempo en intervalos que se ajustan a la granularidad del panel de control. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` de los gráficos de series temporales. Estas macros solo están disponibles para visualizaciones de tipo **serie temporal**, incluidas las barras apiladas.
+Estas macros agrupan una columna de marca de tiempo en intervalos que se ajustan a la granularidad del panel de control. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` de los gráficos de series temporales. Estas macros solo están disponibles para visualizaciones de tipo **serie temporal**, incluidas las barras apiladas y las líneas apiladas.
 
 | Macro                        | Descripción                                                             |
 | ---------------------------- | ----------------------------------------------------------------------- |

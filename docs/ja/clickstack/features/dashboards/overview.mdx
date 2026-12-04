@@ -43,7 +43,7 @@ ClickStack UI の **Chart Explorer** インターフェイスでは、メトリ�
   <Step title="可視化を作成する" id="create-visualization">
     以下の例では、サービス名ごとの平均リクエスト時間を時系列でチャートとして表示します。これには、メトリクス、カラム (SQL 式を指定することも可能)、および集計フィールドを指定する必要があります。
 
-    上部メニューから `Line/Bar` の可視化の種類を選択し、続いて `Traces` データセット ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) を使用している場合は `Demo Traces`) を選択します。次の値を入力してください。
+    上部メニューから `Time Series` の可視化の種類を選択し、続いて `Traces` データセット ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) を使用している場合は `Demo Traces`) を選択します。次の値を入力してください。
 
     * メトリクス: `Average`
     * カラム: `Duration/1000`
@@ -107,7 +107,7 @@ ClickStack UI の **Chart Explorer** インターフェイスでは、メトリ�
   <Step title="可視化を作成する – サービスごとの平均リクエスト時間" id="create-a-tile">
     `Add New Tile`を選択して、可視化作成パネルを開きます。
 
-    上部メニューから`Line/Bar`の可視化タイプを選択し、続いて`Traces` ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)を使用している場合は`Demo Traces`) データセットを選択します。次の値を入力して、サービス名ごとの平均リクエスト所要時間を時系列で表示するチャートを作成します。
+    上部メニューから`Time Series`の可視化タイプを選択し、続いて`Traces` ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)を使用している場合は`Demo Traces`) データセットを選択します。次の値を入力して、サービス名ごとの平均リクエスト所要時間を時系列で表示するチャートを作成します。
 
     * Chart Name: `Average duration by service`
     * Metric: `Average`
@@ -136,7 +136,7 @@ ClickStack UI の **Chart Explorer** インターフェイスでは、メトリ�
   <Step title="可視化を作成する – サービス別のイベント数の推移" id="create-a-tile-2">
     `Add New Tile`を選択して、可視化作成パネルを開きます。
 
-    上部メニューから`Line/Bar`の可視化タイプを選択し、続いて`Logs` ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) を使用している場合は`Demo Logs`) データセットを選択します。次の値を設定して、サービス名ごとのイベント数の推移を示すチャートを作成します。
+    上部メニューから`Time Series`の可視化タイプを選択し、続いて`Logs` ([play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) を使用している場合は`Demo Logs`) データセットを選択します。次の値を設定して、サービス名ごとのイベント数の推移を示すチャートを作成します。
 
     * Chart Name: `Event count by service`
     * Metric: `Count of Events`
@@ -162,59 +162,67 @@ ClickStack UI の **Chart Explorer** インターフェイスでは、メトリ�
   </Step>
 
   <Step title="スパン継続時間のヒートマップタイルを追加する" id="create-a-tile-heatmap">
-    ヒートマップタイルは、各 (time, value) バケットに入るイベント数を色付きのグリッドで表示します。平均値や単一のパーセンタイルだけでなく、時間に伴う分布の**形**を見たい場合に、ヒートマップは有効です。レイテンシのヒートマップを使うと、二峰性の継続時間パターン、低速側の裾に現れるクラスター、あるいは折れ線グラフでは平均化されて見えなくなる急激な広がりを把握できます。
+    ヒートマップタイルは、各 (時刻, 値) バケットに該当するイベント数を色付きのグリッドとしてプロットします。平均値や単一のパーセンタイルだけでなく、時間の経過に伴う分布の**形状**を確認したい場合はヒートマップを使用します。レイテンシのヒートマップを使えば、Line チャートでは平均化されて埋もれてしまう所要時間の二峰性パターン、低速なテールのクラスター、急激なばらつきなどを把握できます。
 
-    ヒートマップタイルを追加するには:
+    新しいヒートマップは **Distribution** モードで作成されます。以下の手順ではこのモードを使用します。ログやメトリクスを対象とするヒートマップについては、[Series モード](#heatmap-series-mode)を参照してください。
+
+    ヒートマップタイルを追加するには、次の手順に従います。
 
     1. `Add New Tile` を選択します。
-    2. 上部メニューから可視化タイプ `Heatmap` を選択します。data source のドロップダウンには、[source type が `Traces` の](/ja/clickstack/managing/config#traces)ソースだけが表示されます。ヒートマップには traces ソースでのみ提供される span duration カラムが必要なため、logs、metrics、session ソースは除外されます。
-    3. traces ソースを名前で 1 つ選択します。名前自体は任意で、重要なのは type だけです。
+    2. 上部のメニューから `Heatmap` 可視化タイプを選択します。分布ヒートマップにはスパンの所要時間カラムが必要で、これはトレースソースにしか存在しないため、データソースのドロップダウンには [ソースタイプが `Traces`](/ja/clickstack/managing/config#traces) のソースのみが表示されます。
+    3. トレースソースを名前で選択します。どのトレースソースでも構いません。名前は任意で、重要なのはタイプだけです。
 
-    ソースを選択すると、ヒートマップには次の値が事前入力されます:
+    ソースを選択すると、ヒートマップのエディタに次の 2 つの入力があらかじめ設定されます。
 
-    * **Value**: ソースの `Duration Expression`。現在の表示単位に合わせてスケーリングされます (たとえば、各イベントのスパン継続時間をナノ秒からミリ秒に変換するには `(Duration)/1e6`)
-    * **Count**: `count()`
+    * **Value** (y 軸): ソースの `Duration Expression` を現在の表示単位に合わせてスケーリングしたもの (例: 各イベントのスパンの所要時間をナノ秒からミリ秒に変換する `(Duration)/1e6`)
+    * **Count** (色の濃さ): `count()`
 
-    4. chart 名を設定し、`Where` を使って、パフォーマンスを観測したい特定のサービスまたは一連のオペレーションにヒートマップの対象を絞ります。
-    5. 関心のある期間に合わせて時間範囲を調整します。より広い範囲を指定すると、短いウィンドウでは見えにくい分布の変化や二峰性のレイテンシパターンを把握できます。
+    4. チャート名を設定し、`Where` を使用して、パフォーマンスを観察したい特定のサービスまたは一連のオペレーションにヒートマップの対象を絞り込みます。
+    5. 対象期間に合わせて時間範囲を調整します。範囲を広くすると、短いウィンドウでは見落としがちな分布の変化やレイテンシの二峰性パターンが明らかになります。
 
-    以下の例では、24 時間のウィンドウにおける単一サービスを示しており、そのスパン継続時間の高速パスと低速パスが 2 本の水平帯として明確に分かれています。
+    以下の例は、単一のサービスを 24 時間のウィンドウで表示したもので、スパンの所要時間における高速パスと低速パスが 2 本の水平な帯としてはっきり分かれています。
 
-    さらにヒートマップをカスタマイズするには、**Display Settings** をクリックして、**Scale** (Log または Linear) 、**Value**、**Count** expression を設定するドロワーを開きます。オプションの一覧は、イベントデルタのページにある [ヒートマップをカスタマイズする](/ja/clickstack/features/event-deltas#customize) に記載されています。同じドロワーが再利用されます。
+    y 軸のスケールを変更するには、**表示設定**をクリックし、**Y axis scale** を **Log** または **Linear** に設定します。
 
-    `Run` をクリックして chart をプレビューし、次に `Save` をクリックします。
+    `Run` をクリックしてチャートをプレビューし、`Save` をクリックします。
 
     <div className="ch-image-lg">
       <Frame>
-        ![スパン継続時間の既定値が事前入力され、ServiceName payment フィルターと Display Settings ボタンがあるヒートマップタイルエディター](/images/clickstack/dashboards/heatmap-tile-editor.webp)
+        ![スパンの所要時間のデフォルトが設定され、ServiceName payment フィルターと表示設定ボタンが表示されたヒートマップタイルエディタ](/images/clickstack/dashboards/heatmap-tile-editor.webp)
       </Frame>
     </div>
 
-    保存したタイルは、ダッシュボード上でヒートマップとして表示されます。任意のセルにホバーすると、バケットの範囲とイベント数を確認できます。
+    保存したタイルは、ダッシュボード上にヒートマップとしてレンダリングされます。セルにカーソルを合わせると、バケットの境界とイベント数が表示されます。
 
     <div className="ch-image-lg">
       <Frame>
-        ![24 時間にわたる payment サービスのスパン継続時間分布を示すヒートマップダッシュボードタイル](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
+        ![payment サービスのスパンの所要時間の分布を 24 時間にわたって表示するヒートマップのダッシュボードタイル](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
       </Frame>
     </div>
 
     <Tip>
-      **ヒートマップごとに 2 つの ClickHouse クエリ**
+      **分布ヒートマップでは 2 つの ClickHouse クエリを実行**
 
-      ヒートマップは、2 つの連続したクエリとして実行されます。まず値の範囲を求める小さな **bounds query**、次に各バケットのイベント数を集計する **heatmap query** です。これら両方のクエリは、確認やコピーができるよう、エディターの **生成された SQL** に表示されます。
+      分布ヒートマップは 2 つのクエリを順番に実行します。まず値の範囲を決定する小さな **bounds クエリ**を実行し、次にバケットごとのイベント数をカウントする **heatmap クエリ**を実行します。どちらのクエリもエディタの **Generated SQL** に表示されるので、内容の確認やコピーに利用できます。
     </Tip>
 
-#### イベントデルタにドリルダウンする {#heatmap-tile-drilldown}
+#### イベントデルタへのドリルダウン {#heatmap-tile-drilldown}
 
-    表示されたヒートマップタイル内の任意のセルをクリックすると、**View in Event Deltas** アクションが開きます。
+    レンダリングされた分布ヒートマップタイルのセルをクリックすると、**View in Event Deltas** アクションが表示されます。
 
     <div className="ch-image-lg">
       <Frame>
-        ![ヒートマップのセルをクリックすると View in Event Deltas アクションが表示される様子](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
+        ![ヒートマップのセルをクリックして表示される View in Event Deltas アクション](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
       </Frame>
     </div>
 
-    これを選択すると、タイルの data source、`Where` clause、時間範囲が引き継がれた状態で [イベントデルタ](/ja/clickstack/features/event-deltas) ビューが開きます。そこから、同じ分布を対話的に調べたり、attribute ごとに切り分けて低速の spans が高速のものと何が違うのかを確認したり、手作業でクエリを組み直すことなく、任意のセルの背後にある個々の spans を調査したりできます。
+    これを選択すると、タイルのデータソース、`Where` 句、時間範囲が引き継がれた状態で [イベントデルタ](/ja/clickstack/features/event-deltas) ビューが開きます。そこでは、クエリを手動で組み直すことなく、同じ分布をインタラクティブに調べたり、属性ごとに分割して低速なスパンと高速なスパンの違いを確認したり、各セルを構成する個々のスパンを調査したりできます。
+
+#### Series モード {#heatmap-series-mode}
+
+    ヒートマップを **Distribution** モードから **Series** モードに切り替えると、グループごとに 1 行ずつ描画されます。`Count of Events` などの集計と、`ServiceName` などの **Group By** 式を選択してください。Series モードは、トレース、ログ、メトリクスのソースで使用できます。
+
+    group-by の結果の系列が多すぎる場合、ヒートマップにはピーク値の上位の系列のみが表示されます。非表示になった系列の数は、タイルのツールバーにある警告アイコンで確認できます。
   </Step>
 
   <Step title="ダッシュボードのフィルター" id="filter-dashboards">
@@ -248,11 +256,23 @@ ClickStack UI の **Chart Explorer** インターフェイスでは、メトリ�
   </Frame>
 </div>
 
+### タイルの説明 {#tile-descriptions}
+
+タイルに表示される内容を説明するには、ダッシュボードタイルエディター (Chart Explorer ではありません) で **Chart Name** の横にある **説明** に入力します。入力した説明は、ダッシュボード上でタイルのタイトル横にある情報アイコンのツールチップとして表示されます。説明は [API](/ja/clickstack/api-reference) から設定することもできます。
+
 <div id="tile-display-settings">
   ### タイルの表示設定 {#tile-display-settings}
 </div>
 
 各タイルには、値の表示方法を制御するための **Display Settings** ドロワーがあります。タイルエディタで **Display Settings** をクリックすると開けます。利用できるオプションは、可視化の種類によって異なります。
+
+#### 積み上げ折れ線と線の補間 {#line-interpolation}
+
+`Time Series` タイルは、折れ線グラフ、積み上げ棒グラフ、積み上げ折れ線グラフのいずれかで描画でき、チャートプレビューの上にある表示切り替えスイッチで選択します。積み上げ折れ線グラフでは、合計値と各系列の内訳の両方を確認できます。なお、チャートを前の周期と比較している間は使用できません。
+
+折れ線グラフおよび積み上げ折れ線グラフでは、**表示設定** の **Line interpolation** で、データポイント間を結ぶ線の描き方を **Smooth**、**Linear**、**Step** から選択できます。**Step** は、稼働中のレプリカ数のように値が段階的に変化する場合に便利です。
+
+積み上げ折れ線の表示と線の補間は、[API](/ja/clickstack/api-reference) からも設定できます。
 
 <div id="number-tile-color">
   #### 数値タイルの色 {#number-tile-color}

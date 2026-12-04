@@ -40,9 +40,9 @@ Les [paramètres de requête](/fr/reference/syntax#defining-and-using-query-para
   ### Paramètres disponibles {#available-parameters}
 </div>
 
-Les paramètres disponibles dépendent du type de graphique :
+Les paramètres disponibles dépendent du type de graphique :
 
-**Graphiques en courbes et à barres empilées :**
+**Graphiques de séries temporelles (y compris les barres empilées et les courbes empilées) :**
 
 | Paramètre                       | Type  | Description                                                                        |
 | ------------------------------- | ----- | ---------------------------------------------------------------------------------- |
@@ -51,7 +51,7 @@ Les paramètres disponibles dépendent du type de graphique :
 | `{intervalSeconds:Int64}`       | Int64 | Taille du compartiment temporel en secondes (selon la granularité)                 |
 | `{intervalMilliseconds:Int64}`  | Int64 | Taille du compartiment temporel en millisecondes (selon la granularité)            |
 
-**Graphiques de tableau, en secteurs et numériques :**
+**Graphiques de tableau, en secteurs et numériques :**
 
 | Paramètre                       | Type  | Description                                                                        |
 | ------------------------------- | ----- | ---------------------------------------------------------------------------------- |
@@ -99,11 +99,9 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-<div id="time-interval-macros">
-  ### Macros d’intervalle de temps {#time-interval-macros}
-</div>
+### Macros d’intervalle de temps {#time-interval-macros}
 
-Ces macros regroupent une colonne d’horodatage en intervalles correspondant à la granularité du dashboard. Elles sont généralement utilisées dans les clauses `SELECT` et `GROUP BY` pour les graphiques de séries temporelles. Elles sont uniquement disponibles pour les visualisations Line et Stacked-bar.
+Ces macros regroupent une colonne d’horodatage en intervalles correspondant à la granularité du tableau de bord. Elles sont généralement utilisées dans les clauses `SELECT` et `GROUP BY` pour les graphiques de séries temporelles. Elles sont uniquement disponibles pour les visualisations **série temporelle**, y compris les barres empilées et les courbes empilées.
 
 | Macro                        | Description                                                                |
 | ---------------------------- | -------------------------------------------------------------------------- |
@@ -147,9 +145,7 @@ Les valeurs d&#39;une variable peuvent également être interpolées directement
 
 ClickStack associe automatiquement les colonnes du résultat de la requête aux éléments du graphique en fonction des types de colonnes. Les règles de correspondance varient selon le type de graphique.
 
-<div id="line-and-stacked-bar-charts">
-  ### Graphiques en courbes et en barres empilées {#line-and-stacked-bar-charts}
-</div>
+### Graphiques de séries temporelles {#line-and-stacked-bar-charts}
 
 | Rôle                | Type de colonne                       | Description                                                                                                     |
 | ------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |

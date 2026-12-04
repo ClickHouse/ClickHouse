@@ -42,7 +42,7 @@ SQL 기반 시각화를 만들려면 대시보드 타일 편집기를 열고 **S
 
 사용 가능한 매개변수는 차트 유형에 따라 달라집니다.
 
-**Line 및 Stacked Bar 차트:**
+**시계열 차트(누적 막대 차트 및 누적 선 차트 포함):**
 
 | 매개변수                            | 유형    | 설명                           |
 | ------------------------------- | ----- | ---------------------------- |
@@ -99,11 +99,9 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-<div id="time-interval-macros">
-  ### 시간 인터벌 매크로 {#time-interval-macros}
-</div>
+### 시간 인터벌 매크로 {#time-interval-macros}
 
-이 매크로는 타임스탬프 컬럼을 대시보드의 세분화 수준에 맞는 인터벌로 묶습니다. 일반적으로 시계열 차트에서 `SELECT` 및 `GROUP BY` 절에 사용됩니다. 이 매크로는 Line 및 Stacked-bar 시각화에서만 사용할 수 있습니다.
+이 매크로는 타임스탬프 컬럼을 대시보드의 세분화 수준에 맞는 인터벌로 묶습니다. 일반적으로 시계열 차트에서 `SELECT` 및 `GROUP BY` 절에 사용됩니다. 이 매크로는 누적 막대 차트와 누적 선 차트를 포함한 **시계열** 시각화에서만 사용할 수 있습니다.
 
 | 매크로                          | 설명                                                     |
 | ---------------------------- | ------------------------------------------------------ |
@@ -150,10 +148,10 @@ toStartOfInterval(toDateTime(TimestampTime), INTERVAL {intervalSeconds:Int64} se
 ClickStack는 컬럼 타입에 따라 결과 컬럼을 차트 요소에 자동으로 매핑합니다. 매핑 규칙은 차트 유형별로 다릅니다.
 
 <div id="line-and-stacked-bar-charts">
-  ### Line 및 Stacked Bar 차트 {#line-and-stacked-bar-charts}
+  ### 시계열 차트 {#line-and-stacked-bar-charts}
 </div>
 
-| 역할        | 컬럼 유형                        | 설명                                          |
+| 역할        | 컬럼 타입                        | 설명                                          |
 | --------- | ---------------------------- | ------------------------------------------- |
 | **타임스탬프** | 첫 번째 `Date` 또는 `DateTime` 컬럼 | x축으로 사용됩니다.                                 |
 | **시리즈 값** | 모든 숫자형 컬럼                    | 각 숫자형 컬럼은 각각 별도의 시리즈로 그려집니다. 일반적으로 집계 값입니다. |

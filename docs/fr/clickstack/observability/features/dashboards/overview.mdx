@@ -160,25 +160,27 @@ Ci-dessous, nous créons un tableau de bord comportant deux visualisations à pa
   </Step>
 
   <Step title="Ajoutez une tuile affichant une carte de chaleur de la durée des spans" id="create-a-tile-heatmap">
-    Les tuiles de carte de chaleur représentent, sous la forme d&#39;une grille colorée, le nombre d&#39;événements compris dans chaque bucket (temps, valeur). Utilisez une carte de chaleur lorsque vous souhaitez visualiser la **forme** d&#39;une distribution dans le temps, et pas seulement la moyenne ou un percentile unique. Une carte de chaleur de latence révèle des motifs de durée bimodaux, des grappes de valeurs lentes en queue de distribution ou des dispersions soudaines qu&#39;un graphique Line gommerait en faisant la moyenne.
+    Les tuiles de carte de chaleur représentent, sous la forme d’une grille colorée, le nombre d’événements qui tombent dans chaque bucket (temps, valeur). Utilisez une carte de chaleur lorsque vous souhaitez voir la **forme** d’une distribution au fil du temps, et pas seulement la moyenne ou un percentile unique. Une carte de chaleur de latence révèle des motifs de durée bimodaux, des groupes de valeurs lentes en queue de distribution ou des dispersions soudaines qu’un graphique en ligne gommerait en calculant une moyenne.
+
+    Une nouvelle carte de chaleur démarre en mode **Distribution**, utilisé dans les étapes ci-dessous. Pour une carte de chaleur portant sur des logs ou des métriques, consultez le [mode Series](#heatmap-series-mode).
 
     Pour ajouter une tuile de carte de chaleur :
 
     1. Sélectionnez `Add`.
-    2. Choisissez le type de visualisation `Heatmap` dans le menu supérieur. La liste déroulante des sources de données n&#39;affiche que les sources dont le [type de source est `Traces`](/fr/clickstack/observability/managing/config#datasource-settings). Les sources de logs, de métriques et de sessions sont exclues, car les cartes de chaleur nécessitent une colonne de durée de span que seules les sources de traces fournissent.
-    3. Choisissez l&#39;une de vos sources de traces par son nom. Le nom lui-même est arbitraire : seul le type compte.
+    2. Choisissez le type de visualisation `Heatmap` dans le menu supérieur. La liste déroulante des sources de données n’affiche que les sources dont le [type de source est `Traces`](/fr/clickstack/observability/managing/config#datasource-settings), car une carte de chaleur de distribution nécessite une colonne de durée de span que seules les sources de traces fournissent.
+    3. Choisissez l’une de vos sources de traces par son nom. Le nom lui-même importe peu : seul le type compte.
 
-    Une fois la source sélectionnée, la carte de chaleur est pré-remplie :
+    Une fois la source sélectionnée, la carte de chaleur préremplit deux champs dans l’éditeur :
 
-    * **Valeur** : la `Duration Expression` de la source, mise à l&#39;échelle selon l&#39;unité d&#39;affichage actuelle (par exemple `(Duration)/1e6` pour convertir la durée du span de chaque événement de nanosecondes en millisecondes)
-    * **Count** : `count()`
+    * **Value** (l’axe Y) : la `Duration Expression` de la source, mise à l’échelle de l’unité d’affichage actuelle (par exemple `(Duration)/1e6` pour convertir la durée de span de chaque événement de nanosecondes en millisecondes)
+    * **Count** (l’intensité de couleur) : `count()`
 
-    4. Donnez un nom au graphique et utilisez `Where` pour restreindre la carte de chaleur à un service spécifique ou à un ensemble d&#39;opérations dont vous souhaitez observer les performances.
-    5. Ajustez l&#39;intervalle de temps à la période qui vous intéresse. Des plages plus larges font apparaître des évolutions de distribution et des motifs de latence bimodaux que des fenêtres plus courtes peuvent masquer.
+    4. Donnez un nom au graphique et utilisez `Where` pour restreindre la carte de chaleur à un service précis ou à un ensemble d’opérations dont vous souhaitez observer les performances.
+    5. Ajustez l’intervalle de temps à la période qui vous intéresse. Des plages plus larges révèlent des changements de distribution et des motifs de latence bimodaux que des fenêtres plus courtes peuvent masquer.
 
-    L&#39;exemple ci-dessous montre les durées des spans du service `payment` : la plupart des spans sont concentrés autour d&#39;une milliseconde, tandis que des spans plus lents sont dispersés au-dessus.
+    L’exemple ci-dessous montre les durées des spans du service `payment` : la plupart sont concentrés autour d’une milliseconde, avec des spans plus lents dispersés au-dessus.
 
-    Pour personnaliser davantage la carte de chaleur, cliquez sur **Paramètres D’Affichage** afin d&#39;ouvrir un panneau coulissant permettant de définir l&#39;**échelle** (Log ou Linear), ainsi que les expressions **Valeur** et **Count**. La liste complète des options est documentée dans [Personnaliser la carte de chaleur](/fr/clickstack/observability/features/event-deltas#customize) sur la page Écarts entre événements, qui utilise le même panneau coulissant.
+    Pour modifier l’échelle de l’axe Y, cliquez sur **Display Settings** et définissez **Y axis scale** sur **Log** ou **Linear**.
 
     Cliquez sur `Run` pour prévisualiser le graphique, puis sur `Save`.
 
@@ -188,31 +190,37 @@ Ci-dessous, nous créons un tableau de bord comportant deux visualisations à pa
       </Frame>
     </div>
 
-    La tuile enregistrée s&#39;affiche sous forme de carte de chaleur sur le tableau de bord. Survolez une cellule pour afficher les bornes du bucket et le nombre d&#39;événements.
+    La tuile enregistrée s’affiche sous forme de carte de chaleur dans le tableau de bord. Survolez une cellule pour afficher les bornes du bucket et le nombre d’événements.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Tableau de bord avec une tuile de carte de chaleur des durées des spans de payment et une infobulle affichant la durée et le nombre d'événements](/images/clickstack/observability-dashboard-heatmap-tile.png)
+        ![Tableau de bord avec une tuile de carte de chaleur des durées des spans payment et une infobulle indiquant la durée et le nombre d’événements](/images/clickstack/observability-dashboard-heatmap-tile.png)
       </Frame>
     </div>
 
     <Tip>
-      **Deux requêtes ClickHouse par carte de chaleur**
+      **Deux requêtes ClickHouse par carte de chaleur de distribution**
 
-      La carte de chaleur repose sur deux requêtes successives : une petite **requête de limites** qui détermine la plage de valeurs, puis une **requête de carte de chaleur** qui compte les événements par bucket. Les deux requêtes sont visibles dans l&#39;éditeur sous **Generated SQL** si vous souhaitez les examiner ou les copier.
+      Une carte de chaleur de distribution s’exécute sous la forme de deux requêtes successives : une petite **requête de limites** qui détermine la plage de valeurs, puis une **requête de carte de chaleur** qui compte les événements par bucket. Les deux requêtes sont visibles dans l’éditeur sous **Generated SQL** si vous souhaitez les inspecter ou les copier.
     </Tip>
 
-#### Explorer en détail avec Écarts entre événements {#heatmap-tile-drilldown}
+#### Explorer en détail avec les Écarts entre événements {#heatmap-tile-drilldown}
 
-    Cliquez sur n&#39;importe quelle cellule d&#39;une tuile de carte de chaleur pour faire apparaître l&#39;action **View in Event Deltas**.
+    Cliquez sur n’importe quelle cellule d’une tuile de carte de chaleur de distribution pour faire apparaître l’action **View in Event Deltas**.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Clic sur une cellule de la carte de chaleur faisant apparaître l'action View in Event Deltas](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
+        ![Clic sur une cellule de carte de chaleur révélant l’action View in Event Deltas](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
       </Frame>
     </div>
 
-    Cette action ouvre la vue [Écarts entre événements](/fr/clickstack/observability/features/event-deltas) en conservant la source de données, la clause `Where` et l&#39;intervalle de temps de la tuile. Vous pouvez alors examiner la même distribution de manière interactive, la segmenter par attribut pour identifier ce qui distingue les spans lents des spans rapides, et inspecter les spans individuels de chaque cellule, sans avoir à reconstruire la requête manuellement.
+    Cette action ouvre la vue [Écarts entre événements](/fr/clickstack/observability/features/event-deltas) en reprenant la source de données, la clause `Where` et l’intervalle de temps de la tuile. Vous pouvez alors examiner la même distribution de manière interactive, la segmenter par attribut pour voir ce qui distingue les spans lents des spans rapides, et inspecter les spans individuels correspondant à n’importe quelle cellule, sans avoir à reconstruire la requête manuellement.
+
+#### Mode Series {#heatmap-series-mode}
+
+    Faites passer la carte de chaleur du mode **Distribution** au mode **Series** pour afficher une ligne par groupe : choisissez une agrégation, comme `Count of Events`, et une expression **Group By**, comme `ServiceName`. Le mode Series fonctionne avec les sources de traces, de logs et de métriques.
+
+    Lorsque le regroupement renvoie trop de séries, la carte de chaleur n’affiche que celles dont la valeur maximale est la plus élevée, et une icône d’avertissement dans la barre d’outils de la tuile indique combien ont été masquées.
   </Step>
 
   <Step title="Filtrer le tableau de bord" id="filter-dashboards">
@@ -246,9 +254,21 @@ Pour supprimer, modifier ou dupliquer une visualisation, survolez-la et utilisez
   </Frame>
 </div>
 
+### Descriptions des tuiles {#tile-descriptions}
+
+Pour expliquer ce qu&#39;affiche une tuile, saisissez une **Description** à côté du champ **Chart Name** dans l&#39;éditeur de tuile de tableau de bord (et non dans l&#39;Explorateur de graphiques). Sur le tableau de bord, elle s&#39;affiche sous forme d&#39;infobulle au survol d&#39;une icône d&#39;information, à côté du titre de la tuile. Les descriptions peuvent également être définies via l&#39;[API](/fr/clickstack/observability/api-reference).
+
 ### Paramètres d’affichage des tuiles {#tile-display-settings}
 
 Chaque tuile dispose d’un panneau coulissant **Paramètres D’Affichage** regroupant les options qui déterminent la manière dont sa valeur est affichée. Pour l’ouvrir, cliquez sur **Paramètres D’Affichage** dans l’éditeur de tuile. Les options disponibles dépendent du type de visualisation.
+
+#### Courbes empilées et interpolation des lignes {#line-interpolation}
+
+Une tuile `Time Series` peut s&#39;afficher sous forme de graphique en courbes, en barres empilées ou en courbes empilées, au choix via le sélecteur d&#39;affichage situé au-dessus de l&#39;aperçu du graphique. Un graphique en courbes empilées présente à la fois le total et la contribution de chaque série. Cet affichage est indisponible lorsque le graphique est comparé à la période précédente.
+
+Pour les graphiques en courbes et en courbes empilées, l&#39;option **Line interpolation** des **Paramètres D&#39;Affichage** détermine la façon dont la ligne relie les points de données : **Smooth**, **Linear** ou **Step**. **Step** convient aux valeurs qui évoluent par paliers, comme le nombre de répliques en cours d&#39;exécution.
+
+L&#39;affichage en courbes empilées et l&#39;interpolation des lignes peuvent également être configurés via l&#39;[API](/fr/clickstack/observability/api-reference).
 
 #### Couleur de la tuile numérique {#number-tile-color}
 

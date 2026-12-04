@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T20:58:04.966Z",
+          "updatedAt": "2026-12-04T21:34:48.688Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "es": {
-          "updatedAt": "2026-12-04T20:58:04.415Z",
+          "updatedAt": "2026-12-04T21:34:47.823Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "zh": {
-          "updatedAt": "2026-12-04T20:58:04.822Z",
+          "updatedAt": "2026-12-04T21:34:48.466Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T20:58:04.676Z",
+          "updatedAt": "2026-12-04T21:34:48.240Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ja": {
-          "updatedAt": "2026-12-04T20:58:04.526Z",
+          "updatedAt": "2026-12-04T21:34:47.998Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ru": {
-          "updatedAt": "2026-12-04T20:58:04.750Z",
+          "updatedAt": "2026-12-04T21:34:48.355Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ar": {
-          "updatedAt": "2026-12-04T20:58:04.894Z",
+          "updatedAt": "2026-12-04T21:34:48.575Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         },
         "ko": {
-          "updatedAt": "2026-12-04T20:58:04.601Z",
+          "updatedAt": "2026-12-04T21:34:48.112Z",
           "fileName": "docs.json",
           "postProcessHash": "c8c0d649512f1602b3154e674d254d91fcaded819e410ea753be64435155d9e5"
         }
@@ -29056,47 +29056,47 @@
     },
     {
       "fileId": "5ac9545ec5a892d19bead33c466d44994b33c556d4e4336b6ce0b6467f173510",
-      "versionId": "dd49a28eeeab0c0533b9ec47477260691cf55fc3e4d1e4e0fcce596a7a123e4a",
+      "versionId": "b336d3ff324cd7f1bdc39e4d5b1d4310e462cc251ad491609be71557d9c37bb9",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-12-03T20:45:15.046Z",
-          "fileName": "zh/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "f51ccf993d5cec19145b17a73be2d16805978564be5e4324a32050dac8576855"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T20:45:15.046Z",
-          "fileName": "ko/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "9a017d944b5023bd47b5a5222c747dfd00359f4e147d5d78836aa5d990ab74a2"
-        },
         "ja": {
-          "updatedAt": "2026-12-03T20:45:15.047Z",
+          "updatedAt": "2026-12-04T21:34:51.536Z",
           "fileName": "ja/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "5c09f1b76518c31c17f3fd90effcf95a81b581c2c1837bd7a4115ced14bfed57"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T20:45:15.047Z",
-          "fileName": "ru/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "2843c5d36a9c82607b0e722fe6611a8e043fbd38f694d26608a1b7abbb1b75cc"
+          "postProcessHash": "a2ece12f6cdbbea744c5ba76cb8b44a0070f48045ba47f883b1e792caec79ad8"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-03T20:45:15.048Z",
+          "updatedAt": "2026-12-04T21:34:51.541Z",
           "fileName": "pt-BR/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "7234beca2830401753f264e2fc8692a0f31dcb9b6dafdca32da3a9c8f54c72a8"
+          "postProcessHash": "331fa4796cf1373a15d120f6b27c0f80fef2665ac68b0822a04b9d89346d0782"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T21:34:51.542Z",
+          "fileName": "zh/clickstack/features/dashboards/overview.mdx",
+          "postProcessHash": "5e39e3b359c706943aac376b2d991d822a9c0a02e537149cf9cb690785465bec"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T21:34:51.542Z",
+          "fileName": "ru/clickstack/features/dashboards/overview.mdx",
+          "postProcessHash": "58de1d3987f764d129ed4887fd672b043cd8c8f97d48076e9398514a392107d6"
         },
         "fr": {
-          "updatedAt": "2026-12-03T20:45:15.049Z",
+          "updatedAt": "2026-12-04T21:34:51.543Z",
           "fileName": "fr/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "759933f994a8189cae7c82c83429721d60b865291b34d7b00e4af69fba4736ef"
+          "postProcessHash": "b48d6e3f3147881102918b411d27e64ca6476005244d28949a97af095cd883c2"
         },
         "ar": {
-          "updatedAt": "2026-12-03T20:45:15.049Z",
+          "updatedAt": "2026-12-04T21:34:51.543Z",
           "fileName": "ar/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "9d0436dff5feda1850c3d9ffaef3321d8d906ed7b9ae130b75c2eee58e692b82"
+          "postProcessHash": "0ee9ac8ca53295dc9f96f2761c24686d0e1c3862a9732c9ef3d6833de67f8a6d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T21:34:51.544Z",
+          "fileName": "ko/clickstack/features/dashboards/overview.mdx",
+          "postProcessHash": "e794b32fb0fdb011b786d8e30893828b44305b70beafd61022dfc200b4161861"
         },
         "es": {
-          "updatedAt": "2026-12-03T20:45:15.049Z",
+          "updatedAt": "2026-12-04T21:34:51.544Z",
           "fileName": "es/clickstack/features/dashboards/overview.mdx",
-          "postProcessHash": "741888929fe0fad43cdd7fa950aae39b1f60075b06d69b0e0afe2689a496965f"
+          "postProcessHash": "5931e6d088a73caddaa6a6e5b82ceca8f1ac57255d87bf74d861a494f8de57e1"
         }
       },
       "fileName": "clickstack/features/dashboards/overview.mdx"
@@ -29150,47 +29150,47 @@
     },
     {
       "fileId": "efb72307cfe1e9c81e801d74f979cb15602dc64569a31e9eed140cc0b464ee1c",
-      "versionId": "752390d877be1a38ccc96cf0c366bcd4d94db5ba72ca9f89cd68c4c2dfe23740",
+      "versionId": "71e6fc1a897f8f237ef8bb2a1009c32b765159e76c62b79b6552b293f8feb6ab",
       "translations": {
         "fr": {
-          "updatedAt": "2026-11-25T16:59:38.938Z",
+          "updatedAt": "2026-12-04T21:34:51.531Z",
           "fileName": "fr/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "2533cbfe4da3c5b3cb83b71e221e3dfd3e797200a8d93febda0d908c5f153297"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.076Z",
-          "fileName": "es/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "65da74c8866a311c4760d5bfb607ef794568915c1f5287748ee52b89e73a362a"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.078Z",
-          "fileName": "ja/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "3aee7bbae7513b497b55b79a57f155b3b2699ea0c8d8d8b3bd16753438d3a5b9"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.159Z",
-          "fileName": "pt-BR/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "126bf6e0d9308c7466338608c00943a60e3acb9f97b974d64e2954e9c4cdaf4c"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.182Z",
-          "fileName": "ru/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "a318a14ec57ac12341fc8f2834bdd229f3da7e44141ab1abdcc99888dee39159"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.265Z",
-          "fileName": "zh/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "4fbf34ddf23f6e5f7a98b0a5e24d1259ee42cd490fd3f7d3d297da3fa4bc291c"
+          "postProcessHash": "0bb3039e4b84908bac9a0d7db7dea23717fc2f423d8822aec5665d0d65f1d019"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.281Z",
+          "updatedAt": "2026-12-04T21:34:51.533Z",
           "fileName": "ko/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "895c179a8c0524fc938df8e2ded25ef6ca07deb0c048f75420c65e1ca3ac13e0"
+          "postProcessHash": "2ef315ef375a7af4a03de401b62c547449e687d7c59da9904b1dfc3483217d0c"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.755Z",
+          "updatedAt": "2026-12-04T21:34:51.533Z",
           "fileName": "ar/clickstack/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "4a9e2e9405a3fd43038004923b975039661fe1844a8225fcf4937ed35d017218"
+          "postProcessHash": "c697d4ad641a676567d155629036c047de9734fed54ad9a81da0afa33732327c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T21:34:51.534Z",
+          "fileName": "ja/clickstack/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "d9b9cd3cd28907e31f89174d71323b45a0d344ff462232bf22697044f35d47c3"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T21:34:51.535Z",
+          "fileName": "zh/clickstack/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "de1115ab78735a0847860a1218a7f9156fb609c40c3a8ed2e02303ef7a69e50d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T21:34:51.535Z",
+          "fileName": "ru/clickstack/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "2d843fea3ca3b2ac433077eff38fee067671ceb800e18c4060fc88caa95b644c"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T21:34:51.539Z",
+          "fileName": "pt-BR/clickstack/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "5c52b9ff2fb35741b24481c3c2e94ce90db81337e732224b5e45cdbbd2638e3f"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T21:34:51.539Z",
+          "fileName": "es/clickstack/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "83edc4d85ec7b4b76f49afd484ed7c5646be3663fddff8674c542cfb6d042505"
         }
       },
       "fileName": "clickstack/features/dashboards/sql-visualizations.mdx"
@@ -82243,47 +82243,47 @@
     },
     {
       "fileId": "d5840ed2abdf058c5445a7623da170c092031573d449358ef85d918fa03f1799",
-      "versionId": "0bf49dc4e58349fd13380f868d1551ecdb35976bd07d4ca7602073b23162f8ba",
+      "versionId": "52df244cda3ff4203941b642192b6786c8f85724dff4e78d0db97d9ea6c857d4",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-09T08:37:56.870Z",
-          "fileName": "es/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "9c9ffca22d40b6884c50ecfa237a54b2c4186c113a9ddf52559512fc266e243a"
-        },
-        "ja": {
-          "updatedAt": "2026-10-09T08:37:56.871Z",
-          "fileName": "ja/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "937c82cba26a81392336e8db1989a7677639591f36218aca72677cbc0902a7e9"
-        },
         "ko": {
-          "updatedAt": "2026-10-09T08:37:56.872Z",
+          "updatedAt": "2026-12-04T21:34:51.527Z",
           "fileName": "ko/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "556c1029d2074e3a30a6a83bd3258fcf105041b534439b1448a4fba3cafd36b7"
+          "postProcessHash": "36e732b72b7d66981781d4186ef2472158dae7647495e1da4d8376ee6ec62e9e"
         },
-        "pt-BR": {
-          "updatedAt": "2026-10-09T08:37:56.872Z",
-          "fileName": "pt-BR/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "ad43ec6553f8e0f839b014557690c3327392b74820e33229f34c665df58f3d68"
-        },
-        "ru": {
-          "updatedAt": "2026-10-09T08:37:56.873Z",
-          "fileName": "ru/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "67d8a4f3bcb2f35dfe7bdaf2ea56fa63c4ab3c7d8e768f6760873ec01385547c"
-        },
-        "zh": {
-          "updatedAt": "2026-10-09T08:37:56.873Z",
-          "fileName": "zh/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "324fc110c18949d6179135d4e5960d7a5280f6a3b9cb7b14a2773dc4e6c7c020"
+        "es": {
+          "updatedAt": "2026-12-04T21:34:51.529Z",
+          "fileName": "es/products/cloud/features/monitoring/integrations.mdx",
+          "postProcessHash": "82477f416bbe02f27a6b78e58cc323f94259845a0cc7b91ac7c2ddcda032150d"
         },
         "ar": {
-          "updatedAt": "2026-10-09T08:37:56.874Z",
+          "updatedAt": "2026-12-04T21:34:51.530Z",
           "fileName": "ar/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "21fe9140a6feec8e266e972e4fb02c551296cb992aac7e91e1198a0d5b747391"
+          "postProcessHash": "7634aed9d54422843d50d1d77a26659438b07639cae3b31eb468ae0100546511"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T21:34:51.531Z",
+          "fileName": "zh/products/cloud/features/monitoring/integrations.mdx",
+          "postProcessHash": "452ac70511d639413794635197570bade8c3f2556d83f8b41967e8b9c4ba6287"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T21:34:51.531Z",
+          "fileName": "ru/products/cloud/features/monitoring/integrations.mdx",
+          "postProcessHash": "0769bfcd489e5b8cc2988311f8cd8dc19cc4fbcf66744a02a80dcf19d891b1c7"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T21:34:51.532Z",
+          "fileName": "ja/products/cloud/features/monitoring/integrations.mdx",
+          "postProcessHash": "a1d35c49f1b215f67c5203872ee4e44eb8600a3c778f77a3e1c4355754f80c06"
         },
         "fr": {
-          "updatedAt": "2026-10-09T08:37:56.874Z",
+          "updatedAt": "2026-12-04T21:34:51.532Z",
           "fileName": "fr/products/cloud/features/monitoring/integrations.mdx",
-          "postProcessHash": "ffec7f9c979a36247aa0b299b97ebe81f979f4acc065bb310efb8802c21a4b81"
+          "postProcessHash": "7835c25190e17cb87dae4bf53899da6690cc42e8e97194daa32555c9943f5102"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T21:34:51.533Z",
+          "fileName": "pt-BR/products/cloud/features/monitoring/integrations.mdx",
+          "postProcessHash": "435196b45d5d6eaac36cb5824cefcb2e73e4df02a6bac6f0f072037ab8c2553f"
         }
       },
       "fileName": "products/cloud/features/monitoring/integrations.mdx"
@@ -148036,47 +148036,47 @@
     },
     {
       "fileId": "4910949f875556882858600933bda5593a5e6572ad33ffdfcaf5b6fd4a199c10",
-      "versionId": "0a572be522f7e346cf0d51386f369d84a311501b53ff61f646b10d4301d36012",
+      "versionId": "0bb7aba0435d3d390091fbfa7dbddc310948a68a6a59984c8fca28131fcb37ac",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-12-03T20:45:15.043Z",
-          "fileName": "pt-BR/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "3b510690f2c3cf57660c9cb09fbe04b9173b85b859034bfa4bafdd5b9772e60e"
-        },
-        "ko": {
-          "updatedAt": "2026-12-03T20:45:15.044Z",
-          "fileName": "ko/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "7315b71e4d63256bde5e97b2237643b0067d18649c91bdbd7159175f59605df7"
+        "ru": {
+          "updatedAt": "2026-12-04T21:34:51.534Z",
+          "fileName": "ru/clickstack/observability/features/dashboards/overview.mdx",
+          "postProcessHash": "5e2dc7002c266834ae6d9a28094d749eb56c9e580bed4fbe785127e46ed80a79"
         },
         "zh": {
-          "updatedAt": "2026-12-03T20:45:15.044Z",
+          "updatedAt": "2026-12-04T21:34:51.535Z",
           "fileName": "zh/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "cce6a2ef60dc28ff3405d0fa94ebdcfd7922025c04223e13d09b498e56236407"
+          "postProcessHash": "901a59d5397aab342a4cea0b1814e9d77e1b1e4de20cc62ecd9cc011e5746a98"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T21:34:51.537Z",
+          "fileName": "pt-BR/clickstack/observability/features/dashboards/overview.mdx",
+          "postProcessHash": "76791ca2937749aa7c0dbbff3cd990f67b5a0420b603a5bd9995e13f62b73697"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T21:34:51.537Z",
+          "fileName": "ko/clickstack/observability/features/dashboards/overview.mdx",
+          "postProcessHash": "cc2ffe24364a27b5428c8ff00e5c1a7dba6a70b80925f7e204ca9d8a879dd70c"
         },
         "fr": {
-          "updatedAt": "2026-12-03T20:45:15.044Z",
+          "updatedAt": "2026-12-04T21:34:51.538Z",
           "fileName": "fr/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "02c089a214dbd96b50ba36afe6c6eb3207dda8dd8527eb52ccac94efec9774fd"
-        },
-        "ru": {
-          "updatedAt": "2026-12-03T20:45:15.045Z",
-          "fileName": "ru/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "8aad110fdc2d0935fd1ec3127f8b8bed1e39439abf86d6de77a11dbc52e9eaa2"
-        },
-        "ar": {
-          "updatedAt": "2026-12-03T20:45:15.045Z",
-          "fileName": "ar/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "f633814383148ce03c969c3e334f28a1a31909f34e3fd90f2244a489131b7c9a"
+          "postProcessHash": "98093406671f26c3b397449e380bbf41514ced4f424667dc5035512625abcdfd"
         },
         "ja": {
-          "updatedAt": "2026-12-03T20:45:15.046Z",
+          "updatedAt": "2026-12-04T21:34:51.540Z",
           "fileName": "ja/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "135e34167501dc2f3f9068b89ce86f7872e74eed81fbc7af9f517deaf696a26a"
+          "postProcessHash": "9ede438bfec4edb24d318a36046bbda966ce8c3d807ba54e68fe7fb1adba95dc"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T21:34:51.541Z",
+          "fileName": "ar/clickstack/observability/features/dashboards/overview.mdx",
+          "postProcessHash": "48665f3cf0e0fd1fdd725e34085393ff09fe0e8e94355eac8b3fd9043fbe72aa"
         },
         "es": {
-          "updatedAt": "2026-12-03T20:45:15.048Z",
+          "updatedAt": "2026-12-04T21:34:51.541Z",
           "fileName": "es/clickstack/observability/features/dashboards/overview.mdx",
-          "postProcessHash": "b4186f2c711ba833f7715af06b14201b9ab07710b4342178791c8b1cea728d6b"
+          "postProcessHash": "699b9dc7b01d076974e456506b8b0e6d13a50c2f64848056cabde91c4dd0530e"
         }
       },
       "fileName": "clickstack/observability/features/dashboards/overview.mdx"
@@ -148177,47 +148177,47 @@
     },
     {
       "fileId": "1969370135ecb1a2adfa12ba2e09600ed028259e7f325880f8fef9a37fe17204",
-      "versionId": "a2c878b712c03aa6475c897bfbc3eefeee5216f62ef237c48f78cf63f01aa51b",
+      "versionId": "b003a534ee22de1e2adc807ce07d249cb341a8976bcb2b9a9c3ae43339240759",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.745Z",
-          "fileName": "ja/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "539ed80218d39842fa445e0baad590aa974ae32caacce7a9c07ad576036a65d8"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.779Z",
-          "fileName": "fr/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "ad960ed1a992679cce8eb5de94e9e2e474b666e06179b5799c087050c4838a97"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.793Z",
-          "fileName": "zh/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "a478d566259ea66d99ecb095829f495066bd7c743e1f571b7fd4fc9906b24b99"
-        },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.798Z",
+          "updatedAt": "2026-12-04T21:34:51.525Z",
           "fileName": "es/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "07c53cf2e653c9a6ac7051c9526128cc5fbd6458da1c34a5ad5c00f60df5017d"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.807Z",
-          "fileName": "ru/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "ea51b71e9c32d45b69296f1a0faa6083169a40c8753ef960b5813b0664016072"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.838Z",
-          "fileName": "ko/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "1d84e65d0de80fa9c52fd14a8842109afedbca8233c4478721fd18f57bd5a0da"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.848Z",
-          "fileName": "pt-BR/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "41ef0b51280ac4af5765905e3ae036733da8a11bea5f041ec971707f0934a1ed"
+          "postProcessHash": "ea119357d26f94ae8eb9e53e2b54bf2faf0f9b429f76d2962fba2583b8d47162"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.848Z",
+          "updatedAt": "2026-12-04T21:34:51.528Z",
           "fileName": "ar/clickstack/observability/features/dashboards/sql-visualizations.mdx",
-          "postProcessHash": "61646051007fcecd60b16038d7e6672beefa047253c91688072565ae2c2ca270"
+          "postProcessHash": "e8c772284c41e7c16f1c2886884b53d32b8587a9aee01224733ede40e167cf69"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T21:34:51.528Z",
+          "fileName": "zh/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "e9e5c3ec5397ffb16523e7259ff6e6d91080f471f71f39ed56e2a55ddb2f3fdd"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T21:34:51.529Z",
+          "fileName": "ko/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "bb0443695398589493a718a52b90fa83b1efd85f9bdce6e8a9e5fadfb0ca3ca7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T21:34:51.530Z",
+          "fileName": "pt-BR/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "976841e3e9a62192437fbb5fae5f312d1943f37cf6cc10561ee4e57301e26e0d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T21:34:51.532Z",
+          "fileName": "ru/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "9459efc86e1852ca955ff6050852043b8ebf18227872cbd8a24664c0fd96f06e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T21:34:51.536Z",
+          "fileName": "fr/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "5a0aea46000d92029f912a089dabddcdf173469b10c2f1d3157cc3a65606caa8"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T21:34:51.536Z",
+          "fileName": "ja/clickstack/observability/features/dashboards/sql-visualizations.mdx",
+          "postProcessHash": "b4921fc266a506e092aa2868b563fe0dcae9de77315509705834c0dadefa2033"
         }
       },
       "fileName": "clickstack/observability/features/dashboards/sql-visualizations.mdx"

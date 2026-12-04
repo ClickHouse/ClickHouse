@@ -38,7 +38,7 @@ Les [paramètres de requête](/fr/reference/syntax#defining-and-using-query-para
 
 Les paramètres disponibles dépendent du type de graphique :
 
-**Graphiques de séries temporelles (y compris les barres empilées) :**
+**Graphiques de séries temporelles (y compris les barres empilées et les courbes empilées) :**
 
 | Paramètre                       | Type  | Description                                                                               |
 | ------------------------------- | ----- | ----------------------------------------------------------------------------------------- |
@@ -47,7 +47,7 @@ Les paramètres disponibles dépendent du type de graphique :
 | `{intervalSeconds:Int64}`       | Int64 | Taille de l&#39;intervalle temporel en secondes (selon la granularité)                    |
 | `{intervalMilliseconds:Int64}`  | Int64 | Taille de l&#39;intervalle temporel en millisecondes (selon la granularité)               |
 
-**Graphiques de type table, secteurs et nombre :**
+**Graphiques de type table, diagramme circulaire et nombre :**
 
 | Paramètre                       | Type  | Description                                                                               |
 | ------------------------------- | ----- | ----------------------------------------------------------------------------------------- |
@@ -91,7 +91,7 @@ AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:In
 
 ### Macros d’intervalle de temps {#time-interval-macros}
 
-Ces macros regroupent les valeurs d’une colonne timestamp en intervalles correspondant à la granularité du tableau de bord. Elles sont généralement utilisées dans les clauses `SELECT` et `GROUP BY` des graphiques de séries temporelles. Ces macros ne sont disponibles que pour les visualisations **série temporelle**, y compris les barres empilées.
+Ces macros regroupent les valeurs d’une colonne timestamp en intervalles correspondant à la granularité du tableau de bord. Elles sont généralement utilisées dans les clauses `SELECT` et `GROUP BY` des graphiques de séries temporelles. Ces macros ne sont disponibles que pour les visualisations **série temporelle**, y compris les barres empilées et les courbes empilées.
 
 | Macro                        | Description                                                                              |
 | ---------------------------- | ---------------------------------------------------------------------------------------- |

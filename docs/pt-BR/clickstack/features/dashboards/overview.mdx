@@ -43,7 +43,7 @@ Nos exemplos abaixo, usamos o dataset remoto disponível em [sql.clickhouse.com]
   <Step title="Criar visualização" id="create-visualization">
     No exemplo abaixo, criamos um gráfico da duração média das requisições ao longo do tempo por nome do serviço. Para isso, o usuário precisa especificar uma métrica, uma coluna (que pode ser uma expressão SQL) e um campo de agregação.
 
-    Selecione o tipo de visualização `Line/Bar` no menu superior, seguido do dataset `Traces` (ou `Demo Traces` se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os seguintes valores:
+    Selecione o tipo de visualização `Time Series` no menu superior, seguido do dataset `Traces` (ou `Demo Traces` se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os seguintes valores:
 
     * Metric: `Average`
     * Column: `Duration/1000`
@@ -107,7 +107,7 @@ Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados 
   <Step title="Criar uma visualização – tempo médio de requisição por serviço" id="create-a-tile">
     Selecione `Add New Tile` para abrir o painel de criação de visualizações.
 
-    Selecione o tipo de visualização `Line/Bar` no menu superior, seguido do conjunto de dados `Traces` (ou `Demo Traces` se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os valores a seguir para criar um gráfico que mostre a duração média das requisições ao longo do tempo para cada nome de serviço:
+    Selecione o tipo de visualização `Time Series` no menu superior, seguido do conjunto de dados `Traces` (ou `Demo Traces` se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os valores a seguir para criar um gráfico que mostre a duração média das requisições ao longo do tempo para cada nome de serviço:
 
     * Nome do gráfico: `Average duration by service`
     * Métrica: `Average`
@@ -136,7 +136,7 @@ Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados 
   <Step title="Crie uma visualização – eventos ao longo do tempo por serviço" id="create-a-tile-2">
     Selecione `Add New Tile` para abrir o painel de criação de visualizações.
 
-    Selecione o tipo de visualização `Line/Bar` no menu superior e, em seguida, o dataset `Logs` (ou `Demo Logs`, se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os valores a seguir para criar um gráfico que mostre a contagem de eventos ao longo do tempo por nome de serviço:
+    Selecione o tipo de visualização `Time Series` no menu superior e, em seguida, o dataset `Logs` (ou `Demo Logs`, se estiver usando [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Preencha os valores a seguir para criar um gráfico que mostre a contagem de eventos ao longo do tempo por nome de serviço:
 
     * Chart Name: `Event count by service`
     * Metric: `Count of Events`
@@ -162,51 +162,53 @@ Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados 
   </Step>
 
   <Step title="Adicione um tile de mapa de calor para a duração do span" id="create-a-tile-heatmap">
-    Tiles de mapa de calor mostram a contagem de eventos que caem em cada bucket de (tempo, valor) como uma grade colorida. Use um mapa de calor quando quiser ver a **forma** de uma distribuição ao longo do tempo, e não apenas a média ou um único percentil. Um mapa de calor de latência revela padrões bimodais de duração, agrupamentos na cauda lenta ou dispersões repentinas que um gráfico de linhas acabaria diluindo na média.
+    Blocos de mapa de calor exibem a contagem de eventos que se enquadram em cada bucket (tempo, valor) como uma grade colorida. Use um mapa de calor quando quiser ver a **forma** de uma distribuição ao longo do tempo, e não apenas a média ou um único percentil. Um mapa de calor de latência revela padrões bimodais de duração, agrupamentos na cauda lenta ou dispersões repentinas que um gráfico de linha acabaria diluindo na média.
 
-    Para adicionar um tile de mapa de calor:
+    Um novo mapa de calor começa no modo **Distribution**, que é o utilizado nas etapas abaixo. Para um mapa de calor sobre logs ou métricas, consulte [Modo Series](#heatmap-series-mode).
+
+    Para adicionar um bloco de mapa de calor:
 
     1. Selecione `Add New Tile`.
-    2. Escolha o tipo de visualização `Heatmap` no menu superior. O menu suspenso de fonte de dados mostra apenas fontes cujo [tipo de source é `Traces`](/pt-BR/clickstack/managing/config#traces). Fontes de logs, métricas e sessão são filtradas, pois mapas de calor precisam de uma coluna de duração de span que apenas fontes de traces fornecem.
+    2. Escolha o tipo de visualização `Heatmap` no menu superior. O menu suspenso de fonte de dados mostra apenas fontes cujo [tipo de fonte é `Traces`](/pt-BR/clickstack/managing/config#traces), já que um mapa de calor de distribuição exige uma coluna de duração de span, fornecida apenas por fontes de traces.
     3. Escolha qualquer uma das suas fontes de traces pelo nome. O nome em si é arbitrário; apenas o tipo importa.
 
-    Depois que uma fonte é selecionada, o mapa de calor é preenchido automaticamente com:
+    Depois que uma fonte é selecionada, o mapa de calor preenche automaticamente dois campos no editor:
 
-    * **Value**: a `Duration Expression` da fonte, escalonada para a unidade de exibição atual (por exemplo, `(Duration)/1e6` para converter a duração do span de cada evento de nanossegundos para milissegundos)
-    * **Count**: `count()`
+    * **Value** (o eixo y): a `Duration Expression` da fonte, convertida para a unidade de exibição atual (por exemplo, `(Duration)/1e6` para converter a duração do span de cada evento de nanossegundos para milissegundos)
+    * **Count** (a intensidade da cor): `count()`
 
-    4. Defina um nome para o gráfico e use `Where` para limitar o mapa de calor a um serviço específico ou a um conjunto de operações cujo desempenho você deseja observar.
-    5. Ajuste o intervalo de tempo para corresponder ao período de interesse. Intervalos mais amplos revelam mudanças na distribuição e padrões bimodais de latência que janelas mais curtas podem ocultar.
+    4. Defina um nome para o gráfico e use `Where` para restringir o mapa de calor a um serviço específico ou a um conjunto de operações cujo desempenho você deseja observar.
+    5. Ajuste o intervalo de tempo ao período de interesse. Intervalos mais amplos revelam mudanças na distribuição e padrões bimodais de latência que janelas mais curtas podem ocultar.
 
-    O exemplo abaixo mostra um único serviço em uma janela de 24 horas, com os caminhos rápido e lento da duração do span claramente separados em duas faixas horizontais.
+    O exemplo abaixo mostra um único serviço em uma janela de 24 horas, com os caminhos rápido e lento da duração de seus spans claramente separados em duas faixas horizontais.
 
-    Para personalizar ainda mais o mapa de calor, clique em **Display Settings** para abrir um painel com a expressão de **Scale** (Log ou Linear), **Value** e **Count**. A lista completa de opções está documentada em [Customize the heatmap](/pt-BR/clickstack/features/event-deltas#customize) na página Event Deltas. O mesmo painel é reutilizado.
+    Para alterar a escala do eixo y, clique em **Display Settings** e defina **Y axis scale** como **Log** ou **Linear**.
 
     Clique em `Run` para visualizar o gráfico e, em seguida, em `Save`.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Editor de tile de mapa de calor com padrões de duração de span pré-preenchidos, filtro ServiceName payment e botão Display Settings](/images/clickstack/dashboards/heatmap-tile-editor.webp)
+        ![Editor de bloco de mapa de calor com os valores padrão de duração de span preenchidos, filtro ServiceName payment e botão Display Settings](/images/clickstack/dashboards/heatmap-tile-editor.webp)
       </Frame>
     </div>
 
-    O tile salvo é exibido como um mapa de calor no dashboard. Passe o cursor sobre qualquer célula para ver os limites do bucket e a contagem de eventos.
+    O bloco salvo é renderizado como um mapa de calor no dashboard. Passe o cursor sobre qualquer célula para ver os limites do bucket e a contagem de eventos.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Tile de dashboard de mapa de calor mostrando a distribuição da duração de span do serviço payment ao longo de 24 horas](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
+        ![Bloco de mapa de calor no dashboard mostrando a distribuição da duração dos spans do serviço payment ao longo de 24 horas](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
       </Frame>
     </div>
 
     <Tip>
-      **Duas consultas ClickHouse por mapa de calor**
+      **Duas consultas ClickHouse por mapa de calor de distribuição**
 
-      O mapa de calor é executado como duas consultas sequenciais: uma pequena **consulta de limites** que determina o intervalo de valores e, em seguida, uma **consulta de mapa de calor** que conta eventos por bucket. Ambas as consultas ficam visíveis no editor em **Generated SQL** se você quiser inspecioná-las ou copiá-las.
+      Um mapa de calor de distribuição é executado como duas consultas sequenciais: uma pequena **consulta de limites**, que determina o intervalo de valores, e depois uma **consulta de mapa de calor**, que conta os eventos por bucket. Ambas as consultas ficam visíveis no editor em **Generated SQL**, caso você queira inspecioná-las ou copiá-las.
     </Tip>
 
-#### Ir para Event Deltas {#heatmap-tile-drilldown}
+#### Detalhar em Deltas de eventos {#heatmap-tile-drilldown}
 
-    Clique em qualquer célula de um tile de mapa de calor exibido para abrir a ação **View in Event Deltas**.
+    Clique em qualquer célula de um bloco de mapa de calor de distribuição renderizado para abrir a ação **View in Event Deltas**.
 
     <div className="ch-image-lg">
       <Frame>
@@ -214,7 +216,13 @@ Abaixo, criamos um dashboard com duas visualizações usando as fontes de dados 
       </Frame>
     </div>
 
-    Ao selecioná-la, a visualização [Event Deltas](/pt-BR/clickstack/features/event-deltas) é aberta com a fonte de dados do tile, a cláusula `Where` e o intervalo de tempo mantidos. A partir daí, você pode examinar interativamente a mesma distribuição, segmentar por atributo para ver o que diferencia os spans lentos dos rápidos e inspecionar os spans individuais por trás de qualquer célula, sem precisar reconstruir a consulta manualmente.
+    Ao selecioná-la, a visualização [Deltas de eventos](/pt-BR/clickstack/features/event-deltas) é aberta com a fonte de dados, a cláusula `Where` e o intervalo de tempo do bloco já aplicados. A partir daí, você pode examinar a mesma distribuição de forma interativa, segmentar por atributo para ver o que diferencia os spans lentos dos rápidos e inspecionar os spans individuais por trás de qualquer célula, sem precisar recriar a consulta manualmente.
+
+#### Modo Series {#heatmap-series-mode}
+
+    Mude o mapa de calor do modo **Distribution** para o modo **Series** para desenhar uma linha por grupo: escolha uma agregação, como `Count of Events`, e uma expressão de **Group By**, como `ServiceName`. O modo Series funciona com fontes de traces, logs e métricas.
+
+    Quando o agrupamento retorna séries demais, o mapa de calor exibe apenas as principais por valor de pico, e um ícone de aviso na barra de ferramentas do bloco informa quantas foram ocultadas.
   </Step>
 
   <Step title="Filtro do painel" id="filter-dashboards">
@@ -248,11 +256,23 @@ Para remover, editar ou duplicar uma visualização, passe o cursor sobre ela e 
   </Frame>
 </div>
 
+### Descrições de blocos {#tile-descriptions}
+
+Para explicar o que um bloco exibe, insira uma **Descrição** ao lado de **Chart Name** no editor de bloco do dashboard (não no Chart Explorer). No dashboard, ela aparece como uma dica de ferramenta em um ícone de informação ao lado do título do bloco. As descrições também podem ser definidas pela [API](/pt-BR/clickstack/api-reference).
+
 <div id="tile-display-settings">
   ### Configurações de exibição do tile {#tile-display-settings}
 </div>
 
 Cada tile tem um painel **Configurações de exibição** com opções que controlam como seu valor é exibido. Abra-o no editor do tile clicando em **Configurações de exibição**. As opções disponíveis dependem do tipo de visualização.
+
+#### Linhas empilhadas e interpolação de linha {#line-interpolation}
+
+Um bloco `Time Series` pode ser exibido como gráfico de linhas, de barras empilhadas ou de linhas empilhadas, conforme a opção escolhida no seletor de exibição acima da prévia do gráfico. Um gráfico de linhas empilhadas mostra tanto o total quanto a contribuição de cada série. Essa opção fica indisponível enquanto o gráfico estiver sendo comparado com o período anterior.
+
+Em gráficos de linhas e de linhas empilhadas, a opção **Line interpolation** em **Configurações de Exibição** define como a linha conecta os pontos de dados: **Smooth**, **Linear** ou **Step**. A opção **Step** é útil para valores que mudam em saltos discretos, como o número de réplicas em execução.
+
+A exibição de linhas empilhadas e a interpolação de linha também podem ser configuradas pela [API](/pt-BR/clickstack/api-reference).
 
 <div id="number-tile-color">
   #### Cor do bloco numérico {#number-tile-color}

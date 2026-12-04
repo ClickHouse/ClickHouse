@@ -160,27 +160,29 @@ A continuación, creamos un panel de control con dos visualizaciones a partir de
   </Step>
 
   <Step title="Añada un bloque con un mapa de calor de la duración de los spans" id="create-a-tile-heatmap">
-    Los bloques de mapa de calor representan como una cuadrícula de colores el número de eventos que caen en cada bucket (tiempo, valor). Use un mapa de calor cuando quiera ver la **forma** de una distribución a lo largo del tiempo, y no solo el promedio o un único percentil. Un mapa de calor de latencia revela patrones de duración bimodales, agrupaciones en la cola lenta o dispersiones repentinas que un gráfico de líneas diluiría al promediar.
+    Los bloques de mapa de calor representan el número de eventos que caen en cada bucket (tiempo, valor) como una cuadrícula coloreada. Use un mapa de calor cuando quiera ver la **forma** de una distribución a lo largo del tiempo, no solo la media o un único percentil. Un mapa de calor de latencia revela patrones de duración bimodales, agrupaciones en la cola lenta o dispersiones repentinas que un gráfico de líneas diluiría al promediar.
+
+    Todo mapa de calor nuevo se crea en modo **Distribution**, que es el que se utiliza en los pasos siguientes. Para crear un mapa de calor sobre log o métricas, consulte el [modo Series](#heatmap-series-mode).
 
     Para añadir un bloque de mapa de calor:
 
     1. Seleccione `Add`.
-    2. Elija el tipo de visualización `Heatmap` en el menú superior. El desplegable de origen de datos solo muestra las fuentes cuyo [tipo de fuente es `Traces`](/es/clickstack/observability/managing/config#datasource-settings). Las fuentes de logs, métricas y sesiones se excluyen, ya que los mapas de calor necesitan una columna de duración de span que solo proporcionan las fuentes de trazas.
+    2. Elija el tipo de visualización `Heatmap` en el menú superior. El desplegable de origen de datos solo muestra las fuentes cuyo [tipo de fuente es `Traces`](/es/clickstack/observability/managing/config#datasource-settings), ya que un mapa de calor de distribución necesita una columna de duración de span que solo proporcionan las fuentes de trazas.
     3. Elija cualquiera de sus fuentes de trazas por su nombre. El nombre en sí es arbitrario; solo importa el tipo.
 
-    Una vez seleccionada una fuente, el mapa de calor se rellena automáticamente con:
+    Una vez seleccionada una fuente, el mapa de calor rellena automáticamente dos campos en el editor:
 
-    * **Valor**: la `Duration Expression` de la fuente, escalada a la unidad de visualización actual (por ejemplo, `(Duration)/1e6` para convertir la duración del span de cada evento de nanosegundos a milisegundos)
-    * **Count**: `count()`
+    * **Value** (el eje y): la `Duration Expression` de la fuente, escalada a la unidad de visualización actual (por ejemplo, `(Duration)/1e6` para convertir la duración del span de cada evento de nanosegundos a milisegundos)
+    * **Count** (la intensidad del color): `count()`
 
-    4. Asigne un nombre al gráfico y use `Where` para acotar el mapa de calor a un servicio específico o a un conjunto de operaciones cuyo rendimiento desee observar.
-    5. Ajuste el intervalo de tiempo al período que le interese. Los rangos más amplios ponen de manifiesto cambios en la distribución y patrones de latencia bimodales que las ventanas más cortas pueden ocultar.
+    4. Asigne un nombre al gráfico y use `Where` para limitar el mapa de calor a un servicio concreto o a un conjunto de operaciones cuyo rendimiento quiera observar.
+    5. Ajuste el intervalo de tiempo al periodo que le interese. Los intervalos más amplios revelan cambios en la distribución y patrones de latencia bimodales que las ventanas más cortas pueden ocultar.
 
-    El siguiente ejemplo muestra las duraciones de los spans del servicio `payment`: la mayoría se concentran en torno a un milisegundo, con spans más lentos dispersos por encima.
+    El ejemplo siguiente muestra las duraciones de los spans del servicio `payment`: la mayoría se concentra en torno a un milisegundo y hay spans más lentos dispersos por encima.
 
-    Para personalizar aún más el mapa de calor, haga clic en **Configuración De Visualización** para abrir un panel deslizante con la **Escala** (Log o Linear) y las expresiones de **Valor** y **Count**. La lista completa de opciones está documentada en [Personalizar el mapa de calor](/es/clickstack/observability/features/event-deltas#customize), en la página de Deltas de eventos, ya que se utiliza el mismo panel deslizante.
+    Para cambiar la escala del eje y, haga clic en **Display Settings** y establezca **Y axis scale** en **Log** o **Linear**.
 
-    Haga clic en `Run` para previsualizar el gráfico y, a continuación, en `Save`.
+    Haga clic en `Run` para obtener una vista previa del gráfico y, a continuación, en `Save`.
 
     <div className="ch-image-lg">
       <Frame>
@@ -192,19 +194,19 @@ A continuación, creamos un panel de control con dos visualizaciones a partir de
 
     <div className="ch-image-lg">
       <Frame>
-        ![Panel de control con un bloque de mapa de calor de la duración de los spans de payment y una información emergente que muestra la duración y el número de eventos](/images/clickstack/observability-dashboard-heatmap-tile.png)
+        ![Panel de control con un bloque de mapa de calor de duración de spans de payment y una información emergente que muestra la duración y el número de eventos](/images/clickstack/observability-dashboard-heatmap-tile.png)
       </Frame>
     </div>
 
     <Tip>
-      **Dos consultas de ClickHouse por mapa de calor**
+      **Dos consultas de ClickHouse por mapa de calor de distribución**
 
-      El mapa de calor se ejecuta como dos consultas secuenciales: una pequeña **consulta de límites** que determina el rango de valores y, a continuación, una **consulta de mapa de calor** que cuenta los eventos por bucket. Si desea inspeccionar o copiar ambas consultas, puede verlas en el editor, en **Generated SQL**.
+      Un mapa de calor de distribución se ejecuta como dos consultas secuenciales: una pequeña **consulta de límites** que determina el rango de valores y, después, una **consulta del mapa de calor** que cuenta los eventos por bucket. Puede ver ambas consultas en el editor, en **Generated SQL**, si desea inspeccionarlas o copiarlas.
     </Tip>
 
 #### Profundizar con Deltas de eventos {#heatmap-tile-drilldown}
 
-    Haga clic en cualquier celda de un bloque de mapa de calor para abrir la acción **View in Event Deltas**.
+    Haga clic en cualquier celda de un bloque de mapa de calor de distribución para abrir la acción **View in Event Deltas**.
 
     <div className="ch-image-lg">
       <Frame>
@@ -212,7 +214,13 @@ A continuación, creamos un panel de control con dos visualizaciones a partir de
       </Frame>
     </div>
 
-    Al seleccionarla, se abre la vista de [Deltas de eventos](/es/clickstack/observability/features/event-deltas) con el origen de datos, la cláusula `Where` y el intervalo de tiempo del bloque ya aplicados. Desde ahí puede examinar la misma distribución de forma interactiva, segmentar por atributo para ver qué diferencia a los spans lentos de los rápidos e inspeccionar los spans individuales de cualquier celda, sin tener que reconstruir la consulta manualmente.
+    Al seleccionarla se abre la vista [Deltas de eventos](/es/clickstack/observability/features/event-deltas) con el origen de datos, la cláusula `Where` y el intervalo de tiempo del bloque ya aplicados. Desde ahí puede examinar la misma distribución de forma interactiva, segmentar por atributo para ver qué diferencia a los spans lentos de los rápidos e inspeccionar los spans individuales de cualquier celda, sin tener que reconstruir la consulta manualmente.
+
+#### Modo Series {#heatmap-series-mode}
+
+    Cambie el mapa de calor del modo **Distribution** al modo **Series** para dibujar una fila por grupo: elija una agregación, como `Count of Events`, y una expresión **Group By**, como `ServiceName`. El modo Series funciona con fuentes de trazas, log y métricas.
+
+    Cuando la agrupación devuelve demasiadas series, el mapa de calor muestra solo las principales según su valor máximo, y un icono de advertencia en la barra de herramientas del bloque indica cuántas se han ocultado.
   </Step>
 
   <Step title="Filtrar panel de control" id="filter-dashboards">
@@ -246,9 +254,21 @@ Para eliminar, editar o duplicar una visualización, sitúe el cursor sobre ella
   </Frame>
 </div>
 
+### Descripciones de bloques {#tile-descriptions}
+
+Para explicar qué muestra un bloque, introduzca una **Descripción** junto a **Chart Name** en el editor del panel del cuadro de mando (no en el Explorador de Gráficos). En el panel de control, se muestra como un tooltip en un icono de información situado junto al título del bloque. Las descripciones también se pueden configurar mediante la [API](/es/clickstack/observability/api-reference).
+
 ### Configuración de visualización del bloque {#tile-display-settings}
 
 Cada bloque dispone de un panel deslizante **Configuración De Visualización** con opciones que controlan cómo se muestra su valor. Para abrirlo, haga clic en **Configuración De Visualización** en el editor del bloque. Las opciones disponibles dependen del tipo de visualización.
+
+#### Líneas apiladas e interpolación de líneas {#line-interpolation}
+
+Un bloque `Time Series` puede mostrarse como un gráfico de líneas, de barras apiladas o de líneas apiladas, según lo que se elija en el selector de visualización situado sobre la vista previa del gráfico. Un gráfico de líneas apiladas muestra tanto el total como la contribución de cada serie. Esta opción no está disponible cuando el gráfico se compara con el período anterior.
+
+En los gráficos de líneas y de líneas apiladas, la opción **Line interpolation** de **Configuración De Visualización** define cómo se unen los puntos de datos: **Smooth**, **Linear** o **Step**. **Step** resulta útil para valores que cambian a saltos discretos, como el número de réplicas en ejecución.
+
+La visualización de líneas apiladas y la interpolación de líneas también se pueden configurar mediante la [API](/es/clickstack/observability/api-reference).
 
 #### Color del tile numérico {#number-tile-color}
 

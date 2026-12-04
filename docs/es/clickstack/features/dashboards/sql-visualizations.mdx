@@ -42,7 +42,7 @@ Los [parámetros de consulta](/es/reference/syntax#defining-and-using-query-para
 
 Los parámetros disponibles dependen del tipo de gráfico:
 
-**Gráficos de líneas y barras apiladas:**
+**Gráficos de serie temporal (incluidos los de barras apiladas y líneas apiladas):**
 
 | Parámetro                       | Tipo  | Descripción                                                                 |
 | ------------------------------- | ----- | --------------------------------------------------------------------------- |
@@ -99,11 +99,9 @@ TimestampTime >= toDateTime(fromUnixTimestamp64Milli({startDateMilliseconds:Int6
 AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:Int64}))
 ```
 
-<div id="time-interval-macros">
-  ### Macros de intervalos de tiempo {#time-interval-macros}
-</div>
+### Macros de intervalos de tiempo {#time-interval-macros}
 
-Estas macros agrupan una columna de marca de tiempo en intervalos que coinciden con la granularidad del dashboard. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` para gráficos de series temporales. Solo están disponibles para las visualizaciones Line y Stacked-bar.
+Estas macros agrupan una columna de marca de tiempo en intervalos que coinciden con la granularidad del dashboard. Normalmente se usan en las cláusulas `SELECT` y `GROUP BY` para gráficos de series temporales. Solo están disponibles para las visualizaciones **serie temporal**, incluidas las barras apiladas y las líneas apiladas.
 
 | Macro                        | Descripción                                                             |
 | ---------------------------- | ----------------------------------------------------------------------- |
@@ -150,12 +148,12 @@ Los valores de una variable también se pueden interpolar directamente como `$na
 ClickStack asigna automáticamente las columnas del resultado a los elementos del gráfico en función de los tipos de columna. Las reglas de asignación varían según el tipo de gráfico.
 
 <div id="line-and-stacked-bar-charts">
-  ### Gráficos de líneas y de barras apiladas {#line-and-stacked-bar-charts}
+  ### Gráficos de series temporales {#line-and-stacked-bar-charts}
 </div>
 
 | Rol                   | Tipo de columna                     | Descripción                                                                                     |
 | --------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------- |
-| **Timestamp**         | Primera columna `Date` o `DateTime` | Se utiliza como eje X.                                                                          |
+| **Marca de tiempo**         | Primera columna `Date` o `DateTime` | Se utiliza como eje X.                                                                          |
 | **Valor de la serie** | Todas las columnas numéricas        | Cada columna numérica se representa como una serie independiente. Suelen ser valores agregados. |
 | **Nombres de grupo**  | Columnas String, Map o Array        | Opcional. Las filas con distintos valores de grupo se representan como series independientes.   |
 

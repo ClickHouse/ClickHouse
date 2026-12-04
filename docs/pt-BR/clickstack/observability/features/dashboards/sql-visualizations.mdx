@@ -38,7 +38,7 @@ Os [parâmetros de consulta](/pt-BR/reference/syntax#defining-and-using-query-pa
 
 Os parâmetros disponíveis dependem do tipo de gráfico:
 
-**Gráficos de série temporal (incluindo barras empilhadas):**
+**Gráficos de série temporal (incluindo barras empilhadas e linhas empilhadas):**
 
 | Parâmetro                       | Tipo  | Descrição                                                                  |
 | ------------------------------- | ----- | -------------------------------------------------------------------------- |
@@ -91,7 +91,7 @@ AND TimestampTime <= toDateTime(fromUnixTimestamp64Milli({endDateMilliseconds:In
 
 ### Macros de intervalo de tempo {#time-interval-macros}
 
-Essas macros agrupam uma coluna de timestamp em intervalos correspondentes à granularidade do dashboard. Normalmente, são usadas nas cláusulas `SELECT` e `GROUP BY` de gráficos de série temporal. Essas macros estão disponíveis apenas para visualizações do tipo **série temporal**, incluindo barras empilhadas.
+Essas macros agrupam uma coluna de timestamp em intervalos correspondentes à granularidade do dashboard. Normalmente, são usadas nas cláusulas `SELECT` e `GROUP BY` de gráficos de série temporal. Essas macros estão disponíveis apenas para visualizações do tipo **série temporal**, incluindo barras empilhadas e linhas empilhadas.
 
 | Macro                        | Descrição                                                              |
 | ---------------------------- | ---------------------------------------------------------------------- |
