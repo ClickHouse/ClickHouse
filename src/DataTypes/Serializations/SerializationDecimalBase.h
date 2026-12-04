@@ -23,6 +23,9 @@ public:
 
     static UInt128 getHash(UInt32 precision_, UInt32 scale_);
 
+    UInt32 getPrecision() const { return precision; }
+    UInt32 getScale() const { return scale; }
+
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings &) const final;
     void serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const final;
     void serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const final;

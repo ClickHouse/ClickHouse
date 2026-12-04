@@ -22,7 +22,11 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/DateLUTImpl.h>
+#include <Common/intExp.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -514,6 +518,245 @@ struct CSVSerializationField
     }
 };
 
+/// A float: `deserializeTextCSV` of `SerializationNumber<T>` with the choice of the parser fixed at compile time.
+template <typename T, bool precise>
+struct CSVFloatField
+{
+    static void deserialize(IColumn & column, ReadBuffer & istr, const FormatSettings &, const ISerialization &)
+    {
+        if (istr.eof()) [[unlikely]]
+            throwReadAfterEOF();
+
+        const char maybe_quote = *istr.position();
+        const bool quoted = maybe_quote == '\'' || maybe_quote == '\"';
+        if (quoted)
+            ++istr.position();
+
+        T x;
+        if constexpr (precise)
+            readFloatTextPrecise(x, istr);
+        else
+            readFloatImpreciseForCompatibility(x, istr);
+
+        if (quoted)
+            assertChar(maybe_quote, istr);
+        assert_cast<ColumnVector<T> &>(column).getData().push_back(x);
+    }
+};
+
+/// The position after an optional opening quote, which is stored in `quote` (or zero without one).
+ALWAYS_INLINE inline const char * skipOpeningQuote(const char * pos, char & quote)
+{
+    quote = (*pos == '\'' || *pos == '\"') ? *pos : 0;
+    return pos + (quote != 0);
+}
+
+/// `Decimal32` or `Decimal64` in the common shape `[quote][sign]digits[.digits][quote]`, followed within the
+/// buffer by a byte that does not continue the number. Every other input, including the ones that are errors,
+/// is left to `SerializationDecimal<T>::deserializeTextCSV` from the start of the field. For this shape that
+/// function computes the same value: the fractional digits past the scale are truncated, and more significant
+/// integer digits than `precision - scale` are an error.
+template <typename T>
+struct CSVDecimalField
+{
+    using NativeType = typename T::NativeType;
+    static_assert(sizeof(NativeType) <= sizeof(UInt64));
+
+    static void deserialize(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const ISerialization & serialization)
+    {
+        const auto & decimal_serialization = assert_cast<const SerializationDecimal<T> &>(serialization);
+        NativeType value = 0;
+        if (tryReadCommonShape(istr, decimal_serialization.getPrecision(), decimal_serialization.getScale(), value)) [[likely]]
+            assert_cast<ColumnDecimal<T> &>(column).getData().push_back(T(value));
+        else
+            decimal_serialization.SerializationDecimal<T>::deserializeTextCSV(column, istr, settings);
+    }
+
+    static bool tryReadCommonShape(ReadBuffer & istr, UInt32 precision, UInt32 scale, NativeType & result)
+    {
+        if (!istr.hasPendingData())
+            return false;
+
+        const char * const end = istr.buffer().end();
+        char quote = 0;
+        const char * pos = skipOpeningQuote(istr.position(), quote);
+
+        bool negative = false;
+        if (pos < end && (*pos == '-' || *pos == '+'))
+        {
+            negative = *pos == '-';
+            ++pos;
+        }
+
+        const char * const digits_begin = pos;
+        while (pos < end && *pos == '0')
+            ++pos;
+
+        /// At most `precision - scale` significant integer digits: the value stays below `10^precision`.
+        const char * const significant_begin = pos;
+        const size_t max_integer_digits = precision - scale;
+        UInt64 integer = 0;
+        while (pos < end && isNumericASCII(*pos))
+        {
+            if (static_cast<size_t>(pos - significant_begin) == max_integer_digits)
+                return false;
+            integer = integer * 10 + static_cast<UInt64>(*pos - '0');
+            ++pos;
+        }
+        bool has_digits = pos != digits_begin;
+
+        UInt64 fraction = 0;
+        UInt32 fraction_digits = 0;
+        if (pos < end && *pos == '.')
+        {
+            ++pos;
+            const char * const fraction_begin = pos;
+            while (pos < end && isNumericASCII(*pos))
+            {
+                if (fraction_digits < scale)
+                {
+                    fraction = fraction * 10 + static_cast<UInt64>(*pos - '0');
+                    ++fraction_digits;
+                }
+                ++pos;
+            }
+            has_digits |= pos != fraction_begin;
+        }
+
+        /// The end of the buffer, a second point or an exponent continue the number.
+        if (!has_digits || pos == end || *pos == '.' || *pos == 'e' || *pos == 'E')
+            return false;
+        if (quote)
+        {
+            if (*pos != quote)
+                return false;
+            ++pos;
+        }
+
+        const UInt64 magnitude = integer * static_cast<UInt64>(common::exp10_i64(static_cast<int>(scale)))
+            + fraction * static_cast<UInt64>(common::exp10_i64(static_cast<int>(scale - fraction_digits)));
+        result = static_cast<NativeType>(negative ? -static_cast<Int64>(magnitude) : static_cast<Int64>(magnitude));
+        istr.position() = const_cast<char *>(pos);
+        return true;
+    }
+};
+
+/// Reads `YYYY-MM-DD` at `pos`, which has at least 10 readable bytes.
+ALWAYS_INLINE inline bool readCanonicalDate(const char * pos, UInt16 & year, UInt8 & month, UInt8 & day)
+{
+    if (!isNumericASCII(pos[0]) || !isNumericASCII(pos[1]) || !isNumericASCII(pos[2]) || !isNumericASCII(pos[3]) || pos[4] != '-'
+        || !isNumericASCII(pos[5]) || !isNumericASCII(pos[6]) || pos[7] != '-' || !isNumericASCII(pos[8]) || !isNumericASCII(pos[9]))
+        return false;
+    year = static_cast<UInt16>((pos[0] - '0') * 1000 + (pos[1] - '0') * 100 + (pos[2] - '0') * 10 + (pos[3] - '0'));
+    month = static_cast<UInt8>((pos[5] - '0') * 10 + (pos[6] - '0'));
+    day = static_cast<UInt8>((pos[8] - '0') * 10 + (pos[9] - '0'));
+    return true;
+}
+
+/// `Date` as `[quote]YYYY-MM-DD[quote]` within the buffer, when out of range values saturate. Then
+/// `SerializationDate::deserializeTextCSV` reads exactly these bytes and computes the same `makeDayNum`, which
+/// is called here without the call through `DateLUT.h`. Every other input is left to that function.
+struct CSVDateField
+{
+    static void deserialize(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const ISerialization & serialization)
+    {
+        const auto & date_serialization = assert_cast<const SerializationDate &>(serialization);
+        DayNum value;
+        if (tryReadCommonShape(istr, date_serialization.getTimeZone(), value)) [[likely]]
+            assert_cast<ColumnUInt16 &>(column).getData().push_back(value);
+        else
+            date_serialization.SerializationDate::deserializeTextCSV(column, istr, settings);
+    }
+
+    static bool tryReadCommonShape(ReadBuffer & istr, const DateLUTImpl & time_zone, DayNum & result)
+    {
+        if (!istr.hasPendingData())
+            return false;
+
+        const char * const end = istr.buffer().end();
+        char quote = 0;
+        const char * pos = skipOpeningQuote(istr.position(), quote);
+        const size_t length = 10 + (quote != 0);
+        if (static_cast<size_t>(end - pos) < length)
+            return false;
+
+        UInt16 year = 0;
+        UInt8 month = 0;
+        UInt8 day = 0;
+        if (!readCanonicalDate(pos, year, month, day) || (quote && pos[10] != quote))
+            return false;
+
+        ExtendedDayNum day_num = time_zone.makeDayNum(static_cast<Int16>(year), month, day);
+        convertToDayNum(result, day_num);
+        istr.position() = const_cast<char *>(pos + length);
+        return true;
+    }
+};
+
+/// `DateTime` as `[quote]YYYY-MM-DD hh:mm:ss[quote]` of a valid date and time, followed within the buffer by
+/// the closing quote or, unquoted, by the field delimiter or the end of the line, when out of range values
+/// saturate and the input format is `basic` or `best_effort`. Both read such a value as `makeDateTime` of its
+/// fields in the time zone of the serialization. Every other input is left to
+/// `SerializationDateTime::deserializeTextCSV`.
+struct CSVDateTimeField
+{
+    static void deserialize(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const ISerialization & serialization)
+    {
+        const auto & date_time_serialization = assert_cast<const SerializationDateTime &>(serialization);
+        time_t value = 0;
+        if (tryReadCommonShape(istr, settings.csv.delimiter, date_time_serialization.getTimeZone(), value)) [[likely]]
+            assert_cast<ColumnUInt32 &>(column).getData().push_back(static_cast<UInt32>(value));
+        else
+            date_time_serialization.SerializationDateTime::deserializeTextCSV(column, istr, settings);
+    }
+
+    static bool tryReadCommonShape(ReadBuffer & istr, char delimiter, const DateLUTImpl & time_zone, time_t & result)
+    {
+        if (!istr.hasPendingData())
+            return false;
+
+        const char * const end = istr.buffer().end();
+        char quote = 0;
+        const char * pos = skipOpeningQuote(istr.position(), quote);
+        /// The value and the byte after it.
+        if (end - pos < 20)
+            return false;
+
+        UInt16 year = 0;
+        UInt8 month = 0;
+        UInt8 day = 0;
+        if (!readCanonicalDate(pos, year, month, day) || pos[10] != ' ' || !isNumericASCII(pos[11]) || !isNumericASCII(pos[12])
+            || pos[13] != ':' || !isNumericASCII(pos[14]) || !isNumericASCII(pos[15]) || pos[16] != ':' || !isNumericASCII(pos[17])
+            || !isNumericASCII(pos[18]))
+            return false;
+
+        const char next = pos[19];
+        if (quote ? next != quote : (next != delimiter && next != '\n' && next != '\r'))
+            return false;
+
+        const UInt8 hour = static_cast<UInt8>((pos[11] - '0') * 10 + (pos[12] - '0'));
+        const UInt8 minute = static_cast<UInt8>((pos[14] - '0') * 10 + (pos[15] - '0'));
+        const UInt8 second = static_cast<UInt8>((pos[17] - '0') * 10 + (pos[18] - '0'));
+        if (year < 1970 || year > 2105 || month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) || hour > 23
+            || minute > 59 || second > 59)
+            return false;
+
+        /// The values outside of `DateTime` are clamped to its range by `readText` of `SerializationDateTime`.
+        result = time_zone.makeDateTime(static_cast<Int16>(year), month, day, hour, minute, second);
+        if (result < 0 || result > static_cast<time_t>(std::numeric_limits<UInt32>::max()))
+            return false;
+        istr.position() = const_cast<char *>(pos + 19 + (quote != 0));
+        return true;
+    }
+
+    static UInt8 daysInMonth(UInt16 year, UInt8 month)
+    {
+        static constexpr UInt8 days[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        return static_cast<UInt8>(days[month - 1] + (month == 2 && leap));
+    }
+};
+
 }
 
 template <typename Kind, bool skip_whitespaces, bool empty_as_default, bool null_as_default>
@@ -582,12 +825,33 @@ CSVFormatReader::FieldParserFunction CSVFormatReader::chooseTypedField(const ISe
     M(UInt8) M(UInt16) M(UInt32) M(UInt64) M(Int8) M(Int16) M(Int32) M(Int64)
 #undef M
 
+#define M(T) \
+    if (serialization_type == typeid(SerializationNumber<T>)) \
+        return format_settings.precise_float_parsing \
+            ? selectTypedField<CSVFloatField<T, true>>(skip_whitespaces, empty_as_default, null_as_default) \
+            : selectTypedField<CSVFloatField<T, false>>(skip_whitespaces, empty_as_default, null_as_default);
+    M(Float32) M(Float64)
+#undef M
+
+#define M(T) \
+    if (serialization_type == typeid(SerializationDecimal<T>)) \
+        return selectTypedField<CSVDecimalField<T>>(skip_whitespaces, empty_as_default, null_as_default);
+    M(Decimal32) M(Decimal64)
+#undef M
+
+    /// The common shapes of `Date` and `DateTime` are read directly only when out of range values saturate.
+    const bool saturate = !format_settings.throwOnDateTimeOverflow();
+    if (serialization_type == typeid(SerializationDate) && saturate)
+        return selectTypedField<CSVDateField>(skip_whitespaces, empty_as_default, null_as_default);
+    if (serialization_type == typeid(SerializationDateTime) && saturate
+        && format_settings.date_time_input_format != FormatSettings::DateTimeInputFormat::BestEffortUS)
+        return selectTypedField<CSVDateTimeField>(skip_whitespaces, empty_as_default, null_as_default);
+
 #define M(S) \
     if (serialization_type == typeid(S)) \
         return selectTypedField<CSVSerializationField<S>>(skip_whitespaces, empty_as_default, null_as_default);
-    M(SerializationNumber<Float32>) M(SerializationNumber<Float64>)
     M(SerializationDate) M(SerializationDate32) M(SerializationDateTime)
-    M(SerializationDecimal<Decimal32>) M(SerializationDecimal<Decimal64>) M(SerializationDecimal<Decimal128>)
+    M(SerializationDecimal<Decimal128>)
     M(SerializationString)
 #undef M
     /// NOLINTEND(bugprone-macro-parentheses)
