@@ -19,7 +19,8 @@ SELECT
 FROM numbers(10000);
 
 SELECT 'v < 18446744073709551615', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE v < 18446744073709551615;
-SELECT 'v <= 9223372036854775808', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE v <= toUInt64(9223372036854775808);
+SELECT 'v <= 9223372036854775808', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE v <= 9223372036854775808;
+SELECT 'v >= 9000 AND v <= 18446744073709551615', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE v >= 9000 AND v <= 18446744073709551615;
 SELECT 'NOT v > 18446744073709551615', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE NOT (v > 18446744073709551615);
 SELECT 'v > 18446744073709551615', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE v > 18446744073709551615;
 SELECT 'i8 < 18446744073709551615', count() FROM file(currentDatabase() || '_05917.orc', ORC) WHERE i8 < 18446744073709551615;

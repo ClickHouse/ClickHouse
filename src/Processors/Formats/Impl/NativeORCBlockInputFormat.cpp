@@ -588,7 +588,6 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::INT:
             case ORC::LONG: {
                 /// May throw exception.
-                ///
                 /// `safeGet<Int64>` would turn a `UInt64` above `INT64_MAX` into a negative value.
                 if (field.getType() == Field::Types::UInt64
                     && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
