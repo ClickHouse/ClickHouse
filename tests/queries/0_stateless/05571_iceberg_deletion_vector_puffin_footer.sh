@@ -79,6 +79,8 @@ edit_puffin_footer "$tmpdir"/other_root/nested_suffix/data/*.puffin '
 properties = footer["blobs"][1]["properties"]
 properties["referenced-data-file"] = "oldroot/" + properties["referenced-data-file"]'
 (cd "$tmpdir/other_root" && expect_violation "SELECT fruit, count FROM icebergLocal('nested_suffix') ORDER BY ALL")
+# The path under the other root names `data/b/data/a/data.parquet`: the vector of `data/a/data.parquet` is the one refused.
+(cd "$tmpdir/other_root" && $CLICKHOUSE_LOCAL -q "SELECT fruit, count FROM icebergLocal('nested_suffix') ORDER BY ALL" 2>&1 | grep -c "data file 'nested_suffix/data/a/data.parquet' points at the blob at offset 46 .*referenced-data-file. is 'oldroot/nested_suffix/data/b/data/a/data.parquet'")
 
 # A blob of another type in the same Puffin file is ignored.
 echo 'mixed_blobs'
