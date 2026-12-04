@@ -277,7 +277,6 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
     if (!has_vector_similarity_index_on(search_column))
         return no_layers_updated;
 
-    /// A column of the table named `_distance` hides the virtual column with the distances.
     if (storage_columns.has("_distance"))
         return no_layers_updated;
 

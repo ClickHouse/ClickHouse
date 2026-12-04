@@ -514,8 +514,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     const bool stops_reading_early = reading_in_order
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
-    /// The set-building plan reads the rows it selected again, by row address, which a column of the table with the
-    /// name `_part_offset` or `_part_starting_offset` takes the place of.
+    /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
     const auto & columns = metadata_snapshot->getColumns();
     const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
 
