@@ -88,6 +88,9 @@ public:
     /// Set names of PK columns for optimized for JOIN sharder by PK ranges.
     /// Names are required for EXPLAIN only.
     void enableJoinByLayers(PrimaryKeySharding sharding) { primary_key_sharding = std::move(sharding); }
+    [[nodiscard]] bool isJoinByLayersEnabled() const { return !primary_key_sharding.empty(); }
+    /// Whether the left side of `getJoin()->getTableJoin()` is the second input of this step.
+    [[nodiscard]] bool areInputsSwapped() const { return swap_streams; }
 
     /// Gate the probe-side reads on the build completion seal carrying the given runtime
     /// filter. Set by markSealGatedReading; not serialized (the key is per-plan-build).
@@ -121,6 +124,8 @@ public:
 
     [[nodiscard]] const JoinEstimation & getEstimation() const { return estimation; }
     [[nodiscard]] UInt64 getClusterId() const { return cluster_id; }
+    [[nodiscard]] size_t getMaxBlockSize() const { return max_block_size; }
+    [[nodiscard]] size_t getMaxStreams() const { return max_streams; }
 
 private:
     bool optimized = false;

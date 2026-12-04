@@ -49,6 +49,9 @@ bool isNameOfLocalInFunction(const std::string & function_name);
 /// Returns true if function name is name of global IN function or its variations, false otherwise
 bool isNameOfGlobalInFunction(const std::string & function_name);
 
+/// Returns true if the function returns only 0, 1 or NULL; `with_index_functions` adds the index predicates (`has`, `startsWith`, ...)
+bool isBooleanFunction(const std::string & function_name, bool with_index_functions = false);
+
 /// Returns global IN function name for local IN function name
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name);
 
@@ -235,7 +238,6 @@ void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const Strin
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.
-/// A node that carries a window definition takes the window variant of the aggregate function.
 void resolveAggregateFunctionNodeByName(FunctionNode & function_node, const String & function_name);
 
 /// Returns single source of expression node.
