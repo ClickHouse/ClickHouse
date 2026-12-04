@@ -2,3 +2,6 @@ zero	2
 shrink	1	2
 shrink	2	1
 shrink	3	1
+grow	1	2
+grow	2	1
+grow	3	1
