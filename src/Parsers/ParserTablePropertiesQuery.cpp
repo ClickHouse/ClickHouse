@@ -2,8 +2,7 @@
 
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
 #include <Common/typeid_cast.h>
 
@@ -22,7 +21,6 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     ParserKeyword s_table(Keyword::TABLE);
     ParserKeyword s_view(Keyword::VIEW);
     ParserKeyword s_dictionary(Keyword::DICTIONARY);
-    ParserToken s_dot(TokenType::Dot);
     ParserIdentifier name_p(true);
 
     ASTPtr database;
@@ -119,14 +117,8 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
         query->setIsTemporary(temporary);
 
-        if (!name_p.parse(pos, table, expected))
+        if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
             return false;
-        if (s_dot.ignore(pos, expected))
-        {
-            database = table;
-            if (!name_p.parse(pos, table, expected))
-                return false;
-        }
     }
 
     query->database = database;
@@ -143,15 +135,11 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-
-}
-
-namespace DB
+std::map<String, Documentation> ParserTablePropertiesQuery::getDocumentation() const
 {
+    std::map<String, Documentation> documentation;
 
-void registerStatementExists(StatementFactory & factory)
-{
-    factory.registerStatement("EXISTS",
+    documentation["EXISTS"] =
     {
         .description = R"DOCS_MD(
 ```sql
@@ -220,7 +208,9 @@ WHERE EXISTS(SELECT number FROM numbers(10) WHERE number > 11)
 EXISTS [TEMPORARY] [TABLE|DICTIONARY|DATABASE] [db.]name [INTO OUTFILE filename] [FORMAT format]
 )",
         .related = {"SHOW", "DESCRIBE TABLE", "CREATE"},
-    });
+    };
+
+    return documentation;
 }
 
 }
