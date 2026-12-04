@@ -122,7 +122,7 @@ Chunk MergeSorter::read()
 
 
 size_t MergeSorter::byteSizeOfMergedRows(
-    const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows)
+    const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows, Columns * last_row)
 {
     /// Over copies of the chunks, as the merge converts their columns; the columns are shared.
     Chunks inputs;
@@ -146,11 +146,30 @@ size_t MergeSorter::byteSizeOfMergedRows(
                 for (size_t row = first_row; row < first_row + batch_rows; ++row)
                     for (const auto * column : current->all_columns)
                         bytes += column->byteSizeAt(row);
+                if (last_row && left == batch_rows)
+                {
+                    last_row->clear();
+                    for (const auto * column : current->all_columns)
+                        last_row->push_back(column->cut(first_row + batch_rows - 1, 1));
+                }
                 left -= batch_rows;
                 queue.next(batch_rows);
             }
             return bytes;
         });
+}
+
+bool MergeSorter::firstRowRanksBefore(
+    const Block & header, const Columns & row, const Chunk & chunk, const SortDescription & description)
+{
+    Chunks inputs;
+    inputs.emplace_back(row, 1);
+    inputs.emplace_back(chunk.getColumns(), chunk.getNumRows());
+
+    MergeSorter sorter(std::make_shared<const Block>(header), std::move(inputs), description, 1, 1);
+
+    return sorter.queue_variants.callOnBatchVariant(
+        [&](auto & queue) { return queue.isValid() && (*queue.current().first).impl->order == 1; });
 }
 
 

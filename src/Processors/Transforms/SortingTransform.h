@@ -40,9 +40,14 @@ public:
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
     /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them.
+    /// without copying them; `last_row` gets the last of them when set.
     static size_t byteSizeOfMergedRows(
-        const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows);
+        const Block & header, const Chunks & chunks, const SortDescription & description, size_t rows,
+        Columns * last_row = nullptr);
+
+    /// Whether the first row of `chunk` ranks before the row of `row` (one row).
+    static bool firstRowRanksBefore(
+        const Block & header, const Columns & row, const Chunk & chunk, const SortDescription & description);
 
 private:
     Chunks chunks;
