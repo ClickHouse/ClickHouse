@@ -220,6 +220,15 @@ constexpr UInt32 ALP_RD_BLOCK_HEADER_SIZE = sizeof(UInt16);
 constexpr UInt32 ALP_RD_UNENCODED_BLOCK_HEADER_SIZE = sizeof(UInt16);
 constexpr UInt16 ALP_RD_UNENCODED_BLOCK_MARKER = 0xFFFF;
 
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwInvalidRdDictionaryIndex(UInt16 dict_index, UInt16 dict_size)
+{
+    throw Exception(
+        ErrorCodes::CANNOT_DECOMPRESS,
+        "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
+        dict_index,
+        dict_size);
+}
+
 /**
  * Alignment for internal ALP buffers. Used to align buffers for FFOR encoding/decoding.
  * \note FastLanes FFOR requires 64-byte alignment for optimal performance.
@@ -1272,24 +1281,24 @@ private:
         source += bitpacked_right_bytes;
         Compression::FFOR::bitUnpack(block.bitpacked_right, block.encoded_right, right_bits, 0);
 
-        // Write decoded values to output buffer
-        char * dest_start = dest;
-        for (UInt16 i = 0; i < float_count; ++i, dest += sizeof(T))
-        {
-            const UInt16 dict_index = block.encoded_left[i];
-            if (unlikely(dict_index >= dict_size))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
-                    dict_index,
-                    static_cast<UInt16>(dict_size));
+        UInt16 max_dict_index = 0;
+        for (UInt16 i = 0; i < float_count; ++i)
+            max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
+        if (unlikely(max_dict_index >= dict_size))
+            throwInvalidRdDictionaryIndex(max_dict_index, dict_size);
 
-            const UInt16 left_part = dict_params.values[dict_index];
+        // Write decoded values to output buffer
+        char * const dest_start = dest;
+        const UInt16 * const dict_values = dict_params.values.data();
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const UInt16 left_part = dict_values[block.encoded_left[i]];
             const Unsigned right_part = block.encoded_right[i];
             const Unsigned decoded_value = (static_cast<Unsigned>(left_part) << right_bits) | right_part;
 
-            unalignedStoreLittleEndian<Unsigned>(dest, decoded_value);
+            unalignedStoreLittleEndian<Unsigned>(dest_start + i * sizeof(T), decoded_value);
         }
+        dest += float_count * sizeof(T);
 
         // Write exceptions into corresponding positions in output buffer
         for (UInt16 i = 0; i < exception_count; ++i)
