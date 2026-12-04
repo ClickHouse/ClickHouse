@@ -62,6 +62,14 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         }
     }
 
+    /// The steps before `last_reader_evaluating_defaults` keep the columns they project out in `ReadResult::additional_columns`.
+    for (size_t i = 1; i <= last_reader_evaluating_defaults; ++i)
+    {
+        previous_steps_columns[i].insert(previous_steps_columns[i - 1].begin(), previous_steps_columns[i - 1].end());
+        for (const auto & column : range_readers[i - 1].getReadSampleBlock())
+            previous_steps_columns[i].insert(column.name);
+    }
+
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
     /// an on-fly mutation filter, none of which is PREWHERE; `is_query_prewhere` marks the real one. A chain
@@ -553,7 +561,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// fillMissingColumns() must be called after reading but before any filterings because
     /// some columns (e.g. arrays) might be only partially filled and thus not be valid and
     /// fillMissingColumns() fixes this.
-    /// Names of columns produced by earlier chain steps (advertised in `previous_header`), so a
+    /// Names of columns produced by earlier chain steps (in `previous_header` or `additional_columns`), so a
     /// subcolumn whose parent is among them is deferred to evaluateMissingDefaults, not default-filled.
     bool should_evaluate_missing_defaults = false;
     merge_tree_reader->fillMissingColumns(read_columns, should_evaluate_missing_defaults, num_read_rows, previous_step_columns);

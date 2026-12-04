@@ -7,8 +7,10 @@ String	LowCardinality(String)
 1
 1	1	a
 2	2	bb
+2	2
 Compact
 1	1
+2	2
 2	2
 t_arr_compact	Compact
 t_arr_wide	Wide
@@ -26,6 +28,10 @@ t_nested_wide	Array(LowCardinality(String))
 2	[3]	['ccc']
 1	[1,2]	['a','bb']
 2	[3]	['ccc']
+1	[1,2]
+1	[1,2]
+1	[1,2]
+1	[1,2]
 6000000
 1
 1

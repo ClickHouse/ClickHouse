@@ -30,6 +30,8 @@ SELECT x, y.size FROM t_wide ORDER BY x;
 SELECT sum(y.size) FROM t_wide;
 SELECT count() FROM t_wide WHERE y.size = 2;
 SELECT x, y.size, y FROM t_wide ORDER BY x;
+-- The parent read by an earlier `PREWHERE` step and projected out by it.
+SELECT x, y.size FROM t_wide PREWHERE y = 'bb' ORDER BY x;
 
 -- Compact parts already refused the read; they must keep returning the same values.
 DROP TABLE IF EXISTS t_compact;
@@ -45,6 +47,7 @@ SYSTEM STOP MERGES t_compact;
 ALTER TABLE t_compact MODIFY COLUMN y String SETTINGS mutations_sync = 0, alter_sync = 0;
 
 SELECT x, y.size FROM t_compact ORDER BY x;
+SELECT x, y.size FROM t_compact PREWHERE y = 'bb' ORDER BY x;
 
 -- The same for an array and for a member of a `Nested` column, in both part formats.
 DROP TABLE IF EXISTS t_arr_wide;
@@ -88,6 +91,10 @@ SELECT x, arr.size, arr FROM t_arr_wide ORDER BY x;
 SELECT x, arr.size, arr FROM t_arr_compact ORDER BY x;
 SELECT x, `n.y`.size, n.y FROM t_nested_wide ORDER BY x;
 SELECT x, `n.y`.size, n.y FROM t_nested_compact ORDER BY x;
+SELECT x, arr.size FROM t_arr_wide PREWHERE has(arr, 'bb') ORDER BY x;
+SELECT x, arr.size FROM t_arr_compact PREWHERE has(arr, 'bb') ORDER BY x;
+SELECT x, `n.y`.size FROM t_nested_wide PREWHERE has(n.y, 'bb') ORDER BY x;
+SELECT x, `n.y`.size FROM t_nested_compact PREWHERE has(n.y, 'bb') ORDER BY x;
 
 -- A subcolumn the part's type does have must still be read from its own stream, not derived from
 -- the parent: reading only the sizes of long strings must not pull in the data stream.
