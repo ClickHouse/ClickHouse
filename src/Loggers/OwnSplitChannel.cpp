@@ -208,16 +208,24 @@ void OwnSplitChannel::logSplit(
 {
     const Poco::Message & msg = *msg_ext.base;
 
-    try
+    /// Log data to child channels
+    for (auto & channel : channels | std::views::values)
     {
-        /// Log data to child channels
-        for (auto & channel : channels | std::views::values)
+        /// A failure of one channel (e.g. an unwritable log file) must not prevent logging to the others.
+        try
         {
             auto priority = channel->getPriority();
             if (priority >= msg.getPriority())
                 channel->logExtended(msg_ext);
         }
+        catch (...) /// Ok
+        {
+            writeCurrentExceptionToStderr("Cannot add message to the log: ", msg.getText());
+        }
+    }
 
+    try
+    {
         /// Log to "TCP queue" if message is not too noisy
         if (logs_queue && logs_queue->isNeeded(msg.getPriority(), msg.getSource()))
             pushExtendedMessageToInternalTCPTextLogQueue(msg_ext, logs_queue);
@@ -486,8 +494,16 @@ void OwnAsyncSplitChannel::log(Poco::Message && msg)
         {
             for (const auto & channel : channels)
             {
-                if (channel->getPriority() >= msg_priority)
-                    channel->logExtended(notification->msg_ext);
+                /// A failure of one channel (e.g. an unwritable log file) must not prevent logging to the others.
+                try
+                {
+                    if (channel->getPriority() >= msg_priority)
+                        channel->logExtended(notification->msg_ext);
+                }
+                catch (...) /// Ok
+                {
+                    writeCurrentExceptionToStderr("Cannot add message to the log: ", notification->msg.getText());
+                }
             }
 
             if (text_log_max_priority_loaded >= msg_priority)
