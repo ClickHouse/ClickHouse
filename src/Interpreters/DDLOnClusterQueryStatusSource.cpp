@@ -7,6 +7,7 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Interpreters/DDLOnClusterQueryStatusSource.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTSQLClusterQuery.h>
 #include <Parsers/IAST.h>
 #include <Common/DNSResolver.h>
 #include <Common/HiddenSecret.h>
@@ -39,7 +40,11 @@ DDLOnClusterQueryStatusSource::DDLOnClusterQueryStatusSource(
           hosts_to_wait,
           "DDLOnClusterQueryStatusSource")
     , output_mode(context_->getSettingsRef()[Setting::distributed_ddl_output_mode])
-    , hide_worker_error_text(query && query->hasSecretParts())
+    /// Only `CREATE CLUSTER` and `ALTER CLUSTER`: an older worker that does not know them quotes the whole query
+    /// (with `secret` and `password`) in its syntax error. Other DDL with secret parts, such as `CREATE TABLE` with
+    /// a `disk(...)` definition, keep the worker's error text: it is the only description of what went wrong.
+    , hide_worker_error_text(
+          query && (query->as<ASTCreateSQLClusterQuery>() || query->as<ASTAlterSQLClusterQuery>()) && query->hasSecretParts())
 {
 }
 

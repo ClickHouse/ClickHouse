@@ -32,8 +32,8 @@ protected:
 
 private:
     DistributedDDLOutputMode output_mode;
-    /// `CREATE` / `ALTER CLUSTER` (and any other DDL whose AST has secret parts) carry `secret` and
-    /// `password` in the text a worker quotes back. The status code stays; the text must not.
+    /// `CREATE` / `ALTER CLUSTER` with secret parts carry `secret` and `password` in the text a worker
+    /// quotes back. The status code stays; the text must not.
     bool hide_worker_error_text = false;
 
     String publishedWorkerError(const ExecutionStatus & status) const;
