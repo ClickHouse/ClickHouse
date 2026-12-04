@@ -20,6 +20,11 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
+    /// The minimum number of points of the grid of a range function for which it aggregates the samples of a selector by `id`
+    /// in order, see `aggregate_by_id` in `applyFunctionOverRange`. Merging the streams read in order is single-threaded, so for
+    /// a shorter grid the hash aggregation is faster, and its states are still small enough.
+    constexpr size_t MIN_GRID_SIZE_TO_AGGREGATE_BY_ID = 720;
+
     struct ImplInfo
     {
         std::string_view ch_function_name;
@@ -245,11 +250,26 @@ SQLQueryPiece applyFunctionOverRange(
     const bool from_scalar = (argument.store_method == StoreMethod::CONST_SCALAR)
         || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
 
+    /// The samples of a selector come in the order of `id` (see `raw_data_has_id`), so aggregating by `id` instead of `group`
+    /// lets the aggregation run in order: only a few series are kept in memory at once instead of all of them.
+    /// That pays off when the grid of each series is long. For a short grid, like in an instant query, the states are small
+    /// and the usual aggregation by `group` is faster, because reading in order limits the parallelism.
+    const bool aggregate_by_id = ((argument.store_method == StoreMethod::SAMPLES) || (argument.store_method == StoreMethod::TIMESTAMP_AND_VALUE))
+        && argument.raw_data_has_id
+        && (stepsInTimeSeriesRange(aggregation_range.start_time, aggregation_range.end_time, aggregation_range.step)
+            >= MIN_GRID_SIZE_TO_AGGREGATE_BY_ID);
+
     SelectQueryBuilder builder;
 
     if (from_scalar)
     {
         builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
+        builder.select_list.back()->setAlias(ColumnNames::Group);
+    }
+    else if (aggregate_by_id)
+    {
+        /// SELECT timeSeriesIdToGroup(id) AS group, ... GROUP BY id
+        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
         builder.select_list.back()->setAlias(ColumnNames::Group);
     }
     else
@@ -280,7 +300,9 @@ SQLQueryPiece applyFunctionOverRange(
     builder.select_list.push_back(std::move(aggregate_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
-    if (!from_scalar)
+    if (aggregate_by_id)
+        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
+    else if (!from_scalar)
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
     if (argument.select_query)

@@ -37,6 +37,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool enable_materialized_cte;
+    extern const SettingsBool optimize_aggregation_in_order;
     extern const SettingsBool promql_push_down_label_matchers;
 }
 
@@ -198,6 +199,10 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
 {
     if (!context.getSettingsRef()[Setting::enable_materialized_cte].changed)
         context.setSetting("enable_materialized_cte", true);
+
+    /// Range functions with a long grid aggregate the samples by `id` in the order of the samples table, see `applyFunctionOverRange`.
+    if (!context.getSettingsRef()[Setting::optimize_aggregation_in_order].changed)
+        context.setSetting("optimize_aggregation_in_order", true);
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
 
