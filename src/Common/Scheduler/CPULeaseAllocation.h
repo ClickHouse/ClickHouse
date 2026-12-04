@@ -200,10 +200,10 @@ private:
     /// Registers an additional leased thread and returns its thread_num
     size_t upscale();
 
-    /// Unregisters specified thread from leased set
-    /// If shutdown is true, ConcurrencyControlDownscales profile event is not incremented
-    /// (shutdown-induced termination is normal, not resource contention)
-    void downscale(size_t thread_num, bool shutdown = false);
+    /// Unregisters specified thread from leased set.
+    /// ConcurrencyControlDownscales counts only a thread stopped because its preemption wait timed out:
+    /// a thread stopped by shutdown, or releasing its lease when it is done, is not resource contention.
+    void downscale(size_t thread_num, bool preemption_timed_out);
 
     /// Preempted thread set management
     void setPreempted(size_t thread_num);
