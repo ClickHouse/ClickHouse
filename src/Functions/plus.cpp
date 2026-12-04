@@ -25,6 +25,9 @@ struct PlusImpl
     using ResultType = typename NumberTraits::ResultOfAdditionMultiplication<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     static const constexpr bool is_commutative = true;
     /// Addition and subtraction of 256-bit integers are a carry chain over four 64-bit limbs
     /// (`wide::integer::add_sub`), which compiles to `adds`/`adcs` on AArch64 and `add`/`adc` on x86-64. clang 23

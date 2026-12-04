@@ -11,6 +11,9 @@ struct MinusImpl
     using ResultType = typename NumberTraits::ResultOfSubtraction<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
     /// See `PlusImpl::no_vectorize`.
     static constexpr bool no_vectorize = sizeof(ResultType) > 16;
 

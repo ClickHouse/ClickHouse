@@ -15,6 +15,9 @@ struct DivideFloatingImpl
     using ResultType = typename NumberTraits::ResultOfFloatingPointDivision<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
 
     /// Documentation-only — see `PlusImpl::signature_documentation`.
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
@@ -40,6 +43,8 @@ struct DivideFloatingImpl
 template <typename A, typename B>
 struct DivideFloatingOrNullImpl : DivideFloatingImpl<A, B>
 {
+    /// Unlike in `divide`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = false;
 #endif
