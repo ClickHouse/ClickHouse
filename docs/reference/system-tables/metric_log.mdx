@@ -1844,7 +1844,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_VortexScanEmptySplits` ([UInt64](/reference/data-types/int-uint)) — Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 - `ProfileEvent_VortexReadRequests` ([UInt64](/reference/data-types/int-uint)) — Number of read requests a Vortex scan issued through the ClickHouse read buffer
 - `ProfileEvent_VortexReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes a Vortex scan read through the ClickHouse read buffer
-- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns
+- `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent exporting decoded Vortex splits into ClickHouse chunks
 - `ProfileEvent_VortexReadWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time the pipeline spent waiting for a Vortex scan to deliver the next split
 - `ProfileEvent_ParquetRowsDecodedAsDictionaryIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
 - `ProfileEvent_FilterTransformPassedRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows that passed the filter in the query

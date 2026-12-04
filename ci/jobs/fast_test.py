@@ -40,7 +40,6 @@ def clone_submodules():
         "contrib/magic_enum",
         "contrib/abseil-cpp",
         "contrib/boost",
-        "contrib/zlib-ng",
         "contrib/libxml2",
         "contrib/fmtlib",
         "contrib/cctz",
@@ -77,6 +76,9 @@ def clone_submodules():
         "contrib/heks",
         "contrib/sql-console",
         "contrib/optimized-routines",
+        # The server uses OpenSSL for SHA-1 and MD5 (passwords, Keeper ACL digests), so the fast test
+        # builds with it as every other build does.
+        "contrib/openssl",
         # Parquet: the native reader and writer need the Thrift-generated structures from Arrow's
         # source tree and the Thrift runtime; the Arrow formats need FlatBuffers. Snappy (with crc32c,
         # which it requires) is the default compression of Parquet files written by other tools.
@@ -322,7 +324,7 @@ def main():
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
                 -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
-                -DENABLE_PARQUET=1 \
+                -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,
             )

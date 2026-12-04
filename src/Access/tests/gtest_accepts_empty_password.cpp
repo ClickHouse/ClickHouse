@@ -64,7 +64,7 @@ AuthenticationData noPassword(std::optional<OneTimePasswordSecret> otp = {})
     return method;
 }
 
-#if USE_BCRYPT
+#if USE_SSL
 AuthenticationData bcrypt(const String & password)
 {
     AuthenticationData method(AuthenticationType::BCRYPT_PASSWORD);
@@ -99,8 +99,6 @@ std::vector<AuthenticationData> baseMethods()
     methods.push_back(withSalt(AuthenticationType::SHA256_PASSWORD, "secret", "salt"));
     methods.push_back(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "", "salt"));
     methods.push_back(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt"));
-#endif
-#if USE_BCRYPT
     methods.push_back(bcrypt(""));
     methods.push_back(bcrypt("secret"));
 #endif
@@ -219,8 +217,6 @@ TEST(AcceptsEmptyPassword, Methods)
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SHA256_PASSWORD, "secret", "salt")));
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "", "salt")));
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt")));
-#endif
-#if USE_BCRYPT
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(bcrypt("")));
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(bcrypt("secret")));
 #endif

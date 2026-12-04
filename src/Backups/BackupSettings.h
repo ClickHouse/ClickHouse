@@ -38,6 +38,9 @@ struct BackupSettings
     /// without the data of tables.
     bool structure_only = false;
 
+    /// If true, a `BACKUP TABLE db.t` also stores the `CREATE DATABASE db` query.
+    bool backup_create_database_for_tables = false;
+
     /// Whether the BACKUP command must return immediately without waiting until the backup has completed.
     bool async = false;
 

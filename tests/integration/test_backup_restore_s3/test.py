@@ -234,10 +234,14 @@ def check_backup_and_restore(
     # policy_s3_plain_rewritable), avoiding the 180s flush timeout.
     node.query("TRUNCATE TABLE IF EXISTS system.query_log")
 
+    # min_bytes_for_full_part_storage = 0: the callers check the events of copying and reading the separate
+    # files of a part (S3CopyObject for the small files, the filesystem cache events of RESTORE). On object
+    # storage a part smaller than min_bytes_for_full_part_storage_on_object_storage would otherwise be written
+    # in packed storage, as a single object.
     node.query(
         f"""
     DROP TABLE IF EXISTS data SYNC;
-    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}';
+    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0;
     INSERT INTO data SELECT * FROM generateRandom('key Int, value String, array Array(String)') LIMIT {size} {format_settings(insert_settings)};
     {optimize_table_query}
     """
