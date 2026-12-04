@@ -238,6 +238,7 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
+        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
         node2.query("SYSTEM START FETCHES should_execute_table")
 
         for i in range(10):
