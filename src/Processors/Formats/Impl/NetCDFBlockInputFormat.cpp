@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/SeekableReadBuffer.h>
@@ -54,6 +55,28 @@ constexpr UInt64 min_sparse_read_range_bytes = 8 * 1024 * 1024;
 /// wide value broadcast over many rows, such as a long `char` label of a large grid, would be
 /// materialized in every row of the chunk before a `LIMIT` could stop the query.
 constexpr UInt64 default_max_chunk_bytes = 16 * 1024 * 1024;
+
+/// The size of the data of the source when it is known without reading the data, `std::nullopt`
+/// otherwise. Only the size is needed, not random access, so it depends neither on
+/// `input_format_allow_seeks` nor on whether the source can actually seek (an HTTP server without
+/// range requests still reports `Content-Length`). The reported size is the size of the data only
+/// for a seekable buffer, not for a decompressing one, which reports the size of the compressed
+/// data, and a file descriptor has to be a regular file for that: a pipe reports zero. Format
+/// detection wraps the source in `PeekableReadBuffer`, which does not change the data, so the size
+/// of the wrapped source is the size of the data.
+std::optional<UInt64> tryGetSizeOfData(ReadBuffer & in)
+{
+    ReadBuffer * source = &in;
+    while (auto * peekable = dynamic_cast<PeekableReadBuffer *>(source))
+        source = &peekable->getSubBuffer();
+
+    auto * seekable = dynamic_cast<SeekableReadBuffer *>(source);
+    auto * descriptor = dynamic_cast<ReadBufferFromFileDescriptor *>(source);
+    if (seekable && isBufferWithFileSize(*source) && (!descriptor || descriptor->checkIfActuallySeekable()))
+        return tryGetFileSizeFromReadBuffer(*source);
+
+    return std::nullopt;
+}
 
 /// Checks that the data of every variable is inside the file, which the header alone does not
 /// guarantee: it stores the offset of the data of a variable, and the number of records, without
@@ -607,6 +630,31 @@ void NetCDFBlockInputFormat::initialize()
         file_size = getFileSizeFromReadBuffer(*in);
         seekable_in->seek(0, SEEK_SET);
         netcdf_header = readNetCDFHeader(*in);
+    }
+    else if (need_only_count)
+    {
+        /// Counting needs only the header and the size of the file, which validates the header
+        /// and gives the number of records of a file written in the streaming mode, so the input
+        /// is not kept in memory. When the source does not report its size, the data after the
+        /// header is skipped to measure it.
+        std::optional<UInt64> known_size = tryGetSizeOfData(*in);
+        size_t start = in->count();
+        netcdf_header = readNetCDFHeader(*in);
+
+        if (known_size)
+        {
+            file_size = *known_size;
+        }
+        else
+        {
+            while (!in->eof())
+            {
+                if (isCancelled())
+                    return;
+                in->position() = in->buffer().end();
+            }
+            file_size = in->count() - start;
+        }
     }
     else
     {
@@ -1176,17 +1224,10 @@ void NetCDFSchemaReader::initialize()
     /// derived from the size of the file, exactly as the input format does it, so that the number
     /// of rows of such a file is also answered from the metadata.
     ///
-    /// Only the size of the source is needed here, not random access, so it depends neither on
-    /// `input_format_allow_seeks` nor on whether the source can actually seek (an HTTP server
-    /// without range requests still reports `Content-Length`): otherwise the header of a truncated
-    /// file would be accepted and cached here while the input format, which reads such a source
-    /// into memory, rejects the same file. The reported size is the size of the data only for a
-    /// seekable buffer, not for a decompressing one, which reports the size of the compressed
-    /// data, and a file descriptor has to be a regular file for that: a pipe reports zero.
-    auto * seekable = dynamic_cast<SeekableReadBuffer *>(&in);
-    auto * descriptor = dynamic_cast<ReadBufferFromFileDescriptor *>(&in);
-    if (seekable && isBufferWithFileSize(in) && (!descriptor || descriptor->checkIfActuallySeekable()))
-        file_size = tryGetFileSizeFromReadBuffer(in);
+    /// The size is taken whenever the source reports it, as the input format does it, otherwise
+    /// the header of a truncated file would be accepted and cached here while the input format
+    /// rejects the same file.
+    file_size = tryGetSizeOfData(in);
 
     netcdf_header = readNetCDFHeader(in);
 
