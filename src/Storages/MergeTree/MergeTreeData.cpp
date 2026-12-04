@@ -7228,8 +7228,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         /// recover its scope (a legacy plain `MergeTree` file on a non-writable disk cannot be upgraded,
         /// and a legacy replicated entry spanning several partitions stores no per-command scope).
         /// Refuse the change while such entries exist instead of leaving them, and possibly the whole
-        /// table, unloadable afterwards.
-        if (command.type == AlterCommand::MODIFY_COLUMN
+        /// table, unloadable afterwards. Only for the initial query: a replica of a `Replicated` database
+        /// replaying an `ALTER` the initiator already committed must apply it, or it would be left with
+        /// a different schema (see `is_initial_alter`).
+        if (is_initial_alter
+            && command.type == AlterCommand::MODIFY_COLUMN
             && changesTypeOfPartitionKeyColumns(old_metadata, new_metadata, command.column_name))
         {
             if (auto legacy_mutations = getMutationsWithLegacyPartitionScope(); !legacy_mutations.empty())

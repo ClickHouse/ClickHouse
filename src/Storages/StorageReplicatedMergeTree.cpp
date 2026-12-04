@@ -7437,7 +7437,11 @@ void StorageReplicatedMergeTree::alter(
     /// refuses it while a mutation entry with an undecodable `IN PARTITION <value>` literal exists, but that
     /// check is only a snapshot: a replica of an older server version may create such an entry concurrently.
     /// So the check is repeated below and the version of `/mutations` it saw is fenced in the commit.
-    const bool changes_partition_key_column_type = std::ranges::any_of(commands, [&](const AlterCommand & command)
+    /// Not for a replica of a `Replicated` database replaying an `ALTER` that the initiator already committed:
+    /// it must apply the `ALTER` (as `checkAlterEligibility` does), or its schema would diverge from the other replicas.
+    const auto metadata_txn = query_context->getZooKeeperMetadataTransaction();
+    const bool is_initial_alter = !metadata_txn || metadata_txn->isInitialQuery();
+    const bool changes_partition_key_column_type = is_initial_alter && std::ranges::any_of(commands, [&](const AlterCommand & command)
     {
         return command.type == AlterCommand::MODIFY_COLUMN
             && MergeTreeData::changesTypeOfPartitionKeyColumns(*metadata_snapshot, future_metadata, command.column_name);
