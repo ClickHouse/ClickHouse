@@ -185,7 +185,7 @@ Old decode: `parseAttribute` → `DWARFFormValue::extractValue` with the whole-`
 
 | ID | Case | Old behavior (source) | Decision | Basis | Test |
 |---|---|---|---|---|---|
-| N-01 | Tag/attribute/form dictionaries | Built at construction for IDs `1..65535`; entry 0 = `""`; name = `TagString`/`AttributeString`/`FormEncodingString` with `DW_TAG_`/`DW_AT_`/`DW_FORM_` removed (only if the name is at least that long); unknown → `unknown: <id>` (`F.cpp:154-212`, `LLVM:lib/BinaryFormat/Dwarf.cpp:21-30, 72-81, 105-114` — each returns the empty `StringRef` for unknown). | KEEP | CH (names themselves come from LLVM 22.1.1 `Dwarf.def`) | T-NAME-1 |
+| N-01 | Tag/attribute/form dictionaries | Built at construction for IDs `1..65535`; entry 0 = `""`; name = `TagString`/`AttributeString`/`FormEncodingString` with `DW_TAG_`/`DW_AT_`/`DW_FORM_` removed (only if the name is at least that long); unknown → `unknown: <id>` (`F.cpp:154-212`, `LLVM:lib/BinaryFormat/Dwarf.cpp:21-30, 72-81, 105-114` — each returns the empty `StringRef` for unknown). | KEEP | CH (names themselves come from LLVM 23.1.0 `Dwarf.def`) | T-NAME-1 |
 | N-02 | Source of truth for the new names | Five sparse `(id, name)` tables generated from the bundled LLVM (gitlink in section 0) and checked in as `rust/workspace/dwarf/src/names_generated.rs`. | KEEP; generator test compares against LLVM when available. | CH | T-NAME-1 |
 | N-03 | Language and encoding names | `LanguageString(uint32)` minus `DW_LANG_`, `AttributeEncodingString(uint32)` minus `DW_ATE_`; unknown → `""` (`F.cpp:600-609`). | KEEP | CH | T-NAME-2 |
 | N-04 | Name uniqueness | `ColumnUnique` requires unique strings, hence `unknown: N` filler (`F.cpp:176-181`). | KEEP (C++ adapter concern). | CH | — |

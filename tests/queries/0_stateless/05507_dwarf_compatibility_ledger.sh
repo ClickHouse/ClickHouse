@@ -14,7 +14,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # - DWARF5 .debug_rnglists rnglistx indirection and entry kinds;
 # - DWARF4 1-based vs DWARF5 0-based filename tables and <error> recovery;
 # - piped input and dependency-pair column projections;
-# - names of the LLVM vendor attributes DW_AT_LLVM_virtual_call_origin and DW_AT_LLVM_language_dialect;
+# - names of the LLVM vendor attributes DW_AT_LLVM_virtual_call_origin and
+#   DW_AT_LLVM_language_dialect;
 # - rejection of spec-invalid DWARF encodings with CANNOT_PARSE_DWARF.
 
 WORK_DIR="${CLICKHOUSE_TMP}/dwarf_ledger_$$"
@@ -257,7 +258,7 @@ open(os.path.join(work, 'repeated_line_strp.elf'), 'wb').write(make_elf({
     '.debug_line_str': big_line_str,
 }))
 
-# 1d. DW_TAG_call_site (0x48) with DW_AT_LLVM_virtual_call_origin (0x3e14) / DW_FORM_ref4 (0x13)
+# 1d. DWARF4 DW_TAG_call_site (0x48) with DW_AT_LLVM_virtual_call_origin (0x3e14) / DW_FORM_ref4 (0x13)
 #     and DW_AT_LLVM_language_dialect (0x3e15) / DW_FORM_data1 (0x0b), emitted by clang 23.
 abbrev_llvm = (
     uleb(1) + uleb(0x11) + bytes([1]) + uleb(0x03) + uleb(0x08) + bytes([0, 0]) +
