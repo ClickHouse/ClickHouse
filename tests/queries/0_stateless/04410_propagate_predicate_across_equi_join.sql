@@ -588,6 +588,37 @@ WITH
      SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof stateful default', with_pass = without_pass;
 
+-- Or with a function of the block it reads: 1 = no copy, 2 = the copy reached the right input
+ALTER TABLE prop_asof_str ADD COLUMN b UInt64 DEFAULT blockSize();
+SELECT 'asof non-deterministic default',
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.b WHERE t.k = 7 SETTINGS join_algorithm = 'hash')),
+       (SELECT countIf(explain LIKE '%ilter column:%k = 7%')
+        FROM (EXPLAIN PLAN actions=1
+              SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q
+              ON t.k = q.k AND t.ts >= q.z WHERE t.k = 7 SETTINGS join_algorithm = 'hash'));
+
+-- And when it applies a pending mutation that numbers the rows
+DROP TABLE IF EXISTS prop_asof_mut;
+CREATE TABLE prop_asof_mut (k UInt64, x UInt64, ts UInt64 MATERIALIZED x + rowNumberInAllBlocks())
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+SYSTEM STOP MERGES prop_asof_mut;
+INSERT INTO prop_asof_mut (k, x) SELECT number, 0 FROM numbers(10);
+ALTER TABLE prop_asof_mut UPDATE x = 1 WHERE 1 SETTINGS mutations_sync = 0;
+SELECT 'asof mutation on fly', countIf(explain LIKE '%ilter column:%k = 7%')
+FROM (EXPLAIN PLAN actions=1
+      SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_mut AS q
+      ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')
+SETTINGS apply_mutations_on_fly = 1;
+SELECT 'asof mutation not on fly', countIf(explain LIKE '%ilter column:%k = 7%')
+FROM (EXPLAIN PLAN actions=1
+      SELECT count() FROM prop_asof_stl AS t ASOF JOIN prop_asof_mut AS q
+      ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 7 SETTINGS join_algorithm = 'hash')
+SETTINGS apply_mutations_on_fly = 0;
+DROP TABLE prop_asof_mut;
+
 -- And for a filter the read evaluates itself
 WITH
     (SELECT count()

@@ -637,7 +637,7 @@ bool ReadFromFormatInfo::canSkipDataByStatisticsOf(const ColumnWithTypeAndName &
     return which.isNativeInteger() || which.isDate() || which.isDate32() || which.isDecimal();
 }
 
-bool ReadFromFormatInfo::defaultsHaveStatefulFunctions(const ContextPtr & context) const
+bool ReadFromFormatInfo::skippingDataCanChangeDefaults(const ContextPtr & context) const
 {
     for (const auto & column : columns_description)
     {
@@ -657,7 +657,7 @@ bool ReadFromFormatInfo::defaultsHaveStatefulFunctions(const ContextPtr & contex
         {
             return true;
         }
-        if (expression_info.is_stateful_function)
+        if (expression_info.is_stateful_function || !expression_info.is_deterministic_function)
             return true;
     }
     return false;

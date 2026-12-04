@@ -38,7 +38,9 @@ ActionsDAG splitAndFillPrewhereInfo(
 bool hasRowDependentFunctions(const ActionsDAG & dag);
 
 /// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
-bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
+/// With `or_non_deterministic`, also a default that is not deterministic in the scope of the query, like `blockSize()`.
+bool hasStatefulDefaultOfMissingColumns(
+    const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns, bool or_non_deterministic = false);
 
 }
 
