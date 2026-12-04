@@ -381,6 +381,24 @@ void JoinsLogCollector::add(const std::shared_ptr<IJoin> & join, JoinsLogRegistr
     entries.push_back(Entry{join, std::move(held_join), std::move(registration)});
 }
 
+/// A shard of a join that may spill to disk switches its algorithm on its own, see `SpillingHashJoin`, while
+/// `prototype` is never executed and keeps the algorithm it was planned with. The join is logged with the
+/// algorithm a shard switched to, because the spill counters of its row are those of the shards which spilled.
+static String shardedJoinAlgorithm(const IJoin & prototype, const String & planned_algorithm, const VectorWithMemoryTracking<IProcessor *> & step_processors)
+{
+    const String prototype_algorithm = prototype.getAlgorithm();
+    for (const auto * processor : step_processors)
+    {
+        if (const auto * joining = typeid_cast<const JoiningTransform *>(processor))
+        {
+            String algorithm = joining->getJoin()->getAlgorithm();
+            if (algorithm != prototype_algorithm)
+                return algorithm;
+        }
+    }
+    return planned_algorithm;
+}
+
 JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const ContextPtr & context) const
 {
     VectorWithMemoryTracking<Entry> registered;
@@ -468,7 +486,8 @@ JoinsLogElements JoinsLogCollector::collect(const Processors & processors, const
 
         JoinsLogElement element;
         element.plan_step = registration.step_index + 1;
-        element.algorithm = registration.is_sharded ? registration.algorithm : executed_join->getAlgorithm();
+        element.algorithm = registration.is_sharded ? shardedJoinAlgorithm(*join, registration.algorithm, step_processors)
+                                                    : executed_join->getAlgorithm();
         element.kind = table_join.kind();
         element.strictness = table_join.strictness();
         element.is_filled = registration.is_filled;

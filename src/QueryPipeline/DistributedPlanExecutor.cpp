@@ -100,6 +100,8 @@ namespace Setting
 {
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
+    extern const SettingsBool log_joins;
+    extern const SettingsBool log_queries;
     extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsString distributed_plan_worker_cluster;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -994,6 +996,11 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// The fragment's read is bucketed; re-introducing the implicit count projection would count the
     /// whole part per bucket. Keep it off so counts read the bucket's mark ranges.
     optimization_settings.optimize_use_implicit_projections = false;
+
+    /// As in `executeQuery`: the joins register themselves while the pipeline is built, and their rows are
+    /// written by `logQueryFinish` where the `system.query_log` row of the task is.
+    if (context->getSettingsRef()[Setting::log_joins] && context->getSettingsRef()[Setting::log_queries] && context->getJoinsLog())
+        context->enableJoinsLog();
 
     QueryPipeline pipeline;
 
