@@ -1,9 +1,9 @@
 # Startup symbol order
 
-`programs/startup_symbol_order.txt` lists the functions that ClickHouse executes at startup, in the order of
-their first execution. The `clickhouse` binary is linked with `--symbol-ordering-file` of this list (see
-`ENABLE_STARTUP_SYMBOL_ORDERING` in `programs/CMakeLists.txt`), so that these functions are placed next to each
-other at the beginning of the code.
+`programs/startup_symbol_order.txt` lists the functions that ClickHouse executes at startup and in a few common
+queries, in the order of their first execution. The `clickhouse` binary is linked with `--symbol-ordering-file`
+of this list (see `ENABLE_STARTUP_SYMBOL_ORDERING` in `programs/CMakeLists.txt`), so that these functions are
+placed next to each other at the beginning of the code.
 
 Why: a cold start of the binary (the executable not in the page cache, e.g. after a reboot, on a new machine,
 or with a network disk) reads it from disk by page faults. Without the ordering, the functions that run at
@@ -31,7 +31,10 @@ python3 utils/startup-symbol-order/generate.py build/programs/clickhouse
 
 It traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
-query over HTTP, and the shutdown. It takes a few seconds.
+query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
+native protocol), and the shutdown. The functions of these queries follow the startup functions in the list,
+so that the first queries after a cold start do not read their code from all over the executable. It takes
+less than a minute.
 
 `first_execution.py` is the tracer: it writes a breakpoint instruction at the entry of every function of the
 symbol table under `ptrace`, and records each function when its breakpoint is hit for the first time. This
@@ -53,7 +56,8 @@ The linker gets the list in two forms:
   (`make_profile.cmake`), and `lld` reads it with `--irpgo-profile` and `--bp-startup-sort=function`. Its
   startup sort matches the functions by the name without the suffix, and places them right after the functions
   of the symbol ordering file. So the list does not have to come from the same build configuration, and a
-  change of a module does not move its functions out of the startup code.
+  change of a module does not move its functions out of the startup code. They are placed after all functions
+  of the symbol ordering file, i.e. also after the functions of the common queries.
 
 The startup sort of `lld` replaces its sort of the functions by the call graph of a PGO profile, so a build with
 `CLICKHOUSE_PGO_PROFILE_PATH` uses only the symbol ordering file.
