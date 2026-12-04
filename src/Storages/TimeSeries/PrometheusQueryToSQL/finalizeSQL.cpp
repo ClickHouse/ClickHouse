@@ -6,10 +6,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
-#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkSharedSubqueriesAreMaterialized.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
@@ -39,34 +35,6 @@ namespace
                         toString(result.start_time, context.result_timestamp_scale),
                         toString(result.end_time, context.result_timestamp_scale),
                         toString(result.step, context.result_timestamp_scale));
-    }
-
-    /// Whether the result of a vector has a column with the histogram samples (see getResultColumns): over a table storing native
-    /// histograms.
-    bool resultHasHistogramColumn(const ConverterContext & context)
-    {
-        return context.time_series_version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS;
-    }
-
-    /// The type of the column `value` of an instant vector.
-    DataTypePtr getResultInstantValueType(const ConverterContext & context)
-    {
-        DataTypePtr type = std::make_shared<DataTypeFloat64>();
-        if (resultHasHistogramColumn(context))
-            type = std::make_shared<DataTypeNullable>(type);
-        return type;
-    }
-
-    /// The type of the column `histogram` of an instant vector.
-    DataTypePtr getResultHistogramType()
-    {
-        return std::make_shared<DataTypeNullable>(TimeSeriesHistogramsColumns::getPayloadTupleType());
-    }
-
-    /// The type of the column `histograms` of a range vector.
-    DataTypePtr getResultHistogramsType(const ConverterContext & context)
-    {
-        return TimeSeriesHistogramsColumns::makeHistogramsArrayType(context.result_timestamp_type);
     }
 
     /// CAST(<the default value of `type`>, '<type>') AS <name>, e.g. NULL of a `Nullable` type or [] of an `Array`.
@@ -222,13 +190,13 @@ namespace
                 /// Not in the structure: `null` checks its types with the settings of the query context, where
                 /// `Nullable(Tuple)` may be disabled. It's still ok to create the column, because the setting
                 /// protects user query, not generated result columns.
-                if (resultHasHistogramColumn(context))
-                    builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, getResultHistogramType()));
+                if (context.result_histogram_type)
+                    builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, context.result_histogram_type));
 
                 String structure = fmt::format("{} Map(String, String), {} {}, {} {}",
                     ColumnNames::Tags,
                     ColumnNames::Timestamp, context.result_timestamp_type->getName(),
-                    ColumnNames::Value, getResultInstantValueType(context)->getName());
+                    ColumnNames::Value, context.result_value_type->getName());
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -307,10 +275,10 @@ namespace
         }
 
         chassert(value);
+        chassert(context.result_value_type);
 
-        /// The column must have the type getResultColumns declares, `Nullable` over a table storing native histograms.
-        if (resultHasHistogramColumn(context))
-            value = makeASTFunction("CAST", std::move(value), make_intrusive<ASTLiteral>(getResultInstantValueType(context)->getName()));
+        /// The column must have the type `getResultColumns` declares. Cast to the same type is a no-op.
+        value = makeASTFunction("CAST", std::move(value), make_intrusive<ASTLiteral>(context.result_value_type->getName()));
         value->setAlias(ColumnNames::Value);
 
         if (!tags)
@@ -334,8 +302,8 @@ namespace
         builder.select_list.push_back(std::move(timestamp));
         builder.select_list.push_back(std::move(value));
         /// The functions evaluate the float samples only, so no row has a histogram.
-        if (resultHasHistogramColumn(context))
-            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, getResultHistogramType()));
+        if (context.result_histogram_type)
+            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, context.result_histogram_type));
 
         builder.where = std::move(where);
 
@@ -382,8 +350,8 @@ namespace
                 String structure = fmt::format("{} Map(String, String), {} Array(Tuple({}, Float64))",
                     ColumnNames::Tags,
                     samples_outer_column_name, context.result_timestamp_type->getName());
-                if (resultHasHistogramColumn(context))
-                    structure += fmt::format(", {} {}", ColumnNames::Histograms, getResultHistogramsType(context)->getName());
+                if (context.result_histograms_type)
+                    structure += fmt::format(", {} {}", ColumnNames::Histograms, context.result_histograms_type->getName());
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -569,8 +537,8 @@ namespace
         builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(std::move(time_series));
         /// The functions evaluate the float samples only, so no series has histograms.
-        if (resultHasHistogramColumn(context))
-            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histograms, getResultHistogramsType(context)));
+        if (context.result_histograms_type)
+            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histograms, context.result_histograms_type));
 
         builder.where = std::move(where);
         builder.group_by = std::move(group_by);

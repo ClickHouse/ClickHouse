@@ -63,7 +63,7 @@ struct TimeSeriesHistogramsCodecDeclaration
 namespace TimeSeriesHistogramsColumns
 {
     /// All the payload elements in the canonical order.
-    constexpr auto getAll()
+    constexpr auto getPayloadElements()
     {
         return magic_enum::enum_values<TimeSeriesHistogramsColumn>();
     }
