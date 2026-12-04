@@ -85,6 +85,11 @@ public:
 
     void setHasClusterVariant() { has_cluster_variant = true; }
 
+    /// The source access check for the URI of each read task of a cluster table function. It is kept in the storage
+    /// because the tasks are known only when the storage reads, see `ReadTaskIterator`.
+    using ReadTaskAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
+    void setReadTaskAccessCheck(ReadTaskAccessCheck check) { read_task_access_check = std::move(check); }
+
     SinkToStoragePtr write(
         const ASTPtr & query,
         const StorageMetadataPtr & metadata_snapshot,
@@ -307,6 +312,7 @@ protected:
     /// Whether this engine is a part of according Cluster engine implementation.
     /// (One of the reading replicas, not the initiator).
     const bool distributed_processing;
+    ReadTaskAccessCheck read_task_access_check;
     bool supports_prewhere = false;
     bool supports_tuple_elements = false;
     bool is_table_function = false;
