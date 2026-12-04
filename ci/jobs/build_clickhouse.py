@@ -940,7 +940,8 @@ def main():
                 # probe for reserved names must not convert the name through the code page.
                 # `disks --query` exits with zero even when the command fails, so only the
                 # listing tells what happened; it is printed for the report. `clickhouse-disks`
-                # writes through `std::cout`, which ends lines with CRLF on Windows.
+                # writes through `std::cout`, which ends lines with CRLF on Windows; the CR is removed
+                # after the assignment rather than with a pipe, which would lose the exit status of `wine`.
                 (
                     "plain_rewritable directory named outside ASCII",
                     f"rm -rf {plain_rewritable_dir} && mkdir -p {plain_rewritable_dir}/objects"
@@ -951,7 +952,8 @@ def main():
                     f" && LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
                     f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"mkdir резерв\" 2>&1"
                     f" && listing=\"$(LC_ALL=C.UTF-8 {wine_env} wine {build_dir}/programs/clickhouse.exe disks"
-                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\" | tr -d '\\r')\""
+                    f" --config-file {plain_rewritable_dir}/config.xml --disk p --query \"list .\")\""
+                    f" && listing=${{listing//$'\\r'/}}"
                     f" && echo \"listing: [$listing]\" && find {plain_rewritable_dir}/objects"
                     f" && test \"$listing\" = резерв",
                 ),
