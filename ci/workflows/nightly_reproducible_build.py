@@ -29,6 +29,9 @@ varied_build_job = Job.Config(
     runs_on=RunnerLabels.ARM_LARGE,
     command=f"{COMMAND} varied",
     timeout=5 * 3600,
+    # Praktika removes the containers of the jobs that run in Docker on timeout, but this job starts its container
+    # itself: remove it by the name given in ci/jobs/reproducible_build.py, so that the build does not keep running.
+    timeout_shell_cleanup="docker rm -f reproducible-build-varied",
     needs_submodules=True,
     provides=[VARIED_ARTIFACT],
 )

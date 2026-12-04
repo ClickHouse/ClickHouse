@@ -46,6 +46,9 @@ ARCHIVES = {
 }
 BUILDER_IMAGE = "clickhouse/binary-builder"
 VARIED_IMAGE = "clickhouse/reproducible-build-varied:local"
+# The name of the container of the varied build: the job removes it by this name on timeout, see
+# `timeout_shell_cleanup` in ci/workflows/nightly_reproducible_build.py.
+VARIED_CONTAINER = "reproducible-build-varied"
 
 # The environment of the second build.
 VARIED_SOURCE_DIR = "/home/reproducer/sources/ClickHouse-reproducibility-check"
@@ -147,8 +150,13 @@ def build_varied(checkout_dir):
         # The build runs as root: give the files back to the user of the runner, who removes them.
         + f"; status=$?; chown -R {os.getuid()}:{os.getgid()} {VARIED_SOURCE_DIR}; exit $status"
     )
+    # A container left by an earlier run of the job on the same runner.
+    Shell.check(f"docker rm -f {VARIED_CONTAINER}", verbose=True)
     command = [
         "docker", "run", "--rm",
+        f"--name={VARIED_CONTAINER}",
+        # The shell of the script is not PID 1, so that SIGTERM forwarded by Docker terminates the build.
+        "--init",
         "--network=none",
         "--hostname=reproducibility-check",
         "--user=0:0",
