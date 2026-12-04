@@ -925,7 +925,6 @@ static void splitAndModifyMutationCommands(
 {
     auto part_columns = part->getColumnsDescription();
     const auto & table_columns = metadata_snapshot->getColumns();
-    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
     auto nameInPart = [&](String name)
     {
         if (alter_conversions->isColumnRenamed(name))
@@ -982,6 +981,7 @@ static void splitAndModifyMutationCommands(
         commands_with_projection_rebuilds.insert(commands_with_projection_rebuilds.end(), projection_rebuilds.begin(), projection_rebuilds.end());
     }
     const MutationCommands & commands = projection_rebuilds.empty() ? mutation_commands : commands_with_projection_rebuilds;
+    const bool clears_block_columns = hasClearOfBlockColumns(commands, *metadata_snapshot);
 
     if (haveMutationsOfDynamicColumns(part, commands) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
@@ -5089,7 +5089,7 @@ static bool canSkipConversionToVariant(const MergeTreeDataPartPtr & part, const 
     return isVariantExtension(part_column->type, command.data_type);
 }
 
-static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const MutationCommand & command, const ContextPtr & context)
+static bool canSkipMutationCommandForPart(const MergeTreeDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const MutationCommand & command, const ContextPtr & context)
 {
     /// The partition ids of a command scoped with `IN PARTITION` are resolved once, when the mutation
     /// entry is created or loaded (`MergeTreeData::resolvePartitionIdsOfScopedCommands`), and they are
@@ -5498,7 +5498,7 @@ bool MutateTask::prepare()
     NameSet rebuilt_projections;
     for (const auto & command : *ctx->commands)
     {
-        if (canSkipMutationCommandForPart(ctx->source_part, command, context_for_reading))
+        if (canSkipMutationCommandForPart(ctx->source_part, ctx->metadata_snapshot, command, context_for_reading))
             continue;
 
         if (canSkipConversionToNullable(ctx->source_part, ctx->metadata_snapshot, command) || canSkipConversionToVariant(ctx->source_part, command))
