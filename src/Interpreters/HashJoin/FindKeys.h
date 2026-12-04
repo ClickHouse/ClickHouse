@@ -126,11 +126,10 @@ struct DictionaryLookup
 {
     static constexpr bool retires_rows_in_order = true;
 
-    /// The maps of one `String` or `FixedString` key, see `canSearchKeyByDictionary`.
+    /// The maps of one `String` key, see `canSearchKeyByDictionary`.
     template <HashJoin::Type TYPE, typename>
     static constexpr bool supports = TYPE == HashJoin::Type::key_string || TYPE == HashJoin::Type::key_packed_string
-        || TYPE == HashJoin::Type::two_level_key_string || TYPE == HashJoin::Type::two_level_key_packed_string
-        || TYPE == HashJoin::Type::key_fixed_string || TYPE == HashJoin::Type::two_level_key_fixed_string;
+        || TYPE == HashJoin::Type::two_level_key_string || TYPE == HashJoin::Type::two_level_key_packed_string;
 
     /// Whether the key of the disjunct `keys` with one key column, or with an ASOF key after it, is searched by its dictionary.
     static bool searches(HashJoin::Type key_type, const JoinOnKeyColumns & keys)

@@ -60,8 +60,8 @@ struct JoinOnKeyColumns
 const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 /// Whether the probe can search the key column `key_column` by its dictionary in a map of `type`, see
-/// `JoinProbe::DictionaryLookup`: the map of one `String` or `FixedString` key, a non-nullable `LowCardinality` column of
-/// that type, at least two rows per value of its dictionary, and indexes of at most two bytes.
+/// `JoinProbe::DictionaryLookup`: a map of one `String` key, a non-nullable `LowCardinality(String)` column, at least two
+/// rows per value of its dictionary, and indexes of at most two bytes.
 bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column);
 
 struct LazyOutput

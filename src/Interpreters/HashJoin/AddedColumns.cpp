@@ -1,7 +1,6 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -30,9 +29,6 @@ bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column)
         case HashJoin::Type::two_level_key_string:
         case HashJoin::Type::two_level_key_packed_string:
             return typeid_cast<const ColumnString *>(values) != nullptr;
-        case HashJoin::Type::key_fixed_string:
-        case HashJoin::Type::two_level_key_fixed_string:
-            return typeid_cast<const ColumnFixedString *>(values) != nullptr;
         default:
             return false;
     }
