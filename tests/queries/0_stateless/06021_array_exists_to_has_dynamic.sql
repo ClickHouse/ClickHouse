@@ -3,6 +3,7 @@
 
 SET allow_suspicious_variant_types = 1;
 
+-- Enum8 in a Dynamic needle against a FixedString element
 DROP TABLE IF EXISTS t_array_exists_dynamic;
 CREATE TABLE t_array_exists_dynamic (v Array(FixedString(2))) ENGINE = Memory;
 INSERT INTO t_array_exists_dynamic VALUES (['a']);
@@ -28,6 +29,10 @@ SELECT arrayExists(x -> x = tuple(1::UInt8::Dynamic), materialize([tuple(1::UInt
 -- Variant needle and element holding different alternatives
 SELECT arrayExists(x -> x = 1::Int8::Variant(Int8, UInt64), materialize([1::UInt64::Variant(Int8, UInt64)])) SETTINGS optimize_rewrite_array_exists_to_has = 0;
 SELECT arrayExists(x -> x = 1::Int8::Variant(Int8, UInt64), materialize([1::UInt64::Variant(Int8, UInt64)])) SETTINGS optimize_rewrite_array_exists_to_has = 1;
+
+-- JSON path subcolumn, which is Array(Dynamic)
+SELECT arrayExists(x -> x = 1::UInt8, materialize(['{"a":1}'::JSON]).a) SETTINGS optimize_rewrite_array_exists_to_has = 0;
+SELECT arrayExists(x -> x = 1::UInt8, materialize(['{"a":1}'::JSON]).a) SETTINGS optimize_rewrite_array_exists_to_has = 1;
 
 -- A value that is not there still does not match
 SELECT arrayExists(x -> x = 2::UInt8::Dynamic, materialize([1::UInt64])) SETTINGS optimize_rewrite_array_exists_to_has = 1;
