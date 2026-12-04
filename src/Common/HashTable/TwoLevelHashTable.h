@@ -25,8 +25,9 @@
 
 /// The buckets grow by 4 times while they are small, and switch to the Robin Hood mode when they become large,
 /// see `HashTableGrowerWithPrecalculationAndRobinHood`.
-template <size_t initial_size_degree = 8, size_t robin_hood_size_degree = 16>
-using TwoLevelHashTableGrower = HashTableGrowerWithPrecalculationAndRobinHood<initial_size_degree, 15, robin_hood_size_degree>;
+template <size_t initial_size_degree = 8, size_t robin_hood_size_degree = 16, bool with_dense_keys_mode = false>
+using TwoLevelHashTableGrower
+    = HashTableGrowerWithPrecalculationAndRobinHood<initial_size_degree, 15, robin_hood_size_degree, 90, with_dense_keys_mode>;
 
 constexpr size_t DEFAULT_BITS_FOR_BUCKET = 8;
 
@@ -106,6 +107,17 @@ public:
     {
         for (auto & impl : impls)
             impl.grower.setRobinHoodMode(mode, budget);
+    }
+
+    /// The number of buckets in the Robin Hood mode because their keys are dense.
+    size_t robinHoodBucketsForDenseKeys() const
+    requires GrowerWithRobinHood<Grower>
+    {
+        size_t res = 0;
+        for (const auto & impl : impls)
+            if (impl.grower.isRobinHoodForDenseKeys())
+                ++res;
+        return res;
     }
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.

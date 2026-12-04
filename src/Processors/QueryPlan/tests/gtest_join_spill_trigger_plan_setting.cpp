@@ -616,6 +616,35 @@ TEST(JoinRowStoreStringPlanSetting, GatedOnThePlanVersion)
     EXPECT_EQ(read_back.min_string_column_bytes_for_hash_join_row_store, defaults.min_string_column_bytes_for_hash_join_row_store);
 }
 
+/// `enable_robin_hood_hash_under_memory_pressure` and `enable_robin_hood_hash_for_dense_join_keys` are written only towards a
+/// peer that knows the names, and a plan from a peer that predates them is read back with both off.
+TEST(JoinRobinHoodTriggersPlanSetting, GatedOnThePlanVersion)
+{
+    constexpr UInt64 pre_triggers_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROBIN_HOOD_JOIN_TRIGGERS - 1;
+    const auto defaults = makeJoinSettings({});
+
+    auto carries_setting = [](const QueryPlanSerializationSettings & settings, std::string_view name)
+    {
+        WriteBufferFromOwnString out;
+        settings.write(out);
+        return out.str().contains(name);
+    };
+
+    for (std::string_view name : {"enable_robin_hood_hash_under_memory_pressure", "enable_robin_hood_hash_for_dense_join_keys"})
+    {
+        EXPECT_TRUE(carries_setting(serializeAt(defaults, current_version), name)) << name;
+        EXPECT_FALSE(carries_setting(serializeAt(defaults, pre_triggers_version), name)) << name;
+    }
+
+    const JoinSettings read_back(serializeAt(defaults, current_version), current_version);
+    EXPECT_TRUE(read_back.enable_robin_hood_hash_under_memory_pressure);
+    EXPECT_TRUE(read_back.enable_robin_hood_hash_for_dense_join_keys);
+
+    const JoinSettings read_back_old(serializeAt(defaults, pre_triggers_version), pre_triggers_version);
+    EXPECT_FALSE(read_back_old.enable_robin_hood_hash_under_memory_pressure);
+    EXPECT_FALSE(read_back_old.enable_robin_hood_hash_for_dense_join_keys);
+}
+
 /// `enable_packed_string_keys_in_hash_join` and `min_rows_for_packed_string_keys_in_hash_join` are written at every
 /// version and read back as sent. Plan settings without the names read back as `false` and `0`: exact keys.
 TEST(JoinPackedStringKeysPlanSetting, RoundTrip)

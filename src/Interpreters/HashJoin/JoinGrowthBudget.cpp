@@ -90,7 +90,7 @@ size_t JoinGrowthBudget::bucketsToGrowFrom(size_t size_degree) const
     return result;
 }
 
-bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t bucket_cells)
+bool JoinGrowthBudget::Table::preferSmallerTableUncounted(size_t growth_cells, size_t bucket_cells)
 {
     if (join.latched.load(std::memory_order_relaxed))
     {
@@ -103,12 +103,14 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     raiseTo(largest_size_degree, size_degree);
     const size_t step_bytes = growth_cells * join.cell_size * join.bucketsToGrowFrom(size_degree);
     const size_t transient_bytes = bucket_cells * join.cell_size * join.num_slots;
-    if (join.crossesLimits(step_bytes, transient_bytes))
-        return true;
+    return join.crossesLimits(step_bytes, transient_bytes);
+}
 
+void JoinGrowthBudget::Table::countGrowth(size_t growth_cells, size_t bucket_cells)
+{
+    const size_t size_degree = std::bit_width(bucket_cells) - 1;
     grown_from_size[size_degree].fetch_add(1, std::memory_order_relaxed);
     raiseTo(largest_size_degree, std::bit_width(bucket_cells + growth_cells) - 1);
-    return false;
 }
 
 bool JoinGrowthBudget::crossesLimits(size_t step_bytes, size_t transient_bytes)

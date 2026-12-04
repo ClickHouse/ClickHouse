@@ -535,6 +535,13 @@ size_t HashJoinTable::halveBucket(size_t bucket)
     return freed;
 }
 
+size_t HashJoinTable::robinHoodBucketsForDenseKeys() const
+{
+    size_t res = 0;
+    visitMapWithRobinHoodBuckets(maps, key_type, [&]<typename Table>(const Table & table) { res = table.robinHoodBucketsForDenseKeys(); });
+    return res;
+}
+
 void HashJoinTable::releaseMaps()
 {
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);

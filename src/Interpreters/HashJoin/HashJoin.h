@@ -444,7 +444,7 @@ public:
             BITS_FOR_BUCKET_SERIAL>>;
 
     /// A bucket starts with 2 cells and gets its initial size at the first insert of its slot, see `BuildSlots::reserveOnFirstInsert`.
-    using JoinTwoLevelHashTableGrower = TwoLevelHashTableGrower<1>;
+    using JoinTwoLevelHashTableGrower = TwoLevelHashTableGrower<1, 16, true>;
 
     template <typename Key, typename Mapped, typename Hash>
     using JoinTwoLevelHashMap = std::conditional_t<
@@ -881,7 +881,7 @@ public:
     void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
 
     /// What `halveHashTables` would do now: the bytes it would free, and the most one call allocates at once, its largest new
-    /// bucket buffer. Both are 0 unless the buckets are in the mode `RobinHoodMode::OnMemoryPressure`. Call it while no build
+    /// bucket buffer. Both are 0 unless the buckets switch on memory pressure, see `switchesOnMemoryPressure`. Call it while no build
     /// thread inserts.
     struct Halving
     {

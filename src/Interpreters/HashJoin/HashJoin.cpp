@@ -63,6 +63,7 @@ namespace ProfileEvents
     extern const Event HashJoinBuiltWithParallelLayout;
     extern const Event HashJoinBuiltWithSerialLayout;
     extern const Event JoinRobinHoodHalvedBuckets;
+    extern const Event JoinRobinHoodBucketsForDenseKeys;
 }
 
 namespace CurrentMetrics
@@ -135,7 +136,10 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
 {
     if (table_join.enableRobinHoodHashForJoins())
         return RobinHoodMode::Always;
-    return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
+    const bool pressure = table_join.enableRobinHoodHashUnderMemoryPressure();
+    if (table_join.enableRobinHoodHashForDenseJoinKeys())
+        return pressure ? RobinHoodMode::OnMemoryPressureOrDenseKeys : RobinHoodMode::OnDenseKeys;
+    return pressure ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
 }
 
 Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
@@ -2467,6 +2471,15 @@ void HashJoin::onBuildPhaseFinish()
     /// The plan prints `HashJoin` for both layouts, so record which one this join built on.
     ProfileEvents::increment(
         build_layout.two_level ? ProfileEvents::HashJoinBuiltWithParallelLayout : ProfileEvents::HashJoinBuiltWithSerialLayout);
+
+    if (build_layout.two_level && switchesOnDenseKeys(robinHoodMode(*table_join)))
+    {
+        size_t dense_buckets = 0;
+        for (const auto & table : data->tables)
+            dense_buckets += table->robinHoodBucketsForDenseKeys();
+        if (dense_buckets)
+            ProfileEvents::increment(ProfileEvents::JoinRobinHoodBucketsForDenseKeys, dense_buckets);
+    }
 
     /// In case addBlockToJoin is returning early
     /// we take a peak snapshot

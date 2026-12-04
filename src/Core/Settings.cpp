@@ -11282,7 +11282,7 @@ Use hash tables that store the join keys alone, without a reference to a right r
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
 Makes the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
 
-When it is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect. A join with a smaller right table then spills to disk or fails as it would without the Robin Hood mode.
+When it is enabled, `enable_robin_hood_hash_under_memory_pressure` and `enable_robin_hood_hash_for_dense_join_keys` have no effect. A join with a smaller right table then spills to disk or fails as it would without the Robin Hood mode.
 )", 0, \
         {"26.11", true, false, "New setting. In 26.10 the hash tables of the `parallel_hash` join used the Robin Hood mode when they became large, which saves memory but can make large joins slower."}) \
     DECLARE(Bool, enable_robin_hood_hash_under_memory_pressure, true, R"(
@@ -11290,9 +11290,19 @@ Lets a hash join stay in memory where it would otherwise spill to disk or fail w
 
 A part switches instead of growing when growing it would make the join spill to disk (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) or exceed the memory limit of the query (`max_memory_usage`, or the limit of the user or of the server). If the join reaches its spill threshold anyway, it first rebuilds its parts in the Robin Hood mode in half their memory, when that is enough to stay in memory. The parts it did not rebuild switch when they next grow.
 
-It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When both settings are disabled, the parts never switch to the Robin Hood mode.
+It has no effect when `enable_robin_hood_hash_for_joins` is enabled. When it, `enable_robin_hood_hash_for_joins` and `enable_robin_hood_hash_for_dense_join_keys` are all disabled, the parts never switch to the Robin Hood mode.
 )", 0, \
         {"26.12", false, true, "New setting. A hash join switches its hash tables to the Robin Hood mode when growing them would make it spill to disk or exceed the memory limit. At its spill threshold, it rebuilds them in that mode in half their memory."}) \
+    DECLARE(Bool, enable_robin_hood_hash_for_dense_join_keys, true, R"(
+Makes a large part of the hash table of a hash join switch to the Robin Hood mode when its keys are dense. It applies to a hash join that splits its hash table into parts (see `hash_join_layout`). Keys are dense when they sit close to their optimal cells in the hash table, as consecutive integers do.
+
+A part in that mode takes up to two times less memory. For dense keys its lookups are also faster. A part switches when it would grow, and only if it has at least 65536 cells.
+
+A part sized up front from the statistics of an earlier run (see `collect_hash_table_stats_during_joins`) switches only if it outgrows that size. When `enable_robin_hood_hash_under_memory_pressure` makes a part switch, its keys are not checked. When its keys move away from their optimal cells, it leaves the mode and grows. Under memory pressure (see `enable_robin_hood_hash_under_memory_pressure`) it stays in the Robin Hood mode instead. A part with random keys keeps the ordinary mode.
+
+It has no effect when `enable_robin_hood_hash_for_joins` is enabled.
+)", 0, \
+        {"26.12", false, true, "New setting. A hash join switches the parts of its hash table to the Robin Hood mode when their keys are dense, which saves memory and makes the lookups of such keys faster."}) \
     DECLARE(Bool, enable_packed_string_keys_in_hash_join, true, R"(
 Makes `hash`, `parallel_hash` and `grace_hash` joins on a single `String` or `Nullable(String)` key faster and lowers their memory use. A join with `OR` qualifies when each of its conditions has a single such key.
 

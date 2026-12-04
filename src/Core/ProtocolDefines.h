@@ -164,6 +164,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also introduces version 1 of the `Window` step, which carries the `IntervalKind` of INTERVAL window frame
 /// offsets. A change to the bytes of a step does not need this version by itself, but release 26.11 shipped at
 /// version 21 with only version 0 of `Window`, so its version 1 needs a value that 26.11 does not have.
+/// Version 22 also adds the `enable_robin_hood_hash_under_memory_pressure` and `enable_robin_hood_hash_for_dense_join_keys`
+/// plan settings, written only towards a peer at this version or above. A peer below it never switches the hash tables of a
+/// join to the Robin Hood mode for these reasons, which changes only the speed and the memory use.
 ///
 /// Rules for this version:
 /// - Bump it at most once per release: the first change in a release that needs it bumps it, later changes
@@ -284,6 +287,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_L
 /// name is not written: the older peer does not store `String` columns in the hash join row store, so the setting has
 /// no effect there.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_STRING_COLUMN_BYTES = 21;
+/// First query-plan serialization version that knows the `enable_robin_hood_hash_under_memory_pressure` and
+/// `enable_robin_hood_hash_for_dense_join_keys` plan settings. Gates writing them in `JoinSettings::updatePlanSettings`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROBIN_HOOD_JOIN_TRIGGERS = 22;
 /// First global query-plan version that writes version 1 of `Window`, which carries the `IntervalKind`
 /// of INTERVAL window frame offsets. A frame with an INTERVAL offset cannot be shipped to a peer below
 /// this version: the peer would read the count of units as a plain offset, so `WindowStep::serialize`

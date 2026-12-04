@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <concepts>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <math.h>
 #include <string.h>
@@ -349,6 +350,13 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   * says that the next growth would cost too much memory. Then it switches in place, at any size where the Robin Hood mode
   * holds more elements. `halveInRobinHoodMode` also moves it into the Robin Hood mode.
   *
+  * With `RobinHoodMode::OnDenseKeys` a hash table of at least 2^robin_hood_size_degree cells that would grow switches in place
+  * if the mean distance of its elements from their optimal positions is at most 1/4. It grows and leaves the mode once more than
+  * half full with a mean distance above 1/2, see `increaseSize(elems, dense_distance_sum)`. A grower that also switches on memory
+  * pressure asks the budget first, and measures the keys only when the budget lets the hash table grow.
+  * Only a grower with `with_dense_keys_mode` measures the keys: any other treats `OnDenseKeys` as `Never` and
+  * `OnMemoryPressureOrDenseKeys` as `OnMemoryPressure`, at no cost.
+  *
   * The memory layout is the same in both modes, and switching happens in place, without growing the buffer.
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
   * so there is no cost for other growers.
@@ -357,7 +365,12 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   * and the hash table must not keep pointers to cells while inserting other elements,
   * because an insertion may move other elements along the collision resolution chain.
   */
-template <size_t initial_size_degree = 8, size_t max_size_degree_quadratic = 23, size_t robin_hood_size_degree = 16, size_t robin_hood_max_load_factor_percent = 90>
+template <
+    size_t initial_size_degree = 8,
+    size_t max_size_degree_quadratic = 23,
+    size_t robin_hood_size_degree = 16,
+    size_t robin_hood_max_load_factor_percent = 90,
+    bool with_dense_keys_mode = false>
 class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinHood
 {
     static_assert(initial_size_degree >= 1);
@@ -366,9 +379,13 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     UInt8 size_degree = initial_size_degree;
     bool robin_hood = false;
     RobinHoodMode robin_hood_mode = RobinHoodMode::Always;
+    /// In the Robin Hood mode because the keys are dense. Only then `distance_sum` is kept.
+    bool robin_hood_for_dense_keys = false;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
+    /// The sum of the distances of the elements from their optimal positions.
+    size_t distance_sum = 0;
 
     /// An insert takes a cell before `resize`, and undoing it when `resize` throws needs an empty cell. So in the Robin Hood mode
     /// the hash table holds at most all cells but two, and an insert that overflows it leaves a cell empty.
@@ -387,6 +404,14 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
         robin_hood = robin_hood_;
         precalculated_mask = (1ULL << size_degree) - 1;
         precalculated_max_fill = maxFill(size_degree, robin_hood);
+        if (!robin_hood)
+            clearDenseKeys();
+    }
+
+    void clearDenseKeys()
+    {
+        robin_hood_for_dense_keys = false;
+        distance_sum = 0;
     }
 
     /// The smallest size that holds `num_elems` elements in the Robin Hood mode.
@@ -399,22 +424,27 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     }
 
 public:
+    static constexpr bool has_dense_keys_mode = with_dense_keys_mode;
+
     [[nodiscard]] UInt8 sizeDegree() const { return size_degree; }
     [[nodiscard]] bool isRobinHood() const { return robin_hood; }
 
-    /// The mode `OnMemoryPressure` needs a `budget`, which must outlive every growth of the hash table.
+    [[nodiscard]] bool isRobinHoodForDenseKeys() const { return robin_hood_for_dense_keys; }
+
+    /// The modes that switch on memory pressure need a `budget`, which must outlive every growth of the hash table.
     void setRobinHoodMode(RobinHoodMode mode, HashTableGrowthBudget * budget_)
     {
-        chassert(mode != RobinHoodMode::OnMemoryPressure || budget_);
+        chassert(!switchesOnMemoryPressure(mode) || budget_);
         robin_hood_mode = mode;
         budget = budget_;
     }
 
-    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
-    /// `OnMemoryPressure`, in the Robin Hood mode, at the initial size, or if `num_elems` do not fit half the cells.
+    /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing in a mode that does not
+    /// switch on memory pressure (see `switchesOnMemoryPressure`), in the Robin Hood mode, at the initial size,
+    /// or if `num_elems` do not fit half the cells.
     bool halveInRobinHoodMode(size_t num_elems)
     {
-        if (robin_hood_mode != RobinHoodMode::OnMemoryPressure || robin_hood || size_degree <= initial_size_degree)
+        if (!switchesOnMemoryPressure(robin_hood_mode) || robin_hood || size_degree <= initial_size_degree)
             return false;
         const UInt8 half_size_degree = static_cast<UInt8>(size_degree - 1);
         if (num_elems > maxFill(half_size_degree, true))
@@ -447,7 +477,7 @@ public:
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
 
     /// Increase the size of the hash table, or switch it to the Robin Hood mode without changing the size.
-    /// In the mode `OnMemoryPressure` it asks the budget, which records the answer, so call it only when the hash table grows.
+    /// In a mode that switches on memory pressure it asks the budget, which records the answer, so call it only when the hash table grows.
     void increaseSize()
     {
         const UInt8 step = (robin_hood || size_degree >= max_size_degree_quadratic) ? 1 : 2;
@@ -457,7 +487,7 @@ public:
         {
             if (robin_hood_mode == RobinHoodMode::Always)
                 in_place = size_degree >= robin_hood_size_degree;
-            else if (robin_hood_mode == RobinHoodMode::OnMemoryPressure && maxFill(size_degree, true) > maxFill(size_degree, false))
+            else if (switchesOnMemoryPressure(robin_hood_mode) && maxFill(size_degree, true) > maxFill(size_degree, false))
                 in_place = budget->preferSmallerTable(bufSize() * ((1ULL << step) - 1), bufSize());
         }
 
@@ -467,10 +497,81 @@ public:
             increaseSizeDegree(step);
     }
 
+    /// Whether the next growth may switch the hash table in place because its keys are dense.
+    [[nodiscard]] bool needsDistanceSample() const
+    {
+        return switchesOnDenseKeys(robin_hood_mode) && !robin_hood && size_degree >= robin_hood_size_degree;
+    }
+
+    void addDistance(size_t distance) { distance_sum += distance; }
+    void setDistanceSum(size_t sum) { distance_sum = sum; }
+    void resetDistanceSum() { distance_sum = 0; }
+
+    /// Whether a hash table in the Robin Hood mode for dense keys has to grow because its elements are too far from their
+    /// optimal positions. A buffer that is at most half full is not larger than in the ordinary mode, so it can stay.
+    [[nodiscard]] bool distanceOverflow(size_t elems) const
+    {
+        return robin_hood_for_dense_keys && elems > bufSize() / 2 && distance_sum * 2 > elems;
+    }
+
+    [[nodiscard]] size_t distanceSum() const { return distance_sum; }
+
+    /// Like `increaseSize`, for a hash table with `elems` elements. A grower that switches on memory pressure asks the budget
+    /// first, as `increaseSize` does, and measures the keys only if the budget lets it grow: `dense_distance_sum(limit)` gives the
+    /// sum of the distances of the elements from their optimal positions if it is at most `limit`, else `std::nullopt`.
+    template <typename DenseDistanceSum>
+    void increaseSize(size_t elems, DenseDistanceSum && dense_distance_sum)
+    {
+        if (robin_hood_for_dense_keys && distance_sum * 2 > elems)
+        {
+            robin_hood_for_dense_keys = false;
+            const UInt8 step = size_degree >= max_size_degree_quadratic ? 1 : 2;
+            if (!switchesOnMemoryPressure(robin_hood_mode) || !budget->preferSmallerTable(bufSize() * ((1ULL << step) - 1), bufSize()))
+            {
+                setSizeDegree(static_cast<UInt8>(size_degree + step), false);
+                return;
+            }
+            /// Under memory pressure the hash table stays in the Robin Hood mode, as in the mode `OnMemoryPressure`.
+            distance_sum = 0;
+            if (!overflow(elems))
+                return;
+        }
+
+        if (needsDistanceSample())
+        {
+            const UInt8 step = size_degree >= max_size_degree_quadratic ? 1 : 2;
+            const size_t growth_cells = bufSize() * ((1ULL << step) - 1);
+            const bool asks_budget = switchesOnMemoryPressure(robin_hood_mode) && maxFill(size_degree, true) > maxFill(size_degree, false);
+            if (asks_budget && budget->preferSmallerTableUncounted(growth_cells, bufSize()))
+            {
+                setSizeDegree(size_degree, true);
+                return;
+            }
+            /// A mean distance of at most 1/4. Random keys have about 1/2 in a half full buffer.
+            if (const std::optional<size_t> sum = dense_distance_sum(elems / 4))
+            {
+                setSizeDegree(size_degree, true);
+                robin_hood_for_dense_keys = true;
+                distance_sum = *sum;
+                return;
+            }
+            if (asks_budget)
+                budget->countGrowth(growth_cells, bufSize());
+            increaseSizeDegree(step);
+            return;
+        }
+
+        /// A hash table in the mode for its keys grows in the mode without asking. It was not counted when it switched.
+        if (robin_hood_for_dense_keys && switchesOnMemoryPressure(robin_hood_mode))
+            budget->countGrowth(bufSize(), bufSize());
+        increaseSize();
+    }
+
     /// Set the buffer size by the number of elements in the hash table. Used when deserializing a hash table
     /// and to size it up front. Like `increaseSize`, it may ask the budget.
     void set(size_t num_elems)
     {
+        clearDenseKeys();
         size_t plain_size_degree = initial_size_degree;
         if (num_elems > 1)
             plain_size_degree = std::max(plain_size_degree, static_cast<size_t>(log2(num_elems - 1)) + 2);
@@ -482,7 +583,7 @@ public:
         }
         /// Lookups are slower in the Robin Hood mode, so it is taken only when it needs fewer cells.
         else if (
-            robin_hood_mode == RobinHoodMode::OnMemoryPressure && (1ULL << plain_size_degree) > bufSize()
+            switchesOnMemoryPressure(robin_hood_mode) && (1ULL << plain_size_degree) > bufSize()
             && sizeDegreeInRobinHoodMode(num_elems) < plain_size_degree)
         {
             robin_hood_size = budget->preferSmallerTable((1ULL << plain_size_degree) - bufSize(), bufSize());
@@ -499,6 +600,7 @@ public:
 
     void setBufSize(size_t buf_size_)
     {
+        clearDenseKeys();
         UInt8 new_size_degree = static_cast<UInt8>(log2(buf_size_ - 1) + 1);
         setSizeDegree(new_size_degree, robin_hood_mode == RobinHoodMode::Always && new_size_degree > robin_hood_size_degree);
     }
@@ -512,6 +614,10 @@ concept GrowerWithRobinHood = Grower::performs_linear_probing_with_single_step &
 {
     { grower.isRobinHood() } -> std::same_as<bool>;
 };
+
+/// A grower that can switch a hash table to the Robin Hood mode because its keys are dense, see `RobinHoodMode::OnDenseKeys`.
+template <typename Grower>
+concept GrowerWithDenseKeysMode = GrowerWithRobinHood<Grower> && Grower::has_dense_keys_mode;
 
 /** When used as a Grower, it turns a hash table into something like a lookup table.
   * It remains non-optimal - the cells store the keys.
@@ -731,10 +837,13 @@ protected:
     }
 
     /// Make the cell at place_value empty by moving it and the following elements of the collision resolution chain one cell to the right.
-    /// Not inlined to keep the code of inserts small.
-    void NO_INLINE shiftCellsRight(size_t place_value)
+    /// Returns the number of moved elements. Not inlined to keep the code of inserts small.
+    size_t NO_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW shiftCellsRight(size_t place_value)
     {
         size_t empty_place = findEmptyCell(place_value);
+        size_t moved = 0;
+        if constexpr (GrowerWithDenseKeysMode<Grower>)
+            moved = grower.place(empty_place - place_value);
 
         if (empty_place < place_value)
         {
@@ -747,17 +856,76 @@ protected:
 
         memmove(static_cast<void *>(&buf[place_value + 1]), static_cast<const void *>(&buf[place_value]), (empty_place - place_value) * sizeof(Cell));
         buf[place_value].setZero();
+        return moved;
+    }
+
+    /// Whether a few windows of the buffer have a mean distance of the elements from their optimal positions of at most 1/4.
+    /// It only rejects: a sample can miss long chains, so `distanceSumAtMost` confirms it.
+    [[nodiscard]] bool sampleLooksDense() const
+    {
+        static constexpr size_t windows = 8;
+        static constexpr size_t window_cells = 512;
+
+        const size_t buf_size = grower.bufSize();
+        const size_t step = buf_size / windows;
+        const size_t cells_per_window = std::min(window_cells, step);
+
+        size_t sampled = 0;
+        size_t distance = 0;
+        for (size_t window = 0; window < windows; ++window)
+        {
+            for (size_t i = window * step, end = i + cells_per_window; i < end; ++i)
+            {
+                if (buf[i].isZero(*this))
+                    continue;
+                ++sampled;
+                distance += distanceFromOptimalPosition(buf[i], i);
+            }
+        }
+        return sampled > 0 && distance * 4 <= sampled;
+    }
+
+    /// The sum of the distances of all elements from their optimal positions, or `std::nullopt` once it exceeds `limit`.
+    [[nodiscard]] std::optional<size_t> distanceSumAtMost(size_t limit) const
+    {
+        size_t res = 0;
+        for (size_t i = 0, buf_size = grower.bufSize(); i < buf_size; ++i)
+        {
+            if (buf[i].isZero(*this))
+                continue;
+            res += distanceFromOptimalPosition(buf[i], i);
+            if (res > limit)
+                return std::nullopt;
+        }
+        return res;
+    }
+
+    /// Accounts for an element inserted at place_value in the Robin Hood mode for dense keys, which moved `shifted` elements.
+    void ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW addDistanceOfInsert(size_t place_value, size_t hash_value, size_t shifted)
+    {
+        if constexpr (GrowerWithDenseKeysMode<Grower>)
+            if (grower.isRobinHoodForDenseKeys())
+                grower.addDistance(grower.place(place_value - grower.place(hash_value)) + shifted);
+    }
+
+    [[nodiscard]] bool ALWAYS_INLINE distanceOverflow() const
+    {
+        if constexpr (GrowerWithDenseKeysMode<Grower>)
+            return grower.distanceOverflow(m_size);
+        else
+            return false;
     }
 
     /** Reorder the elements in every collision resolution chain by their optimal positions, as required in the Robin Hood mode.
       * Used after the elements were placed by the ordinary linear probing: on resize, or when switching to the Robin Hood mode.
       * It is an insertion sort, which is fast for the chains that are already almost ordered.
       * Positions are modulo the buffer size, so going back from position zero wraps around.
+      * Returns the sum of the distances of the elements from their optimal positions, which the reordering does not change.
       */
-    void NO_SANITIZE_UNSIGNED_OVERFLOW orderCollisionResolutionChains()
+    size_t NO_SANITIZE_UNSIGNED_OVERFLOW orderCollisionResolutionChains()
     {
         if (empty())
-            return;
+            return 0;
 
         size_t buf_size = grower.bufSize();
 
@@ -773,6 +941,7 @@ protected:
         const Grower local_grower = grower;
         auto distance_from_optimal = [&](size_t pos) { return local_grower.place(common::subIgnoreOverflow(pos, local_grower.place(cells[pos].getHash(*this)))); };
 
+        size_t distance_sum = 0;
         for (size_t i = 1; i < buf_size; ++i)
         {
             size_t place_value = local_grower.place(start + i);
@@ -781,6 +950,7 @@ protected:
 
             /// Find the new place of the element: before all elements whose optimal positions are after its own.
             size_t distance = distance_from_optimal(place_value);
+            distance_sum += distance;
             size_t new_place = place_value;
             while (distance > 0)
             {
@@ -803,6 +973,7 @@ protected:
             }
             memcpy(static_cast<void *>(&cells[new_place]), static_cast<const void *>(tmp), sizeof(Cell));
         }
+        return distance_sum;
     }
 
     /// Remove the element at place_value without calling its destructor, moving the following elements of the collision resolution chain to keep them reachable.
@@ -943,6 +1114,13 @@ protected:
             if (new_grower.bufSize() <= old_size)
                 return;
         }
+        else if constexpr (GrowerWithDenseKeysMode<Grower>)
+            new_grower.increaseSize(m_size, [this](size_t limit) -> std::optional<size_t>
+            {
+                if (!sampleLooksDense())
+                    return std::nullopt;
+                return distanceSumAtMost(limit);
+            });
         else
             new_grower.increaseSize();
 
@@ -979,7 +1157,12 @@ protected:
         }
 
         if (isRobinHood())
-            orderCollisionResolutionChains();
+        {
+            const size_t distance_sum = orderCollisionResolutionChains();
+            if constexpr (GrowerWithDenseKeysMode<Grower>)
+                if (grower.isRobinHoodForDenseKeys())
+                    grower.setDistanceSum(distance_sum);
+        }
 
 #ifdef DBMS_HASH_MAP_DEBUG_RESIZES
         watch.stop();
@@ -1521,15 +1704,17 @@ protected:
         const auto & key = keyHolderGetKey(key_holder);
 
         /// The elements that are farther from their optimal positions go first.
+        size_t shifted = 0;
         if (!buf[place_value].isZero(*this))
-            shiftCellsRight(place_value);
+            shifted = shiftCellsRight(place_value);
 
         new (&buf[place_value]) Cell(key, *this);
         buf[place_value].setHash(hash_value);
         inserted = true;
         ++m_size;
+        addDistanceOfInsert(place_value, hash_value, shifted);
 
-        if (unlikely(grower.overflow(m_size)))
+        if (unlikely(grower.overflow(m_size) || distanceOverflow()))
         {
             try
             {
@@ -1679,8 +1864,10 @@ public:
         if (isRobinHood())
         {
             place_value = findInsertionPlaceRobinHood(place_value);
+            size_t shifted = 0;
             if (!buf[place_value].isZero(*this))
-                shiftCellsRight(place_value);
+                shifted = shiftCellsRight(place_value);
+            addDistanceOfInsert(place_value, hash_value, shifted);
         }
         else
             place_value = findEmptyCell(place_value);
@@ -1688,7 +1875,7 @@ public:
         memcpy(static_cast<void*>(&buf[place_value]), cell, sizeof(*cell));
         ++m_size;
 
-        if (unlikely(grower.overflow(m_size)))
+        if (unlikely(grower.overflow(m_size) || distanceOverflow()))
             resize();
     }
 
@@ -1885,6 +2072,8 @@ public:
     {
         destroyElements();
         m_size = 0;
+        if constexpr (GrowerWithDenseKeysMode<Grower>)
+            grower.resetDistanceSum();
 
         memset(static_cast<void*>(buf), 0, grower.bufSize() * sizeof(*buf));
     }

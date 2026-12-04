@@ -50,7 +50,8 @@ public:
     public:
         explicit Table(JoinGrowthBudget & join_) : join(join_) {}
 
-        bool preferSmallerTable(size_t growth_cells, size_t bucket_cells) override;
+        bool preferSmallerTableUncounted(size_t growth_cells, size_t bucket_cells) override;
+        void countGrowth(size_t growth_cells, size_t bucket_cells) override;
 
     private:
         friend class JoinGrowthBudget;
@@ -86,7 +87,7 @@ public:
     /// The threshold of `SpillingHashJoin`, 0 if the join cannot spill. Call it before the first insert.
     void setSpillThreshold(size_t max_bytes_before_external_join_) { max_bytes_before_external_join = max_bytes_before_external_join_; }
 
-    /// Answer yes from now on, as after the first yes of `Table::preferSmallerTable`.
+    /// Answer yes from now on, as after the first yes of a `Table`.
     void latch() { latched.store(true, std::memory_order_relaxed); }
 
 private:
