@@ -484,8 +484,15 @@ PartsRanges SimpleMergeSelector::select(
     for (const auto & constraint : merge_constraints)
         max_parts = std::min(max_parts, constraint.max_parts);
 
+    /// Whenever the cap is narrower than the configured maximum, it excludes the wider ranges that would otherwise
+    /// take the place of a range trimmed below the minimum by the right tail heuristic (also when the cap equals
+    /// or is just above the minimum), so stop trimming at the minimums then. With the default minimums (at most
+    /// two parts) this is the same as the usual trimming.
+    const bool cap_narrows_merges = max_parts != std::numeric_limits<size_t>::max()
+        && (settings.max_parts_to_merge_at_once == 0 || max_parts < settings.max_parts_to_merge_at_once);
+
     std::optional<Settings> narrowed_settings;
-    if (max_parts < settings.min_parts_to_merge_at_once || max_parts < settings.small_parts_min_count)
+    if (cap_narrows_merges || max_parts < settings.min_parts_to_merge_at_once || max_parts < settings.small_parts_min_count)
     {
         narrowed_settings.emplace(settings);
         narrowed_settings->min_parts_to_merge_at_once = std::min(narrowed_settings->min_parts_to_merge_at_once, max_parts);

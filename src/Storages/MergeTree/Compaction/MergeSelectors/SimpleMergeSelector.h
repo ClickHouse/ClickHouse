@@ -221,9 +221,10 @@ public:
         double heuristic_to_remove_small_parts_at_right_max_ratio = 0.01;
         /// Zero means disabled.
         size_t merge_selector_min_age_to_disable_right_tail_heuristic = 0;
-        /// Not a merge tree setting: set by `SimpleMergeSelector::select` when it lowers the minimum widths to the
-        /// width cap of a constraint. The heuristic above then stops trimming at the (lowered) minimums instead of
-        /// trimming below them and rejecting the range, as the cap may leave no other range to merge.
+        /// Not a merge tree setting: set by `SimpleMergeSelector::select` when the width cap of a constraint narrows
+        /// merges (and lowers the minimum widths to the cap if they are above it). The heuristic above then stops
+        /// trimming at the minimums instead of trimming below them and rejecting the range, as the cap may leave
+        /// no other range to merge.
         bool keep_minimum_parts_when_removing_small_parts_at_right = false;
 
         /** Heuristic:
