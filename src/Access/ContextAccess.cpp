@@ -196,7 +196,8 @@ AccessRights ContextAccess::addImplicitAccessRights(
     res.modifyFlags(modifier);
 
     /// If "select_from_system_db_requires_grant" is enabled we provide implicit grants only for a few tables in the system database.
-    if (access_control.doesSelectFromSystemDatabaseRequireGrant())
+    /// So does a session limited by the GRANTS clause: the query logs there show the queries made with the user's other credentials.
+    if (access_control.doesSelectFromSystemDatabaseRequireGrant() || limited_by_authentication_grants)
     {
         static constexpr std::string_view always_accessible_tables[] = {
             /// Constant tables
