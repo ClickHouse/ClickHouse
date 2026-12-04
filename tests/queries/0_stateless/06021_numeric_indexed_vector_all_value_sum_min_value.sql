@@ -22,6 +22,10 @@ SELECT 'groupNumericIndexedVector Float64', groupNumericIndexedVector(k, v) FROM
 
 SELECT 'groupNumericIndexedVector Float64 with 4 integer and 3 fraction bits', groupNumericIndexedVector('BSI', 4, 3)(k, v) FROM VALUES('k UInt32, v Float64', (1, -8), (2, 0.125));
 
+SELECT 'groupNumericIndexedVector Float64 with 1 integer bit', groupNumericIndexedVector('BSI', 1, 0)(k, v) FROM VALUES('k UInt32, v Float64', (1, -1), (2, -1));
+
+SELECT 'groupNumericIndexedVector Float64 with 1 fraction bit', groupNumericIndexedVector('BSI', 0, 1)(k, v) FROM VALUES('k UInt32, v Float64', (1, -0.5));
+
 SELECT 'groupNumericIndexedVector GROUP BY', g, groupNumericIndexedVector(k, v) FROM VALUES('g UInt8, k UInt32, v Int16', (1, 1, -32768), (1, 2, -1), (2, 1, -32767), (2, 2, 32767)) GROUP BY g ORDER BY g;
 
 -- Subtracting wraps around to the minimum value.

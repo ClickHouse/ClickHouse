@@ -6,6 +6,8 @@ Int8 mixed	{1:-128,2:5,3:-3,4:127}	1
 groupNumericIndexedVector Int8	-255
 groupNumericIndexedVector Float64	-549755813886.5
 groupNumericIndexedVector Float64 with 4 integer and 3 fraction bits	-7.875
+groupNumericIndexedVector Float64 with 1 integer bit	-2
+groupNumericIndexedVector Float64 with 1 fraction bit	-0.5
 groupNumericIndexedVector GROUP BY	1	-32769
 groupNumericIndexedVector GROUP BY	2	0
 wrapped around	{1:-128}	-128
