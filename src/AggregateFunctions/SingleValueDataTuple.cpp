@@ -11,6 +11,7 @@
 #include <base/scope_guard.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/Serializations/SerializationString.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -332,8 +333,14 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
             buf.write(slot(element), element.size);
             break;
         case Kind::String:
-            writeStringBinary(stringValue(element), buf);
+        {
+            const auto value = stringValue(element);
+            /// The replaced storage checks the size on write too (`SerializationString::serializeBinary`), so
+            /// every state that is written can be read back.
+            SerializationString::checkStringSize(value.size(), getDefaultFormatSettings());
+            writeStringBinary(value, buf);
             break;
+        }
         case Kind::Field:
             element.serialization->serializeBinary(field(element), buf, getDefaultFormatSettings());
             break;
@@ -398,9 +405,7 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
         {
             UInt64 size = 0;
             readVarUInt(size, buf);
-            if (unlikely(size > DEFAULT_MAX_STRING_SIZE))
-                throw Exception(
-                    ErrorCodes::TOO_LARGE_STRING_SIZE, "String size is too big ({}), maximum: {}", size, DEFAULT_MAX_STRING_SIZE);
+            SerializationString::checkStringSize(size, getDefaultFormatSettings());
             buf.readStrict(appendString(element, size, strings_size), size);
             break;
         }
