@@ -38,6 +38,9 @@ struct BackupSettings
     /// without the data of tables.
     bool structure_only = false;
 
+    /// If true, a `BACKUP TABLE db.t` also stores the `CREATE DATABASE db` query.
+    bool backup_create_database_for_tables = false;
+
     /// Whether the BACKUP command must return immediately without waiting until the backup has completed.
     bool async = false;
 
@@ -184,9 +187,7 @@ struct BackupSettings
     void copySettingsToQuery(ASTBackupQuery & query) const;
 
     /// Returns the backup-specific settings as a string map for observability (see `system.backups`).
-    std::map<String, String> getSerializedSettings() const;
-
-    static bool isAsync(const ASTBackupQuery & query);
+    [[nodiscard]] std::map<String, String> getSerializedSettings() const;
 
     /// Returns only the non-backup-specific settings from a `BACKUP` query.
     /// In contrast to `fromBackupQuery`, this helper does not touch the

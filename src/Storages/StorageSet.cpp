@@ -20,11 +20,13 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageSet.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <IO/ReadHelpers.h>
 
 namespace fs = std::filesystem;
 
@@ -57,6 +59,7 @@ public:
     String getName() const override { return "SetOrJoinSink"; }
     void consume(Chunk & chunk) override;
     void onFinish() override;
+    void onPipelineFinished() override;
 
 private:
     void cancelBuffers() noexcept;
@@ -109,6 +112,7 @@ void SetOrJoinSink::cancelBuffers() noexcept
 
 void SetOrJoinSink::consume(Chunk & chunk)
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::consume");
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
 
     table.insertBlock(block, getContext());
@@ -126,6 +130,7 @@ void SetOrJoinSink::consume(Chunk & chunk)
 
 void SetOrJoinSink::onFinish()
 {
+    auto component_guard = Coordination::setCurrentComponent("SetOrJoinSink::onFinish");
     table.finishInsert();
     setCurrentQueryMemoryDriftExpected();
     if (backup_buf)
@@ -135,7 +140,18 @@ void SetOrJoinSink::onFinish()
         backup_buf->finalize();
 
         table.disk->replaceFile(fs::path(backup_tmp_path) / backup_file_name, fs::path(backup_path) / backup_file_name);
+
+        backup_stream.reset();
+        compressed_backup_buf.reset();
+        backup_buf.reset();
     }
+}
+
+void SetOrJoinSink::onPipelineFinished()
+{
+    /// A `timeout_overflow_mode = 'break'` stop cancels the sink before `onFinish` but is a successful exit.
+    if (isCancelled() && stage != Stage::Exception)
+        onFinish();
 }
 
 
@@ -275,6 +291,7 @@ std::optional<UInt64> StorageSet::totalBytes(ContextPtr) const
 
 void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSet::truncate");
     if (disk->existsDirectory(path))
         disk->removeRecursive(path);
     else
@@ -291,7 +308,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
     new_set->setHeader(header.getColumnsWithTypeAndName());
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         std::lock_guard lock(mutex);
         set = new_set;
     }
@@ -300,6 +317,7 @@ void StorageSet::truncate(const ASTPtr &, const StorageMetadataPtr & metadata_sn
 
 void StorageSetOrJoinBase::restore()
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSetOrJoinBase::restore");
     if (!disk->existsDirectory(fs::path(path) / "tmp"))
     {
         disk->createDirectories(fs::path(path) / "tmp");
@@ -386,10 +404,10 @@ void registerStorageSet(StorageFactory & factory)
         if (has_settings)
             set_settings.loadFromQuery(*args.storage_def);
 
-        DiskPtr disk = args.getContext()->getDisk(set_settings[SetSetting::disk]);
+        DiskPtr disk = args.getDisk(set_settings[SetSetting::disk]);
         return std::make_shared<StorageSet>(
             disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment, set_settings[SetSetting::persistent]);
-    }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, },
+    }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, .stores_data_on_disk = true, .supports_temporary = true, },
     Documentation{
         .description = R"DOCS_MD(
 <Note>
