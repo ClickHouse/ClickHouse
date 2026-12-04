@@ -4,6 +4,7 @@
 #include <Columns/ColumnObject.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
@@ -51,44 +52,95 @@ bool isFixedSizeNumericType(TypeIndex type)
     }
 }
 
-/// Inspect the runtime types in an `Array(Dynamic)` without constructing its elements.
-/// Other value encodings continue through the general column-based validator.
-bool checkSerializedArrayOfDynamic(
-    const DataTypeArray & type,
+/// Inspect nested runtime types without constructing numeric or string values.
+/// Unsupported encodings continue through the general column-based validator.
+bool checkSerializedValue(
+    const IDataType & type,
     ReadBuffer & buf,
     const String & function_name,
     DataTypePtr & element_type,
-    StringWithMemoryTracking & encoded_element_type)
+    StringWithMemoryTracking & encoded_element_type,
+    const FormatSettings & format_settings)
 {
-    if (!typeid_cast<const DataTypeDynamic *>(type.getNestedType().get()))
-        return false;
-
-    size_t size = 0;
-    readVarUInt(size, buf);
-    if (size > buf.available())
-        return false;
-    for (size_t i = 0; i < size; ++i)
+    if (typeid_cast<const DataTypeDynamic *>(&type))
     {
         if (!element_type || buf.available() < encoded_element_type.size()
             || std::memcmp(buf.position(), encoded_element_type.data(), encoded_element_type.size()) != 0)
         {
             const auto * start = buf.position();
-            auto next_type = decodeDataType(buf);
+            auto next_type = decodeDataType(buf, format_settings.binary.max_binary_type_complexity);
             checkLeastGreatestComparableType(*next_type, function_name);
-            if (!isFixedSizeNumericType(next_type->getTypeId()))
-                return false;
             encoded_element_type.assign(std::string_view(start, buf.position() - start));
             element_type = std::move(next_type);
         }
         else
         {
-            buf.ignore(encoded_element_type.size() + element_type->getSizeOfValueInMemory());
-            continue;
+            buf.ignore(encoded_element_type.size());
         }
 
-        buf.ignore(element_type->getSizeOfValueInMemory());
+        const auto type_id = element_type->getTypeId();
+        if (isFixedSizeNumericType(type_id))
+        {
+            buf.ignore(element_type->getSizeOfValueInMemory());
+            return true;
+        }
+        if (type_id == TypeIndex::String)
+        {
+            UInt64 size = 0;
+            readVarUInt(size, buf);
+            if ((format_settings.binary.max_binary_string_size && size > format_settings.binary.max_binary_string_size)
+                || size > buf.available())
+                return false;
+            buf.ignore(size);
+            return true;
+        }
+        if (type_id == TypeIndex::Nothing)
+            return true;
+        auto value_type = element_type;
+        checkStackSize();
+        return checkSerializedValue(*value_type, buf, function_name, element_type, encoded_element_type, format_settings);
     }
-    return true;
+
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+    {
+        checkStackSize();
+        size_t size = 0;
+        readVarUInt(size, buf);
+        if ((format_settings.binary.max_binary_array_size && size > format_settings.binary.max_binary_array_size) || size > buf.available())
+            return false;
+        for (size_t i = 0; i < size; ++i)
+            if (!checkSerializedValue(*array->getNestedType(), buf, function_name, element_type, encoded_element_type, format_settings))
+                return false;
+        return true;
+    }
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        checkStackSize();
+        for (const auto & nested : tuple->getElements())
+            if (!checkSerializedValue(*nested, buf, function_name, element_type, encoded_element_type, format_settings))
+                return false;
+        return true;
+    }
+
+    if (isFixedSizeNumericType(type.getTypeId()))
+    {
+        buf.ignore(type.getSizeOfValueInMemory());
+        return true;
+    }
+
+    if (type.getTypeId() == TypeIndex::String)
+    {
+        UInt64 size = 0;
+        readVarUInt(size, buf);
+        if ((format_settings.binary.max_binary_string_size && size > format_settings.binary.max_binary_string_size)
+            || size > buf.available())
+            return false;
+        buf.ignore(size);
+        return true;
+    }
+
+    return type.getTypeId() == TypeIndex::Nothing;
 }
 
 void checkSharedValues(const ColumnString & values, const String & function_name)
@@ -134,11 +186,11 @@ void checkSharedValues(const ColumnString & values, const String & function_name
         /// A serialized value may itself contain `Dynamic` or `JSON` columns.
         if (type->hasDynamicStructure())
         {
-            if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+            if (typeid_cast<const DataTypeArray *>(type.get()) || typeid_cast<const DataTypeTuple *>(type.get()))
             {
                 check_batch();
                 auto * const value_start = buf.position();
-                if (checkSerializedArrayOfDynamic(*array_type, buf, function_name, element_type, encoded_element_type))
+                if (checkSerializedValue(*type, buf, function_name, element_type, encoded_element_type, format_settings))
                     continue;
                 buf.position() = value_start;
             }
