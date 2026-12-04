@@ -162,7 +162,7 @@ The ClickHouse Cloud console doesn't show service settings for fully managed Cli
 Only API keys with the **View and Manage ClickStack API** permission for the service are listed. ClickStack always creates the endpoint as read-only, so there's no database role to choose. The endpoint needs at least one API key. To remove the endpoint, turn off **Query API endpoint** and confirm.
 
 </Tab>
-<Tab title="Other ClickHouse Cloud services" id="api-key-query-endpoint-cloud">
+<Tab title="Self-managed ClickHouse Observability" id="api-key-query-endpoint-self-managed">
 
 1. Make sure the service is awake, then open **Settings** > **Query API Endpoints** in the ClickHouse Cloud console.
 2. Turn on **Allow use of Query API Endpoints**.
@@ -259,7 +259,7 @@ Tools provide behavior hints that MCP clients can use when deciding whether to r
 <Accordion title="The client connects with an API key but queries fail">
 - Pass the service ID with the `serviceId` query parameter or the `x-service-id` header. It's required with API keys.
 - On fully managed ClickHouse Observability, check that **Query API endpoint** is turned on in **Team Settings → AI agents** under **Connect with an API key**, and that the same API key is selected. If the key isn't listed, add the **View and Manage ClickStack API** permission for the service to its role.
-- On other ClickHouse Cloud services, check that **Allow use of Query API Endpoints** is turned on for the service and that the generic Query API endpoint includes the same API key. Verify that the endpoint's database role has read access to your observability data.
+- On self-managed ClickHouse Observability, check that **Allow use of Query API Endpoints** is turned on for the service and that the generic Query API endpoint includes the same API key. Verify that the endpoint's database role has read access to your observability data.
 </Accordion>
 
 <Accordion title="MCP is enabled but the client can't connect">
