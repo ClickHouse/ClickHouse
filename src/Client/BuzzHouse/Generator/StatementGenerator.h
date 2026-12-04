@@ -225,7 +225,7 @@ private:
     bool repeat_statement = false;
     /// Tables read by the query being generated with distributed shapes, to read them again for self-joins
     std::vector<const SQLTable *> distributed_shape_tables;
-    /// Set once the tables of the shapes are created and filled
+    /// Set once the tables of the shapes are created and filled, unset after any of their setup statements fails
     bool shape_tables_created = false;
     /// The shaped query generated last writes its rows to `shapeResultFile`, and its two runs must return the same rows
     bool compare_shape_runs = false;
@@ -1131,8 +1131,8 @@ public:
     /// Whether the statement generated last must run twice, resets the request
     bool takeRepeatStatement() { return std::exchange(repeat_statement, false); }
     /// The statements that create and fill the tables of the shapes when needed, or change their parts now and then.
-    /// `creates` tells whether they create the tables, to report with `setShapeTablesCreated` whether all succeeded
-    DB::Strings generateShapeSetup(RandomGenerator & rg, bool & creates) const;
+    /// They create the tables from scratch until `setShapeTablesCreated` reports that all statements succeeded
+    DB::Strings generateShapeSetup(RandomGenerator & rg) const;
     void setShapeTablesCreated(const bool success) { shape_tables_created = success; }
     /// A small valid query over `MergeTree` tables in one of the shapes that run differently on parallel replicas
     String generateShapedQuery(RandomGenerator & rg);

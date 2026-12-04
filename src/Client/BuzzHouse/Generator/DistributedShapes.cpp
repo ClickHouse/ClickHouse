@@ -914,16 +914,20 @@ static String fillShapeTable(RandomGenerator & rg, const uint32_t i, const bool 
     }
 }
 
-DB::Strings StatementGenerator::generateShapeSetup(RandomGenerator & rg, bool & creates) const
+DB::Strings StatementGenerator::generateShapeSetup(RandomGenerator & rg) const
 {
     DB::Strings res;
 
     /// Created again now and then: the fuzzer may drop or truncate them, knowing nothing about them
-    creates = !shape_tables_created || rg.nextMediumNumber() < 4;
-    if (creates)
+    if (!shape_tables_created || rg.nextMediumNumber() < 4)
     {
         for (uint32_t i = 0; i < num_shape_tables; i++)
         {
+            if (!shape_tables_created)
+            {
+                /// After a failed setup statement: a mutation it left queued could change the rows between two compared runs
+                res.emplace_back(fmt::format("DROP TABLE IF EXISTS `default`.`shape{}` SYNC;", i));
+            }
             res.emplace_back(createShapeTable(rg, i));
             for (uint32_t j = 0; j < 3; j++)
             {

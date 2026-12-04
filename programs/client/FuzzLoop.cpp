@@ -1278,22 +1278,23 @@ bool Client::buzzHouse()
                     {50 * static_cast<uint32_t>(!fuzz_config->parallel_replicas_clusters.empty() && !gen.isInTransaction()),
                      [&]()
                      {
-                         bool creates = false;
+                         const DB::Strings setup = gen.generateShapeSetup(rg);
                          bool setup_success = true;
 
-                         for (const auto & statement : gen.generateShapeSetup(rg, creates))
+                         for (const auto & statement : setup)
                          {
                              fuzz_config->outf << statement << std::endl;
                              server_up &= processBuzzHouseQuery(statement);
                              setup_success &= server_up && !have_error;
                          }
-                         if (creates)
+                         if (!setup.empty())
                          {
-                             /// Created again on the next shaped query, if any of the tables is missing or empty
+                             /// A failed statement may leave a write unfinished, such as a mutation queued by a `DELETE` that timed out,
+                             /// so the tables are dropped and created again on the next shaped query, and no runs are compared until then
                              gen.setShapeTablesCreated(setup_success);
                          }
                          const String query = gen.generateShapedQuery(rg);
-                         const bool compare = gen.takeCompareShapeRuns();
+                         const bool compare = gen.takeCompareShapeRuns() && setup_success;
 
                          fuzz_config->outf << query << std::endl;
                          server_up &= processBuzzHouseQuery(query);
