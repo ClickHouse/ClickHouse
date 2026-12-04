@@ -9,7 +9,10 @@
 #include <Core/Settings.h>
 #include <Core/Defines.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
@@ -17,6 +20,8 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Poco/String.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -75,6 +80,49 @@ void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_
         ++aliases[alias];
     for (const auto & child : ast.children)
         countAliases(*child, aliases);
+}
+
+/// The number of times each name is written in the query: the parts of identifiers, the names of `WITH` elements and windows,
+/// and separately the names of functions, which are case-insensitive. The names of functions made from operators are skipped.
+void countNames(
+    const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & names, UnorderedMapWithMemoryTracking<String, size_t> & function_names)
+{
+    /// `dynamic_cast`, because `as` does not match `ASTTableIdentifier`.
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
+    {
+        for (const auto & part : identifier->name_parts)
+            ++names[part];
+    }
+    else if (const auto * with_element = ast.as<ASTWithElement>())
+    {
+        ++names[with_element->name];
+    }
+    else if (const auto * function = ast.as<ASTFunction>())
+    {
+        if (!function->isOperator())
+            ++function_names[Poco::toLower(function->name)];
+        if (!function->window_name.empty())
+            ++names[function->window_name];
+    }
+
+    for (const auto & child : ast.children)
+        countNames(*child, names, function_names);
+}
+
+/// Standard SQL keywords that SQL Server reserves, so it never reads them as an alias. Keywords that SQL Server does not reserve,
+/// such as `LIMIT`, `OFFSET` or `PARTITION`, are not here: `FROM t LIMIT EXEC('...')` is a `SELECT` with a `LIMIT` for
+/// ClickHouse, and a table with the alias `LIMIT` and another statement for SQL Server.
+bool isKeywordReservedBySQLServer(std::string_view word)
+{
+    static constexpr std::string_view keywords[] = {
+        "ALL", "AND", "ANY", "AS", "ASC", "BETWEEN", "BY", "CASE", "CROSS", "DESC", "DISTINCT", "ELSE", "END", "ESCAPE",
+        "EXCEPT", "EXISTS", "FROM", "FULL", "GROUP", "HAVING", "IN", "INNER", "INTERSECT", "IS", "JOIN", "LEFT", "LIKE",
+        "NOT", "NULL", "ON", "OR", "ORDER", "OUTER", "OVER", "RIGHT", "SELECT", "SOME", "THEN", "TOP", "UNION", "WHEN",
+        "WHERE", "WITH"};
+    for (const auto keyword : keywords)
+        if (boost::iequals(word, keyword))
+            return true;
+    return false;
 }
 
 bool hasSettings(const IAST & ast)
@@ -165,10 +213,8 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     const String description = source_description
         + " (checked as a ClickHouse SELECT query, see the server setting `dictionaries_external_source_queries_select_only`)";
 
-    /// How many times each name is written after `AS`.
-    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
-    std::string_view previous_bare_word;
-
+    /// The significant tokens. A bare word followed by `(` is the name of a function for ClickHouse.
+    VectorWithMemoryTracking<Token> tokens;
     Lexer lexer(query.data(), query.data() + query.size());
     for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
     {
@@ -179,23 +225,55 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
                 description,
                 positionInQuery(query, token.begin));
 
-        if (!token.isSignificant())
-            continue;
+        if (token.type == TokenType::OpeningCurlyBrace || token.type == TokenType::ClosingCurlyBrace)
+            throw Exception(
+                ErrorCodes::INCORRECT_QUERY,
+                "{} cannot contain curly braces, because the ODBC driver may read them as an escape sequence: at position {}",
+                description,
+                positionInQuery(query, token.begin));
 
-        const std::string_view text(token.begin, token.size());
-        if (boost::iequals(previous_bare_word, "AS"))
-        {
-            if (token.type == TokenType::BareWord)
-                ++names_written_after_as[String(text)];
-            else if (token.type == TokenType::QuotedIdentifier && text.size() >= 2)
-                ++names_written_after_as[String(text.substr(1, text.size() - 2))];
-        }
-        previous_bare_word = token.type == TokenType::BareWord ? text : std::string_view{};
+        if (token.isSignificant())
+            tokens.push_back(token);
     }
 
-    /// ClickHouse reads a word after an expression as its alias. It is a best effort, counted on the tokens: `AS` in
-    /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
+    /// The names written after `AS`, how many times each. Both ClickHouse and the database read a word after `AS` as a name:
+    /// an alias, or a type in `CAST(x AS T)`.
+    UnorderedMapWithMemoryTracking<String, size_t> names_written_after_as;
+    /// The other bare words and quoted identifiers, how many times each, separately for the names of functions.
+    UnorderedMapWithMemoryTracking<String, size_t> written_words;
+    UnorderedMapWithMemoryTracking<String, size_t> written_function_names;
+    for (size_t i = 0; i < tokens.size(); ++i)
+    {
+        const Token & token = tokens[i];
+        if (token.type != TokenType::BareWord && token.type != TokenType::QuotedIdentifier)
+            continue;
+
+        std::string_view text(token.begin, token.size());
+        if (token.type == TokenType::QuotedIdentifier)
+        {
+            if (text.size() < 2)
+                continue;
+            text = text.substr(1, text.size() - 2);
+        }
+
+        const bool after_as = i > 0 && tokens[i - 1].type == TokenType::BareWord
+            && boost::iequals(std::string_view(tokens[i - 1].begin, tokens[i - 1].size()), "AS");
+        const bool function_name = token.type == TokenType::BareWord && i + 1 < tokens.size()
+            && tokens[i + 1].type == TokenType::OpeningRoundBracket;
+
+        if (after_as)
+            ++names_written_after_as[String(text)];
+        else if (function_name)
+            ++written_function_names[Poco::toLower(String(text))];
+        else
+            ++written_words[String(text)];
+    }
+
     const ASTPtr ast = parseDictionaryQueryAsSelect(query, description, "Only SELECT query can be used as a dictionary source");
+
+    /// ClickHouse reads a word after an expression as its alias, and SQL Server reads it as an alias and the rest as another
+    /// statement. So every alias must be written after `AS`. It is a best effort, counted on the tokens: `AS` in
+    /// `CAST(x AS T)` counts too. The alias is not shown, because the query can come from a named collection.
     UnorderedMapWithMemoryTracking<String, size_t> aliases;
     countAliases(*ast, aliases);
     for (const auto & [alias, count] : aliases)
@@ -207,6 +285,33 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
                 "{} must write every alias with AS, because the database may read an alias without AS as another statement",
                 description);
     }
+
+    /// A word that ClickHouse reads as a keyword can be an alias for SQL Server, which then reads the rest as another statement:
+    /// `FROM t QUALIFY EXEC('...')`, `SELECT 1 AS id, 2 DIV EXEC('...')`. So the words that are not names of the query must
+    /// be keywords reserved by SQL Server, which it never reads as an alias. The names of the query are counted with how
+    /// many times each is written, so a column named as a keyword does not hide the keyword. The names of functions made
+    /// from operators are not counted: `ilike` in `x ilike y` is the name of the function and a keyword.
+    UnorderedMapWithMemoryTracking<String, size_t> names;
+    UnorderedMapWithMemoryTracking<String, size_t> function_names;
+    countNames(*ast, names, function_names);
+
+    const auto check_words = [&](const UnorderedMapWithMemoryTracking<String, size_t> & words, const UnorderedMapWithMemoryTracking<String, size_t> & query_names)
+    {
+        for (const auto & [word, count] : words)
+        {
+            const auto it = query_names.find(word);
+            if (it != query_names.end() && it->second >= count)
+                continue;
+            if (!isKeywordReservedBySQLServer(word))
+                throw Exception(
+                    ErrorCodes::INCORRECT_QUERY,
+                    "{} can contain only standard SQL keywords that SQL Server reserves, because the database may read another keyword "
+                    "as an alias and the rest as another statement",
+                    description);
+        }
+    };
+    check_words(written_words, names);
+    check_words(written_function_names, function_names);
 }
 
 /// For simple key
