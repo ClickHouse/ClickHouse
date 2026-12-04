@@ -12,6 +12,7 @@
 #include <thrust/iterator/counting_iterator.h>
 
 #include <cuda/std/bit>
+#include <cuda/stream>
 
 #include <algorithm>
 #include <limits>
@@ -463,26 +464,6 @@ __host__ void checkLaunch(const char * what)
     checkCuda(cudaGetLastError(), what);
 }
 
-class Event
-{
-public:
-    Event() { checkCuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "Cannot create a CUDA event"); }
-    ~Event() { cudaEventDestroy(event); }
-    Event(const Event &) = delete;
-    Event & operator=(const Event &) = delete;
-
-    void record(cuda::stream_ref stream) { checkCuda(cudaEventRecord(event, stream.get()), "Cannot record a CUDA event"); }
-    void waitOn(cuda::stream_ref stream) const
-    {
-        checkCuda(cudaStreamWaitEvent(stream.get(), event, 0), "Cannot make a stream wait for an event");
-    }
-    void synchronize() const { checkCuda(cudaEventSynchronize(event), "Cannot wait for a CUDA event"); }
-    cudaEvent_t get() const { return event; }
-
-private:
-    cudaEvent_t event = nullptr;
-};
-
 /// Counters the host reads, a page of them per `cudaMallocHost`, which synchronizes the device. Freed once the device is done.
 class PinnedCounters
 {
@@ -598,6 +579,7 @@ public:
         : layout(std::move(layout_))
         , stream(stream_)
         , counters(NumCounters * sizeof(unsigned long long), stream)
+        , grown(stream)
     {
         checkCuda(cudaMemsetAsync(counters.data(), 0, counters.size(), stream.get()), "Cannot clear the counters of a `GROUP BY`");
         /// Past its load the table would grow at the last of the expected groups.
@@ -658,7 +640,7 @@ public:
 
         const std::lock_guard lock(mutex);
         /// The stream may go before the table: what it allocated is freed on the stream of the table, after its work.
-        state->done.waitOn(stream);
+        stream.wait(state->done);
         state->kept_aside.set_stream(stream);
         state->num_kept_aside.set_stream(stream);
     }
@@ -672,7 +654,7 @@ public:
         {
             if (state->batch)
                 throwGPUError("the groups of a `GROUP BY` finalized before all its streams were finished");
-            state->done.waitOn(stream);
+            stream.wait(state->done);
         }
 
         unsigned long long host_counters[NumCounters] = {};
@@ -766,6 +748,7 @@ private:
             : batch_stream(batch_stream_)
             , num_kept_aside(sizeof(unsigned long long), batch_stream_)
             , host_kept_aside(host_kept_aside_)
+            , done(batch_stream_)
         {
         }
 
@@ -776,7 +759,7 @@ private:
         rmm::device_buffer kept_aside;
         rmm::device_buffer num_kept_aside;
         unsigned long long * const host_kept_aside;
-        Event done;
+        cuda::event done;
     };
 
     static Column columnOf(const DeviceColumnView & view, GPUElementType expected, size_t rows)
@@ -844,7 +827,7 @@ private:
         checkCuda(
             cudaMemsetAsync(state.num_kept_aside.data(), 0, sizeof(unsigned long long), batch_stream.get()),
             "Cannot clear a counter of a `GROUP BY`");
-        grown.waitOn(batch_stream);
+        batch_stream.wait(grown);
 
         Table & current = *table;
         addRowsKernel<Key><<<grid(rows), threads_per_block, 0, batch_stream.get()>>>(
@@ -875,7 +858,7 @@ private:
     {
         while (state.batch)
         {
-            state.done.synchronize();
+            state.done.sync();
             const auto rows = static_cast<size_t>(*state.host_kept_aside);
             if (rows == 0)
             {
@@ -896,7 +879,7 @@ private:
     void grow(size_t rows)
     {
         for (auto & [_, state] : streams)
-            state->done.waitOn(stream);
+            stream.wait(state->done);
 
         Table & old = *table;
         const auto needed = static_cast<size_t>(static_cast<double>(old.limit + rows) / max_load) + 1;
@@ -934,7 +917,7 @@ private:
     std::unique_ptr<Table> table;
     size_t generation = 0;
     /// Recorded once the table is made or grown: every batch waits for it.
-    Event grown;
+    cuda::event grown;
     /// Before `streams`, which point to it.
     PinnedCounters pinned;
     std::unordered_map<cudaStream_t, std::unique_ptr<BatchState>> streams;
@@ -951,6 +934,7 @@ struct CucoGroupBy::Impl
     Impl(cuco_group_by::Layout layout, size_t expected_groups, size_t num_buckets_, cuda::stream_ref stream_)
         : num_buckets(num_buckets_)
         , stream(stream_)
+        , done(stream_)
     {
         if (layout.keyBytes() <= sizeof(uint32_t))
             group_by = std::make_unique<cuco_group_by::GroupBy<uint32_t>>(std::move(layout), expected_groups, stream);
@@ -961,15 +945,8 @@ struct CucoGroupBy::Impl
     /// The groups are freed on the stream of the table once the buckets are done with them on theirs.
     ~Impl()
     {
-        for (const cudaStream_t bucket_stream : bucket_streams)
-        {
-            cudaEvent_t event = nullptr;
-            if (cudaEventCreateWithFlags(&event, cudaEventDisableTiming) != cudaSuccess)
-                continue;
-            if (cudaEventRecord(event, bucket_stream) == cudaSuccess)
-                cudaStreamWaitEvent(stream.get(), event, 0);
-            cudaEventDestroy(event);
-        }
+        for (const cuda::stream_ref bucket_stream : bucket_streams)
+            stream.wait(bucket_stream);
     }
 
     template <typename F>
@@ -997,9 +974,9 @@ struct CucoGroupBy::Impl
     size_t num_groups = 0;
     size_t num_slices = 0;
     /// Recorded once the groups are finalized.
-    Event done;
+    cuda::event done;
     std::mutex mutex;
-    std::vector<cudaStream_t> bucket_streams;
+    std::vector<cuda::stream_ref> bucket_streams;
 };
 
 bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
@@ -1085,11 +1062,11 @@ size_t CucoGroupBy::finalizeBucket(size_t bucket, cuda::stream_ref stream)
         impl->num_slices = std::clamp<size_t>(impl->num_groups / min_rows_per_slice, 1, impl->num_buckets);
         impl->done.record(impl->stream);
     });
-    impl->done.waitOn(stream);
+    stream.wait(impl->done);
     if (stream != impl->stream)
     {
         const std::lock_guard lock(impl->mutex);
-        impl->bucket_streams.push_back(stream.get());
+        impl->bucket_streams.push_back(stream);
     }
     return impl->end(bucket) - impl->begin(bucket);
 }
