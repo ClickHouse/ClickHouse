@@ -129,6 +129,31 @@ struct MatchImpl
         }
     }
 
+    /// Whether under 0.2% of the first rows have `substring`: RE2 on just those rows then beats bit streams.
+    static bool isRareInRows(
+        std::string_view substring, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets, size_t input_rows_count)
+    {
+        /// A shorter substring is in too many rows to be worth it.
+        if (substring.size() < 3)
+            return false;
+        const size_t sample_rows = std::min<size_t>(input_rows_count, 8192);
+        const UInt8 * const begin = haystack_data.data();
+        const UInt8 * const end = begin + haystack_offsets[sample_rows - 1];
+        VolnitskyUTF8 searcher(substring.data(), substring.size(), end - begin);
+        size_t rows_with_substring = 0;
+        size_t row = 0;
+        const UInt8 * pos = begin;
+        while (pos < end && end != (pos = searcher.search(pos, end - pos)))
+        {
+            while (begin + haystack_offsets[row] <= pos)
+                ++row;
+            ++rows_with_substring;
+            pos = begin + haystack_offsets[row];
+            ++row;
+        }
+        return rows_with_substring * 500 < sample_rows;
+    }
+
 #ifndef NDEBUG
     /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
     static void verifyMatchAgainstRE2(
@@ -163,7 +188,8 @@ struct MatchImpl
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        bool regexp_jit_bitstream = false)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);
@@ -197,6 +223,26 @@ struct MatchImpl
         {
             if (regexp_jit_min_count != std::numeric_limits<size_t>::max())
             {
+                /// Matches all rows in one pass over the column, see `Common/RegexpJIT/BitstreamProgram.h`.
+                RegexpBitstreamMatcher bitstream_matcher;
+                if (regexp_jit_bitstream)
+                    bitstream_matcher = getRegexpBitstreamMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count);
+                if (bitstream_matcher && isRareInRows(bitstream_matcher.required_substring, haystack_data, haystack_offsets, input_rows_count))
+                    bitstream_matcher = {};
+                auto match_bitstream = [&]
+                {
+                    matchRegexpBitstream(bitstream_matcher, haystack_data.data(), haystack_offsets.data(), input_rows_count, res.data(), negate);
+#ifndef NDEBUG
+                    verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
+#endif
+                };
+                /// After `^`, the matcher below stops at the first failing byte; bit streams read every byte.
+                if (bitstream_matcher && !bitstream_matcher.anchored_start)
+                {
+                    match_bitstream();
+                    return;
+                }
+
                 /// `match`/`extract` build RE2 with `RE_DOT_NL` (see `Regexps::createRegexp`), so `.` matches newline.
                 if (auto matcher = getRegexpJITMatcher(needle, case_insensitive, /* dot_all */ true, regexp_jit_min_count))
                 {
@@ -217,6 +263,12 @@ struct MatchImpl
 #ifndef NDEBUG
                     verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
 #endif
+                    return;
+                }
+
+                if (bitstream_matcher)
+                {
+                    match_bitstream();
                     return;
                 }
             }
