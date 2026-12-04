@@ -2195,11 +2195,11 @@ ClusterPtr StorageDistributed::tryGetCluster() const
     return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
 }
 
-bool StorageDistributed::isShardingKeyFunctionOf(const NameSet & columns) const
+const ActionsDAG * StorageDistributed::tryGetDeterministicShardingKeyActions() const
 {
     if (!hasShardingKeyForReads() || !sharding_key_is_deterministic || sharding_key_has_unbuilt_set)
-        return false;
-    return std::ranges::all_of(sharding_key_expr->getRequiredColumns(), [&](const String & column) { return columns.contains(column); });
+        return nullptr;
+    return &sharding_key_expr->getActionsDAG();
 }
 
 ClusterPtr StorageDistributed::getOptimizedCluster(
