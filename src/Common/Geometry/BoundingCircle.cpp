@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <base/defines.h>
 
@@ -188,9 +189,19 @@ bool minimumBoundingCircleOf(const GeometryView & geometry, Point & center, Floa
     bool is_finite = count != 0;
     forEachIndexWithInterrupt(0, count, [&](size_t i) { is_finite = is_finite && std::isfinite(hull[i].x) && std::isfinite(hull[i].y); });
 
+    /// The centre of the circle of three points is made of products of three differences of coordinates: a hull
+    /// of an extreme magnitude is moved to the usual ones, and the circle is moved back (`TopologyScaling.h`).
+    int shift = 0;
     Circle circle;
     if (is_finite)
     {
+        Float64 magnitude = 0;
+        forEachIndexWithInterrupt(
+            0, count, [&](size_t i) { magnitude = std::max({magnitude, std::abs(hull[i].x), std::abs(hull[i].y)}); });
+        shift = TopologyDetail::extremeShift(magnitude);
+        if (shift != 0) [[unlikely]]
+            TopologyDetail::shiftPoints(hull, shift);
+
         shufflePoints(hull.data(), count);
         is_finite = smallestCircle(hull.data(), count, circle);
     }
@@ -207,6 +218,11 @@ bool minimumBoundingCircleOf(const GeometryView & geometry, Point & center, Floa
 
     center = circle.center;
     radius = std::sqrt(max_squared);
+    if (shift != 0) [[unlikely]]
+    {
+        center = Point(TopologyDetail::shiftCoordinate(center.x, -shift), TopologyDetail::shiftCoordinate(center.y, -shift));
+        radius = std::scalbn(radius, -shift);
+    }
     return true;
 }
 
@@ -242,6 +258,10 @@ void minimumBoundingCircle(const GeometryView & geometry, Int64 segments_per_qua
     const Float64 step = pi / 2 / static_cast<Float64>(segments_per_quarter);
     /// The sides of the polygon touch the circle, so its vertices are further from the centre.
     const Float64 vertex_radius = radius / std::cos(step / 2);
+    /// The circle around coordinates next to the largest number reaches further than the numbers do.
+    if (!std::isfinite(center.x - vertex_radius) || !std::isfinite(center.x + vertex_radius)
+        || !std::isfinite(center.y - vertex_radius) || !std::isfinite(center.y + vertex_radius))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The bounding circle has coordinates that are not finite");
 
     result.points.reserve(count + 1);
     for (size_t i = 0; i < count; ++i)

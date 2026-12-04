@@ -4,6 +4,7 @@
 #include <Common/Geometry/Envelope.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/TopologyScaling.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 #include <Common/Geometry/TriangulationQuadEdge.h>
 
@@ -69,6 +70,25 @@ Box envelopeOfSites(const Vector<Point> & sites)
         box.max_corner.y = std::max(box.max_corner.y, point.y);
     });
     return box;
+}
+
+/// The test of a point against the circle of a triangle multiplies four differences of coordinates, and the centre
+/// of the circle is made of products of three: with sites of extreme magnitudes these are infinite or have no digits.
+/// Such sites, with their bounding box, are moved to the usual magnitudes, and the callers move the results back
+/// (`TopologyScaling.h`). Returns the exponent of the power of two that the sites were multiplied by.
+int moveSitesToUsualMagnitude(Vector<Point> & sites, Box & envelope)
+{
+    const Float64 magnitude = std::max(
+        {std::abs(envelope.min_corner.x), std::abs(envelope.max_corner.x), std::abs(envelope.min_corner.y), std::abs(envelope.max_corner.y)});
+    const int shift = TopologyDetail::extremeShift(magnitude, TopologyDetail::usual_exponent_of_four);
+    if (shift == 0) [[likely]]
+        return 0;
+
+    TopologyDetail::shiftPoints(sites, shift);
+    /// Sites that are hundreds of orders of magnitude less than the largest one can become equal.
+    sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    envelope = envelopeOfSites(sites);
+    return shift;
 }
 
 /// The traversals go over the subdivision in the same order as `QuadEdgeSubdivision` of JTS, from its first edge
@@ -182,8 +202,14 @@ void delaunayImpl(const GeometryView & geometry, Float64 tolerance, Int64 flags,
     if (sites.size() < 2)
         return;
 
+    Box envelope = envelopeOfSites(sites);
+    const int shift = moveSitesToUsualMagnitude(sites, envelope);
     const QuadEdgeSubdivision subdivision(
-        sites, envelopeOfSites(sites), tolerance, /* force_convex= */ true, frameWalkSteps(sites.size(), frame_walk_steps_per_site));
+        sites,
+        envelope,
+        TopologyDetail::shiftLength(tolerance, shift),
+        /* force_convex= */ true,
+        frameWalkSteps(sites.size(), frame_walk_steps_per_site));
     Traversal traversal;
 
     if (flags == 0)
@@ -206,6 +232,9 @@ void delaunayImpl(const GeometryView & geometry, Float64 tolerance, Int64 flags,
             result.endPart();
         });
     }
+
+    if (shift != 0) [[unlikely]]
+        TopologyDetail::shiftPoints(result.points, -shift);
 }
 
 
@@ -661,6 +690,8 @@ void voronoiImpl(
 
     /// The rectangle of the diagram.
     Box box = envelopeOfSites(sites);
+    const int shift = moveSitesToUsualMagnitude(sites, box);
+    tolerance = TopologyDetail::shiftLength(tolerance, shift);
     const Float64 expand_by = std::max(box.max_corner.x - box.min_corner.x, box.max_corner.y - box.min_corner.y);
     box.min_corner.x -= expand_by;
     box.min_corner.y -= expand_by;
@@ -670,6 +701,8 @@ void voronoiImpl(
     {
         /// PostGIS takes the bounding box of `extend_to` as it keeps the boxes of geometries: in `Float32`,
         /// rounded outwards (and not beyond the largest `Float32`).
+        constexpr Float64 infinity = std::numeric_limits<Float64>::infinity();
+        Box extent(Point(infinity, infinity), Point(-infinity, -infinity));
         for (const Part & part : extend_to->parts)
         {
             checkInterrupt();
@@ -677,12 +710,17 @@ void voronoiImpl(
             {
                 checkInterruptAtStep(i);
                 const Point & point = part.data[i];
-                box.min_corner.x = std::min(box.min_corner.x, roundDownToFloat32(point.x));
-                box.min_corner.y = std::min(box.min_corner.y, roundDownToFloat32(point.y));
-                box.max_corner.x = std::max(box.max_corner.x, roundUpToFloat32(point.x));
-                box.max_corner.y = std::max(box.max_corner.y, roundUpToFloat32(point.y));
+                extent.min_corner.x = std::min(extent.min_corner.x, roundDownToFloat32(point.x));
+                extent.min_corner.y = std::min(extent.min_corner.y, roundDownToFloat32(point.y));
+                extent.max_corner.x = std::max(extent.max_corner.x, roundUpToFloat32(point.x));
+                extent.max_corner.y = std::max(extent.max_corner.y, roundUpToFloat32(point.y));
             }
         }
+        /// It is rounded as it is given, and moved with the sites after that.
+        box.min_corner.x = std::min(box.min_corner.x, TopologyDetail::shiftCoordinate(extent.min_corner.x, shift));
+        box.min_corner.y = std::min(box.min_corner.y, TopologyDetail::shiftCoordinate(extent.min_corner.y, shift));
+        box.max_corner.x = std::max(box.max_corner.x, TopologyDetail::shiftCoordinate(extent.max_corner.x, shift));
+        box.max_corner.y = std::max(box.max_corner.y, TopologyDetail::shiftCoordinate(extent.max_corner.y, shift));
     }
 
     QuadEdgeSubdivision subdivision(
@@ -804,6 +842,10 @@ void voronoiImpl(
 
     if (lines)
         writeMergedLines(segments, box, result);
+
+    /// The rectangle of the diagram is larger than the envelope of the sites.
+    if (shift != 0 && !TopologyDetail::shiftPointsOfLargerResult(result.points, -shift)) [[unlikely]]
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Voronoi diagram has coordinates that are not finite");
 }
 
 /// Without a tolerance the triangulation does not depend on where the walks start, so they are the short ones.
@@ -867,10 +909,12 @@ void delaunayTriangulation(const GeometryView & geometry, Float64 tolerance, Del
     if (result.sites.size() < 3)
         return;
 
+    Box envelope = envelopeOfSites(result.sites);
+    const int shift = moveSitesToUsualMagnitude(result.sites, envelope);
     QuadEdgeSubdivision subdivision(
         result.sites,
-        envelopeOfSites(result.sites),
-        tolerance,
+        envelope,
+        TopologyDetail::shiftLength(tolerance, shift),
         /* force_convex= */ true,
         frameWalkSteps(result.sites.size(), delaunayWalkSteps(tolerance)));
     Traversal traversal;
@@ -897,6 +941,9 @@ void delaunayTriangulation(const GeometryView & geometry, Float64 tolerance, Del
     result.neighbours.reserve(edges.size());
     for (const Edge edge : edges)
         result.neighbours.push_back(subdivision.face(QuadEdgeSubdivision::sym(edge)));
+
+    if (shift != 0) [[unlikely]]
+        TopologyDetail::shiftPoints(result.sites, -shift);
 }
 
 namespace Detail

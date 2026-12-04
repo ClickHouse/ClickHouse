@@ -3,6 +3,7 @@
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <algorithm>
 #include <cmath>
@@ -133,6 +134,16 @@ public:
             double_area_sum += sign * double_area;
         }
         addLine(points);
+    }
+
+    /// The sums of an area are numbers of the usual magnitudes: products of three coordinates neither overflowed in them
+    /// nor came to the smallest numbers, where the digits of a product are lost. Sums that are zero are not such
+    /// either: the area of a polygon with coordinates of 1e-170 is zero for these sums.
+    [[nodiscard]] bool hasUsualAreaSums() const
+    {
+        constexpr Float64 least = 0x1p-700;
+        const auto is_usual = [](Float64 sum) { return std::fabs(sum) >= least && std::isfinite(sum); };
+        return is_usual(double_area_sum) && is_usual(area_sum.x) && is_usual(area_sum.y);
     }
 
     bool get(Point & result) const
@@ -376,6 +387,21 @@ bool centroidOf(const GeometryView & geometry, Point & result)
                     sums.addRing(geometry.parts[i].points(), i == begin);
                 }
             });
+            /// The sums of an area are of the doubled areas of triangles multiplied by coordinates, products of three
+            /// coordinates: coordinates of extreme magnitudes are moved to the usual ones and back (`TopologyScaling.h`).
+            /// The sums tell that there can be such coordinates, so a geometry is looked through for them only then:
+            /// a polygon without an area, or with the centroid on an axis, has a zero sum with any coordinates.
+            if (!sums.hasUsualAreaSums()) [[unlikely]]
+            {
+                if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0)
+                {
+                    const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+                    if (!centroidOf(shifted.view, result))
+                        return false;
+                    result = Point(TopologyDetail::shiftCoordinate(result.x, -shift), TopologyDetail::shiftCoordinate(result.y, -shift));
+                    return true;
+                }
+            }
             break;
     }
     return sums.get(result);

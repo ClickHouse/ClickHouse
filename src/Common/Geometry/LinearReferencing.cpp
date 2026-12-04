@@ -37,6 +37,30 @@ inline Float64 pointDistanceSquared(const Point & a, const Point & b)
     return dx * dx + dy * dy;
 }
 
+/// The square of a cross product is a product of four differences of coordinates: beyond 1e77 it is infinite, and
+/// below 1e-77 it has lost its digits, while the squared distance, which is this square divided by the squared
+/// length of the segment, is in the range of `Float64`. The cross product is divided by a power of two here, and
+/// the squared length by the square of this power, which changes no digit of them: the quotient is the same number.
+NO_INLINE Float64 squaredDistanceToLineOfExtremeNumbers(Float64 cross, Float64 length_squared)
+{
+    if (!std::isfinite(cross))
+        return cross * cross / length_squared;
+
+    int exponent = 0;
+    const Float64 mantissa = std::frexp(cross, &exponent);
+    return mantissa * mantissa / std::scalbn(length_squared, -2 * exponent);
+}
+
+/// The squared distance of a point from the line of a segment: `cross` is the cross product of the segment and
+/// of the vector from its start to the point.
+inline Float64 squaredDistanceToLine(Float64 cross, Float64 length_squared)
+{
+    const Float64 square = cross * cross;
+    if (std::isnormal(square) || cross == 0) [[likely]]
+        return square / length_squared;
+    return squaredDistanceToLineOfExtremeNumbers(cross, length_squared);
+}
+
 Float64 lineLength(PointsView points)
 {
     Float64 sum = 0;
@@ -270,7 +294,7 @@ std::optional<Float64> lineLocatePoint(const GeometryView & line, const Geometry
         {
             projection = Point(a.x + r * dx, a.y + r * dy);
             const Float64 cross = (a.y - target->y) * dx - (a.x - target->x) * dy;
-            distance_squared = cross * cross / length_squared;
+            distance_squared = squaredDistanceToLine(cross, length_squared);
         }
 
         if (distance_squared < min_distance_squared)

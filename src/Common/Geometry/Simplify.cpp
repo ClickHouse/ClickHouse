@@ -2,6 +2,7 @@
 
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <Common/Exception.h>
 
@@ -630,6 +631,19 @@ bool simplifyPreserveCollapsed(const GeometryView & geometry, Float64 tolerance,
     {
         assignAsIs(geometry, result);
         return true;
+    }
+
+    /// The distances are compared as squares of cross products and as squared distances multiplied by squared
+    /// lengths, which are products of four differences of coordinates: with coordinates of extreme magnitudes
+    /// they are infinite or have no digits. Such coordinates are moved to the usual ones and back (`TopologyScaling.h`).
+    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry), TopologyDetail::usual_exponent_of_four);
+        shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        const bool has_result
+            = simplifyPreserveCollapsed(shifted.view, TopologyDetail::shiftLength(tolerance, shift), preserve_collapsed, result);
+        TopologyDetail::shiftPoints(result.points, -shift);
+        return has_result;
     }
 
     SimplifyMemory memory;

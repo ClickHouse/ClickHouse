@@ -4,6 +4,7 @@
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <algorithm>
 #include <cmath>
@@ -295,7 +296,7 @@ void BufferEngine::Impl::offsetCurveOfLine(const Part & line, Float64 offset_dis
 void BufferEngine::Impl::offsetCurve(
     const GeometryView & geometry, Float64 offset_distance, const BufferParameters & parameters, Geometry & result)
 {
-    BufferDetail::checkedMagnitude(geometry);
+    const Float64 magnitude = BufferDetail::checkedMagnitude(geometry);
     if (isEmpty(geometry))
     {
         /// As PostGIS: an empty geometry of any type is returned as it is.
@@ -315,6 +316,18 @@ void BufferEngine::Impl::offsetCurve(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The distance of an offset curve must be finite");
     if (std::isnan(parameters.mitre_limit))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The mitre limit of an offset curve cannot be NaN");
+
+    /// As for a buffer: a line or a distance of an extreme magnitude is moved to the usual ones, and the curve is moved back.
+    if (const int shift = TopologyDetail::extremeShift(
+            std::max(magnitude, std::abs(offset_distance)), TopologyDetail::usual_exponent_of_four);
+        shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        offsetCurve(shifted.view, TopologyDetail::shiftLength(offset_distance, shift), parameters, result);
+        if (!TopologyDetail::shiftPointsOfLargerResult(result.points, -shift))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The offset curve has coordinates that are not finite");
+        return;
+    }
 
     /// Only the quality of the arcs, the join and its limit are used; the buffer has round ends.
     BufferParameters curve_parameters;

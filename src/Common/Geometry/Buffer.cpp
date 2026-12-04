@@ -926,6 +926,19 @@ void BufferEngine::buffer(const GeometryView & geometry, Float64 distance, const
     if (std::isnan(parameters.mitre_limit))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The mitre limit of a buffer cannot be NaN");
 
+    /// The curves of a buffer are made of products of three and four coordinates and distances: a geometry or
+    /// a distance of an extreme magnitude is moved to the usual ones, and the buffer is moved back (`TopologyScaling.h`).
+    if (const int shift = TopologyDetail::extremeShift(
+            std::max(impl->input_magnitude, std::abs(distance)), TopologyDetail::usual_exponent_of_four);
+        shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        buffer(shifted.view, TopologyDetail::shiftLength(distance, shift), parameters, result);
+        if (!TopologyDetail::shiftPointsOfLargerResult(result.points, -shift))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The buffer has coordinates that are not finite");
+        return;
+    }
+
     impl->distance = parameters.negate_distance ? -distance : distance;
     impl->curve_builder.start(parameters);
     impl->side_element = nullptr;

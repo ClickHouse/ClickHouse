@@ -368,8 +368,17 @@ SELECT ST_AsText(ST_OffsetCurve(CAST(NULL AS Nullable(String)), 1)), ST_AsText(S
 -- (PostGIS returns `GEOMETRYCOLLECTION EMPTY`).
 SELECT ST_AsText(ST_Buffer('MULTILINESTRING((0 0,10 0),(0 5,10 5))', 0, 'side=left')), ST_AsText(ST_Buffer('MULTIPOLYGON(((0 0,4 0,4 4,0 4,0 0)),((6 0,10 0,10 4,6 4,6 0)))', -3, 'side=left'));
 
+-- A distance next to the largest number: the buffer is computed while it fits into the numbers. A geometry that is
+-- more than 150 orders of magnitude smaller than the distance is a point for it, at every scale, as in PostGIS:
+-- the squares of its sizes are lost next to the squares of the distance.
+SELECT ST_AsText(ST_Buffer('LINESTRING(0 0,10 0)', 1e308, 'endcap=square'));
+SELECT ST_AsText(ST_Buffer('POLYGON((0 0,10 0,10 10,0 10,0 0))', 1e200, 'join=mitre'));
+SELECT ST_NPoints(ST_Buffer('POLYGON((0 0,10 0,10 10,0 10,0 0))', 1e308, 'join=mitre')), ST_NPoints(ST_Buffer('POLYGON((0 0,1e-200 0,1e-200 1e-200,0 1e-200,0 0))', 1, 'join=mitre'));
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(1 1,3 -1)', -1e308)), ST_AsText(ST_OffsetCurve('LINESTRING(1e-200 1e-200,3e-200 -1e-200)', -1));
+SELECT ST_AsText(ST_OffsetCurve('LINESTRING(1e308 1e308,-1e308 1e308)', 1e308));
+
 -- Errors: the parameters (PostGIS rejects the same ones), a geometry that is not a line for the offset curve,
--- a distance or a coordinate that is not finite, the number and the types of the arguments, a text that is not a geometry.
+-- a distance or a coordinate that is not finite, a result that does not fit into the numbers, the number and the types of the arguments, a text that is not a geometry.
 SELECT ST_Buffer('POINT(1 2)', 1, 'bogus=1'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Buffer('POINT(1 2)', 1, 'quad_segs'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Buffer('POINT(1 2)', 1, 'quad_segs='); -- { serverError BAD_ARGUMENTS }
@@ -397,9 +406,10 @@ SELECT ST_Buffer(CAST([(0, 0), (inf, 1)] AS LineString), 1); -- { serverError BA
 SELECT ST_OffsetCurve('LINESTRING(0 0,10 0,10 10)', nan); -- { serverError BAD_ARGUMENTS }
 SELECT ST_OffsetCurve('LINESTRING(0 0,10 0,10 10)', -inf); -- { serverError BAD_ARGUMENTS }
 SELECT ST_OffsetCurve(CAST((1, 2) AS Point), 1); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Buffer('LINESTRING(0 0,10 0)', 1e308, 'endcap=square'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Buffer('POLYGON((0 0,10 0,10 10,0 10,0 0))', 1e308, 'join=mitre'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_OffsetCurve('LINESTRING(1 1,3 -1)', -1e308); -- { serverError BAD_ARGUMENTS }
+SELECT ST_Buffer('LINESTRING(-1e308 0,1e308 0)', 1e308, 'endcap=square'); -- { serverError BAD_ARGUMENTS }
+SELECT ST_Buffer('POLYGON((-1e308 -1e308,1e308 -1e308,1e308 1e308,-1e308 1e308,-1e308 -1e308))', 1e308, 'join=mitre'); -- { serverError BAD_ARGUMENTS }
+SELECT ST_Buffer('POINT(1e308 1e308)', 1e308); -- { serverError BAD_ARGUMENTS }
+SELECT ST_OffsetCurve('LINESTRING(1e308 1e308,-1e308 1e308)', -1e308); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Buffer(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_Buffer('POINT(1 2)'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_Buffer('POINT(1 2)', 1, 2, 3); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

@@ -5,6 +5,7 @@
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <base/defines.h>
 
@@ -1967,7 +1968,7 @@ void appendCoordinate(String & out, Float64 value)
 }
 
 /// `checker` is the one of a workspace, or nullptr.
-ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geometry, bool allow_self_touching_ring_forming_hole)
+ValidityResult checkAsItIs(PolygonalChecker * checker, const GeometryView & geometry, bool allow_self_touching_ring_forming_hole)
 {
     switch (geometry.dimension)
     {
@@ -2008,6 +2009,26 @@ ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geomet
         }
     }
     return {};
+}
+
+ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geometry, bool allow_self_touching_ring_forming_hole)
+{
+    ValidityResult res = checkAsItIs(checker, geometry, allow_self_touching_ring_forming_hole);
+    if (res.valid)
+        return res;
+
+    /// The location of an error can be a crossing of two segments, which is made of products of three coordinates:
+    /// a geometry with coordinates of extreme magnitudes is checked once more with them moved to the usual ones,
+    /// and the location is moved back (`TopologyScaling.h`). Valid geometries are not looked at for that.
+    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        res = checkAsItIs(checker, shifted.view, allow_self_touching_ring_forming_hole);
+        if (!res.valid)
+            res.location
+                = Point(TopologyDetail::shiftCoordinate(res.location.x, -shift), TopologyDetail::shiftCoordinate(res.location.y, -shift));
+    }
+    return res;
 }
 
 }

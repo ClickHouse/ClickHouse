@@ -7,6 +7,7 @@
 #include <Common/Geometry/Polygonize.h>
 #include <Common/Geometry/Relation.h>
 #include <Common/Geometry/TopologyOverlay.h>
+#include <Common/Geometry/TopologyScaling.h>
 #include <Common/Geometry/ValidityOGC.h>
 
 #include <algorithm>
@@ -700,13 +701,26 @@ void MakeValidWorkspace::Impl::run(const GeometryView & geometry, const MakeVali
 {
     const GeometryView input = normalize(geometry);
 
+    /// A valid geometry is returned as it is; the check of validity looks at the magnitude of the coordinates itself.
+    if (options.method == MakeValidMethod::Linework
+        && (input.dimension == Dimension::Pointlike || checkValidity(input, false, validity).valid))
+    {
+        result.assign(input);
+        return;
+    }
+
+    /// The crossings of the segments are made of products of three coordinates: coordinates of extreme magnitudes
+    /// are moved to the usual ones and back (`TopologyScaling.h`).
+    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        run(shifted.view, options, result);
+        TopologyDetail::shiftPoints(result.points, -shift);
+        return;
+    }
+
     if (options.method == MakeValidMethod::Linework)
     {
-        if (input.dimension == Dimension::Pointlike || checkValidity(input, false, validity).valid)
-        {
-            result.assign(input);
-            return;
-        }
         if (input.dimension == Dimension::Linear)
             lineworkLinear(input, result);
         else

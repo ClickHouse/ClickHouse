@@ -5,6 +5,7 @@
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyScaling.h>
 #include <Common/Geometry/TriangulationPredicates.h>
 
 #include <base/defines.h>
@@ -1501,6 +1502,17 @@ void triangulate(
     indexes.clear();
     if (neighbors)
         neighbors->clear();
+
+    /// The test of a point against the circle of a triangle multiplies four differences of coordinates: coordinates
+    /// of extreme magnitudes are moved to the usual ones and back (`TopologyScaling.h`).
+    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry), TopologyDetail::usual_exponent_of_four);
+        shift != 0) [[unlikely]]
+    {
+        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        triangulate(shifted.view, is_any, vertices, indexes, neighbors);
+        TopologyDetail::shiftPoints(vertices, -shift);
+        return;
+    }
 
     PolygonTriangulator triangulator;
     forEachPolygon(
