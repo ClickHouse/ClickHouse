@@ -877,6 +877,45 @@ def test_insert(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "\\N\tAAPL\t193.24\t193.31\t('bot')\t{}\n"
 
 
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_glue_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
+
+
 def test_create(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -2656,7 +2695,8 @@ def test_listing_propagates_non_not_found_error(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         # `name = 'ns.table'` is pushed down, so the failing call is the single-namespace listing -- the
@@ -2716,7 +2756,8 @@ def test_exists_table_answers_only_from_not_found(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         error = node.query_and_get_error(
