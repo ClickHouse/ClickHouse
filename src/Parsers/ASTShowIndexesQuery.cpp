@@ -15,6 +15,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+bool ASTShowIndexesQuery::hasSecretParts() const
+{
+    return (where_expression && where_expression->hasSecretParts()) || childrenHaveSecretParts();
+}
+
 ASTPtr ASTShowIndexesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowIndexesQuery>(*this);
