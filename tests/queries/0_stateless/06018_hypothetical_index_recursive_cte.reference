@@ -1,0 +1,6 @@
+the anchor reads the table
+the recursive step reads the table
+in a subquery
+a forced index
+a recursive CTE and the table that the plan reads
+1
