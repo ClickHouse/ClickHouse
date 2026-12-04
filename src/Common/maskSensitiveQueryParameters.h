@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Core/Types.h>
+
 #include <functional>
 #include <string>
 #include <string_view>
@@ -23,15 +25,15 @@ namespace DB
 ///
 /// Only the query-string part (after the first '?') is processed; the path is left untouched.
 /// If the URI has no query string, the original string is returned unchanged.
-std::string maskSensitiveQueryParametersInURI(
-    const std::string & uri, const std::function<bool(const std::string &)> & is_hidden_parameter = {});
+String maskSensitiveQueryParametersInURI(
+    const String & uri, const std::function<bool(const String &)> & is_hidden_parameter = {});
 
 /// Decode a query-string component (a parameter name or value) the same way the server interprets it:
 /// HTMLForm::readQuery turns '+' into a space and percent-decodes ('%XX'). A name is classified on
 /// this decoded form, otherwise an encoded name like "pass%77ord" (which the server accepts as
 /// "password") would slip past the match and leak its value. Tolerant by design: a malformed escape
 /// is copied through verbatim and nothing throws, since the result is only matched against, never logged.
-std::string decodeQueryComponent(std::string_view name);
+String decodeQueryComponent(std::string_view name);
 
 /// Whether a percent-decoded query parameter name belongs to an S3 or GCS presigned URL: `AWSAccessKeyId`, `Signature`,
 /// `Expires`, `GoogleAccessId`, or `X-Amz-*`/`X-Goog-*` in any case. `S3::URI` then reads no key from the query.
@@ -42,6 +44,6 @@ bool isPresignedURLParameterName(std::string_view name);
 /// and the access key id) and the values of the parameters with a common credential name, the ones
 /// `maskSensitiveQueryParametersInURI` hides. Names are matched percent-decoded and case-insensitively. URL metadata such
 /// as `X-Amz-Date` is not included.
-std::vector<std::string> urlCredentials(std::string_view uri);
+Strings urlCredentials(std::string_view uri);
 
 }

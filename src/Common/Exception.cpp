@@ -184,7 +184,7 @@ void Exception::recordToSystemErrors()
 }
 
 /// A message that did not come through `MessageMasked`.
-static std::string maskedForeignMessage(std::string message)
+static String maskedForeignMessage(String message)
 {
     maskSecretsInText(message);
     return message;

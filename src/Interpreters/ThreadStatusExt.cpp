@@ -349,19 +349,19 @@ void ThreadStatus::attachQueryForLog(const String & query_)
     thread_group->attachQueryForLog(local_data.query_for_logs, local_data.normalized_query_hash);
 }
 
-void ThreadGroup::attachQuerySecrets(std::shared_ptr<const std::vector<std::string>> secrets)
+void ThreadGroup::attachQuerySecrets(std::shared_ptr<const Strings> secrets)
 {
     std::lock_guard lock(mutex);
     shared_data.query_secrets = std::move(secrets);
 }
 
-void ThreadStatus::attachQuerySecrets(const std::vector<std::string> & secrets)
+void ThreadStatus::attachQuerySecrets(const Strings & secrets)
 {
     if (secrets.empty())
         return;
 
     /// A nested query adds to the values of the query it runs in, which its messages are part of.
-    auto all_secrets = std::make_shared<std::vector<std::string>>();
+    auto all_secrets = std::make_shared<Strings>();
     if (local_data.query_secrets)
         *all_secrets = *local_data.query_secrets;
     all_secrets->insert(all_secrets->end(), secrets.begin(), secrets.end());
@@ -393,7 +393,7 @@ void CurrentThread::attachInternalProfileEventsQueue(const InternalProfileEvents
     current_thread->attachInternalProfileEventsQueue(queue);
 }
 
-void CurrentThread::attachQuerySecrets(const std::vector<std::string> & secrets)
+void CurrentThread::attachQuerySecrets(const Strings & secrets)
 {
     if (unlikely(!current_thread))
         return;

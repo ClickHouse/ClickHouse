@@ -1604,10 +1604,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     {
         /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
         /// that a plan step prints, are hidden like in an exception message.
-        std::optional<std::string> masked;
+        std::optional<String> masked;
         if (!canDisplaySecrets(query_context))
             masked = maskSecretsInText(std::string_view(buf.str()));
-        const std::string & text = masked ? *masked : buf.str();
+        const String & text = masked ? *masked : buf.str();
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());
         else

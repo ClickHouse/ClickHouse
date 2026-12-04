@@ -39,9 +39,9 @@ char asciiToLower(char c)
 }
 
 /// The name as a peer interprets it: percent-decoded and in lower case.
-std::string normalizeParameterName(std::string_view raw_name)
+String normalizeParameterName(std::string_view raw_name)
 {
-    std::string name = decodeQueryComponent(raw_name);
+    String name = decodeQueryComponent(raw_name);
     for (char & c : name)
         c = asciiToLower(c);
     return name;
@@ -49,7 +49,7 @@ std::string normalizeParameterName(std::string_view raw_name)
 
 bool isSensitiveParameterName(std::string_view raw_name)
 {
-    const std::string lower = normalizeParameterName(raw_name);
+    const String lower = normalizeParameterName(raw_name);
 
     for (auto needle : sensitive_exact_names)
     {
@@ -67,9 +67,9 @@ bool isSensitiveParameterName(std::string_view raw_name)
 
 }
 
-std::string decodeQueryComponent(std::string_view name)
+String decodeQueryComponent(std::string_view name)
 {
-    std::string decoded;
+    String decoded;
     decoded.reserve(name.size());
     for (size_t i = 0; i < name.size(); ++i)
     {
@@ -91,13 +91,13 @@ std::string decodeQueryComponent(std::string_view name)
     return decoded;
 }
 
-std::string maskSensitiveQueryParametersInURI(const std::string & uri, const std::function<bool(const std::string &)> & is_hidden_parameter)
+String maskSensitiveQueryParametersInURI(const String & uri, const std::function<bool(const String &)> & is_hidden_parameter)
 {
     const auto question = uri.find('?');
-    if (question == std::string::npos)
+    if (question == String::npos)
         return uri;
 
-    std::string result;
+    String result;
     result.reserve(uri.size());
     /// Copy the path together with the '?'.
     result.append(uri, 0, question + 1);
@@ -154,14 +154,14 @@ bool isPresignedURLParameterName(std::string_view name)
                [&](std::string_view prefix) { return equalsCaseInsensitive(name.substr(0, prefix.length()), prefix); });
 }
 
-std::vector<std::string> urlCredentials(std::string_view uri)
+Strings urlCredentials(std::string_view uri)
 {
     /// `sig` is the signature of an Azure SAS.
     static constexpr std::array<std::string_view, 8> credential_names{
         "x-amz-signature", "x-amz-security-token", "x-amz-s3session-token", "signature", "awsaccesskeyid",
         "x-goog-signature", "googleaccessid", "sig"};
 
-    std::vector<std::string> credentials;
+    Strings credentials;
     const size_t question = uri.find('?');
     if (question == std::string_view::npos)
         return credentials;
@@ -169,7 +169,7 @@ std::vector<std::string> urlCredentials(std::string_view uri)
     std::string_view query = uri.substr(question + 1);
     query = query.substr(0, query.find('#'));
 
-    auto add = [&](std::string credential)
+    auto add = [&](String credential)
     {
         if (!credential.empty())
             credentials.push_back(std::move(credential));
@@ -185,15 +185,15 @@ std::vector<std::string> urlCredentials(std::string_view uri)
         const size_t eq = pair.find('=');
         if (eq == std::string_view::npos)
             continue;
-        const std::string name = normalizeParameterName(pair.substr(0, eq));
+        const String name = normalizeParameterName(pair.substr(0, eq));
         const std::string_view value = pair.substr(eq + 1);
 
         /// Before the common names, which match these too: only the key id of the value is a secret.
         if (name == "x-amz-credential" || name == "x-goog-credential")
         {
             /// `<access key id>/<scope>`: the scope is not a secret, and the key id is echoed on its own.
-            std::string decoded = decodeQueryComponent(value);
-            std::string key_id = decoded.substr(0, decoded.find('/'));
+            String decoded = decodeQueryComponent(value);
+            String key_id = decoded.substr(0, decoded.find('/'));
             /// As sent, the key id ends at the first '/' or at its escape "%2F".
             size_t raw_end = value.find('/');
             for (size_t i = 0; i + 2 < value.size() && i < raw_end; ++i)
@@ -202,15 +202,15 @@ std::vector<std::string> urlCredentials(std::string_view uri)
                     raw_end = i;
             }
             if (const std::string_view raw_key_id = value.substr(0, raw_end); raw_key_id != key_id)
-                add(std::string(raw_key_id));
+                add(String(raw_key_id));
             add(std::move(key_id));
         }
         else if (std::ranges::find(credential_names, name) != credential_names.end() || isSensitiveParameterName(pair.substr(0, eq)))
         {
             /// An echo can reproduce the value as sent or percent-decoded.
-            std::string decoded = decodeQueryComponent(value);
+            String decoded = decodeQueryComponent(value);
             if (decoded != value)
-                add(std::string(value));
+                add(String(value));
             add(std::move(decoded));
         }
     }

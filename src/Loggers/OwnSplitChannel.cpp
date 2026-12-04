@@ -42,22 +42,22 @@ extern const int LOGICAL_ERROR;
 static void maskLogMessage(Poco::Message & msg)
 {
     /// The arguments of the format string go to `text_log`.
-    if (std::ranges::any_of(msg.getFormatStringArgs(), [](const std::string & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
+    if (std::ranges::any_of(msg.getFormatStringArgs(), [](const String & arg) { return maskSecretsInText(std::string_view(arg)).has_value(); }))
     {
-        std::vector<std::string> args = msg.getFormatStringArgs();
+        Strings args = msg.getFormatStringArgs();
         for (auto & arg : args)
             maskSecretsInText(arg);
         msg.setFormatStringArgs(args);
     }
 
-    std::optional<std::string> wiped;
+    std::optional<String> wiped;
     if (const auto & masker = SensitiveDataMasker::getInstance())
     {
-        std::string text = msg.getText();
+        String text = msg.getText();
         if (masker->wipeSensitiveDataThrow(text) > 0)
             wiped = std::move(text);
     }
-    std::optional<std::string> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
+    std::optional<String> masked = maskSecretsInText(wiped ? std::string_view(*wiped) : std::string_view(msg.getText()));
     if (masked)
         msg.setText(*masked);
     else if (wiped)
