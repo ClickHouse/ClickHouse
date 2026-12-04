@@ -4601,6 +4601,14 @@ void Context::setCurrentDatabaseUnchecked(const String & name)
     need_recalculate_access = true;
 }
 
+void Context::restoreCurrentDatabase(const String & name)
+{
+    std::lock_guard lock(mutex);
+    current_database = name;
+    mirrorCurrentDatabaseIntoSetting(name);
+    need_recalculate_access = true;
+}
+
 void Context::mirrorCurrentDatabaseIntoSetting(const String & name)
 {
     /// Keep the `database` setting in sync with a current database chosen out-of-band (a protocol's

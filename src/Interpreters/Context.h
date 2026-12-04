@@ -1352,6 +1352,9 @@ public:
     /// Set current_database without validating that database exists.
     /// Use during bootstrap/restore scenarios where database may not be loaded yet.
     void setCurrentDatabaseUnchecked(const String & name);
+    /// Puts back a current database read with `getCurrentDatabase` before a call that changes it (`setUser` switches to
+    /// the default database of the user). It may be empty, for no current database, and is not checked to exist.
+    void restoreCurrentDatabase(const String & name);
     /// Set current_database for global context. We don't validate that database
     /// exists because it should be set before databases loading.
     void setCurrentDatabaseNameInGlobalContext(const String & name);
@@ -1648,6 +1651,8 @@ public:
     {
         return is_background_operation;
     }
+    /// A `Buffer` flush marks its context so functions restricted to user-issued queries stay rejected in it.
+    void setBackgroundOperation() { is_background_operation = true; }
     ContextMutablePtr getBackgroundContext() const;
 
     ContextMutablePtr getBufferContext() const;
