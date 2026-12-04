@@ -26,8 +26,10 @@ CREATE TABLE $db.t_join (id UInt64, v String DEFAULT joinGet('$db.j', 'value', i
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
 CREATE TABLE $db.t_in (id UInt64, v UInt8 DEFAULT id IN $db.ids) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.ids_mt (id UInt64, m UInt64 MATERIALIZED id + 1) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_in_mt (id UInt64, v UInt8 DEFAULT id IN $db.ids_mt) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
-BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -58,6 +60,9 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(value) ON $db.j TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids TO $user"
 restore t_join join_2
 restore t_in in_2
+# `IN` does not read the materialized columns of a table that is not a `Set`.
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids_mt TO $user"
+restore t_in_mt in_mt_2
 
 echo "--- with grants"
 ${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON $db.d TO $user"

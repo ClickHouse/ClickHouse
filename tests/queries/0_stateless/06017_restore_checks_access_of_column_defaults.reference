@@ -21,6 +21,8 @@ t_join AS join_2
 1
 t_in AS in_2
 1
+t_in_mt AS in_mt_2
+1
 --- with grants
 t_dict AS dict_3
 1

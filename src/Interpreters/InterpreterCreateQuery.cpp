@@ -73,6 +73,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageJoin.h>
+#include <Storages/StorageSet.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
@@ -1152,8 +1153,9 @@ Names getColumnsOfTableInExpression(const String & database, const String & tabl
 
     const auto metadata = storage->getInMemoryMetadataPtr(context, false);
     const auto & columns = metadata->getColumns();
+    /// `IN` uses a `Set` table as it is, with all its columns, and reads another table as `SELECT *` does.
     if (!join_get_arguments)
-        return columns.getNamesOfPhysical();
+        return castStorage<StorageSet>(storage, DeferredTable::Load) ? columns.getNamesOfPhysical() : columns.getOrdinary().getNames();
 
     const auto storage_join = castStorage<StorageJoin>(storage, DeferredTable::Load);
     const auto * attribute = join_get_arguments->size() > 1 ? (*join_get_arguments)[1]->as<ASTLiteral>() : nullptr;
