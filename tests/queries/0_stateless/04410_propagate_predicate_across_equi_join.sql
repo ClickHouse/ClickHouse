@@ -999,6 +999,21 @@ WITH
      SETTINGS join_algorithm = 'hash', max_threads = 1, apply_mutations_on_fly = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof mutation on the fly rhs where', with_pass = without_pass;
 
+-- A pending mutation that cannot be applied on the fly fails only the reads of the parts it changes
+DROP TABLE IF EXISTS prop_asof_pl;
+DROP TABLE IF EXISTS prop_asof_pr;
+CREATE TABLE prop_asof_pl (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts);
+CREATE TABLE prop_asof_pr (k UInt64, ts UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 10) ORDER BY k;
+INSERT INTO prop_asof_pl VALUES (17, 100);
+INSERT INTO prop_asof_pr SELECT number, number FROM numbers(20);
+SYSTEM STOP MERGES prop_asof_pr;
+ALTER TABLE prop_asof_pr UPDATE ts = rand() IN PARTITION 0 WHERE 1 SETTINGS mutations_sync = 0;
+SELECT 'asof mutation not applicable on the fly rhs where',
+       (SELECT count() FROM prop_asof_pl AS t ASOF JOIN (SELECT * FROM prop_asof_pr WHERE k >= 10) AS q
+        ON t.k = q.k AND t.ts >= q.ts WHERE q.k = 17 SETTINGS join_algorithm = 'hash', apply_mutations_on_fly = 1),
+       (SELECT count() FROM prop_asof_pl AS t ALL INNER JOIN (SELECT * FROM prop_asof_pr WHERE k >= 10) AS q
+        ON t.k = q.k WHERE q.k = 17 SETTINGS apply_mutations_on_fly = 1);
+
 DROP TABLE prop_asof_trades;
 DROP TABLE prop_asof_quotes;
 DROP TABLE prop_asof_fl;
@@ -1008,3 +1023,5 @@ DROP TABLE prop_asof_nr;
 DROP TABLE prop_asof_sl;
 DROP TABLE prop_asof_sr;
 DROP TABLE prop_asof_mr;
+DROP TABLE prop_asof_pl;
+DROP TABLE prop_asof_pr;

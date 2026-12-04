@@ -125,10 +125,13 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
         /// Without `use_primary_key` the copy would just be a full scan filter
         if (!merge_tree->getContext()->getSettingsRef()[Setting::use_primary_key])
             return {};
-        /// The reader would fill such a default, or apply such a pending mutation, only on the rows the primary key keeps
+        /// The reader would fill such a default, or apply a pending mutation or a masking policy, only on the rows the
+        /// primary key keeps
+        const auto mutations = merge_tree->getMutationsSnapshot();
         if (hasStatefulDefaultOfMissingColumns(
                 *merge_tree, merge_tree->getParts(), merge_tree->requiredSourceColumns(), /*or_non_deterministic=*/true)
-            || merge_tree->recomputesColumnsNonDeterministically())
+            || (mutations && mutations->hasDataMutations())
+            || merge_tree->getMergeTreeData().hasEnabledMaskingPolicies(merge_tree->getContext()))
             return {};
         const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());

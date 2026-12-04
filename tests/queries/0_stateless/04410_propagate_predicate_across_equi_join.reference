@@ -80,3 +80,4 @@ asof side effect row policy rhs where	2
 asof stateful default rhs where	1
 asof non-deterministic default rhs where	1
 asof mutation on the fly rhs where	1
+asof mutation not applicable on the fly rhs where	1	1
