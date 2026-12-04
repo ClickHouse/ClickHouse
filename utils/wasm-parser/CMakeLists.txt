@@ -77,6 +77,7 @@ set (SUPPORT_SOURCES
     "${CH}/src/Common/FieldVisitorToString.cpp"
     "${CH}/src/Common/IntervalKind.cpp"
     "${CH}/src/Common/KnownObjectNames.cpp"
+    "${CH}/src/Common/Logger.cpp"
     "${CH}/src/Common/PODArray.cpp"
     "${CH}/src/Common/StackfulCoroutine.cpp"
     "${CH}/src/Common/Stopwatch.cpp"
