@@ -332,11 +332,17 @@ struct PositionImpl
             return;
         }
 
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         size_t haystack_size = Impl::countChars(data.data(), data.data() + data.size());
 
         size_t size = start_pos != nullptr ? start_pos->size() : 0;
         for (size_t i = 0; i < size; ++i)
         {
+            /// Every row searches the whole constant haystack.
+            budget.charge(data.size());
+
             auto start = start_pos->getUInt(i);
 
             if (start > haystack_size + 1)
