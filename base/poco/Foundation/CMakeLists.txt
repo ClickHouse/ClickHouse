@@ -52,8 +52,6 @@ set (SRCS
     src/DateTimeParser.cpp
     src/Debugger.cpp
     src/DeflatingStream.cpp
-    src/DigestEngine.cpp
-    src/DigestStream.cpp
     src/DirectoryIterator.cpp
     src/Environment.cpp
     src/Error.cpp
@@ -78,7 +76,6 @@ set (SRCS
     src/Logger.cpp
     src/LoggingFactory.cpp
     src/LoggingRegistry.cpp
-    src/MD5Engine.cpp
     src/MemoryStream.cpp
     src/Message.cpp
     src/Mutex.cpp
@@ -106,7 +103,6 @@ set (SRCS
     src/Runnable.cpp
     src/RWLock.cpp
     src/Semaphore.cpp
-    src/SHA1Engine.cpp
     src/SignalHandler.cpp
     src/SimpleFileChannel.cpp
     src/SplitterChannel.cpp

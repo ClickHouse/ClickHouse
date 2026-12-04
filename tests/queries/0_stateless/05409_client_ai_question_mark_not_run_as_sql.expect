@@ -49,6 +49,8 @@ expect {
     -ex "marker42" { exit 1 }
     -ex "done7"    {}
 }
+# Wait for the prompt, so that the `Ctrl-C` below reaches the line editor.
+expect -re {:[)?]}
 
 # Quit: `Ctrl-C` abandons the line, and `Ctrl-D` then exits from the empty prompt it redraws (the
 # echo of the `^C` separates that prompt from the earlier ones).
