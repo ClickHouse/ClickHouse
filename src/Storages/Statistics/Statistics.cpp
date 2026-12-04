@@ -494,7 +494,22 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
             return 0;
         /// The cardinality excludes NULLs, so divide non-NULL row count by distinct values.
         /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(*cardinality);
+        UInt64 matching_rows = getNonNullRowCount();
+        UInt64 distinct_values = *cardinality;
+        /// The assumed cardinality counts the default rows of a column that is not `Nullable` as one value. `Basic`
+        /// answered above for the default value, so `val` is one of the other values.
+        if (getCardinalitySource() == CardinalitySource::AssumedDistinct && !hasNullCount())
+        {
+            if (const UInt64 default_rows = std::min(estimateDefaults(), matching_rows))
+            {
+                matching_rows -= default_rows;
+                /// Zero if `min == max` capped the cardinality to the default value.
+                distinct_values -= 1;
+                if (matching_rows == 0 || distinct_values == 0)
+                    return 0;
+            }
+        }
+        return static_cast<Float64>(matching_rows) / static_cast<Float64>(distinct_values);
     }
 
     return std::nullopt;

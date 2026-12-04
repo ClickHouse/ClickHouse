@@ -1710,10 +1710,20 @@ TEST(Statistics, AssumedDistinctCardinality)
         stats->setAssumeAllDistinct(true);
         EXPECT_EQ(stats->estimateCardinality(), 401u);
         EXPECT_EQ(stats->estimateEqual(Field(Float64(0))), 600.0);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(10))), 1.0);
 
         auto only_zeros = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(50, Field(Float64(0))));
         only_zeros->setAssumeAllDistinct(true);
         EXPECT_EQ(only_zeros->estimateCardinality(), 1u);
+        EXPECT_EQ(only_zeros->estimateEqual(Field(Float64(10))), 0.0);
+
+        /// NaNs are not counted as defaults, but min and max skip them, so `min == max` caps the cardinality to the zeros.
+        std::vector<Field> zeros_and_nans(50, Field(Float64(0)));
+        zeros_and_nans.insert(zeros_and_nans.end(), 50, Field(std::numeric_limits<Float64>::quiet_NaN()));
+        auto zeros_and_nans_stats = buildStats({StatisticsType::Basic}, "Float64", zeros_and_nans);
+        zeros_and_nans_stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(zeros_and_nans_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(zeros_and_nans_stats->estimateEqual(Field(Float64(10))), 0.0);
     }
 
     {
