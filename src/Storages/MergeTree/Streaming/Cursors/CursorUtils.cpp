@@ -13,7 +13,7 @@
 #include <Core/UUID.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 #include <Common/Exception.h>
 
