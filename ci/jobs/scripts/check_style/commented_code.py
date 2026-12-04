@@ -5,10 +5,12 @@ Commented-out fragments of code are forbidden in the repository: code is either
 live or deleted (Git remembers it). A commented-out block is not compiled, not
 run, not tested and not reviewed again, so a "temporary" one quietly becomes
 permanent. The only exception is a short fragment of debug logging (at most
-`MAX_DEBUG_LOGGING_LINES` lines), such as `// LOG_DEBUG(log, "...");`.
+`MAX_DEBUG_LOGGING_LINES` lines), such as `// LOG_DEBUG(log, "...");`; a shell command that
+writes a file is not debug logging.
 
 A "block" is a run of consecutive full-line comments (documentation comments
-`///` and `//!` are not considered). A block is reported when most of its lines
+`///` and `//!` are not considered). Lines inside a literal that spans lines (a C++ raw string,
+a JavaScript template literal, a shell here-document) are data, not comments. A block is reported when most of its lines
 look like code rather than prose. In Python, comments are found by the tokenizer (a `#` inside
 a string literal is data), and a block keeps its relative indentation, so a statement split over several
 lines, such as a multiline call, is recognized as one statement. To fix a report, delete the code; if it is an
@@ -229,6 +231,14 @@ def python_block_is_code(raws):
     return flags
 
 
+# A redirection to a file: a command that writes a file is not debug logging.
+SH_FILE_REDIRECT = re.compile(r"(^|[^<>&0-9])[12]?>>?\|?\s*(?!&|/dev/(null|stdout|stderr)\b)[^\s&|;]")
+
+
+def is_debug_logging(text, lang):
+    return bool(DEBUG_LOGGING.search(text)) and not (lang == "sh" and SH_FILE_REDIRECT.search(QUOTED.sub(" ", text)))
+
+
 LANGS = {
     ".h": "c",
     ".hpp": "c",
@@ -258,13 +268,108 @@ def python_comments(lines):
             yield token.start[0], token.string
 
 
+RAW_STRING_START = re.compile(r'(?<![A-Za-z0-9_])(?:u8|[uUL])?R"([^()\\ ]{0,16})\(')
+
+
+REGEX_LITERAL_FOLLOWS = re.compile(r"(^|[(,=:\[!&|?{};]|\breturn)\s*$")
+REGEX_LITERAL = re.compile(r"/(?![/*])(?:[^/\\\[]|\\.|\[(?:[^\]\\]|\\.)*\])+/")
+
+
+def c_literal_lines(lines):
+    """Line numbers inside a literal that spans lines: a C++ raw string `R"(...)"`
+    or a JavaScript template literal. Their contents are data, not comments."""
+    inside = set()
+    end = None  # The terminator of the literal that is open at the end of the previous line.
+    block_comment = False
+    for number, line in enumerate(lines, 1):
+        i = 0
+        if end is not None:
+            inside.add(number)
+            position = line.find(end)
+            if position < 0:
+                continue
+            i = position + len(end)
+            end = None
+        while i < len(line):
+            if block_comment:
+                position = line.find("*/", i)
+                if position < 0:
+                    break
+                block_comment = False
+                i = position + 2
+                continue
+            if line.startswith("//", i):
+                break
+            if line.startswith("/*", i):
+                block_comment = True
+                i += 2
+                continue
+            raw = RAW_STRING_START.match(line, i) if line[i] in "uULR" else None
+            if raw:
+                terminator = ")" + raw.group(1) + '"'
+                position = line.find(terminator, raw.end())
+                if position < 0:
+                    end = terminator
+                    break
+                i = position + len(terminator)
+                continue
+            c = line[i]
+            if c == "/" and REGEX_LITERAL_FOLLOWS.search(line[:i]):
+                regex = REGEX_LITERAL.match(line, i)  # A JavaScript regular expression may contain quotes.
+                if regex:
+                    i = regex.end()
+                    continue
+            if c == "'" and i > 0 and line[i - 1].isalnum():
+                i += 1  # A digit separator, as in `1'000'000`.
+                continue
+            if c in "\"'`":
+                j = i + 1
+                while j < len(line) and line[j] != c:
+                    j += 2 if line[j] == "\\" else 1
+                if j >= len(line) and c == "`":
+                    end = "`"
+                    break
+                i = j + 1
+                continue
+            i += 1
+    return inside
+
+
+HEREDOC = re.compile(r"(?<![<\w])<<(-?)\s*(\\?)(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\3")
+
+
+def sh_heredoc_lines(lines):
+    """Line numbers of the bodies of here-documents: their contents are data, not comments."""
+    inside = set()
+    pending = []  # Delimiters of the here-documents whose bodies follow the current line.
+    for number, line in enumerate(lines, 1):
+        if pending:
+            inside.add(number)
+            strip_tabs, delimiter = pending[0]
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                pending.pop(0)
+            continue
+        if line.lstrip().startswith("#"):
+            continue
+        quoted = [m.span() for m in QUOTED.finditer(line)]
+        for match in HEREDOC.finditer(line):
+            if not any(start < match.start() < end for start, end in quoted):  # `"<<"` in a string is not one.
+                pending.append((match.group(1) == "-", match.group(4)))
+    return inside
+
+
 def full_line_comments(lines, lang):
     if lang == "py":
         try:
             return list(python_comments(lines))
         except (tokenize.TokenError, SyntaxError):
             pass  # Not valid Python (a template or a fixture): look at every line that starts with `#`.
-    return [(number, line.strip()) for number, line in enumerate(lines, 1) if line.lstrip().startswith(COMMENT_MARKER[lang])]
+    literal = c_literal_lines(lines) if lang == "c" else sh_heredoc_lines(lines) if lang == "sh" else set()
+    return [
+        (number, line.strip())
+        for number, line in enumerate(lines, 1)
+        if line.lstrip().startswith(COMMENT_MARKER[lang]) and number not in literal
+    ]
 
 
 COMMENT_MARKER = {"c": "//", "py": "#", "sh": "#"}
@@ -312,7 +417,7 @@ def find_commented_code(path, lines):
             continue
         if len(code) * 2 < len([t for t in texts if t]):
             continue  # Mostly prose: a code example inside an explanation.
-        if len(code) <= MAX_DEBUG_LOGGING_LINES and all(DEBUG_LOGGING.search(t) for t in code):
+        if len(code) <= MAX_DEBUG_LOGGING_LINES and all(is_debug_logging(t, lang) for t in code):
             continue
         first = next(n for (n, _), f in zip(block, flags) if f)
         findings.append((first, len(code), code[0]))
