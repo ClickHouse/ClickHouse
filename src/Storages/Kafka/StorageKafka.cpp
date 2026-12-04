@@ -751,6 +751,8 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     auto kafka_context = Context::createCopy(getContext());
     kafka_context->makeQueryContext();
     kafka_context->applySettingsChanges(settings_adjustments);
+    /// The messages are consumed without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    kafka_context->forbidExpressionsInInputData();
     const auto format_settings
         = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, kafka_context, schema_from_named_collection);
 
