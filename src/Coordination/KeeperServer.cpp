@@ -1627,20 +1627,29 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
 
     LOG_INFO(log, "Will try to apply {}", action);
 
-    auto applied = [&] { LOG_INFO(log, "Applied {}", action); };
-    auto not_leader = [&] { LOG_INFO(log, "Not leader anymore, aborting"); };
-    auto backoff_on_refusal = [&](size_t i) TSA_NO_THREAD_SAFETY_ANALYSIS
-    {
-        LOG_INFO(log, "Update was not accepted (try {}), backing off for {}", i + 1, sleep_time * (i + 1));
-        server_write_lock.unlock();
-        std::this_thread::sleep_for(sleep_time * (i + 1));
-        server_write_lock.lock();
-    };
-
     const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
     const UInt64 tries_count = coordination_settings[CoordinationSetting::configuration_change_tries_count];
     const UInt64 timeout_ms = coordination_settings[CoordinationSetting::configuration_change_timeout_ms].totalMilliseconds();
     Stopwatch watch;
+
+    auto cap_to_time_limit = [&](std::chrono::milliseconds wait_time)
+    {
+        if (timeout_ms)
+            wait_time = std::min<std::chrono::milliseconds>(
+                wait_time, std::chrono::milliseconds(timeout_ms - std::min<UInt64>(timeout_ms, watch.elapsedMilliseconds())));
+        return wait_time;
+    };
+
+    auto applied = [&] { LOG_INFO(log, "Applied {}", action); };
+    auto not_leader = [&] { LOG_INFO(log, "Not leader anymore, aborting"); };
+    auto backoff_on_refusal = [&](size_t i) TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        const auto wait_time = cap_to_time_limit(sleep_time * (i + 1));
+        LOG_INFO(log, "Update was not accepted (try {}), backing off for {}ms", i + 1, wait_time.count());
+        server_write_lock.unlock();
+        std::this_thread::sleep_for(wait_time);
+        server_write_lock.lock();
+    };
 
     auto apply = [&](auto is_applied, auto request) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
@@ -1672,10 +1681,10 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
                 || code == nuraft::cmd_result_code::SERVER_IS_LEAVING)
             {
                 /// Another membership change is pending, maybe this one: wait without using up a try
-                const std::chrono::milliseconds wait_time
-                    = std::min<std::chrono::milliseconds>(sleep_time * (pending_waits + 1), max_pending_wait_time);
+                const auto wait_time = cap_to_time_limit(
+                    std::min<std::chrono::milliseconds>(sleep_time * (pending_waits + 1), max_pending_wait_time));
                 ++pending_waits;
-                LOG_INFO(log, "Update was not accepted ({}), another membership change is pending, waiting for {}", code, wait_time);
+                LOG_INFO(log, "Update was not accepted ({}), another membership change is pending, waiting for {}ms", code, wait_time.count());
                 server_write_lock.unlock();
                 std::this_thread::sleep_for(wait_time);
                 server_write_lock.lock();

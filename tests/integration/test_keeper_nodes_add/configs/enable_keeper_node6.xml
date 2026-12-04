@@ -9,7 +9,6 @@
             <operation_timeout_ms>5000</operation_timeout_ms>
             <session_timeout_ms>10000</session_timeout_ms>
             <raft_logs_level>trace</raft_logs_level>
-            <configuration_change_timeout_ms>2000</configuration_change_timeout_ms>
         </coordination_settings>
 
         <raft_configuration>

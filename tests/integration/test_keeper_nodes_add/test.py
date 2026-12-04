@@ -263,6 +263,13 @@ def test_change_wait_is_limited_by_configuration_change_timeout_ms(started_clust
     `configuration_change_timeout_ms` (2000 on node6) ends the wait for a join that never
     finishes, so the change queued behind it is applied.
     """
+    # Master does not know the setting, so it is set by a restart and not in the startup config.
+    node6.stop_clickhouse()
+    node6.replace_config(
+        "/etc/clickhouse-server/config.d/enable_keeper_node6.xml",
+        keeper_config(1, [(1, "node6", 9234, 1)], NODE6_COORDINATION_SETTINGS),
+    )
+    node6.start_clickhouse()
     keeper_utils.wait_until_connected(cluster, node6)
 
     # Nothing listens on node6:9235, so server 2 never joins.
