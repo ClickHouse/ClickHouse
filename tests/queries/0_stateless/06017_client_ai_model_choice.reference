@@ -2,12 +2,12 @@ unavailable_default_model:
   error of the provider shown: yes
   reason: The model `DEFAULT-MODEL` is not available with this credential.
   header: The AI agent uses openai (DEFAULT-MODEL) at http://MOCK. The models to choose from:
-  offered: 1. luna-2
-  offered: 2. embedding-1
-  offered: 3. sol-3
-  offered: 4. luna-1
-  offered: 5. luna-2-2026-01-01
-  prompt: Model, by number or by name [DEFAULT-MODEL]:
+  keys: ↑/↓ to move, Enter to choose, Esc to cancel, type to search
+  offered: luna-2  <- selected
+  offered: embedding-1
+  offered: sol-3
+  offered: luna-1
+  offered: luna-2-2026-01-01
   uses: The AI agent uses openai (luna-1) at http://MOCK.
   question: Remember this model for future sessions in WORK/unavailable_default_model/xdg/clickhouse/ai.xml? The credential stays in the environment. [Y/n]
   kept: It is saved in WORK/unavailable_default_model/xdg/clickhouse/ai.xml. Type `? model` to choose another one, and `? logout` to go back to the default.
@@ -23,23 +23,33 @@ unavailable_default_model_next_session:
   forgotten: yes
   saved after logout: no file
 model_by_name:
-  offered: 1. luna-2
-  offered: 2. luna-1
-  offered: 3. luna-2-2026-01-01
-  uses: The AI agent uses openai (luna-1) at http://MOCK.
-  saved: mode 600: provider=openai api_key=saved-key base_url=http://MOCK/v1 model=luna-1
+  offered: luna-2  <- selected
+  offered: luna-1
+  offered: luna-2-2026-01-01
+  typed: Search: NA-1
+  offered: luna-1  <- selected
+  offered: luna-2
+  offered: luna-1  <- selected
+  offered: luna-2-2026-01-01
+  uses: The AI agent uses openai (luna-2-2026-01-01) at http://MOCK.
+  saved: mode 600: provider=openai api_key=saved-key base_url=http://MOCK/v1 model=luna-2-2026-01-01
+  nothing found: Nothing matches.
+  uses: The AI agent uses openai (luna-2) at http://MOCK.
+  saved: mode 600: provider=openai api_key=saved-key base_url=http://MOCK/v1 model=luna-2
   uses: The AI agent uses openai (sol-3) at http://MOCK.
   uses: The AI agent uses openai (embedding-1) at http://MOCK.
   saved: mode 600: provider=openai api_key=saved-key base_url=http://MOCK/v1 model=embedding-1
   no such model: No model of openai (embedding-1) at http://MOCK has `nothing-like-this` in its name. Type `? model` to see the models.
-  offered: 1. luna-2
-  offered: 2. embedding-1 (in use)
-  offered: 3. sol-3
-  offered: 4. luna-1
-  offered: 5. luna-2-2026-01-01
-  prompt: Model, by number or by name [embedding-1]:
+  offered: luna-2
+  offered: embedding-1 (in use)  <- selected
+  offered: sol-3
+  offered: luna-1
+  offered: luna-2-2026-01-01
+  kept: yes
   kept: yes
   answered by: embedding-1
+  request: GET /v1/models
+  request: GET /v1/models
   request: GET /v1/models
   request: GET /v1/models
   request: GET /v1/models
@@ -54,6 +64,16 @@ model_of_configured_provider:
   request: GET /v1/models?after_id=opus-9
   request: POST /v1/messages model=haiku-9
   saved: no file
+many_models:
+  opened: ↑ 3 more .. ↓ 12 more, 12 lines, selected model-13 (in use)
+  End: ↑ 15 more .. model-25, 11 lines, selected model-25
+  Down: model-01 .. ↓ 15 more, 11 lines, selected model-01
+  Page Down: ↑ 1 more .. ↓ 14 more, 12 lines, selected model-11
+  Page Down, Down: ↑ 12 more .. ↓ 3 more, 12 lines, selected model-22
+  Page Up: ↑ 11 more .. ↓ 4 more, 12 lines, selected model-12
+  Home: model-01 .. ↓ 15 more, 11 lines, selected model-01
+  typed: model-20 .. model-25, 6 lines, selected model-20
+  uses: The AI agent uses openai (model-22) at http://MOCK/many.
 models_are_not_listed:
   said why: yes
   said the name is not checked: yes

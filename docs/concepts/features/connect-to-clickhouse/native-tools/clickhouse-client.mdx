@@ -490,28 +490,31 @@ Type `? login` to choose the provider of the assistant without editing a configu
 
 ```text
 :) ? login
-Choose the AI provider of the `?` command:
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
 
-  1. Anthropic: the sign-in of the `ant` command-line tool (/usr/local/bin/ant), a Claude Console account billed as API usage
-  2. Ollama at http://127.0.0.1:11434, a model server of your own (3 models)
-  3. Anthropic: an API key (create one at https://platform.claude.com/settings/keys)
-  4. OpenAI: an API key (create one at https://platform.openai.com/api-keys)
-  0. Cancel
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
 
-Your choice [0]:
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
 ```
 
-The list has what the client found on your machine, followed by the ways that need only a key. Nothing is used before you choose it:
+It is a menu: the `Up` and `Down` keys move the selection, `Enter` takes the selected choice, and `Esc` or `Ctrl+C` cancels. The line under the menu tells more about the selected choice. The menu has what the client found on your machine, followed by the ways that need only a key. Nothing is used before you choose it:
 
 - **The `ant` command-line tool of Anthropic**, when it is installed. It signs in to a Claude Console account in the browser, and the usage is billed to that account like usage with an API key. If nobody is signed in, the client offers to run `ant auth login` for you. The client keeps the command that prints a short-lived access token (`ant auth print-credentials --access-token`) and never a token: it runs the command when it needs one.
 - **A model server of your own**, when one answers: [Ollama](https://ollama.com) (at the address of the `OLLAMA_HOST` environment variable, `127.0.0.1:11434` by default) or [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). The client lists the models of the server for you to pick one. The assistant needs a model that supports tool calling.
-- **An API key** of Anthropic or OpenAI, which you type or paste with hidden input.
+- **An API key** of Anthropic or OpenAI, which you type or paste. The key is not shown: a bullet is echoed for every character of it.
 
 The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. If you decline, the choice is used until the client exits.
 
 Type `? logout` to forget the choice: it removes the file, together with a model chosen with `? model`.
 
-The same list is shown by the first question of a session when no provider is configured anywhere. A provider set in the client configuration file takes precedence, so `? login` does not offer a choice then.
+The same menu is shown by the first question of a session when no provider is configured anywhere. A provider set in the client configuration file takes precedence, so `? login` does not offer a choice then.
 
 <Note>
 The client does not read the credentials that other tools keep, such as the Claude or ChatGPT subscription sign-in of Claude Code or Codex. A Claude Console account (through the `ant` tool) and API keys are billed as API usage.
@@ -519,26 +522,26 @@ The client does not read the credentials that other tools keep, such as the Clau
 
 ### Choosing a model {#ai-sql-generation-model}
 
-Without a model of your choice, the assistant uses the default model of the provider. Type `? model` to see the models that the provider offers to your credential and to choose one, by its number or by its name:
+Without a model of your choice, the assistant uses the default model of the provider. Type `? model` to see the models that the provider offers to your credential and to choose one:
 
 ```text
 :) ? model
 The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 
-  1. gpt-6.2-sol (in use)
-  2. gpt-6.2-astra
-  3. gpt-6.1-terra
-  4. gpt-6-luna
-  ...
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
 
-Model, by number or by name [gpt-6.2-sol]: 4
-
-The AI agent uses openai (gpt-6-luna).
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
 ```
 
-`? model <name>` sets a model without the list, and a part of a name is enough: `? model luna` sets the only model with `luna` in its name, or shows the models with it for you to choose from. The conversation continues with the new model.
+The menu opens at the model in use. It shows ten models at a time and scrolls with the selection: `Page Up`, `Page Down`, `Home` and `End` work as well. What you type narrows the menu down to the models with the typed text in their names, and `Esc` clears what is typed.
 
-When the provider answers that the model is not available to your credential (for example, the default model is not enabled for your project), the assistant shows the same list right away and repeats the question with the model you choose.
+`? model <name>` sets a model without the menu, and a part of a name is enough: `? model luna` sets the only model with `luna` in its name, or shows the models with it for you to choose from. The conversation continues with the new model.
+
+When the provider answers that the model is not available to your credential (for example, the default model is not enabled for your project), the assistant shows the same menu right away and repeats the question with the model you choose.
 
 Where the model is kept depends on where the provider comes from:
 
@@ -735,7 +738,7 @@ ai:
 ### Security {#ai-sql-generation-security}
 
 - API keys are never sent to the ClickHouse server; they are read by the client from its configuration or environment.
-- A key that you enter with `? login` is typed with hidden input, and is saved only if you agree, to a file that only you can read (`ai.xml` in the configuration directory of the client). `? logout` removes the file. For the sign-in of the `ant` tool, the file holds the command that prints a token and no token.
+- A key that you enter with `? login` is not shown as you type it (a bullet is echoed for every character), and is saved only if you agree, to a file that only you can read (`ai.xml` in the configuration directory of the client). `? logout` removes the file. For the sign-in of the `ant` tool, the file holds the command that prints a token and no token.
 - The commands of `api_key_command` and `auth_token_command` are run with `/bin/sh`, like the command of the `pager` setting: a client configuration file is trusted to say what the client runs.
 - The assistant runs on your connection, so it acts with exactly your permissions and cannot do anything you could not do yourself.
 - Read-only queries run under `readonly = 1` with a 30-second and a 10 GiB limit, and may not use table functions that read external files or servers (`file`, `url`, `s3`, `remote`, `executable`, ...) or the AI functions that call external providers (`aiGenerate`, ...); every other query requires your explicit confirmation, with the query shown before you decide. If the session cannot be constrained to these limits (for example, a `readonly` settings profile forbids changing them), or if the connected server does not support the settings that keep an unconfirmed query inside it (`show_remote_databases_in_system_tables`, `show_data_lake_catalogs_in_system_tables`, `format_display_secrets_in_show_and_select`) and would therefore ignore them, the unconfirmed query fails instead of running without the isolation.

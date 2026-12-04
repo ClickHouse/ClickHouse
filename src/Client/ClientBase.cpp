@@ -5082,7 +5082,7 @@ bool ClientBase::processAIChat(const String & text_)
         try
         {
             if (is_login)
-                setUpAIProvider("Choose the AI provider of the `?` command:");
+                setUpAIProvider("Choose the AI provider of the `?` command.");
             else
                 forgetAIProvider();
         }
@@ -5138,7 +5138,7 @@ bool ClientBase::processAIChat(const String & text_)
         bool provider_is_set_up = false;
         try
         {
-            provider_is_set_up = setUpAIProvider("The AI agent is not available: no AI provider is configured. Choose one to set it up:");
+            provider_is_set_up = setUpAIProvider("The AI agent is not available: no AI provider is configured. Choose one to set it up.");
         }
         catch (...)
         {
@@ -7318,7 +7318,7 @@ bool ClientBase::setUpAIProvider(std::string_view header)
     }
 
     output_stream.flush();
-    auto result = AIProviderSetup(*std_in, *std_out).run(header);
+    auto result = AIProviderSetup(stdin_fd, *std_in, *std_out).run(header);
     std_out->next();
     if (!result)
         return false;
@@ -7473,7 +7473,7 @@ bool ClientBase::chooseAIModel(const String & name_part, const String & reason)
 
     output_stream.flush();
     const String current = ai_agent->getModel();
-    const auto chosen = AIProviderSetup(*std_in, *std_out).chooseModel(
+    const auto chosen = AIProviderSetup(stdin_fd, *std_in, *std_out).chooseModel(
         fmt::format("The AI agent uses {}. The models to choose from:", ai_agent->backend()), models, current);
     std_out->next();
 

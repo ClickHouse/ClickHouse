@@ -52,6 +52,7 @@ proc quit_client {} {
 # The `login` command shows the choice of the providers under this header. A line that is not the
 # command - an empty one, for example - leads to another header, so seeing this one means that the
 # hint was accepted as the text of the line.
+# The choice is a menu, and Ctrl-C gives it up.
 set login_header "Choose the AI provider of the"
 
 set empty_config $CLICKHOUSE_TMP/$basename.empty_config
@@ -71,8 +72,8 @@ send -- "\t"
 expect "login"
 send -- "\r"
 expect -ex $login_header
-expect "Your choice"
-send -- "0\r"
+expect "Esc to cancel"
+send -- "\3"
 expect -ex ":?"
 
 # Backspace on the empty line leaves the mode. The second switch to it shows no hint: what is
@@ -97,8 +98,8 @@ send -- "\033\[C"
 expect "login"
 send -- "\r"
 expect -ex $login_header
-expect "Your choice"
-send -- "0\r"
+expect "Esc to cancel"
+send -- "\3"
 expect -ex ":?"
 quit_client
 

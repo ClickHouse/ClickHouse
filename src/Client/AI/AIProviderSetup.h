@@ -46,7 +46,10 @@ public:
 ///   short-lived access token, never a token. If nobody is signed in, it offers to run
 ///   `ant auth login`.
 /// - A local model server, when one answers: Ollama or LM Studio, through the OpenAI-compatible API.
-/// - An API key of Anthropic or OpenAI, typed with hidden input.
+/// - An API key of Anthropic or OpenAI, typed with a bullet echoed for every character.
+///
+/// The choices are menus in the terminal (see `chooseInTerminal`): the arrow keys move the
+/// selection, and Enter takes it.
 ///
 /// It does not take the credentials that other tools keep, such as the subscription sign-in of
 /// Claude Code (Anthropic does not permit third-party tools to use it) or of Codex.
@@ -61,7 +64,9 @@ public:
         bool save = false;
     };
 
-    AIProviderSetup(ReadBuffer & in_, WriteBuffer & out_);
+    /// The keys of the menus and of the key prompt are read from the terminal `terminal_fd`, the
+    /// answers to the yes-or-no questions from `in`, which reads the same terminal line by line.
+    AIProviderSetup(int terminal_fd_, ReadBuffer & in_, WriteBuffer & out_);
 
     /// Show the choices under `header` and set up the chosen one. Returns nothing if the user
     /// cancels.
@@ -91,9 +96,10 @@ public:
     /// Quote a string so that `/bin/sh` takes it as one word. Exposed for tests.
     static String quoteForShell(std::string_view text);
 
-    /// Show `models` under `header` and let the user choose one, by its number or by its name.
-    /// `current` is the model in use: it is marked in the list, and it stays when nothing is
-    /// chosen. Returns nothing if the user does not choose.
+    /// Show `models` under `header` as a menu and let the user choose one. What the user types
+    /// narrows the menu down to the models with it in their names. `current` is the model in
+    /// use: it is marked in the menu, and the menu opens at it. Returns nothing if the user does
+    /// not choose.
     std::optional<String> chooseModel(std::string_view header, const ModelList & models, const String & current);
 
     /// Put the models of the newest generation first: by the version in the name (`gpt-6.2-sol`
@@ -118,7 +124,10 @@ private:
         };
 
         Kind kind;
+        /// The line of the option in the menu, and what is shown under the menu while the option
+        /// is selected.
         String label;
+        String description;
         /// For `AnthropicCLI`: the path of the tool.
         String path;
         /// For `ModelServer`.
@@ -132,18 +141,15 @@ private:
     std::optional<AIConfiguration> setUp(const Option & option);
     std::optional<AIConfiguration> setUpAnthropicCLI(const String & path);
     std::optional<AIConfiguration> setUpModelServer(const ModelServer & server);
-    std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & provider_title);
+    std::optional<AIConfiguration> setUpAPIKey(const String & provider_name, const String & provider_title, std::string_view keys_url);
 
     bool askToSave(const Option & option);
 
-    /// Ask for one of `models`, of which the first `shown` are on the screen with their numbers:
-    /// the number of one of those, or the name of any. Returns an empty name for an empty answer,
-    /// and nothing if the input has ended.
-    std::optional<String> readModelChoice(const ModelList & models, size_t shown, const String & prompt);
+    /// The menu of `models`, with `current` marked as the one in use. Returns the index of the
+    /// chosen model, or nothing if the user does not choose.
+    std::optional<size_t> chooseAmongModels(const ModelList & models, const String & current);
 
-    /// A line of the input, or nothing if the input has ended.
-    std::optional<String> readLine(const String & prompt);
-
+    const int terminal_fd;
     ReadBuffer & in;
     WriteBuffer & out;
 };

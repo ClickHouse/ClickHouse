@@ -1,6 +1,8 @@
 #include <Client/AI/AIProviderSetup.h>
 
+#include <Client/AI/AIAgentDisplay.h>
 #include <Client/AI/AIClientFactory.h>
+#include <Client/TerminalPrompts.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
@@ -23,8 +25,6 @@
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
-
-#include <readpassphrase/readpassphrase.h>
 
 #include <fmt/format.h>
 
@@ -67,7 +67,6 @@ constexpr auto LM_STUDIO_URL = "http://127.0.0.1:1234";
 constexpr Poco::Timespan::TimeDiff MODEL_SERVER_TIMEOUT_MICROSECONDS = 1'000'000;
 constexpr size_t MAX_MODEL_LIST_BYTES = 1 << 20;
 constexpr size_t MAX_MODEL_NAME_BYTES = 200;
-constexpr size_t MAX_MODELS_SHOWN = 20;
 constexpr size_t MAX_ANT_SCRIPT_BYTES_READ = 1 << 16;
 
 /// A local model server takes no key, but the client of the OpenAI API always sends one. A
@@ -228,14 +227,13 @@ int runInteractiveCommand(const String & command)
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
-/// A number from 1 to `max`, if the text is one.
-std::optional<size_t> parseChoice(std::string_view text, size_t max)
+/// A text that did not come from the client itself, as one line that is safe to print to a
+/// terminal: a line of a menu.
+String toLineOfMenu(const String & text)
 {
-    size_t number = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), number);
-    if (error != std::errc() || end != text.data() + text.size() || number == 0 || number > max)
-        return {};
-    return number;
+    String line = AIAgentDisplay::sanitizeForTerminal(text);
+    std::ranges::replace_if(line, [](char c) { return c == '\n' || c == '\t'; }, ' ');
+    return line;
 }
 
 /// The version in the name of a model: the numbers of the first place where a number is written,
@@ -357,8 +355,9 @@ bool AISavedProvider::remove()
     return !path.empty() && fs::remove(path);
 }
 
-AIProviderSetup::AIProviderSetup(ReadBuffer & in_, WriteBuffer & out_)
-    : in(in_)
+AIProviderSetup::AIProviderSetup(int terminal_fd_, ReadBuffer & in_, WriteBuffer & out_)
+    : terminal_fd(terminal_fd_)
+    , in(in_)
     , out(out_)
 {
 }
@@ -467,7 +466,8 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
     if (const auto path = findAnthropicCLI())
         options.push_back(Option{
             .kind = Option::Kind::AnthropicCLI,
-            .label = fmt::format("Anthropic: the sign-in of the `ant` command-line tool ({}), a Claude Console account billed as API usage", *path),
+            .label = "Anthropic: the sign-in of the `ant` command-line tool",
+            .description = fmt::format("A Claude Console account, billed as API usage. The tool is {}", toLineOfMenu(*path)),
             .path = *path,
             .server = {}});
 
@@ -488,82 +488,54 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
 
         options.push_back(Option{
             .kind = Option::Kind::ModelServer,
-            .label = fmt::format("{} at {}, a model server of your own ({})", name, url, models_note),
+            .label = fmt::format("{} at {}", name, toLineOfMenu(url)),
+            .description = fmt::format("A model server of your own, with {}", models_note),
             .path = {},
             .server = ModelServer{.name = name, .base_url = url + "/v1", .models = std::move(*models)}});
     }
 
     options.push_back(Option{
         .kind = Option::Kind::AnthropicKey,
-        .label = fmt::format("Anthropic: an API key (create one at {})", ANTHROPIC_KEYS_URL),
+        .label = "Anthropic: an API key",
+        .description = fmt::format("A key is created at {}", ANTHROPIC_KEYS_URL),
         .path = {},
         .server = {}});
 
     options.push_back(Option{
         .kind = Option::Kind::OpenAIKey,
-        .label = fmt::format("OpenAI: an API key (create one at {})", OPENAI_KEYS_URL),
+        .label = "OpenAI: an API key",
+        .description = fmt::format("A key is created at {}", OPENAI_KEYS_URL),
         .path = {},
         .server = {}});
 
     return options;
 }
 
-std::optional<String> AIProviderSetup::readLine(const String & prompt)
-{
-    /// A failed read cancels `in`, and nothing can be read from it after that.
-    if (in.isCanceled())
-        return {};
-
-    writeString(prompt, out);
-    out.next();
-
-    String line;
-    readStringUntilNewlineInto(line, in);
-    /// Checked before the newline is consumed, so that an empty line (Enter) is told from the end
-    /// of the input (Ctrl+D), which is not an answer.
-    const bool input_ended = in.eof();
-    skipToNextLineOrEOF(in);
-
-    if (line.empty() && input_ended)
-        return {};
-    return line;
-}
-
 std::optional<AIProviderSetup::Result> AIProviderSetup::run(std::string_view header)
 {
     const auto options = findOptions();
 
+    TerminalMenu menu;
+    for (const auto & option : options)
+        menu.items.push_back({.text = option.label, .description = option.description});
+
     while (true)
     {
         writeString(header, out);
-        writeString("\n\n", out);
-        for (size_t i = 0; i < options.size(); ++i)
-            writeString(fmt::format("  {}. {}\n", i + 1, options[i].label), out);
         writeString(
-            "  0. Cancel\n"
             "\n"
             "The agent sends your questions, your recent queries with their results and errors, and what it\n"
             "looks up in the schema to the provider you choose.\n"
             "\n",
             out);
 
-        std::optional<size_t> choice;
-        while (!choice)
-        {
-            const auto answer = readLine("Your choice [0]: ");
-            if (!answer)
-                return {};
+        const auto choice = chooseInTerminal(terminal_fd, out, menu);
+        if (!choice)
+            return {};
 
-            const auto text = trimWhitespace(*answer);
-            if (text.empty() || text == "0")
-                return {};
-
-            choice = parseChoice(text, options.size());
-            if (!choice)
-                writeString(fmt::format("Type a number from 0 to {}.\n", options.size()), out);
-        }
-
-        const Option & option = options[*choice - 1];
+        /// If the choice does not work out, the menu opens at it again.
+        menu.selected = *choice;
+        const Option & option = options[*choice];
 
         std::optional<AIConfiguration> provider;
         try
@@ -592,9 +564,9 @@ std::optional<AIConfiguration> AIProviderSetup::setUp(const Option & option)
         case Option::Kind::ModelServer:
             return setUpModelServer(option.server);
         case Option::Kind::AnthropicKey:
-            return setUpAPIKey("anthropic", "Anthropic");
+            return setUpAPIKey("anthropic", "Anthropic", ANTHROPIC_KEYS_URL);
         case Option::Kind::OpenAIKey:
-            return setUpAPIKey("openai", "OpenAI");
+            return setUpAPIKey("openai", "OpenAI", OPENAI_KEYS_URL);
     }
 }
 
@@ -651,20 +623,12 @@ std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServ
     String model = server.models.front();
     if (server.models.size() > 1)
     {
-        const size_t shown = std::min(server.models.size(), MAX_MODELS_SHOWN);
-
         writeString(fmt::format("\nThe models of {} (the agent needs one that can call tools):\n\n", server.name), out);
-        for (size_t i = 0; i < shown; ++i)
-            writeString(fmt::format("  {}. {}\n", i + 1, server.models[i]), out);
-        if (shown < server.models.size())
-            writeString(fmt::format("  ... and {} more: type the name of one.\n", server.models.size() - shown), out);
-        writeChar('\n', out);
 
-        const auto chosen = readModelChoice(server.models, shown, "Model, by number or by name [1]: ");
+        const auto chosen = chooseAmongModels(server.models, /*current=*/ {});
         if (!chosen)
             return {};
-        if (!chosen->empty())
-            model = *chosen;
+        model = server.models[*chosen];
     }
 
     AIConfiguration provider;
@@ -675,48 +639,30 @@ std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServ
     return provider;
 }
 
-std::optional<String> AIProviderSetup::readModelChoice(const ModelList & models, size_t shown, const String & prompt)
+std::optional<size_t> AIProviderSetup::chooseAmongModels(const ModelList & models, const String & current)
 {
-    while (true)
+    TerminalMenu menu;
+    menu.search = true;
+    menu.items.reserve(models.size());
+    for (size_t i = 0; i < models.size(); ++i)
     {
-        const auto answer = readLine(prompt);
-        if (!answer)
-            return {};
-
-        const auto text = trimWhitespace(*answer);
-        if (text.empty())
-            return String();
-
-        if (const auto number = parseChoice(text, shown))
-            return models[*number - 1];
-
-        if (std::ranges::find(models, text) != models.end())
-            return String(text);
-
-        writeString("There is no such model.\n", out);
+        const bool in_use = models[i] == current;
+        menu.items.push_back({.text = toLineOfMenu(models[i]) + (in_use ? " (in use)" : ""), .description = {}});
+        if (in_use)
+            menu.selected = i;
     }
+    return chooseInTerminal(terminal_fd, out, menu);
 }
 
 std::optional<String> AIProviderSetup::chooseModel(std::string_view header, const ModelList & models, const String & current)
 {
-    const size_t shown = std::min(models.size(), MAX_MODELS_SHOWN);
-
     writeString(header, out);
     writeString("\n\n", out);
-    for (size_t i = 0; i < shown; ++i)
-        writeString(fmt::format("  {}. {}{}\n", i + 1, models[i], models[i] == current ? " (in use)" : ""), out);
-    if (shown < models.size())
-        writeString(
-            fmt::format("  ... and {} more: type the name of one, or `? model <part of a name>` for the models with it in their names.\n",
-                models.size() - shown),
-            out);
-    writeChar('\n', out);
 
-    auto chosen = readModelChoice(
-        models, shown, current.empty() ? String("Model, by number or by name: ") : fmt::format("Model, by number or by name [{}]: ", current));
-    if (!chosen || chosen->empty())
+    const auto chosen = chooseAmongModels(models, current);
+    if (!chosen)
         return {};
-    return chosen;
+    return models[*chosen];
 }
 
 void AIProviderSetup::sortModelsByVersion(ModelList & models)
@@ -752,19 +698,17 @@ void AIProviderSetup::keepModelsWithNamePart(ModelList & models, std::string_vie
     std::erase_if(models, [&](const String & model) { return std::ranges::search(model, name_part, same_letter).empty(); });
 }
 
-std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & provider_title)
+std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & provider_title, std::string_view keys_url)
 {
-    writeChar('\n', out);
-    out.next();
+    /// The menu, where the address was shown, is not on the screen anymore.
+    writeString(fmt::format("\nA key is created at {}\n\n", keys_url), out);
 
-    /// Read from the terminal, with the echo turned off.
-    char buffer[4096] = {};
-    const String prompt = fmt::format("{} API key (what you type or paste is not shown): ", provider_title);
-    const char * typed = readpassphrase(prompt.c_str(), buffer, sizeof(buffer), 0);
+    /// The key is not shown: a bullet is echoed for every character of it.
+    const auto typed = readSecretInTerminal(terminal_fd, out, fmt::format("{} API key: ", provider_title));
     if (!typed)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read the key: there is no terminal to read it from");
+        return {};
 
-    const String key(trimWhitespace(typed));
+    const String key(trimWhitespace(*typed));
     if (key.empty())
     {
         writeString("No key was entered.\n", out);

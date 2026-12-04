@@ -20,6 +20,7 @@
 #
 # The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
 # names that no real provider uses, so that the default model of the client is never among them.
+import fcntl
 import json
 import os
 import pty
@@ -29,6 +30,8 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
+import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -58,11 +61,32 @@ TOOL_QUESTION = "which databases are there"
 # What the client prints before it uses a credential that it found in the environment.
 CONFIRMATION = "Do you want to continue? [Y/n]"
 
-CHOICE_PROMPT = "Your choice [0]:"
+# The last line of a menu, and of a menu that is narrowed down by what is typed.
+MENU_HINT = "Enter to choose, Esc to cancel"
+SEARCH_HINT = "Esc to clear the search"
+
+# What erases the previous drawing of a menu: the start of every drawing.
+ERASE = "\x1b[J"
+
+POINTER = "❯"
+
+ENTER = "\r"
+ESC = "\x1b"
+CTRL_C = "\x03"
+BACKSPACE = "\x7f"
+DOWN = "\x1b[B"
+PAGE_UP = "\x1b[5~"
+PAGE_DOWN = "\x1b[6~"
+HOME = "\x1b[H"
+END = "\x1b[F"
+
+# The size of the terminal: wide enough for no line to be cut, whatever the length of the path of
+# the temporary directory, and tall enough for a menu to show as many lines as it ever does.
+TERMINAL_ROWS = 50
+TERMINAL_COLUMNS = 400
 
 # The client writes a line in pieces, so what is printed from a line is waited for to its end.
 ANSWER_LINE = re.compile(re.escape(ANSWER) + r"[\w.-]+[^\n]*\n")
-MODEL_PROMPT = re.compile(r"Model, by number or by name[^\n]*: ")
 REMEMBER_QUESTION = re.compile(r"Remember this model[^\n]*\[Y/n\] ")
 SAVED = re.compile(r"It is saved in[^\n]*\n")
 NOT_SAVED = re.compile(r"It is used until[^\n]*\n")
@@ -80,6 +104,10 @@ ANTHROPIC_MODELS = ["opus-9", "haiku-9"]
 
 # Under this prefix the mock has no list of models and answers with any model.
 NO_LIST = "/nolist"
+
+# Under this prefix it has more models than a menu shows at once, and answers with any model.
+MANY = "/many"
+MANY_MODELS = [f"model-{number:02}" for number in range(1, 26)]
 
 requests = []
 
@@ -130,7 +158,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append({"method": "GET", "path": self.path, "model": None})
 
-        if self.path.startswith(NO_LIST) or not self.path.startswith("/v1/models"):
+        if self.path.startswith(MANY + "/v1/models"):
+            self.reply(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"id": model, "object": "model", "created": 1, "owned_by": "mock"} for model in MANY_MODELS],
+                },
+            )
+        elif self.path.startswith(NO_LIST) or not self.path.startswith("/v1/models"):
             self.reply(404, {"error": {"message": "There is no such page", "type": "invalid_request_error"}})
         elif self.headers.get("anthropic-version"):
             first = "after_id=" not in self.path
@@ -170,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
         # The question is the last item until the result of the tool call follows it.
         call_tool = bool(items) and items[-1].get("role") == "user" and TOOL_QUESTION in json.dumps(items[-1])
 
-        known = model in (ANTHROPIC_MODELS if anthropic else OPENAI_MODELS) or self.path.startswith(NO_LIST)
+        known = model in (ANTHROPIC_MODELS if anthropic else OPENAI_MODELS) or self.path.startswith((NO_LIST, MANY))
         if not known:
             # Nothing else is asked for without being chosen from the list first.
             default_model = model
@@ -301,6 +337,8 @@ class Session:
         self.home = home or os.path.join(WORK_DIR, name)
         self.saved_path = os.path.join(self.home, "xdg", "clickhouse", "ai.xml")
         self.output = ""
+        # What the last `expect` read, with the terminal sequences in it.
+        self.last_read = ""
         # Set when the pseudo-terminal reaches end of file: the client is gone. Every later read
         # then returns at once, so without noticing it the test would report every expectation
         # as unmet and say nothing about the client having died.
@@ -318,6 +356,9 @@ class Session:
         self.child_pid, self.master = pty.fork()
         if self.child_pid == 0:
             os.environ["TERM"] = "xterm"
+            # The locale of a terminal that shows the characters the menus are drawn with.
+            os.environ["LC_ALL"] = "C.UTF-8"
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", TERMINAL_ROWS, TERMINAL_COLUMNS, 0, 0))
             # Only what the case sets: a credential of the machine that runs the test would be
             # picked up as a provider, and a provider saved there would be too.
             for variable in [
@@ -339,13 +380,24 @@ class Session:
         self.debug_log_fd = open(DEBUG_LOG, "a")
         self.expect(":)")
 
-    def expect(self, *markers):
+    def expect(self, *markers, after=None):
         """Read until one of the markers shows up, and return what was read since the last call
-        as the user reads it. A marker that does not show up is reported, so it is seen in the
-        diff of the failure."""
+        as the user reads it. With `after`, a marker counts only past that text: a drawing of a
+        menu is told from the ones before it this way. A marker that does not show up is
+        reported, so it is seen in the diff of the failure."""
         start = len(self.output)
         deadline = time.time() + TIMEOUT_SECONDS
-        while not any(seen(marker, screen(self.output[start:])) for marker in markers):
+
+        def found():
+            text = screen(self.output[start:])
+            if after is not None:
+                position = text.find(after)
+                if position < 0:
+                    return False
+                text = text[position:]
+            return any(seen(marker, text) for marker in markers)
+
+        while not found():
             if self.client_gone or time.time() >= deadline:
                 names = [marker.pattern if isinstance(marker, re.Pattern) else marker for marker in markers]
                 show(f"  NOT SEEN: {' / '.join(names)}")
@@ -363,10 +415,43 @@ class Session:
             self.debug_log_fd.write(repr(chunk) + "\n")
             self.debug_log_fd.flush()
             self.output += chunk.decode(errors="replace")
-        return screen(self.output[start:])
+        self.last_read = self.output[start:]
+        return screen(self.last_read)
 
     def send(self, text):
         os.write(self.master, text.encode() + b"\n")
+
+    def press(self, keys):
+        os.write(self.master, keys.encode())
+
+    def menu(self):
+        """The menu that the last `expect` waited for, as it was drawn last: the lines of its
+        items, without the mark of the selected one, and the selected item."""
+        drawing = screen(self.last_read[self.last_read.rfind(ERASE) + len(ERASE) :])
+        items = []
+        selected = None
+        for line in drawing.splitlines():
+            if not line.strip():
+                break
+            if line.startswith(POINTER + " "):
+                selected = line[2:].rstrip()
+            items.append(line[2:].rstrip())
+        return items, selected
+
+    def show_menu(self):
+        items, selected = self.menu()
+        for item in items:
+            show(f"  offered: {item}{'  <- selected' if item == selected else ''}")
+        return items
+
+    def choose(self, items, label):
+        """Move the selection from the first item down to the one with the label, and take it."""
+        for index, item in enumerate(items):
+            if label in item:
+                self.press(DOWN * index + ENTER)
+                return
+        show(f"  NOT OFFERED: {label}")
+        self.press(CTRL_C)
 
     def ask(self, confirm=False):
         """Ask a question and return what the client printed up to the answer or to the choice
@@ -375,7 +460,7 @@ class Session:
         if confirm:
             self.expect(CONFIRMATION)
             self.send("y")
-        return self.expect(ANSWER_LINE, MODEL_PROMPT, CHOICE_PROMPT)
+        return self.expect(ANSWER_LINE, MENU_HINT)
 
     def saved(self):
         """What the file of the saved provider holds, or how it is absent."""
@@ -437,13 +522,6 @@ def show_lines(label, marker, text):
         show(f"  {label}: {line}")
 
 
-def show_models(text):
-    """The numbered entries of the list of models."""
-    for line in text.splitlines():
-        if re.match(r"^\s*[1-9]\d*\. \S", line) or line.strip().startswith("... and"):
-            show(f"  offered: {line.strip()}")
-
-
 def show_answer(text):
     answers = re.findall(re.escape(ANSWER) + r"[\w.-]+", text)
     show(f"  answered by: {answers[-1].removeprefix(ANSWER) if answers else 'nobody'}")
@@ -459,10 +537,11 @@ def unavailable_default_model(base, url):
         show(f"  error of the provider shown: {'yes' if 'AI agent error' in text and 'model_not_found' in text else 'no'}")
         show_lines("reason", "is not available with this credential", text)
         show_lines("header", "The models to choose from", text)
-        show_models(text)
-        show_lines("prompt", MODEL_PROMPT, text)
+        show_lines("keys", MENU_HINT, text)
+        # The model in use is not among the models, so the menu opens at the first one.
+        items = session.show_menu()
 
-        session.send("4")
+        session.choose(items, "luna-1")
         text = session.expect(REMEMBER_QUESTION)
         show_lines("uses", "The AI agent uses", text)
         show_lines("question", REMEMBER_QUESTION, text)
@@ -482,7 +561,7 @@ def unavailable_default_model(base, url):
     session = Session("unavailable_default_model_next_session", base, home=session.home, environment=environment)
     try:
         text = session.ask(confirm=True)
-        show(f"  offered a choice: {'yes' if seen(MODEL_PROMPT, text) else 'no'}")
+        show(f"  offered a choice: {'yes' if MENU_HINT in text else 'no'}")
         show_answer(text)
         session.show_requests()
 
@@ -501,9 +580,33 @@ def model_by_name(base, url):
     try:
         # Several models have the text in their names: the choice is among them.
         session.send("? model LUNA")
-        text = session.expect(MODEL_PROMPT)
-        show_models(text)
-        session.send("luna-1")
+        session.expect(MENU_HINT)
+        session.show_menu()
+
+        # What is typed narrows the menu down further, whatever the case of the letters.
+        session.press("NA-1")
+        text = session.expect(SEARCH_HINT, after="Search: NA-1")
+        show_lines("typed", "Search: NA-1", text)
+        session.show_menu()
+
+        # Esc gives up what is typed, and the menu is as it was.
+        session.press(ESC)
+        session.expect(MENU_HINT)
+        session.show_menu()
+
+        # Enter takes the selected one of what is left.
+        session.press("2-2" + ENTER)
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show(f"  saved: {session.saved()}")
+
+        # Nothing has what is typed: there is nothing for Enter to take, until it is erased.
+        session.send("? model LUNA")
+        session.expect(MENU_HINT)
+        session.press("x")
+        text = session.expect(SEARCH_HINT, after="Search: x")
+        show_lines("nothing found", "Nothing matches", text)
+        session.press(ENTER + BACKSPACE + DOWN + ENTER)
         text = session.expect(SAVED, NOT_SAVED)
         show_lines("uses", "The AI agent uses", text)
         show(f"  saved: {session.saved()}")
@@ -524,12 +627,18 @@ def model_by_name(base, url):
         text = session.expect(no_such_model)
         show_lines("no such model", no_such_model, text)
 
-        # An empty answer keeps the model, which is marked in the list.
+        # The menu opens at the model in use, which is marked, so Enter keeps it.
         session.send("? model")
-        text = session.expect(MODEL_PROMPT)
-        show_models(text)
-        show_lines("prompt", MODEL_PROMPT, text)
-        session.send("")
+        session.expect(MENU_HINT)
+        session.show_menu()
+        session.press(ENTER)
+        text = session.expect("The model is not changed.")
+        show(f"  kept: {'yes' if 'The model is not changed.' in text else 'no'}")
+
+        # Giving the menu up keeps the model as well.
+        session.send("? model")
+        session.expect(MENU_HINT)
+        session.press(DOWN + CTRL_C)
         text = session.expect("The model is not changed.")
         show(f"  kept: {'yes' if 'The model is not changed.' in text else 'no'}")
 
@@ -553,6 +662,62 @@ def model_of_configured_provider(base, url):
         show_answer(session.ask())
         session.show_requests()
         show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+
+def many_models(base, url):
+    """A menu shows ten models at once, and says how many more there are above and below."""
+    session = Session(
+        "many_models",
+        base,
+        configuration={"provider": "openai", "api_key": "configured-key", "base_url": url + MANY, "model": "model-13"},
+    )
+
+    def show_window(label):
+        items, selected = session.menu()
+        show(f"  {label}: {items[0]} .. {items[-1]}, {len(items)} lines, selected {selected}")
+
+    try:
+        # The menu opens at the model in use, scrolled so that it is on the screen.
+        session.send("? model")
+        session.expect(MENU_HINT)
+        show_window("opened")
+
+        # Each drawing is waited for by the line of its selected model.
+        session.press(END)
+        session.expect(MENU_HINT, after=POINTER + " model-25")
+        show_window("End")
+
+        # From the last model, Down goes around to the first.
+        session.press(DOWN)
+        session.expect(MENU_HINT, after=POINTER + " model-01")
+        show_window("Down")
+
+        session.press(PAGE_DOWN)
+        session.expect(MENU_HINT, after=POINTER + " model-11")
+        show_window("Page Down")
+
+        session.press(PAGE_DOWN + DOWN)
+        session.expect(MENU_HINT, after=POINTER + " model-22")
+        show_window("Page Down, Down")
+
+        session.press(PAGE_UP)
+        session.expect(MENU_HINT, after=POINTER + " model-12")
+        show_window("Page Up")
+
+        session.press(HOME)
+        session.expect(MENU_HINT, after=POINTER + " model-01")
+        show_window("Home")
+
+        # What is typed narrows the menu down to what fits on the screen.
+        session.press("-2")
+        session.expect(SEARCH_HINT, after="Search: -2")
+        show_window("typed")
+
+        session.press(DOWN + DOWN + ENTER)
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
     finally:
         session.close()
 
@@ -657,8 +822,8 @@ def logout_after_the_saved_file_is_gone(base, url):
 
         # Nothing is configured now, so the question leads to the setup, not to the provider.
         text = session.ask()
-        show(f"  setup offered: {'yes' if CHOICE_PROMPT in text else 'no'}")
-        session.send("0")
+        show(f"  setup offered: {'yes' if MENU_HINT in text else 'no'}")
+        session.press(CTRL_C)
         session.expect("No AI provider was chosen")
         show(f"  requests after logout: {len(requests)}")
     finally:
@@ -680,6 +845,7 @@ def main():
         unavailable_default_model(base, url)
         model_by_name(base, url)
         model_of_configured_provider(base, url)
+        many_models(base, url)
         models_are_not_listed(base, url)
         api_of_openai(base, url)
         tool_call_over_the_responses_api(base, url)
