@@ -26,6 +26,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/logger_useful.h>
@@ -99,7 +100,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
-    extern const int BAD_ARGUMENTS;
 }
 
 
@@ -252,19 +252,16 @@ ProcessList::EntryPtr ProcessList::insert(
         String query_resource_name = workload_entity_storage->getQueryResourceName();
         if (!query_resource_name.empty())
         {
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name))
+            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
                 query_slot = std::make_unique<QuerySlot>(link, admission_deadline);
         }
         String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name))
+            // The same for a resource being recreated: run without a reservation
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
-                // The link must point to a space-shared resource; fail loudly instead of dereferencing null.
-                if (!link.allocation_queue)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Resource '{}' configured for memory reservation is not a `MEMORY RESERVATION` resource",
-                        memory_reservation_resource_name);
                 memory_reservation = std::make_unique<MemoryReservation>(
                     link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
             }

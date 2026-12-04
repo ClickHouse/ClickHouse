@@ -381,6 +381,43 @@ TEST(SchedulerWorkloadResourceManager, Smoke)
     }
 }
 
+// Requests from several threads of one query pass through every `scheduler` algorithm of a leaf, switched
+// by `CREATE OR REPLACE WORKLOAD`. The real cost differs from the estimate, so `finish` corrects the query state.
+TEST(SchedulerWorkloadResourceManager, SchedulerAlgorithms)
+{
+    constexpr size_t threads = 4;
+    constexpr size_t requests_per_thread = 1000;
+
+    ResourceTest t;
+    t.query("CREATE RESOURCE res1 (WRITE DISK disk, READ DISK disk)");
+    t.query("CREATE WORKLOAD all");
+
+    for (const char * scheduler : {"fair", "las", "priority", "fifo"})
+    {
+        t.query(fmt::format("CREATE OR REPLACE WORKLOAD all SETTINGS scheduler = '{}'", scheduler));
+        ClassifierPtr classifier = t.manager->acquire("all");
+        ResourceLink link = classifier->get("res1");
+        EXPECT_EQ(dynamic_cast<RequestQueue &>(*link.queue).getScheduler(), parseSchedulerAlgorithm(scheduler));
+        std::atomic<size_t> finished{0};
+        /// Joins the workers before the state they use is destroyed, also if scheduling one of them throws.
+        SCOPE_EXIT({ t.wait(); });
+        for (size_t thread = 0; thread < threads; ++thread)
+        {
+            t.async([&]
+            {
+                for (size_t i = 0; i < requests_per_thread; ++i)
+                {
+                    ResourceGuard guard(ResourceGuard::Metrics::getIOWrite(), link, 1 + i % 3);
+                    guard.unlock(2);
+                    ++finished;
+                }
+            });
+        }
+        t.wait();
+        EXPECT_EQ(finished, threads * requests_per_thread);
+    }
+}
+
 // Multiple root workloads (workloads created without a parent): each becomes a child of the
 // resource's implicit anonymous root workload, so several SQL roots coexist and are scheduled
 // among each other.
@@ -2740,6 +2777,97 @@ TEST(SchedulerWorkloadResourceManager, WorkloadNamedLikeInternalNodeMemoryReserv
     t.query("DROP WORKLOAD p2_fair");
     for (const String & workload : {"p1_fair", "b", "c", "d"})
         allocate(workload);
+}
+
+// A query keeps its classifier while a resource it uses is dropped and recreated with another cost unit.
+// The classifier must not hand out the old link: the consumers of the new resource expect the new unit.
+TEST(SchedulerWorkloadResourceManager, RecreateResourceMemoryToIO)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE r (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = '1Ti'");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    EXPECT_NE(c->get("r").allocation_queue, nullptr);
+    EXPECT_EQ(c->get("r").unit, CostUnit::MemoryByte);
+
+    t.query("DROP RESOURCE r");
+    t.query("CREATE RESOURCE r (READ DISK d, WRITE DISK d)");
+
+    EXPECT_FALSE(c->has("r"));
+    ResourceLink link = c->get("r");
+    EXPECT_FALSE(link);
+    {
+        ResourceGuard guard(ResourceGuard::Metrics::getIORead(), link);
+        guard.consume(1);
+    }
+
+    ClassifierPtr c_new = t.manager->acquire("all");
+    EXPECT_NE(c_new->get("r").queue, nullptr);
+    EXPECT_EQ(c_new->get("r").unit, CostUnit::IOByte);
+    ResourceGuard guard(ResourceGuard::Metrics::getIORead(), c_new->get("r"));
+}
+
+// Consumers check the cost unit of a link: a time-shared link of another unit (e.g. `QUERY` used for IO) must not be scheduled
+TEST(SchedulerWorkloadResourceManager, LinkCarriesCostUnit)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE io (READ DISK d, WRITE DISK d)");
+    t.query("CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)");
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    EXPECT_EQ(c->get("io").unit, CostUnit::IOByte);
+    EXPECT_EQ(c->get("cpu").unit, CostUnit::CPUNanosecond);
+    EXPECT_EQ(c->get("query").unit, CostUnit::QuerySlot);
+    EXPECT_EQ(c->get("memory").unit, CostUnit::MemoryByte);
+    EXPECT_FALSE(c->get("unknown").unit.has_value());
+}
+
+TEST(SchedulerWorkloadResourceManager, RecreateResourceIOToMemory)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE r (READ DISK d, WRITE DISK d)");
+    t.query("CREATE WORKLOAD all SETTINGS max_io_requests = 1");
+
+    ClassifierSettings settings;
+    settings.throw_on_unknown_workload = true;
+    ClassifierPtr c = t.manager->acquire("all", settings);
+    EXPECT_NE(c->get("r").queue, nullptr);
+
+    // A request granted before the drop is finished on the old resource
+    std::optional<ResourceGuard> in_flight;
+    in_flight.emplace(ResourceGuard::Metrics::getIORead(), c->get("r"));
+
+    t.query("DROP RESOURCE r");
+    t.query("CREATE RESOURCE r (MEMORY RESERVATION)");
+
+    // Unlimited, not an error: the workload existed when the classifier was acquired
+    ResourceLink link;
+    EXPECT_NO_THROW(link = c->get("r"));
+    EXPECT_FALSE(link);
+    in_flight.reset();
+
+    ClassifierPtr c_new = t.manager->acquire("all", settings);
+    EXPECT_NE(c_new->get("r").allocation_queue, nullptr);
+}
+
+// A link to a space-shared resource is not scheduled by `ResourceGuard`, which needs a time-shared queue
+TEST(SchedulerWorkloadResourceManager, ResourceGuardIgnoresSpaceSharedLink)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = '1Ti'");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceGuard guard(ResourceGuard::Metrics::getIORead(), c->get("memory"));
+    EXPECT_FALSE(guard.link);
 }
 
 // Multiple root workloads on a space-shared resource (MEMORY RESERVATION). Each parentless workload
