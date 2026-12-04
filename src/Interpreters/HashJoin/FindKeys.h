@@ -9,6 +9,11 @@
 #include <utility>
 #include <vector>
 
+namespace DB::ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
+
 /// The key search of the hash join probe: `PrefetchingLookup`, `DictionaryLookup`, and `findKeys`, which writes what any lookup
 /// method finds.
 namespace DB::JoinProbe
