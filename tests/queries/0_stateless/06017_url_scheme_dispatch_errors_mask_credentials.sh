@@ -9,6 +9,17 @@ nc_az="${CLICKHOUSE_TEST_UNIQUE_NAME}_az"
 nc_az_host="${CLICKHOUSE_TEST_UNIQUE_NAME}_az_host"
 nc_abfss="${CLICKHOUSE_TEST_UNIQUE_NAME}_abfss"
 
+function cleanup()
+{
+    $CLICKHOUSE_CLIENT -q "
+        DROP NAMED COLLECTION IF EXISTS $nc_s3;
+        DROP NAMED COLLECTION IF EXISTS $nc_az;
+        DROP NAMED COLLECTION IF EXISTS $nc_az_host;
+        DROP NAMED COLLECTION IF EXISTS $nc_abfss;
+    "
+}
+trap cleanup EXIT
+
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION $nc_s3 AS url = 's3://user:c06017password@bucket/data.csv?X-Amz-Signature=c06017signature' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
     CREATE NAMED COLLECTION $nc_az AS url = 'az://account.blob.core.windows.net/?sv=1&sig=c06017signature' NOT OVERRIDABLE, format = 'CSV', structure = 'x UInt8';
@@ -27,10 +38,3 @@ CREATE TABLE t_06017 (x UInt8) ENGINE = URL($nc_az)
 SELECT * FROM url($nc_az_host)
 SELECT * FROM url($nc_abfss)
 QUERIES
-
-$CLICKHOUSE_CLIENT -q "
-    DROP NAMED COLLECTION $nc_s3;
-    DROP NAMED COLLECTION $nc_az;
-    DROP NAMED COLLECTION $nc_az_host;
-    DROP NAMED COLLECTION $nc_abfss;
-"
