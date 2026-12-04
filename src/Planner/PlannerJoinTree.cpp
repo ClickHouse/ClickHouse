@@ -1875,14 +1875,16 @@ void checkParallelReplicasImplementationOfSubqueries(const QueryTreeNodePtr & no
     /// Query-based and plan-based parallel replicas cannot be mixed in one query: the subtree planned for
     /// the other one reads without parallel replicas. Any subquery (table expression, `IN` set, CTE,
     /// correlated subquery) has its own context, so it can set a different `parallel_replicas_plan_based`.
-    /// A (sub)query with parallel replicas disabled is skipped: the setting has no effect there.
+    /// A (sub)query with parallel replicas disabled is skipped: the setting has no effect there. So is a query that cannot
+    /// read with parallel replicas at all (`max_parallel_replicas = 1` with `parallel_replicas_prefer_local_replica`, or no
+    /// `cluster_for_parallel_replicas`).
     auto parallel_replicas_enabled = [](const Settings & settings)
     {
         return settings[Setting::allow_experimental_parallel_reading_from_replicas] || settings[Setting::automatic_parallel_replicas_mode];
     };
 
     const auto & settings = query_context->getSettingsRef();
-    if (!parallel_replicas_enabled(settings))
+    if (!parallel_replicas_enabled(settings) || !query_context->mayUseTaskBasedParallelReplicas())
         return;
     if (query_context->getClientInfo().collaborate_with_initiator)
         return;
