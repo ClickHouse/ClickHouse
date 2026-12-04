@@ -7,6 +7,8 @@
 #include <Poco/Net/StreamSocket.h>
 
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <thread>
 
 using namespace DB::Kafka;
@@ -332,6 +334,80 @@ TEST(KafkaClientTCPTransport, AnAddressThatAcceptsTheConnectionIsKeptOnlyWhenThe
     }
     EXPECT_EQ(acceptAll(first), 1u);
     EXPECT_EQ(acceptAll(second), 0u);
+}
+
+namespace
+{
+
+/// A transport whose name resolution is in the hands of the test.
+class TransportWithResolution : public TCPTransport
+{
+public:
+    using TCPTransport::TCPTransport;
+
+    std::function<std::vector<Poco::Net::SocketAddress>()> resolution;
+    size_t resolutions = 0;
+
+protected:
+    std::vector<Poco::Net::SocketAddress> resolve(const String &, UInt16) override
+    {
+        ++resolutions;
+        return resolution();
+    }
+};
+
+}
+
+TEST(KafkaClientTCPTransport, AWakeupDuringTheResolutionOfTheNameInterruptsTheConnect)
+{
+    /// The address accepts connections, so without the wakeup the connect succeeds.
+    auto server = makeServer();
+    const auto address = server.address();
+
+    auto wakeup = std::make_shared<WakeupSource>();
+    TransportWithResolution transport(wakeup);
+    transport.resolution = [&]
+    {
+        /// What `Client::wakeup` does from another thread while the resolver waits for a name server.
+        wakeup->wakeup();
+        return std::vector<Poco::Net::SocketAddress>{address};
+    };
+
+    try
+    {
+        transport.connect("broker", address.port(), Deadline::after(5s));
+        FAIL() << "expected throw";
+    }
+    catch (const DB::Kafka::Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Wakeup) << e.message();
+    }
+    EXPECT_FALSE(transport.isOpen());
+
+    /// The wakeup is one-shot: the next connect is not interrupted by it.
+    transport.resolution = [&] { return std::vector<Poco::Net::SocketAddress>{address}; };
+    transport.connect("broker", address.port(), Deadline::after(5s));
+    EXPECT_TRUE(transport.isOpen());
+    EXPECT_EQ(transport.resolutions, 2u);
+}
+
+TEST(KafkaClientTCPTransport, TheNameIsNotResolvedAfterTheDeadline)
+{
+    /// A caller that goes through the brokers of its list after the deadline must not wait for the
+    /// resolver once more for every one of them.
+    TransportWithResolution transport(nullptr);
+    transport.resolution = [] { return std::vector<Poco::Net::SocketAddress>{}; };
+
+    try
+    {
+        transport.connect("broker", 9092, Deadline::after(0ms));
+        FAIL() << "expected throw";
+    }
+    catch (const DB::Kafka::Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+    }
+    EXPECT_EQ(transport.resolutions, 0u);
 }
 
 TEST(KafkaClientTCPTransport, AnAddressThatRefusesTheConnectionIsSkippedAtOnce)

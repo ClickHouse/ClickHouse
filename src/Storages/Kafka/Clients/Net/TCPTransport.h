@@ -62,6 +62,10 @@ public:
     [[nodiscard]] int getPollFD() const override { return isOpen() ? sockFd() : -1; }
 
 protected:
+    /// The addresses of a host name, from `DNSResolver`. The tests replace it: the resolution of a name that
+    /// is not in the cache is a call of the system resolver, which nothing interrupts.
+    virtual std::vector<Poco::Net::SocketAddress> resolve(const String & host, UInt16 port);
+
     /// Connects to the first of the addresses that accepts the connection, starting with the one that the
     /// rotation says. An address that refuses the connection is skipped at once; an address that does not
     /// answer takes the rest of the time, and the next attempt starts after it. `endpoint` names the

@@ -105,22 +105,49 @@ void TCPTransport::waitReady(short events, const Deadline & deadline, const char
     }
 }
 
+std::vector<Poco::Net::SocketAddress> TCPTransport::resolve(const String & host, UInt16 port)
+{
+    return DB::DNSResolver::instance().resolveAddressList(host, port);
+}
+
 void TCPTransport::connect(const String & host, UInt16 port, const Deadline & deadline)
 {
     close();
 
-    /// NOTE: name resolution blocks without a deadline (getaddrinfo underneath).
-    /// Acceptable for v1; DNSResolver at least caches the results, so repeated
-    /// reconnects do not pay for it.
+    /// The name is resolved by `DNSResolver`, as everywhere in the server. An address, and a name that is
+    /// in its cache (the cache is refreshed in the background), are answered at once. A name that is not
+    /// there is a call of the system resolver, which neither the deadline nor a wakeup interrupts: with
+    /// a name server that does not answer it takes as long as the resolver is configured to wait
+    /// (`timeout` in `resolv.conf`, 5 seconds by default). A resolution within a deadline has to run in
+    /// another thread, and it belongs to `DNSResolver`, for every client that connects by a name:
+    /// https://github.com/ClickHouse/ClickHouse/issues/137322
+    ///
+    /// What is done here is that one operation waits for one resolution at most: no resolution is started
+    /// after the deadline (the caller goes through the brokers of its list, and every one of them would
+    /// wait for the resolver again), and a wakeup that comes during the resolution is not lost.
+    const UInt64 start_generation = wakeup_source ? wakeup_source->getGeneration() : 0;
+    if (deadline.expired())
+        throw Exception(ErrorKind::Timeout, "Connect to {}:{} timed out before the resolution of the name", host, port);
+
     std::vector<Poco::Net::SocketAddress> addresses;
+    std::optional<String> resolution_error;
     try
     {
-        addresses = DB::DNSResolver::instance().resolveAddressList(host, port);
+        addresses = resolve(host, port);
     }
     catch (const Poco::Exception & e)
     {
-        throw Exception(ErrorKind::Connection, "Cannot resolve {}:{}: {}", host, port, e.displayText());
+        resolution_error = e.displayText();
     }
+
+    /// `waitReady` looks only at the wakeups that come after it has started.
+    if (wakeup_source && wakeup_source->getGeneration() != start_generation)
+    {
+        wakeup_source->drain();
+        throw Exception(ErrorKind::Wakeup, "Connect interrupted by wakeup()");
+    }
+    if (resolution_error)
+        throw Exception(ErrorKind::Connection, "Cannot resolve {}:{}: {}", host, port, *resolution_error);
 
     connectToAny(addresses, fmt::format("{}:{}", host, port), deadline);
 }
