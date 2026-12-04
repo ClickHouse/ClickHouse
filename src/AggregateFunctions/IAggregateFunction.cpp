@@ -15,6 +15,7 @@ namespace ErrorCodes
 extern const int NOT_IMPLEMENTED;
 extern const int ARGUMENT_OUT_OF_BOUND;
 extern const int FAULT_INJECTED;
+extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -158,11 +159,6 @@ bool IAggregateFunction::haveSameStateRepresentationImpl(const IAggregateFunctio
     return getStateType()->equals(*rhs.getStateType());
 }
 
-bool IAggregateFunction::haveSameDefinition(const IAggregateFunction & rhs) const
-{
-    return assert_cast<const DataTypeAggregateFunction &>(*getStateType()).equalsIgnoringVariant(*rhs.getStateType());
-}
-
 void IAggregateFunction::parallelizeMergePrepare(
     AggregateDataPtrs & /*places*/, ThreadPool & /*thread_pool*/, std::atomic<bool> & /*is_cancelled*/) const
 {
@@ -179,19 +175,6 @@ char * IAggregateFunction::serializeToMemory(ConstAggregateDataPtr __restrict, c
 void IAggregateFunction::setSumAndCount(AggregateDataPtr __restrict /*place*/, const Field & /*sum*/, UInt64 /*count*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method setSumAndCount is not implemented for {}", getName());
-}
-
-void IAggregateFunction::mergeStateFromDifferentVariant(
-    AggregateDataPtr __restrict /*place*/, const IAggregateFunction & rhs, ConstAggregateDataPtr /*rhs_place*/, Arena * /*arena*/) const
-{
-    throw Exception(
-        ErrorCodes::NOT_IMPLEMENTED,
-        "mergeStateFromDifferentVariant() is not implemented for aggregate function '{}' ({} state variant). "
-        "Cannot merge state produced by '{}' ({} state variant)",
-        getName(),
-        toString(getStateVariant()),
-        rhs.getName(),
-        toString(rhs.getStateVariant()));
 }
 
 void IAggregateFunction::mergeImpl(
@@ -329,6 +312,19 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addBatchSinglePlace(from, to, place, &values, arena, -1);
     if (num_defaults > 0)
         addManyDefaults(place, &values, num_defaults, arena);
+}
+
+void IAggregateFunction::addBatchLookupTable8(
+    size_t /* row_begin */,
+    size_t /* row_end */,
+    AggregateDataPtr * /* places */,
+    size_t /* place_offset */,
+    std::function<void(AggregateDataPtr &)> /* init */,
+    const UInt8 * /* key */,
+    const IColumn ** /* columns */,
+    Arena * /* arena */) const
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate function {} has no method `addBatchLookupTable8`", getName());
 }
 
 void IAggregateFunction::predictValues(

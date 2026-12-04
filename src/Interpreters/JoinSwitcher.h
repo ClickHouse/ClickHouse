@@ -90,10 +90,10 @@ public:
         return join->hasDelayedBlocks();
     }
 
-    /// May switch to PartialMergeJoin at runtime, which re-sorts left blocks by the join key.
-    /// The read-in-order decision is made at plan time (before any switch), so we must be
-    /// conservative and never claim to preserve the left stream order. See issue #110662.
-    bool preservesLeftBlockOrder() const override { return false; }
+    /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
+    bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
+    bool canPreserveLeftBlockOrder() const override;
+    void keepLeftPipelineInOrder() override;
 
     void onBuildPhaseFinish() override;
 
@@ -109,6 +109,7 @@ private:
     JoinPtr join;
     SizeLimits limits;
     bool switched;
+    bool keep_left_block_order = false;
     mutable std::mutex switch_mutex;
     std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;

@@ -99,6 +99,8 @@ protected:
     {
         ASTPtr create_database_query;
         String create_database_query_str;
+        /// The definition before `removeDiskOfBigLakeCatalogWithGoogleCredentials` removed its `disk`, if it did.
+        ASTPtr create_database_query_with_disk;
         bool is_predefined_database = false;
         DatabasePtr database;
         String metadata_path_in_backup;
