@@ -10,6 +10,7 @@
 #include <Common/Arena.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
 #include <Core/ProtocolDefines.h>
 #include <Formats/NativeReader.h>
 #include <Processors/Chunk.h>
@@ -1782,9 +1783,25 @@ void AggregatingTransform::work()
             /// non-trivial state.
             if (variants.aggregator && !params->aggregator.all_aggregates_has_trivial_destructor)
                 params->aggregator.destroyAllAggregateStates(variants);
-            variants.invalidate();
+            /// Free the hash table now: leaving it to the next `init` would release it under the tracker of the next
+            /// block's table.
+            variants.aggregator = nullptr;
+            variants.resetAfterStateOwnershipTransfer();
             variants.aggregates_pools = { std::make_shared<Arena>() };
             variants.aggregates_pool = variants.aggregates_pools.at(0).get();
+
+            /// The table's tracker still holds what the flushed block's table allocated: the arenas now owned by the
+            /// produced columns, and what was released above outside of its scope. The aggregator's tracker adds it
+            /// up and `executeOnBlock` reads it as the size of the live aggregation state, so without this every
+            /// following small block would look large and be converted to two-level. Move these bytes from the
+            /// aggregator's tracker to the query's one, where they really belong now, and start the next block's
+            /// table with a fresh tracker.
+            if (variants.memory_tracker)
+            {
+                if (auto * aggregator_tracker = variants.memory_tracker->getParent())
+                    variants.memory_tracker->reparent(aggregator_tracker->getParent());
+                variants.memory_tracker.reset();
+            }
 
             /// Each block is aggregated independently, so the `max_rows_to_group_by` limit must apply per block too.
             /// `checkLimits` latches `no_more_keys` to `true` once a block crosses the limit (with
