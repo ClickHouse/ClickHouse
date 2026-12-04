@@ -514,7 +514,7 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
         {
             checkNamedCollectionOverride(*collection, key, context);
             /// Marked before the value is written so the mark remembers the replaced stored value.
-            mutable_collection->markQueryOverridden(key);
+            markNamedCollectionQueryOverride(*mutable_collection, key);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});
         }
         collection = std::move(mutable_collection);
