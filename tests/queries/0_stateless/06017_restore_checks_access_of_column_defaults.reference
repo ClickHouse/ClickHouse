@@ -13,6 +13,8 @@ ACCESS_DENIED
 0
 t_plain AS plain_1
 1
+t_in_column AS in_column_1
+1
 --- with grants for columns
 t_join AS join_2
 ACCESS_DENIED

@@ -28,8 +28,9 @@ CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
 CREATE TABLE $db.t_in (id UInt64, v UInt8 DEFAULT id IN $db.ids) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids_mt (id UInt64, m UInt64 MATERIALIZED id + 1) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_in_mt (id UInt64, v UInt8 DEFAULT id IN $db.ids_mt) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_in_column (id UInt64, n Nested(v UInt64), v UInt8 DEFAULT id IN n.v) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
-BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -51,6 +52,8 @@ restore t_in in_1
 restore t_dict dict_2 "ON CLUSTER test_shard_localhost"
 # A function that the settings of the session disable is not an obstacle.
 restore t_plain plain_1
+# A name on the right side of `IN` that is a column of the table itself reads no table.
+restore t_in_column in_column_1
 
 # The columns that the function reads in an existing table are enough, as they are for `CREATE`.
 echo "--- with grants for columns"

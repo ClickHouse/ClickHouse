@@ -1232,8 +1232,18 @@ void checkAccessForNameInExpression(AccessType access_type, const ASTs & argumen
         checkAccessForTableInExpression(has_database ? qualified_name->database : String{}, has_database ? qualified_name->table : name, &arguments, context);
 }
 
+/// Whether a name is a column or a subcolumn of the table itself, which `IN` reads in preference to a table of this name.
+bool isColumnOfTable(const ASTCreateQuery & create, const String & name)
+{
+    ColumnsDescription columns;
+    for (const auto & child : create.columns_list->columns->children)
+        if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType() && !columns.has(column->name))
+            columns.add(ColumnDescription(column->name, DataTypeFactory::instance().get(column->getType())));
+    return columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name).has_value();
+}
+
 /// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
-void checkAccessForExpression(const ASTPtr & ast, const ContextPtr & context)
+void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create, const ContextPtr & context)
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
         throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Select query is not allowed in columns DEFAULT expression");
@@ -1269,8 +1279,10 @@ void checkAccessForExpression(const ASTPtr & ast, const ContextPtr & context)
                 /// `x IN table`. The name of the table can be an `ASTTableIdentifier`, which `as` does not match.
                 if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
                 {
+                    /// A name with one part gets the current database when the table is created, so it is not a column.
                     const auto & parts = identifier->name_parts;
-                    checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), nullptr, context);
+                    if (parts.size() < 2 || !isColumnOfTable(create, identifier->name()))
+                        checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), nullptr, context);
                 }
             }
         }
@@ -1286,7 +1298,7 @@ void checkAccessForExpression(const ASTPtr & ast, const ContextPtr & context)
     }
 
     for (const auto & child : ast->children)
-        checkAccessForExpression(child, context);
+        checkAccessForExpression(child, create, context);
 }
 
 }
@@ -1308,7 +1320,7 @@ void InterpreterCreateQuery::checkAccessForColumnDefaults(const ASTCreateQuery &
             ASTPtr default_expression = column->getDefaultExpression()->clone();
             if (!UserDefinedSQLFunctionFactory::instance().empty())
                 UserDefinedSQLFunctionVisitor::visit(default_expression, context_);
-            checkAccessForExpression(default_expression, context_);
+            checkAccessForExpression(default_expression, create, context_);
         }
         catch (Exception & e)
         {
