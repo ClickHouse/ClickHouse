@@ -683,7 +683,7 @@ StorageDistributed::StorageDistributed(
         bucket_map_watcher = std::make_unique<DistributedBucketMapWatcher>(getContext(), id_, bucket_map_path, bucket_map_buckets);
 
         /// The map is created by the query that creates the table, and not on server startup, to not depend on ZooKeeper there.
-        if (mode <= LoadingStrictnessLevel::SECONDARY_CREATE)
+        if (!expectsExistingState(mode))
             bucket_map_watcher->createIfNotExists(bucket_map_buckets, getCluster()->getShardsInfo().size());
     }
 
@@ -2591,7 +2591,7 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
 static void checkExperimentalDistributedSettings(const DistributedSettings & distributed_settings, const StorageFactory::Arguments & args)
 {
     if (!distributed_settings[DistributedSetting::bucket_map_zookeeper_path].value.empty()
-        && isFreshTableDefinition(args.mode, args.query.attach_short_syntax)
+        && isFreshDefinition(args.mode)
         && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_distributed_bucket_map])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The bucket map of `Distributed` tables is experimental. Set `allow_experimental_distributed_bucket_map` to enable it");
@@ -2610,7 +2610,7 @@ static void checkBucketMapSettingsAreInDefinition(DistributedSettings & distribu
         && (!distributed_settings[DistributedSetting::bucket_map_buckets].changed || in_definition("bucket_map_buckets")))
         return;
 
-    if (!isFreshTableDefinition(args.mode, args.query.attach_short_syntax))
+    if (!isFreshDefinition(args.mode))
     {
         distributed_settings[DistributedSetting::bucket_map_zookeeper_path] = "";
         distributed_settings[DistributedSetting::bucket_map_buckets] = 0;
