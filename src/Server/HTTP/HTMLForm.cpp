@@ -135,6 +135,15 @@ void HTMLForm::read(ReadBuffer & in)
 }
 
 
+void HTMLForm::setLimits(const Settings & settings)
+{
+    max_fields_number = settings[Setting::http_max_fields];
+    max_field_name_size = settings[Setting::http_max_field_name_size];
+    max_field_value_size = settings[Setting::http_max_field_value_size];
+    max_request_header_size = settings[Setting::http_max_request_header_size];
+}
+
+
 void HTMLForm::readQuery(ReadBuffer & in)
 {
     size_t fields = 0;

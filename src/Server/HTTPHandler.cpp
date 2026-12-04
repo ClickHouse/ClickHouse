@@ -2030,6 +2030,8 @@ std::string DynamicQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm 
     /// Support for "external data for query processing".
     /// Used in case of POST request with form-data, but it isn't expected to be deleted after that scope.
     ExternalTablesHandler handler(context, params);
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setLimits(context->getSettingsRef());
     params.load(request, body, handler);
 
     std::string full_query;
@@ -2185,6 +2187,8 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
 
 std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm & params, ContextMutablePtr context, ReadBuffer & body)
 {
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setLimits(context->getSettingsRef());
     bool body_fields_loaded = false;
 
     /// A handler may declare `_request_body` alongside form-bindable parameters. Form parsing consumes the
