@@ -3467,8 +3467,23 @@ static BlockIO executeQueryImpl(
                 out_ast->format(buf, enforce_strict_identifier_format_settings);
             }
 
-            if (const auto * inline_data_insert = getInsertAST(out_ast); inline_data_insert && inline_data_insert->data
-                && !inline_data_insert->select && istr && hasTranspiledInlineData(*inline_data_insert, context))
+            /// A transpiled `INSERT ... SELECT` does not read the request body either, unless it selects from `input`:
+            /// the body that would continue its SQL text (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
+            /// `+ 1`) is not part of the transpiled query, and must not be silently dropped.
+            const auto transpiled_insert_ignores_external_data = [&context](const ASTInsertQuery & insert)
+            {
+                if (insert.select)
+                {
+                    if (context->getTranspiledQuery().empty())
+                        return false;
+                    ASTPtr input_function;
+                    insert.tryFindInputFunction(input_function);
+                    return !input_function;
+                }
+                return insert.data && hasTranspiledInlineData(insert, context);
+            };
+            if (const auto * inline_data_insert = getInsertAST(out_ast);
+                inline_data_insert && istr && transpiled_insert_ignores_external_data(*inline_data_insert))
             {
                 /// The body cannot be inspected before the deferred HTTP 100 Continue response is sent
                 /// (that happens later, after the quota checks), so in that case rely on what the client

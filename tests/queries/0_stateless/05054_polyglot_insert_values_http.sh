@@ -46,6 +46,19 @@ ${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20cte%20AS%20MATERIALIZED
 echo "--- no insert when an HTTP body accompanies a materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---"
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 
+# An `INSERT ... SELECT` does not read the request body either: a body that continues the SQL text of
+# the URL query is not part of the transpiled query, so it is rejected instead of being silently dropped.
+${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20c%20AS%20(SELECT%201)%20INSERT%20INTO%20t%20SELECT%2010" --data-binary '+ 1' 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=INSERT%20INTO%20t%20SELECT%2010" --data-binary '+ 1' 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+echo "--- no insert when an HTTP body continues a polyglot INSERT SELECT (expect: 7 1) ---"
+$CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
+
+# ... while an `INSERT ... SELECT` from `input` reads the request body as its data.
+${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&input_format=CSV&query=INSERT%20INTO%20t%20SELECT%20x%20FROM%20input('x%20Int32')" --data-binary $'1\n2\n'
+echo "--- an HTTP polyglot INSERT SELECT FROM input() reads the body (expect: 10 3) ---"
+$CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE t DELETE WHERE x IN (1, 2) SETTINGS mutations_sync = 2"
+
 # ... while a bare `MATERIALIZED` not followed by a subquery is an ordinary alias name, and such a
 # query keeps the legacy behavior of continuing the URL query with the request body.
 echo "--- the request body continues a URL query with a bare materialized alias ---"
