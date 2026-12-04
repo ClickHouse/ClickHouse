@@ -3,7 +3,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeArray.h>
-#include <Core/AccurateComparison.h>
 #include <Columns/ColumnDecimal.h>
 #include <Core/callOnTypeIndex.h>
 #include <Core/DecimalFunctions.h>

@@ -7,7 +7,6 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <base/EnumReflection.h>
 #include <base/demangle.h>
 
 /// Include this last — see the reason inside

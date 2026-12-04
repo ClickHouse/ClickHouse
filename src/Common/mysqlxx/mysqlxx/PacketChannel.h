@@ -2,11 +2,10 @@
 
 #include <cstdint>
 #include <string_view>
+#include <boost/core/noncopyable.hpp>
 
-#include <boost/noncopyable.hpp>
 
 #include <Common/PODArray.h>
-#include <mysqlxx/Protocol.h>
 #include <mysqlxx/Transport.h>
 
 

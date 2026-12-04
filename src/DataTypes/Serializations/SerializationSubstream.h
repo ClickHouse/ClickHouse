@@ -6,7 +6,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <set>
 #include <vector>
 
 /// The parts of ISerialization that IDataType.h needs. ISerialization.h includes this header and keeps the

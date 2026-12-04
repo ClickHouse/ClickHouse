@@ -14,7 +14,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
