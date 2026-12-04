@@ -51,7 +51,6 @@
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
-#include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/TwoPhaseBuild.h>
@@ -129,8 +128,7 @@ size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cel
 {
     /// `HashTableGrowerWithPrecalculation::set` keeps a buffer at most half full and rounds its size up to a power of two.
     static constexpr size_t max_cells_per_key = 4;
-    /// A join that can spill sizes its tables in rounds and reads no reserve. For a join that has a threshold but cannot spill,
-    /// the reserve stays under half of the threshold.
+    /// A join that can spill sizes its tables in rounds and reads no reserve; one that cannot keeps it under half its threshold.
     static constexpr size_t budget_divisor = 2;
 
     if (!keys || !max_reserve_bytes)
@@ -689,7 +687,7 @@ bool HashJoin::canUseSetMaps() const
 }
 
 /// A set map holds no reference into a right block, so the blocks it was built from are not needed - but
-/// the algorithm wrapping this join may still take them back out, and then
+/// the algorithm wrapping this join may still take them back out with `releaseJoinedBlocks`, and then
 /// they have to be there. Only the wrapper knows, and it says so; `join_algorithm` does not, because it
 /// lists what may be chosen rather than what was.
 bool HashJoin::mustKeepRightBlocks() const
@@ -713,18 +711,8 @@ void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
         return;
 
     doDebugAsserts();
-    size_t released_bytes = 0;
     for (auto & stored_columns : data->build_streams.front().columns)
-    {
-        const size_t bytes = stored_columns.allocatedBytes();
-        released_bytes += bytes;
-        data->subBytes(data->allocated_size, bytes);
-        /// No cell refers to the block, but null the index entry anyway, so that a stale reference
-        /// trips the chassert in `StoredColumnsIndex::at` rather than reading freed memory.
-        data->stored_columns_index->clearEntry(stored_columns.block_no);
-    }
-    if (spill_budget)
-        spill_budget->release(released_bytes);
+        releaseStoredBlock(stored_columns, /*joined=*/true);
     data->build_streams.front().columns.clear();
     doDebugAsserts();
 }
@@ -1054,7 +1042,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
         /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
         if (!isLowCardinalityType(keyType()))
             prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-        if (prepared_key_column.get() != column.get())
+        if (two_phase && prepared_key_column.get() != column.get())
             converted_key_columns.insert(column_name);
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
@@ -1105,7 +1093,6 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
     if (shrunk)
         block_to_save = block_to_save.shrinkToFit();
 
-    const auto maps_kind = getMapsKind();
     if (context.getNumStreams() > data->build_streams.size())
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -1167,11 +1154,15 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             {
                 chassert(!new_block.empty());
                 if (state.early_round_busy.load(std::memory_order_acquire))
-                    helpEarlyRound(stream);
+                    helpEarlyRound(stream, /*wait_for_end=*/false);
 
                 bool block_refused = false;
                 bool need_round = false;
                 uint64_t rounds_before = 0;
+                /// Before the phase lock, which a round that opens waits for.
+                std::optional<HashJoinArrival> prepared;
+                if (!state.insert_on_arrival.load(std::memory_order_relaxed))
+                    prepared.emplace(prepareWaitingBlock(new_block.back(), block, key_columns, key_sources, stream));
                 {
                     std::shared_lock phase_lock(state.phase_mutex);
                     state.throwIfFailed();
@@ -1181,7 +1172,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
                         return true;
                     }
                     rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
-                    addBlockToTwoPhase(new_block, block, key_columns, key_sources, context, block_refused, checked, shrunk);
+                    addBlockToTwoPhase(new_block, block, key_columns, key_sources, prepared, context, block_refused, checked, shrunk);
                     need_round = state.round_wanted.load(std::memory_order_relaxed);
                     if (!checked)
                         block_refused = false;
@@ -1189,7 +1180,8 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
 
                 if (need_round || (block_refused && state.early_round_busy.load(std::memory_order_acquire)))
                 {
-                    const bool round_fit = runOrHelpEarlyRound(stream, checked);
+                    /// A refused block comes again after the round.
+                    const bool round_fit = runOrHelpEarlyRound(stream, checked, /*wait_for_end=*/block_refused);
                     if (block_refused && !round_fit && checked)
                     {
                         refused = true;
@@ -1216,18 +1208,13 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
         }
 
         auto * stored_columns = &new_block.back();
-        size_t data_allocated_bytes = stored_columns->allocatedBytes();
         stored_columns->block_no = data->stored_columns_index->add(stored_columns);
-        data->addBytes(data->allocated_size, data_allocated_bytes);
+        data->addBytes(data->allocated_size, stored_columns->allocatedBytes());
         data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
         build_stream.columns.splice(build_stream.columns.end(), new_block);
         doDebugAsserts();
 
         const auto & onexprs = table_join->getClauses();
-
-        /// NullMapHolder stores a raw pointer to stored_columns. If any clause stores a nullmap
-        /// referencing this block we must not pop the block later
-        bool nullmap_stored_for_block = false;
 
         for (size_t onexpr_idx = 0; onexpr_idx < onexprs.size(); ++onexpr_idx)
         {
@@ -1242,26 +1229,15 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             auto join_mask_col = JoinCommon::getColumnAsMask(block, onexprs[onexpr_idx].condColumnNames().second);
             const auto inserted
                 = insertClause(onexpr_idx, *stored_columns, key_columns, null_map, null_map_holder, join_mask_col, context.getStream());
-            nullmap_stored_for_block |= inserted.nullmap_stored;
-            const bool block_is_referenced = inserted.referenced || nullmap_stored_for_block;
             /// Every clause reads its keys out of the block before it goes. Only a set map gets here with
             /// more than one clause: several clauses always mean `flag_per_row`.
             const bool last_clause = onexpr_idx + 1 == onexprs.size();
 
-            if (!block_is_referenced && last_clause)
+            if (!inserted.referenced && last_clause)
             {
                 doDebugAsserts();
                 LOG_TRACE(log, "Skipping inserting block with {} rows", rows);
-                data->subBytes(data->allocated_size, data_allocated_bytes);
-                /// A set map references no block at all, so every block is dropped here even though its
-                /// rows did take part in the join and must stay counted.
-                if (maps_kind != JoinMapsKind::Set)
-                    data->rows_to_join.fetch_sub(rows, std::memory_order_relaxed);
-                /// Nothing was inserted, so no refs to this block exist; null the index entry so
-                /// that a stale ref trips the chassert in `StoredColumnsIndex::at` in debug builds
-                /// (and dereferences nullptr deterministically in release builds) instead of
-                /// silently reading freed memory.
-                data->stored_columns_index->clearEntry(stored_columns->block_no);
+                releaseStoredBlock(*stored_columns, /*joined=*/true);
                 build_stream.columns.pop_back();
                 doDebugAsserts();
             }
@@ -1384,19 +1360,19 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
     {
         auto & h = build_stream.nullmaps.emplace_back(&stored_block, null_map_holder);
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-        res.nullmap_stored = true;
+        res.referenced = true;
     }
 
     if (!flag_per_row && not_joined_map && has_right_not_joined)
     {
         auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(not_joined_map));
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-        res.nullmap_stored = true;
+        res.referenced = true;
     }
 
     /// Per-row used flags are keyed by the stored block, so they keep it alive - except on a set map, which is
     /// never `flagged` (see `MapGetter`), so there are no such flags to begin with.
-    res.referenced = is_inserted || res.nullmap_stored || (flag_per_row && getMapsKind() != JoinMapsKind::Set);
+    res.referenced |= is_inserted || (flag_per_row && getMapsKind() != JoinMapsKind::Set);
     return res;
 }
 
@@ -1564,6 +1540,7 @@ void HashJoin::releaseStoredBlock(StoredBlock & stored, bool joined)
     /// A set map references no block, but the rows it joined stay counted.
     if (getMapsKind() != JoinMapsKind::Set || !joined)
         data->rows_to_join.fetch_sub(stored.selector.size(), std::memory_order_relaxed);
+    /// No cell refers to the block any more: a null entry makes a stale reference trip the chassert in `StoredColumnsIndex::at`.
     data->stored_columns_index->clearEntry(stored.block_no);
     stored.columns.clear();
     stored.replicated_columns.clear();
@@ -1741,8 +1718,7 @@ HashJoin::~HashJoin()
             {
                 if (const auto ht_size = getTotalRowCount())
                     getHashTablesStatistics<HashJoinEntry>().update(
-                        {.ht_size = ht_size, .source_rows = data->rows_to_join, .repeats_dominate = repeatsDominate()},
-                        stats_collecting_params.build);
+                        {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
             }
 
             if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())
@@ -1764,8 +1740,7 @@ HashJoin::~HashJoin()
     if (two_phase)
     {
         releaseJoinMaps();
-        if (spill_budget)
-            spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
+        spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
     }
 }
 
@@ -2126,13 +2101,6 @@ BlocksList HashJoin::releaseJoinedBlocks()
     if (!data)
         return {};
 
-    if (two_phase)
-    {
-        releaseJoinMaps();
-        if (spill_budget)
-            spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
-    }
-
     const auto column_access_indexes = data->column_access_indexes;
 
     data->spliceBuildStreamLists();
@@ -2192,7 +2160,6 @@ void HashJoin::releaseJoinMaps()
                 closeRound(*wave, /*stopped_externally=*/true);
             else
                 endRound(*wave);
-            wave.reset();
         }
     }
 
@@ -2216,8 +2183,7 @@ void HashJoin::releaseJoinMaps()
         data->setBytes(data->waiting_size, 0);
         two_phase->unconsumed_table_reserve.store(0, std::memory_order_relaxed);
         two_phase->cell_flags_reserved = 0;
-        if (spill_budget)
-            spill_budget->release(two_phase->maps_budget_bytes.exchange(0, std::memory_order_relaxed));
+        spill_budget->release(two_phase->maps_budget_bytes.exchange(0, std::memory_order_relaxed));
     }
 
     /// The used flags and the index of the stored blocks serve only the probe of these maps.
@@ -2246,16 +2212,18 @@ HashJoin::PoppedStoredBlock HashJoin::popStoredBlock(size_t & next_stream)
         taken.splice(taken.end(), build_stream.columns, build_stream.columns.begin());
         const size_t bytes = taken.front().allocatedBytes();
         data->subBytes(data->allocated_size, bytes);
-        return PoppedStoredBlock(this, std::move(taken), spill_budget ? bytes : 0, spill_budget);
+        PoppedStoredBlock popped{.source = this, .node = std::move(taken), .budget_share = {}};
+        if (spill_budget)
+            popped.budget_share = [budget = spill_budget, bytes] { budget->release(bytes); };
+        return popped;
     }
     return {};
 }
 
 Block HashJoin::materializeTakenBlock(StoredBlocksList && taken) const
 {
-    StoredBlocksList block = std::move(taken);
-    Columns columns = materializeStoredBlock(block.front(), data->column_access_indexes);
-    block.clear();
+    Columns columns = materializeStoredBlock(taken.front(), data->column_access_indexes);
+    taken.clear();
     return data->sample_block.cloneWithColumns(columns);
 }
 
@@ -2517,9 +2485,9 @@ void HashJoin::freezeMapsForProbing()
         table->freezeForProbing();
 }
 
-size_t HashJoin::usedFlagsBytesAfterBuild() const
+size_t HashJoin::cellFlagsBytes(size_t cells) const
 {
-    if (!data || needUsedFlagsForPerRightTableRow(table_join))
+    if (needUsedFlagsForPerRightTableRow(table_join))
         return 0;
     size_t bytes = 0;
     dispatchJoinShape(
@@ -2529,7 +2497,7 @@ size_t HashJoin::usedFlagsBytesAfterBuild() const
         [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
         {
             if constexpr (MapGetter<kind_, strictness_, mapsKindOf<Maps>()>::flagged)
-                bytes = data->tables.front()->bufferSizeInCells() + 1;
+                bytes = JoinSpillBudget::add(cells, 1);
         });
     return bytes;
 }

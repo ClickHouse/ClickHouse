@@ -29,8 +29,8 @@ public:
     /// Requests to increase the size of a running allocation by `increase_size`.
     /// The request is processed by the scheduler thread.
     /// On approval `ResourceAllocation::increaseApproved` will be called.
-    /// `increase_size` must be positive.
-    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size) = 0;
+    /// `increase_size` must be positive. A `non_evicting` increase may be refused instead, see `IncreaseRequest::non_evicting`.
+    virtual void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting) = 0;
 
     /// Requests to decrease the size of a running allocation by `decrease_size`.
     /// The request is processed by the scheduler thread.
@@ -70,10 +70,15 @@ public:
     /// Can only be called from the scheduler thread.
     virtual void purgeQueue() = 0;
 
-    /// Lowest `max_memory` of the workloads above this queue (`max` means no limit).
-    ResourceCost getPublishedHardLimit() const { return published_hard_limit.load(std::memory_order_relaxed); }
+    /// Called by a limit on the scheduler thread. The queue withdraws `request` at its first activation in which `request` is
+    /// the next increase, see `IncreaseRequest::non_evicting`.
+    void refuseIncrease(IncreaseRequest & request)
+    {
+        request.refused = true;
+        scheduleActivation();
+    }
 
-protected:
+    /// `min_max_allocated` for readers outside the scheduler thread: the lowest `max_memory` of the workloads above.
     std::atomic<ResourceCost> published_hard_limit{std::numeric_limits<ResourceCost>::max()};
 };
 

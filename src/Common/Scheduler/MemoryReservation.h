@@ -77,7 +77,13 @@ public:
     // Sync actual size with MemoryTracker, issues and waits increase/decrease requests as needed.
     void syncWithMemoryTracker(const MemoryTracker * memory_tracker);
 
-    /// Remaining bytes before the workload's hard `max_memory` limit for this query, or `max` if unlimited.
+    /// Asks the scheduler for `bytes` on top of what `memory_tracker` counts, with an increase that evicts no allocation. Returns
+    /// false if a workload limit has no room. The query holds the bytes until `releaseGrowth`, and allocating them meanwhile does
+    /// not ask the scheduler again.
+    [[nodiscard]] bool tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes);
+    void releaseGrowth(ResourceCost bytes);
+
+    /// The workload's hard `max_memory` limit minus `current_query_bytes`. Other queries of the workload are not subtracted.
     [[nodiscard]] size_t getHardLimitRoom(Int64 current_query_bytes) const;
 
     /// Syncs `memory_tracker` with the scheduler, forces reclaimable reporting for `spillable`, flushes one
@@ -101,7 +107,8 @@ public:
 
     [[nodiscard]] ResourceCost takeSpillRequest(
         const ISpillable * spillable, ResourceCost spillable_bytes, const IProcessor * scheduled_owner = nullptr);
-    [[nodiscard]] ResourceCost getMinBytesToSpill() const { return min_bytes_to_spill; }
+    /// Spills `spillable` for the claim `spill_request` that `takeSpillRequest` returned, and settles the claim.
+    void runSpill(ISpillable * spillable, ResourceCost spill_request, ResourceCost spillable_bytes, const MemoryTracker * memory_tracker);
     ResourceCost finishSpill(const ISpillable * spillable, ResourceCost settled_bytes);
     /// Return a failed claim to pending demand; query cancellation will retire it after workers stop.
     void cancelSpill(const ISpillable * spillable, ResourceCost bytes);
@@ -121,6 +128,7 @@ private:
     void killAllocation(const std::exception_ptr & reason) override;
     void spillAllocation(ResourceCost additional_bytes) override;
     void increaseApproved(const IncreaseRequest & increase) override;
+    void increaseRefused() override;
     void decreaseApproved(const DecreaseRequest & decrease) override;
     void allocationFailed(const std::exception_ptr & reason) override;
 
@@ -155,6 +163,12 @@ private:
     ResourceCost actual_size = 0; // real size of the resource used by the allocation
     ResourceCost enqueued_demand = 0; // amount added to demand_increment when increase was enqueued
     ResourceCost enqueued_decrease = 0; // size of the in-flight decrease request
+    /// `syncWithMemoryTracker` keeps the allocation at `growth_floor` or above while `tryReserveGrowth` holds `growth_bytes`.
+    ResourceCost growth_bytes = 0;
+    ResourceCost growth_floor = 0;
+    /// `increaseApproved` moves it to `growth_floor`, so that a concurrent `syncWithMemoryTracker` does not give the bytes back.
+    ResourceCost requested_growth_floor = 0;
+    bool growth_refused = false;
 
     /// Helper struct. Holds postponed ProfileEvents increments to be executed from a query thread.
     struct Metrics

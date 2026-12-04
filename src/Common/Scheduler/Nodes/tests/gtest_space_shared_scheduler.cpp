@@ -221,7 +221,7 @@ struct SpillableAllocation : public ResourceAllocation
             }
         }
         if (inc > 0)
-            queue.increaseAllocation(*this, inc);
+            queue.increaseAllocation(*this, inc, /*non_evicting=*/false);
         else if (dec > 0)
             queue.decreaseAllocation(*this, dec);
         waitSynced();
@@ -997,8 +997,8 @@ TEST(SchedulerSpaceShared, SpillReordersGrowthAndEviction)
             EXPECT_EQ(queue->selectAllocationToSpill(1, details), &larger);
         };
 
-        queue->increaseAllocation(a, 1000);
-        queue->increaseAllocation(b, 4000);
+        queue->increaseAllocation(a, 1000, /*non_evicting=*/false);
+        queue->increaseAllocation(b, 4000, /*non_evicting=*/false);
         queue->processActivation();
         expect_order(a, b); // Pending growth makes `b` larger despite its smaller allocation.
 
@@ -1036,9 +1036,9 @@ TEST(SchedulerSpaceShared, SpillReselectionDuringIncreaseApproval)
         r.execute([&]
         {
             c.reportReclaimable(200);
-            queue->increaseAllocation(a, 100);
-            queue->increaseAllocation(b, 100);
-            queue->increaseAllocation(c, 250);
+            queue->increaseAllocation(a, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(b, 100, /*non_evicting=*/false);
+            queue->increaseAllocation(c, 250, /*non_evicting=*/false);
             queue->processActivation();
             ASSERT_NE(t.scheduler.increase, nullptr);
             ASSERT_EQ(&t.scheduler.increase->allocation, &a);
@@ -1902,7 +1902,7 @@ struct ManualAllocation : public ResourceAllocation
             std::unique_lock lock(mutex);
             increase_enqueued = true;
         }
-        queue.increaseAllocation(*this, size);
+        queue.increaseAllocation(*this, size, /*non_evicting=*/false);
     }
 
     /// Requests a decrease without waiting for the approval.

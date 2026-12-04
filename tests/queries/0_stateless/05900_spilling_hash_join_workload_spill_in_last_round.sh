@@ -8,7 +8,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Two hash joins with a spill threshold run at once in one workload. Each fits under the soft limit alone, so neither spills by
 # its own check, but together their tables do not. The tables come in the last round, after the right side ended: the
-# scheduler must still be able to ask a join to spill then.
+# scheduler must still be able to ask a join to spill then. Under a hard limit alone, neither query may be killed: the join
+# that finds no room for its tables spills instead.
 
 workload=w_$CLICKHOUSE_TEST_UNIQUE_NAME
 
@@ -31,15 +32,24 @@ settings=(
 )
 query="SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number)"
 
+function run_two()
+{
+  $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_a" -q "$query" &
+  $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_b" -q "$query" &
+  wait
+}
+
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION)"
 $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '3Gi', max_memory_before_spill = '1Gi'"
+run_two soft
 
-$CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_a" -q "$query" &
-$CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_b" -q "$query" &
-wait
+for limit in 2Gi 1536Mi; do
+  $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '$limit'"
+  run_two "hard_$limit"
+done
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
 SELECT count(), sum(ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin']) > 0, sum(ProfileEvents['MemoryReservationSpilledBytes']) > 0
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '${CLICKHOUSE_TEST_UNIQUE_NAME}_%'"
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '${CLICKHOUSE_TEST_UNIQUE_NAME}_soft_%'"

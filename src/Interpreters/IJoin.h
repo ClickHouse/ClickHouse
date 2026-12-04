@@ -276,8 +276,7 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Called by `FillingRightJoinSideTransform` after all data is inserted in join, or by `JoinBuildCoordinatorTransform` for a
-    /// join with `hasBuildWaves`.
+    /// Called by `FillingRightJoinSideTransform` or `JoinBuildCoordinatorTransform` after all data is inserted in join.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.

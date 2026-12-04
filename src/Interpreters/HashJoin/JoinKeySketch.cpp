@@ -47,16 +47,24 @@ double tau(double x)
 
 }
 
-void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
+void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool with_repeats)
 {
     for (auto * sketch : sketches)
     {
         if (!sketch->changed.exchange(false, std::memory_order_acquire))
             continue;
+        alignas(64) std::array<UInt8, num_registers> copy;
+        for (size_t i = 0; i < num_rank_words; ++i)
+        {
+            const UInt64 word = std::atomic_ref<UInt64>(sketch->published[i]).load(std::memory_order_relaxed);
+            std::memcpy(&copy[i * sizeof(UInt64)], &word, sizeof(UInt64));
+        }
         for (size_t i = 0; i < num_registers; ++i)
-            ranks[i] = std::max(ranks[i], std::atomic_ref<UInt8>(sketch->ranks[i]).load(std::memory_order_relaxed));
+            ranks[i] = std::max(ranks[i], copy[i]);
     }
 
+    if (!with_repeats)
+        return;
     words.fill(0);
     for (auto * sketch : sketches)
     {

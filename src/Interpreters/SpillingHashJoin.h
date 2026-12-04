@@ -24,12 +24,8 @@ class MergeJoin;
 
 /// An `IJoin` wrapper that switches to an external join (`GraceHashJoin`, or `MergeJoin` when `keepLeftPipelineInOrder`
 /// pins the left stream's row order) when `max_bytes_before_external_join` or the memory scheduler demands spilling.
-///
-/// Right blocks are stored in `HashJoin` in two-phase mode against a `JoinSpillBudget` shared with `GraceHashJoin`.
-/// `switch_mutex` protects the `COLLECTING` -> external join transition: `addBlockToJoin` holds a shared lock while
-/// `switchUnderLock`, build-wave open/close, and `spill` take an exclusive lock. Build waves build the in-memory hash
-/// tables first, sync with the memory scheduler outside `switch_mutex` before sealing, and on overflow hand stored
-/// blocks over to the external join before delegating any remaining build waves to `chosen_join`.
+/// `switch_mutex` guards the switch out of `COLLECTING`: `addBlockToJoin` holds it shared; the switch, `spill` and
+/// `beginNextBuildWave` hold it exclusively.
 class SpillingHashJoin final : public IJoin
 {
 public:
@@ -84,8 +80,7 @@ public:
     StepAnalysisReport getAnalysisReport() const override;
 
     ISpillable * getSpillable() override { return &spillable; }
-    /// Reports spillable bytes until the chosen join is sealed (`WaveStage::Sealed`), keeping Wave 1 hash tables visible
-    /// to the memory scheduler between table build and seal.
+    /// Reports the spillable bytes, built hash tables included, until the build is sealed.
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
@@ -123,9 +118,6 @@ public:
     void runBuildWave(size_t stream) override;
     void cancelBuildWaves() override;
 
-    bool hasPostBuildPhase() const override;
-    void runPostBuildPhase() override;
-
     void setEnableLazyColumnsIndexing(bool value) override;
 
 private:
@@ -147,19 +139,18 @@ private:
         BuildingTables,
         BuiltUnsealed,
         HandingOver,
-        HandOverRunning,
-        DelegatingWaves,
         Sealed,
     };
 
     void switchToExternalJoin(JoinBuildContext context);
-    void switchUnderLock(JoinBuildContext context, bool spill_immediately, bool hand_over_now);
-    void promoteHashJoin();
-    size_t startDelegatingOrSeal(std::unique_lock<SharedMutex> & lock);
+    void switchUnderLock(JoinBuildContext context, bool spill_immediately);
     void finishWavesInline();
     bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     bool addBlockAfterSwitch(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
+    template <typename F>
+    decltype(auto) failIfThrows(const char * what, F && fn);
+    /// Called with `switch_mutex` held exclusively.
     void fail(const String & what);
     void throwIfFailed() const;
 

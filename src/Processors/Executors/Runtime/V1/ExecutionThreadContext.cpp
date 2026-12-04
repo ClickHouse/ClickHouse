@@ -11,20 +11,9 @@
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <base/types.h>
 #include <base/defines.h>
-#include <base/scope_guard.h>
-#include <Common/Logger.h>
-#include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Scheduler/MemoryReservation.h>
-#include <Common/formatReadable.h>
-#include <Common/logger_useful.h>
-
-namespace ProfileEvents
-{
-    extern const Event MemoryReservationSpilledBytes;
-    extern const Event MemoryReservationSpillingMicroseconds;
-}
 
 namespace DB
 {
@@ -112,32 +101,7 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
             {
                 const auto spillable_bytes = reservation->updateReclaimable(spillable);
                 if (auto spill_request = reservation->takeSpillRequest(spillable, spillable_bytes, spill_target ? &processor : nullptr))
-                {
-                    SCOPE_EXIT({ if (spill_request) reservation->cancelSpill(spillable, spill_request); });
-                    auto * memory_tracker = process_list_element->getMemoryTracker();
-                    const auto & logger = getLogger("Scheduler");
-
-                    /// Round up the spill target, but cancel or settle only the original scheduler claim.
-                    const auto spill_bytes = std::max(spill_request, reservation->getMinBytesToSpill());
-                    LOG_TRACE(logger, "Spilling {}, of {} (tracked {}, claimed {})",
-                        formatReadableSizeWithBinarySuffix(spill_bytes),
-                        formatReadableSizeWithBinarySuffix(spillable_bytes),
-                        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
-                        formatReadableSizeWithBinarySuffix(spill_request));
-
-                    Stopwatch watch;
-                    const size_t spilled = spillable->spill(spill_bytes);
-                    reservation->syncWithMemoryTracker(memory_tracker);
-                    const auto new_spillable_memory_bytes = reservation->finishSpill(spillable, std::exchange(spill_request, 0));
-
-                    LOG_TRACE(logger, "Spilled {}, remaining {}, tracked {} (took {} ms)",
-                        formatReadableSizeWithBinarySuffix(spilled),
-                        formatReadableSizeWithBinarySuffix(new_spillable_memory_bytes),
-                        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
-                        watch.elapsedMilliseconds());
-                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpilledBytes, spilled);
-                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
-                }
+                    reservation->runSpill(spillable, spill_request, spillable_bytes, process_list_element->getMemoryTracker());
             }
         }
 

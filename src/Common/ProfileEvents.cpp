@@ -2044,10 +2044,6 @@ The server successfully detected this situation and will download merged part fr
     M(HashJoinArrivalMicroseconds, "Time a hash join that builds in two phases spent on the pass over the keys of each right block as it arrived, summed over the build streams.", ValueType::Microseconds) \
     M(HashJoinRounds, "Number of rounds of hash joins that build in two phases. A round inserts the waiting right blocks into hash tables sized for their keys.", ValueType::Number) \
     M(HashJoinRoundMicroseconds, "Elapsed time of the rounds of hash joins that build in two phases.", ValueType::Microseconds) \
-    M(HashJoinRoundAllocateMicroseconds, "Time the rounds of hash joins that build in two phases spent allocating and zeroing the buckets of their hash tables, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
-    M(HashJoinRoundScatterMicroseconds, "Time the rounds of hash joins that build in two phases spent routing the rows of each block to the slots of their hash tables, or counting the rows per bucket, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
-    M(HashJoinRoundInsertMicroseconds, "Time the rounds of hash joins that build in two phases spent inserting rows into their hash tables, summed over the threads. It includes the right blocks inserted as they arrive after new keys stopped coming.", ValueType::Microseconds) \
-    M(HashJoinRoundResizes, "Number of times an insert of a hash join that builds in two phases grew a bucket: one that a round had sized, because the estimate of the keys was too low, or one that a round checking `max_bytes_in_join` left unsized. It counts the inserts of rounds, and of right blocks as they arrive after new keys stopped coming.", ValueType::Number) \
     \
     M(JoinBuildRowStoreMicroseconds, "Elapsed time transforming the right JOIN side payload into row-major format.", ValueType::Microseconds) \
     \

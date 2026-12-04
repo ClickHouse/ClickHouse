@@ -310,7 +310,6 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    [[nodiscard]] size_t maxFill() const { return precalculated_max_fill; }
     /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
     void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
 
@@ -415,7 +414,6 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    [[nodiscard]] size_t maxFill() const { return precalculated_max_fill; }
     /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
     void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
 
@@ -1898,14 +1896,7 @@ public:
 
     /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
     Grower & getGrower() noexcept { return grower; }
-
-    /// How many more keys the table takes before an insert resizes it (or only switches it to the Robin Hood mode).
-    /// The zero key is counted in `m_size` without the resize check, so `m_size` can be above `maxFill`.
-    [[nodiscard]] size_t keysBeforeResize() const noexcept
-    {
-        const size_t max_fill = grower.maxFill();
-        return m_size < max_fill ? max_fill - m_size : 0;
-    }
+    const Grower & getGrower() const noexcept { return grower; }
 
     /// Grows a buffer of fewer than `buf_size` cells, a power of two, to `buf_size` cells. Then lets the table fill up to
     /// `max_fill_percent` of its cells before an insert grows it. The calling thread zeroes the new cells.

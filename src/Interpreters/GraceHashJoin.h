@@ -2,11 +2,10 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/SpillableAdapter.h>
+#include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
@@ -17,10 +16,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
-#include <atomic>
-#include <list>
 #include <mutex>
-#include <optional>
 
 namespace DB
 {
@@ -84,8 +80,7 @@ public:
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
         std::shared_ptr<TableJoin> table_join_,
-        SharedHeader left_sample_block_,
-        SharedHeader right_sample_block_,
+        SharedHeader left_sample_block_, SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
         size_t external_join_threshold_,
@@ -126,10 +121,8 @@ public:
     bool hasDelayedBlocks() const override { return true; }
 
     void onBuildPhaseFinish() override;
-    bool hasBuildWaves() const override { return spill_budget != nullptr; }
-    size_t beginNextBuildWave() override;
-    void runBuildWave(size_t stream) override;
-    void cancelBuildWaves() override;
+    bool hasPostBuildPhase() const override;
+    void runPostBuildPhase() override;
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
@@ -148,9 +141,6 @@ private:
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`, with no resident rows.
     void startInMemoryJoin(size_t bucket_index, size_t reserve_num = 0, size_t parallel_streams = 0);
-    /// With a threshold the bucket of the build phase keeps its blocks waiting, so it checks the limits itself: a round runs
-    /// before they can be crossed, and `break` stops reading the right side once the bucket reaches them.
-    bool bucketChecksLimits() const;
 
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     /// `popped` releases its budget share under `hash_join_mutex` once the disk buckets are flushed.
@@ -178,8 +168,8 @@ private:
     /// `hash_join_mutex`.
     void addResidentRows(std::optional<UInt32> block_hash, bool stored);
 
-    /// Completes pending build waves synchronously for delayed buckets and direct non-pipeline callers.
-    void finishWavesInline();
+    /// Runs the rounds of the bucket in memory and seals it for probing.
+    void finishBucketBuild();
     /// Records the active exception under `hash_join_mutex` so subsequent calls fail deterministically.
     void recordFailureFromCurrentException();
     void throwIfFailed() const;
@@ -247,15 +237,12 @@ private:
     mutable std::mutex current_bucket_mutex;
 
     InMemoryJoinPtr hash_join;
-    /// Lock order when combined: `load_mutex` -> `wave_mutex` -> `hash_join_mutex`.
+    /// Taken before `hash_join_mutex` when both are held.
     SharedMutex load_mutex;
     std::unique_ptr<ThreadPool> load_pool;
-    SharedMutex wave_mutex;
-    std::atomic<bool> wave_pending{false};
-    std::atomic<bool> wave_running{false};
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition.
     std::atomic<bool> bucket_sealed{false};
-    /// A build wave or repartition on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
+    /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     ExecutionStatus failure;
     /// `resident_hash` is set while every row of `hash_join` has that scatter hash: no split can separate them.

@@ -74,6 +74,20 @@ SpillingHashJoin::SpillingHashJoin(
 
 SpillingHashJoin::~SpillingHashJoin() = default;
 
+template <typename F>
+decltype(auto) SpillingHashJoin::failIfThrows(const char * what, F && fn)
+{
+    try
+    {
+        return fn();
+    }
+    catch (...)
+    {
+        fail(what);
+        throw;
+    }
+}
+
 bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context)
 {
     if (keep_left_block_order)
@@ -210,7 +224,6 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
 
     {
         std::shared_lock lock(switch_mutex);
-        throwIfFailed();
         if (state.load(std::memory_order_relaxed) != State::COLLECTING)
         {
             lock.unlock();
@@ -271,62 +284,40 @@ size_t SpillingHashJoin::spill(size_t at_least_bytes)
         return 0;
 
     std::unique_lock lock(switch_mutex);
-    while (true)
+    throwIfFailed();
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
     {
-        throwIfFailed();
-        if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Sealed)
-            return 0;
-        if (wave_stage.load(std::memory_order_relaxed) != WaveStage::BuildingTables)
-            break;
-
         /// Stop active wave workers outside `switch_mutex` and fence them with `wave_mutex` before closing.
         lock.unlock();
         hash_join->stopBuildWave();
         std::unique_lock wave_lock(wave_mutex);
         lock.lock();
         throwIfFailed();
-        if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Sealed)
-            return 0;
         if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
         {
-            try
-            {
-                hash_join->closeBuildWave();
-            }
-            catch (...)
-            {
-                fail("A build wave of the in-memory join failed");
-                throw;
-            }
+            failIfThrows("A build wave of the in-memory join failed", [&] { hash_join->closeBuildWave(); });
             wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
         }
     }
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Sealed)
+        return 0;
 
     if (state.load(std::memory_order_relaxed) != State::COLLECTING)
     {
-        auto grace = grace_join;
         lock.unlock();
-        return grace ? grace->spill(at_least_bytes) : 0;
+        return grace_join ? grace_join->spill(at_least_bytes) : 0;
     }
 
     if (wave_stage.load(std::memory_order_relaxed) == WaveStage::Idle)
     {
-        size_t freed = 0;
-        try
-        {
-            freed = hash_join->tryFreeByEarlyRound(at_least_bytes);
-        }
-        catch (...)
-        {
-            fail("An early round of the in-memory join failed");
-            throw;
-        }
+        const size_t freed
+            = failIfThrows("An early round of the in-memory join failed", [&] { return hash_join->tryFreeByEarlyRound(at_least_bytes); });
         if (freed > 0)
             return freed;
     }
 
     const size_t before = hash_join->getRawByteCount();
-    switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/true, /*hand_over_now=*/true);
+    switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/true);
     const size_t after = getTotalByteCount();
     return before > after ? before - after : 0;
 }
@@ -335,16 +326,15 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context)
 {
     {
         std::unique_lock lock(switch_mutex);
-        throwIfFailed();
         if (state.load(std::memory_order_relaxed) != State::COLLECTING)
             return;
-        switchUnderLock(context, /*spill_immediately=*/false, /*hand_over_now=*/false);
+        switchUnderLock(context, /*spill_immediately=*/false);
     }
 
     tryConvertBuildStreams(context);
 }
 
-void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_immediately, bool hand_over_now)
+void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_immediately)
 {
     const State target_state = keep_left_block_order ? State::MERGE_JOIN : State::GRACE_HASH_JOIN;
     const JoinAlgorithm target_algorithm = keep_left_block_order ? JoinAlgorithm::PARTIAL_MERGE : JoinAlgorithm::GRACE_HASH;
@@ -358,17 +348,16 @@ void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_imme
     {
         if (keep_left_block_order)
         {
-            auto join = std::make_shared<MergeJoin>(
+            merge_join = std::make_shared<MergeJoin>(
                 table_join,
                 std::make_shared<const Block>(right_sample_block),
                 SizeLimits(/*max_rows_=*/0, max_bytes_before_external_join, OverflowMode::THROW));
-            join->spillRightBlocksToDisk();
-            join->keepLeftPipelineInOrder();
-            merge_join = join;
-            return join;
+            merge_join->spillRightBlocksToDisk();
+            merge_join->keepLeftPipelineInOrder();
+            return merge_join;
         }
 
-        auto join = std::make_shared<GraceHashJoin>(
+        grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,
             max_num_buckets,
             table_join,
@@ -379,9 +368,8 @@ void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_imme
             max_bytes_before_external_join,
             getMaxBuildThreads(),
             spill_budget);
-        join->initialize(*left_sample_block);
-        grace_join = join;
-        return join;
+        grace_join->initialize(*left_sample_block);
+        return grace_join;
     };
 
     const size_t held_bytes = hash_join->getTotalByteCount();
@@ -396,18 +384,15 @@ void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_imme
     ProfileEvents::increment(switch_event);
     ProfileEvents::increment(ProfileEvents::JoinSpillingHashJoinBytesAtSwitch, held_bytes);
 
-    try
-    {
-        chosen_join = make_external_join();
-        hash_join->releaseJoinMaps();
-        if (hand_over_now)
-            tryConvertBuildStreams(context);
-    }
-    catch (...)
-    {
-        fail(fmt::format("Switching the join to {} failed", keep_left_block_order ? "MergeJoin" : "GraceHashJoin"));
-        throw;
-    }
+    failIfThrows(
+        keep_left_block_order ? "Switching the join to MergeJoin failed" : "Switching the join to GraceHashJoin failed",
+        [&]
+        {
+            chosen_join = make_external_join();
+            hash_join->releaseJoinMaps();
+            if (spill_immediately)
+                tryConvertBuildStreams(context);
+        });
 
     state.store(target_state, std::memory_order_release);
     QueryExecutionCounters::addUsedJoinAlgorithm(target_algorithm);
@@ -442,162 +427,68 @@ void SpillingHashJoin::onBuildPhaseFinish()
     wave_stage.store(WaveStage::BuildTablesPending, std::memory_order_release);
 }
 
-void SpillingHashJoin::promoteHashJoin()
-{
-    LOG_DEBUG(
-        log,
-        "All blocks fit in memory ({} bytes, {} keys), promoting HashJoin",
-        hash_join->getTotalByteCount(),
-        hash_join->getTotalRowCount());
-    chosen_join = hash_join;
-    state.store(State::IN_MEMORY_JOIN, std::memory_order_release);
-}
-
-size_t SpillingHashJoin::startDelegatingOrSeal(std::unique_lock<SharedMutex> & lock)
-{
-    chassert(chosen_join);
-    const bool in_memory = state.load(std::memory_order_relaxed) == State::IN_MEMORY_JOIN;
-    if (!in_memory && chosen_join->hasBuildWaves())
-    {
-        wave_stage.store(WaveStage::DelegatingWaves, std::memory_order_release);
-        lock.unlock();
-        chosen_join->onBuildPhaseFinish();
-        return beginNextBuildWave();
-    }
-
-    wave_stage.store(WaveStage::Sealed, std::memory_order_release);
-    lock.unlock();
-
-    chosen_join->onBuildPhaseFinish();
-    if (in_memory)
-        hash_join->dropRightBlocksKeptForAnotherAlgorithm();
-    if (chosen_join->hasPostBuildPhase())
-        chosen_join->runPostBuildPhase();
-    return 0;
-}
-
 size_t SpillingHashJoin::beginNextBuildWave()
 {
-    throwIfFailed();
-
-    if (wave_stage.load(std::memory_order_acquire) == WaveStage::DelegatingWaves)
-    {
-        const size_t workers = chosen_join->beginNextBuildWave();
-        if (workers > 0)
-            return workers;
-
-        std::unique_lock lock(switch_mutex);
-        throwIfFailed();
-        if (wave_stage.exchange(WaveStage::Sealed, std::memory_order_acq_rel) == WaveStage::Sealed)
-            return 0;
-        lock.unlock();
-
-        if (chosen_join->hasPostBuildPhase())
-            chosen_join->runPostBuildPhase();
-        return 0;
-    }
-
     std::unique_lock lock(switch_mutex);
     throwIfFailed();
 
-    const WaveStage initial_stage = wave_stage.load(std::memory_order_relaxed);
-    if (initial_stage == WaveStage::Sealed || initial_stage == WaveStage::Idle)
+    const WaveStage stage = wave_stage.load(std::memory_order_relaxed);
+    if (stage == WaveStage::Idle || stage == WaveStage::Sealed)
         return 0;
 
-    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
+    const auto collecting = [this] { return state.load(std::memory_order_relaxed) == State::COLLECTING; };
+    if (stage == WaveStage::BuildTablesPending || stage == WaveStage::BuildingTables)
     {
-        bool fit = false;
-        try
+        static constexpr auto wave_failed = "A build wave of the in-memory join failed";
+        bool fit = true;
+        if (stage == WaveStage::BuildingTables)
+            fit = failIfThrows(wave_failed, [&] { return hash_join->closeBuildWave(); });
+        else if (collecting())
         {
-            fit = hash_join->closeBuildWave();
-        }
-        catch (...)
-        {
-            fail("A build wave of the in-memory join failed");
-            throw;
-        }
-        if (!fit && state.load(std::memory_order_relaxed) == State::COLLECTING)
-        {
-            switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/false, /*hand_over_now=*/false);
-            wave_stage.store(WaveStage::HandingOver, std::memory_order_release);
-        }
-        else
-        {
-            wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
-        }
-    }
-
-    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildTablesPending)
-    {
-        if (state.load(std::memory_order_relaxed) != State::COLLECTING)
-        {
-            wave_stage.store(WaveStage::HandingOver, std::memory_order_release);
-        }
-        else
-        {
-            bool fit = false;
-            size_t workers = 0;
-            try
-            {
-                workers = hash_join->openBuildWave(/*checked=*/true, fit);
-            }
-            catch (...)
-            {
-                fail("A build wave of the in-memory join failed");
-                throw;
-            }
-
-            if (!fit)
-            {
-                switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/false, /*hand_over_now=*/false);
-                wave_stage.store(WaveStage::HandingOver, std::memory_order_release);
-            }
-            else if (workers > 0)
+            const size_t workers = failIfThrows(wave_failed, [&] { return hash_join->openBuildWave(/*checked=*/true, fit); });
+            if (fit && workers > 0)
             {
                 wave_stage.store(WaveStage::BuildingTables, std::memory_order_release);
                 return workers;
             }
-            else
-            {
-                wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
-            }
         }
+        if (!fit && collecting())
+            switchUnderLock(JoinBuildContext::serial(), /*spill_immediately=*/false);
+        wave_stage.store(WaveStage::BuiltUnsealed, std::memory_order_release);
     }
 
-    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuiltUnsealed)
+    if (collecting())
     {
-        if (state.load(std::memory_order_relaxed) == State::COLLECTING)
-        {
-            /// Must run outside `switch_mutex` so a scheduler-triggered `spill` can switch to the external join before seal.
-            lock.unlock();
-            syncJoinBuildWaveBeforeSeal(&spillable);
-            lock.lock();
-            throwIfFailed();
-        }
+        /// Must run outside `switch_mutex` so a scheduler-triggered `spill` can switch to the external join before seal.
+        lock.unlock();
+        syncJoinBuildWaveBeforeSeal(&spillable);
+        lock.lock();
+        throwIfFailed();
+    }
 
-        if (state.load(std::memory_order_relaxed) == State::COLLECTING)
-        {
-            promoteHashJoin();
-            return startDelegatingOrSeal(lock);
-        }
-
+    if (collecting())
+    {
+        LOG_DEBUG(
+            log,
+            "All blocks fit in memory ({} bytes, {} keys), promoting HashJoin",
+            hash_join->getTotalByteCount(),
+            hash_join->getTotalRowCount());
+        chosen_join = hash_join;
+        state.store(State::IN_MEMORY_JOIN, std::memory_order_release);
+    }
+    else if (!all_blocks_claimed.load(std::memory_order_acquire))
+    {
         wave_stage.store(WaveStage::HandingOver, std::memory_order_release);
+        return keep_left_block_order || hash_join->getRawByteCount() == 0 ? 1 : getMaxBuildThreads();
     }
 
-    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::HandOverRunning)
-        return startDelegatingOrSeal(lock);
-
-    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::HandingOver)
-    {
-        if (all_blocks_claimed.load(std::memory_order_acquire))
-            return startDelegatingOrSeal(lock);
-
-        wave_stage.store(WaveStage::HandOverRunning, std::memory_order_release);
-        if (keep_left_block_order || hash_join->getRawByteCount() == 0)
-            return 1;
-        return getMaxBuildThreads();
-    }
-
+    wave_stage.store(WaveStage::Sealed, std::memory_order_release);
+    lock.unlock();
+    chosen_join->onBuildPhaseFinish();
+    if (chosen_join == hash_join)
+        hash_join->dropRightBlocksKeptForAnotherAlgorithm();
+    if (chosen_join->hasPostBuildPhase())
+        chosen_join->runPostBuildPhase();
     return 0;
 }
 
@@ -606,67 +497,51 @@ void SpillingHashJoin::runBuildWave(size_t stream)
     {
         std::shared_lock wave_lock(wave_mutex);
         const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-        if (stage == WaveStage::BuildingTables)
+        if (stage == WaveStage::BuildingTables || stage == WaveStage::HandingOver)
         {
             try
             {
-                hash_join->runBuildWave(stream);
+                if (stage == WaveStage::BuildingTables)
+                    hash_join->runBuildWave(stream);
+                else
+                    tryConvertBuildStreams(JoinBuildContext::forStream(stream, getMaxBuildThreads()));
             }
             catch (...)
             {
                 std::unique_lock lock(switch_mutex);
-                fail("A build wave of the in-memory join failed");
+                fail(
+                    stage == WaveStage::BuildingTables ? "A build wave of the in-memory join failed"
+                                                       : "Handing blocks over to the external join failed");
                 throw;
             }
-            return;
-        }
-        if (stage == WaveStage::HandOverRunning)
-        {
-            try
-            {
-                tryConvertBuildStreams(JoinBuildContext::forStream(stream, getMaxBuildThreads()));
-            }
-            catch (...)
-            {
-                std::unique_lock lock(switch_mutex);
-                fail("Handing blocks over to the external join failed");
-                throw;
-            }
-            return;
         }
     }
-
-    if (wave_stage.load(std::memory_order_acquire) == WaveStage::DelegatingWaves)
-        chosen_join->runBuildWave(stream);
 }
 
 void SpillingHashJoin::cancelBuildWaves()
 {
     hash_join->stopBuildWave();
     std::unique_lock wave_lock(wave_mutex);
-    JoinPtr delegate;
+    std::unique_lock lock(switch_mutex);
+    if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
     {
-        std::unique_lock lock(switch_mutex);
-        if (wave_stage.load(std::memory_order_relaxed) == WaveStage::BuildingTables)
+        try
         {
-            try
-            {
-                hash_join->closeBuildWave();
-            }
-            catch (...) /// Ok: `fail` saves it for `throwIfFailed`
-            {
-                fail("A build wave of the in-memory join failed");
-            }
+            hash_join->closeBuildWave();
         }
-        wave_stage.store(WaveStage::Sealed, std::memory_order_release);
-        delegate = chosen_join;
+        catch (...) /// Ok: `fail` saves it for `throwIfFailed`
+        {
+            fail("A build wave of the in-memory join failed");
+        }
     }
-    if (delegate)
-        delegate->cancelBuildWaves();
+    wave_stage.store(WaveStage::Sealed, std::memory_order_release);
 }
 
 void SpillingHashJoin::finishWavesInline()
 {
+    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
+    if (stage == WaveStage::Idle || stage == WaveStage::Sealed)
+        return;
     while (const size_t workers = beginNextBuildWave())
     {
         for (size_t stream = 0; stream < workers; ++stream)
@@ -722,19 +597,6 @@ void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_ro
     chosen_join->onProbePhaseFinish(matched_right_rows);
 }
 
-bool SpillingHashJoin::hasPostBuildPhase() const
-{
-    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-    return stage != WaveStage::Idle && stage != WaveStage::Sealed;
-}
-
-void SpillingHashJoin::runPostBuildPhase()
-{
-    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-    if (stage != WaveStage::Idle && stage != WaveStage::Sealed)
-        finishWavesInline();
-}
-
 void SpillingHashJoin::setEnableLazyColumnsIndexing(bool value)
 {
     hash_join->setEnableLazyColumnsIndexing(value);
@@ -753,9 +615,7 @@ void SpillingHashJoin::initialize(const Block & sample_block)
 
 JoinResultPtr SpillingHashJoin::joinBlock(Block block)
 {
-    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-    if (stage != WaveStage::Idle && stage != WaveStage::Sealed)
-        finishWavesInline();
+    finishWavesInline();
 
     /// During header computation (`transformHeader`), `joinBlock` is called with an empty block before build starts.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
@@ -833,9 +693,7 @@ IBlocksStreamPtr SpillingHashJoin::getNonJoinedBlocks(
 
 IBlocksStreamPtr SpillingHashJoin::getDelayedBlocks()
 {
-    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-    if (stage != WaveStage::Idle && stage != WaveStage::Sealed)
-        finishWavesInline();
+    finishWavesInline();
 
     chassert(chosen_join);
     return chosen_join->getDelayedBlocks();

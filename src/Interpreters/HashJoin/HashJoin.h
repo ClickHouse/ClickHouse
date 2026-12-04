@@ -7,7 +7,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <utility>
 #include <variant>
 #include <vector>
 
@@ -26,6 +25,7 @@
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
 #include <base/sanitizer_defs.h>
+#include <base/scope_guard.h>
 #include <Common/HashTable/FixedHashMap.h>
 #include <Common/HashTable/FixedHashSet.h>
 #include <Common/HashTable/HashMap.h>
@@ -47,6 +47,7 @@ class HashJoinTable;
 struct TwoPhaseBuild;
 struct HashJoinRound;
 struct HashJoinWaitingBlock;
+struct HashJoinArrival;
 
 namespace JoinStuff
 {
@@ -114,7 +115,7 @@ struct BuildResult
 {
     bool is_inserted = false;
     bool all_values_unique = true;
-    /// In a round, or an insert on arrival: a new key did not fit in its bucket, and the insert stopped before it.
+    /// In a round, or an insert on arrival: a new key filled its bucket to the limit, and the insert stopped after its row.
     bool full = false;
     /// In a round, or an insert on arrival: the highest fill of a bucket that the insert added to, in percent.
     size_t max_fill_percent = 0;
@@ -290,53 +291,16 @@ public:
     {
         const HashJoin * source = nullptr;
         StoredBlocksList node;
-        size_t bytes = 0;
-        JoinSpillBudgetPtr budget;
-
-        PoppedStoredBlock() = default;
-        PoppedStoredBlock(const HashJoin * source_, StoredBlocksList && node_, size_t bytes_, JoinSpillBudgetPtr budget_)
-            : source(source_)
-            , node(std::move(node_))
-            , bytes(bytes_)
-            , budget(std::move(budget_))
-        {
-        }
-        PoppedStoredBlock(PoppedStoredBlock && other) noexcept
-            : source(std::exchange(other.source, nullptr))
-            , node(std::move(other.node))
-            , bytes(std::exchange(other.bytes, 0))
-            , budget(std::move(other.budget))
-        {
-        }
-        PoppedStoredBlock & operator=(PoppedStoredBlock && other) noexcept
-        {
-            if (this != &other)
-            {
-                releaseBudget();
-                source = std::exchange(other.source, nullptr);
-                node = std::move(other.node);
-                bytes = std::exchange(other.bytes, 0);
-                budget = std::move(other.budget);
-            }
-            return *this;
-        }
-        PoppedStoredBlock(const PoppedStoredBlock &) = delete;
-        PoppedStoredBlock & operator=(const PoppedStoredBlock &) = delete;
-        ~PoppedStoredBlock() { releaseBudget(); }
+        /// Releases the block's share of the spill budget.
+        scope_guard budget_share;
 
         explicit operator bool() const { return !node.empty(); }
         Block materialize() { return source->materializeTakenBlock(std::move(node)); }
-        void releaseBudget()
-        {
-            if (budget && bytes)
-                budget->release(std::exchange(bytes, 0));
-        }
     };
 
     void enableTwoPhaseBuild(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
     bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked = true);
     void onStreamInputFinished(size_t stream);
-    void onBuildStreamFinished(size_t stream) override { onStreamInputFinished(stream); }
 
     /// Sizes and admits the tables for the final build wave after all right inputs ended, returning the worker count (`0` when
     /// nothing waits or `!fit`). Workers call `runBuildWave`, and `closeBuildWave` finishes the wave and reports whether it fit.
@@ -933,9 +897,8 @@ private:
     /// Peak of bytes observed in the hash table during the build phase
     std::atomic<size_t> peak_build_bytes = 0;
 
-    /// Shared spill budget when two-phase build is enabled, see `enableTwoPhaseBuild`.
+    /// The spill budget shared with the wrapping join and the state of the two-phase build, both set by `enableTwoPhaseBuild`.
     JoinSpillBudgetPtr spill_budget;
-    /// The state of the two-phase build, null without a spill budget.
     std::unique_ptr<TwoPhaseBuild> two_phase;
 
     enum class RoundResult : uint8_t
@@ -952,20 +915,20 @@ private:
     RoundResult closeRound(Round & round, bool stopped_externally = false);
     void endRound(Round & round);
 
-    bool runOrHelpEarlyRound(size_t stream, bool checked);
-    void helpEarlyRound(size_t stream);
+    /// A stream that does not wait for the end of a concurrent round only helps it, see `HashJoinRound::concurrent`.
+    bool runOrHelpEarlyRound(size_t stream, bool checked, bool wait_for_end);
+    void helpEarlyRound(size_t stream, bool wait_for_end);
     bool fitsWithoutRound(bool checked);
     void accountInsertedMapBytes(size_t bytes, bool buffers);
     void releaseUnconsumedTableReserve();
     size_t getJoinBudgetBytes() const;
     bool earlyRoundMayFree() const;
-    size_t usedFlagsBytesAfterBuild() const;
+    size_t cellFlagsBytes(size_t cells) const;
 
     struct ClauseInsertResult
     {
         /// Whether anything that outlives the build phase points into the block.
         bool referenced = false;
-        bool nullmap_stored = false;
         bool full = false;
         size_t max_fill_percent = 0;
     };
@@ -981,30 +944,22 @@ private:
         size_t stream,
         const ArrivedRows * arrived = nullptr);
 
+    /// `prepared` is the arrival of the block if `prepareWaitingBlock` ran before the phase lock, and is prepared here if needed.
     void addBlockToTwoPhase(
         StoredBlocksList & new_block,
         const Block & block,
         const Columns & key_columns,
         const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
+        std::optional<HashJoinArrival> & prepared,
         JoinBuildContext context,
         bool & refused,
         bool checked,
         bool shrunk);
-    /// The arrival of a block in a two-phase build: the arrival pass over the keys, the spill check and the store.
-    /// `key_columns` are the prepared key columns of the only clause, and `key_sources` where its insert takes them from.
-    void addWaitingBlock(
-        StoredBlocksList & new_block,
-        const Block & block,
-        const Columns & key_columns,
-        const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
-        JoinBuildContext context,
-        bool & refused,
-        bool checked,
-        bool shrunk);
+    /// The arrival of a block in a two-phase build after its arrival pass: the spill check and the store.
+    void addWaitingBlock(StoredBlocksList & new_block, HashJoinArrival & arrival, JoinBuildContext context, bool & refused, bool checked, bool shrunk);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
     /// An insert of a block on arrival, for a join that drops blocks once its keys stopped, see `TwoPhaseBuild::insert_on_arrival`.
-    /// `key_columns` are the prepared key columns of the only clause.
     void insertOnArrival(
         StoredBlocksList & new_block,
         const Block & block,
@@ -1013,21 +968,16 @@ private:
         JoinBuildContext context,
         bool & refused);
     /// The waiting block of `stored` after the arrival pass: where its insert takes the key columns from, its null map, `ON`
-    /// mask and what the arrival prepared, and their bytes. Also returns how the arrival read the keys.
-    HashJoinWaitingBlock prepareWaitingBlock(
+    /// mask and what the arrival prepared, and their bytes. It reads only the block and the sketch of `stream`, so it needs no
+    /// phase lock. `key_columns` are the prepared key columns of the only clause, and `key_sources` where its insert takes them.
+    HashJoinArrival prepareWaitingBlock(
         const StoredBlock & stored,
         const Block & block,
         const Columns & key_columns,
         const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
-        size_t stream,
-        ColumnRawPtrs & key_column_ptrs,
-        ColumnPtr & null_map_of_keys_holder,
-        ConstNullMapPtr & null_map_of_keys);
+        size_t stream);
     /// Merges the sketches and publishes what the next round would reserve. Only one thread runs it at a time.
     void refreshEstimate();
-    /// The verdict for the stats cache: at least 100,000 right rows came, and fewer than 1 in 16 of them brought a new key. A join
-    /// that cannot drop blocks keeps the verdict of the cache.
-    bool repeatsDominate() const;
     /// Drops a block whose keys are all in the table, unstored, as an insert would drop it, and returns whether it did. Not for
     /// a `RIGHT` or `FULL` join, whose insert keeps the rows with a `NULL` key or filtered out by `ON`, which this check skips.
     bool dropBlockWithoutNewKeys(

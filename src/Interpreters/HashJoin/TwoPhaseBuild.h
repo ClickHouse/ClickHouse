@@ -6,16 +6,11 @@
 #include <Common/CacheLine.h>
 #include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
-#include <Common/VectorWithMemoryTracking.h>
 
-#include <algorithm>
-#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
 #include <limits>
-#include <memory>
-#include <mutex>
 
 namespace DB
 {
@@ -47,6 +42,15 @@ struct HashJoinWaitingBlock
     void clearMetadata(HashJoin & join);
 };
 
+/// A waiting block before its store, and the key columns and null map that its arrival read.
+struct HashJoinArrival
+{
+    HashJoinWaitingBlock waiting;
+    ColumnRawPtrs key_columns;
+    ColumnPtr null_map_holder;
+    ConstNullMapPtr null_map = nullptr;
+};
+
 /// The state of the two-phase build of a `HashJoin` with a spill budget, see `HashJoin::enableTwoPhaseBuild`.
 struct TwoPhaseBuild
 {
@@ -63,6 +67,8 @@ struct TwoPhaseBuild
         /// its blocks after `joins_up_to`.
         std::atomic<bool> stopped{false};
         size_t joins_up_to = std::numeric_limits<size_t>::max();
+        /// Guards the list of the stream's stored blocks while a concurrent round erases from it, see `HashJoinRound::concurrent`.
+        std::mutex list_mutex;
 
         /// Block `block_no` of the stream is the last it joins, with a `break` limit reached.
         void stopAt(size_t block_no)
@@ -112,7 +118,9 @@ struct TwoPhaseBuild
     std::condition_variable early_cv;
     std::shared_ptr<HashJoinRound> active_early_round;
     std::atomic<bool> early_round_busy{false};
-    bool early_round_overflowed = false;
+    /// The busy round is concurrent: arrivals go on while it ends, also after its blocks ran out. Guarded by `early_mutex`.
+    bool busy_round_concurrent = false;
+    std::atomic<bool> early_round_overflowed{false};
     std::atomic<uint64_t> rounds_completed{0};
 
     std::atomic<bool> failed{false};
@@ -160,18 +168,10 @@ struct TwoPhaseBuild
 
     /// What is fixed for the join, read once, see `HashJoin::enableTwoPhaseBuild`.
     bool drops_blocks = false;
-    bool flag_per_row = false;
     bool string_keys = false;
-    /// The column of the right side's `ON` condition, and whether a `RIGHT` or `FULL` join keeps the rows that it filters out.
     String right_condition_column;
-    bool keeps_filtered_rows = false;
     SizeLimits limits;
-    /// See `HashJoin::enableTwoPhaseBuild`.
     bool limit_stops_each_stream = false;
-    /// The last build of this join found that repeated keys dominate, see `HashJoin::repeatsDominate`. Its first block then gets
-    /// an early round.
-    bool remembered_repeats = false;
-    std::atomic<bool> first_block_round{false};
     /// Set by an arrival when an early round should insert the waiting blocks, and cleared by the round.
     std::atomic<bool> round_wanted{false};
     /// The rows of the blocks that rounds and inserts on arrival took, kept or dropped, and of the blocks dropped unstored.
@@ -185,9 +185,9 @@ struct TwoPhaseBuild
     /// The sketches do not count the keys that the inserts on arrival added. A round adds them up under the exclusive lock:
     /// `direct_keys` are those added before the last round, and the tables held `keys_after_round` after it.
     size_t direct_keys = 0;
-    size_t keys_after_round = 0;
+    std::atomic<size_t> keys_after_round{0};
     /// An early round that dropped no block turns the keys-stopped test off for the rest of the build.
-    bool keys_stopped_test_off = false;
+    std::atomic<bool> keys_stopped_test_off{false};
     /// A round reached a `break` limit.
     std::atomic<bool> limit_reached{false};
 
@@ -199,6 +199,8 @@ struct TwoPhaseBuild
         size_t keys = 0;
         size_t rows = 0;
         size_t quiet_windows = 0;
+        size_t quiet_rows = 0;
+        bool fired = false;
     };
     KeysStoppedTest keys_stopped;
 
@@ -248,11 +250,17 @@ struct HashJoinRound
     size_t not_inserted_bytes = 0;
     bool checks_limits = false;
     bool checked = false;
+    bool keys_stopped = false;
+    /// Opened by the keys-stopped test with the inserts on arrival on: its inserts and its close run under shared
+    /// `phase_mutex`, while the streams go on.
+    bool concurrent = false;
     bool last = false;
     bool closed = false;
     bool shrinks = false;
     bool earlier_blocks_shrunk = false;
     QueryStatusPtr query_status;
+    /// What `MemoryReservation::tryReserveGrowth` holds for the tables of the round, until its end.
+    size_t reserved_growth = 0;
     Stopwatch watch;
 };
 

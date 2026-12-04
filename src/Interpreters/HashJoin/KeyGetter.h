@@ -267,8 +267,7 @@ struct PreparedJoinKeys
     void buildAllKeys(const ScatteredBlock::Selector & selector, PaddedPODArray<UInt128> & keys)
     {
         keys.resize(num_rows);
-        /// Every listed row gets its key, including the rows that the inserts skip: the slot scatter routes them by it, and
-        /// `checkPrebuiltKey` may check one of them.
+        /// The scatter routes every listed row by its key, including the rows that the slot inserts skip.
         const UInt8 * skip = skipOrAllSelected(nullptr);
         size_t begin = 0;
         size_t end = num_rows;
@@ -285,16 +284,10 @@ struct PreparedJoinKeys
     /// to check that they are the keys of this column. A getter without columns leaves the check to the arrival of the block.
     void usePrebuiltKeys(std::span<const UInt128> keys, size_t check_row)
     {
-        if (has_columns)
-            checkPrebuiltKey(keys, check_row);
+        if (has_columns && (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row)))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
         ready_begin = 0;
         ready_keys = keys;
-    }
-
-    void checkPrebuiltKey(std::span<const UInt128> keys, size_t check_row)
-    {
-        if (check_row >= keys.size() || keys[check_row] != derived().buildKey(check_row))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
     }
 
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.

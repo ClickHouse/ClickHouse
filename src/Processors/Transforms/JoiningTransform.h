@@ -3,12 +3,11 @@
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
-#include <Interpreters/IJoin.h>
-#include <Interpreters/SetSpillable.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/ISource.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/SetSpillable.h>
 
 namespace DB
 {
@@ -264,7 +263,7 @@ public:
     explicit DelayedJoinedBlocksTransform(size_t num_streams, JoinPtr join_);
 
     String getName() const override { return "DelayedJoinedBlocksTransform"; }
-    std::span<ISpillable * const> getSpillables() override { return all_spillables; }
+    std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
     bool requiresAllOutputsPushable() const override { return true; }
 
     Status prepare() override;
@@ -273,7 +272,6 @@ public:
 private:
     JoinPtr join;
     SetSpillables set_spillables;
-    VectorWithMemoryTracking<ISpillable *> all_spillables;
 
     IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;

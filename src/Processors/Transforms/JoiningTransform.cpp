@@ -627,16 +627,7 @@ void JoinBuildCoordinatorTransform::work()
     }
 
     const size_t workers = join->beginNextBuildWave();
-    if (workers == 0)
-    {
-        all_waves_done = true;
-        return;
-    }
-    if (workers == 1)
-    {
-        join->runBuildWave(0);
-        return;
-    }
+    all_waves_done = workers == 0;
     pending_workers = std::min(workers, outputs.size());
 }
 
@@ -777,11 +768,8 @@ DelayedJoinedBlocksTransform::DelayedJoinedBlocksTransform(size_t num_streams, J
 {
     if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
         set_spillables.add(actions->getActionsDAG());
-
-    const auto set_components = set_spillables.get();
-    all_spillables.assign(set_components.begin(), set_components.end());
     if (auto * join_spillable = join->getSpillable())
-        all_spillables.push_back(join_spillable);
+        set_spillables.add(join_spillable);
 }
 
 void DelayedJoinedBlocksTransform::work()

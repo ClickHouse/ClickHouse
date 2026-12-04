@@ -1,26 +1,25 @@
 #include <cstdlib>
 #include <future>
-#include <limits>
 #include <mutex>
 #include <utility>
+#include <Common/Scheduler/CostUnit.h>
+#include <Common/Scheduler/CurrentCPULease.h>
+#include <Common/Scheduler/MemoryReservation.h>
+#include <Common/Scheduler/IAllocationQueue.h>
+#include <Common/Scheduler/ISpaceSharedNode.h>
+#include <Common/MemoryTracker.h>
+#include <Common/ProfileEvents.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/Logger.h>
+#include <Common/Stopwatch.h>
+#include <Common/formatReadable.h>
+#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/ISpillable.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
-#include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
-#include <Common/Logger.h>
-#include <Common/MemoryTracker.h>
-#include <Common/ProfileEvents.h>
-#include <Common/Scheduler/CostUnit.h>
-#include <Common/Scheduler/CurrentCPULease.h>
-#include <Common/Scheduler/IAllocationQueue.h>
-#include <Common/Scheduler/ISpaceSharedNode.h>
-#include <Common/Scheduler/MemoryReservation.h>
-#include <Common/Stopwatch.h>
-#include <Common/formatReadable.h>
-#include <Common/logger_useful.h>
 
 
 namespace ProfileEvents
@@ -170,7 +169,7 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
         throwIfNeeded();
 
         // Make sure reservation size is always respected
-        ResourceCost new_actual_size = std::max(memory_tracker->get(), reserved_size);
+        ResourceCost new_actual_size = std::max(std::max(memory_tracker->get(), reserved_size), growth_floor);
 
         // Decreases are approved asynchronously: an increase sized against the current allocated
         // value would end short by the in-flight decrease, and the wait below would never finish.
@@ -201,7 +200,7 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
 
     // Called outside mutex to respect lock ordering (AllocationQueue::mutex -> this mutex).
     if (pending_increase > 0)
-        queue.increaseAllocation(*this, pending_increase);
+        queue.increaseAllocation(*this, pending_increase, /*non_evicting=*/false);
     else if (pending_decrease > 0)
         queue.decreaseAllocation(*this, pending_decrease);
 
@@ -221,33 +220,59 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
     }
 }
 
+bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes)
+{
+    std::unique_lock lock(mutex);
+    /// At most one increase is in flight, as in `syncWithMemoryTracker`.
+    cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
+    throwIfNeeded();
+    const ResourceCost floor = std::max(std::max(memory_tracker->get(), reserved_size), growth_floor) + bytes;
+    if (const ResourceCost increase = floor - (allocated_size - enqueued_decrease); increase > 0)
+    {
+        enqueued_demand = increase;
+        demand_increment.add(enqueued_demand);
+        requested_growth_floor = floor;
+        lock.unlock();
+        queue.increaseAllocation(*this, increase, /*non_evicting=*/true);
+        lock.lock();
+        cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
+        metrics.apply();
+        throwIfNeeded();
+        if (std::exchange(growth_refused, false))
+            return false;
+    }
+    else
+        growth_floor = floor;
+    growth_bytes += bytes;
+    return true;
+}
+
+void MemoryReservation::releaseGrowth(ResourceCost bytes)
+{
+    std::lock_guard lock(mutex);
+    growth_bytes -= bytes;
+    if (growth_bytes == 0)
+        growth_floor = 0;
+}
+
 size_t MemoryReservation::getHardLimitRoom(Int64 current_query_bytes) const
 {
-    const ResourceCost limit = queue.getPublishedHardLimit();
-    if (limit == std::numeric_limits<ResourceCost>::max())
-        return std::numeric_limits<size_t>::max();
-
     const ResourceCost used = std::max<ResourceCost>(0, current_query_bytes);
-    if (used >= limit)
-        return 0;
-    return static_cast<size_t>(limit - used);
+    return static_cast<size_t>(std::max<ResourceCost>(0, queue.published_hard_limit.load(std::memory_order_relaxed) - used));
 }
 
 void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTracker * memory_tracker)
 {
-    if (!spillable)
-        return;
-
+    /// The registration below keeps `spill_accounting.reservation == this` for the whole call.
     auto wait_in_progress = [&](std::unique_lock<std::mutex> & lock)
     {
-        auto & entry = spillable->spill_accounting;
-        while (entry.reservation == this && entry.in_progress)
+        while (spillable->spill_accounting.in_progress)
         {
             lock.unlock();
             {
                 CPULeaseParkGuard park_guard;
                 lock.lock();
-                cv.wait(lock, [&] { return entry.reservation != this || !entry.in_progress; });
+                cv.wait(lock, [&] { return !spillable->spill_accounting.in_progress; });
                 lock.unlock();
             }
             lock.lock();
@@ -267,15 +292,10 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTra
     {
         std::unique_lock lock(mutex);
         wait_in_progress(lock);
-        throwIfNeeded();
     }
 
-    if (memory_tracker)
-    {
-        CurrentThread::flushUntrackedMemory();
-        syncWithMemoryTracker(memory_tracker);
-    }
-
+    CurrentThread::flushUntrackedMemory();
+    syncWithMemoryTracker(memory_tracker);
     updateReclaimable(spillable, /*report=*/false);
     reportReclaimable(/*force=*/true);
 
@@ -308,51 +328,42 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTra
         future.get();
     }
 
-    ResourceCost spill_request = 0;
-    ResourceCost spillable_bytes = 0;
-    {
-        std::unique_lock lock(mutex);
-        wait_in_progress(lock);
-        throwIfNeeded();
-        spillable_bytes = spillable->spill_accounting.reclaimable;
-        spill_request = takeSpillRequestLocked(spillable, spillable_bytes);
-    }
-
+    std::unique_lock lock(mutex);
+    wait_in_progress(lock);
+    throwIfNeeded();
+    const ResourceCost spillable_bytes = spillable->spill_accounting.reclaimable;
+    const ResourceCost spill_request = takeSpillRequestLocked(spillable, spillable_bytes);
+    lock.unlock();
     if (spill_request > 0)
-    {
-        SCOPE_EXIT({
-            if (spill_request)
-                cancelSpill(spillable, spill_request);
-        });
-        const auto & logger = getLogger("Scheduler");
-        const auto spill_bytes = std::max(spill_request, min_bytes_to_spill);
-        LOG_TRACE(
-            logger,
-            "Spilling {}, of {} (tracked {}, claimed {})",
-            formatReadableSizeWithBinarySuffix(spill_bytes),
-            formatReadableSizeWithBinarySuffix(spillable_bytes),
-            formatReadableSizeWithBinarySuffix(memory_tracker ? memory_tracker->get() : 0),
-            formatReadableSizeWithBinarySuffix(spill_request));
+        runSpill(spillable, spill_request, spillable_bytes, memory_tracker);
+}
 
-        Stopwatch watch;
-        const size_t spilled = spillable->spill(static_cast<size_t>(spill_bytes));
-        if (memory_tracker)
-        {
-            CurrentThread::flushUntrackedMemory();
-            syncWithMemoryTracker(memory_tracker);
-        }
-        const auto new_spillable_memory_bytes = finishSpill(spillable, std::exchange(spill_request, 0));
+void MemoryReservation::runSpill(
+    ISpillable * spillable, ResourceCost spill_request, ResourceCost spillable_bytes, const MemoryTracker * memory_tracker)
+{
+    SCOPE_EXIT({ if (spill_request) cancelSpill(spillable, spill_request); });
+    const auto & logger = getLogger("Scheduler");
 
-        LOG_TRACE(
-            logger,
-            "Spilled {}, remaining {}, tracked {} (took {} ms)",
-            formatReadableSizeWithBinarySuffix(spilled),
-            formatReadableSizeWithBinarySuffix(new_spillable_memory_bytes),
-            formatReadableSizeWithBinarySuffix(memory_tracker ? memory_tracker->get() : 0),
-            watch.elapsedMilliseconds());
-        ProfileEvents::increment(ProfileEvents::MemoryReservationSpilledBytes, spilled);
-        ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
-    }
+    /// Round up the spill target, but cancel or settle only the original scheduler claim.
+    const auto spill_bytes = std::max(spill_request, min_bytes_to_spill);
+    LOG_TRACE(logger, "Spilling {}, of {} (tracked {}, claimed {})",
+        formatReadableSizeWithBinarySuffix(spill_bytes),
+        formatReadableSizeWithBinarySuffix(spillable_bytes),
+        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
+        formatReadableSizeWithBinarySuffix(spill_request));
+
+    Stopwatch watch;
+    const size_t spilled = spillable->spill(spill_bytes);
+    syncWithMemoryTracker(memory_tracker);
+    const auto new_spillable_memory_bytes = finishSpill(spillable, std::exchange(spill_request, 0));
+
+    LOG_TRACE(logger, "Spilled {}, remaining {}, tracked {} (took {} ms)",
+        formatReadableSizeWithBinarySuffix(spilled),
+        formatReadableSizeWithBinarySuffix(new_spillable_memory_bytes),
+        formatReadableSizeWithBinarySuffix(memory_tracker->get()),
+        watch.elapsedMilliseconds());
+    ProfileEvents::increment(ProfileEvents::MemoryReservationSpilledBytes, spilled);
+    ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
 }
 
 ResourceCost MemoryReservation::getTotalReclaimable()
@@ -622,6 +633,17 @@ void MemoryReservation::increaseApproved(const IncreaseRequest & increase)
     approved_increment.add(increase.size);
     demand_increment.sub(enqueued_demand);
     enqueued_demand = 0;
+    if (requested_growth_floor)
+        growth_floor = std::exchange(requested_growth_floor, 0);
+    cv.notify_all();
+}
+
+void MemoryReservation::increaseRefused()
+{
+    std::unique_lock lock(mutex);
+    demand_increment.sub(std::exchange(enqueued_demand, 0));
+    requested_growth_floor = 0;
+    growth_refused = true;
     cv.notify_all();
 }
 
@@ -664,10 +686,6 @@ void MemoryReservation::allocationFailed(const std::exception_ptr & reason)
 
 void syncJoinBuildWaveBeforeSeal(ISpillable * spillable)
 {
-    if (!spillable)
-        return;
-
-    CurrentThread::flushUntrackedMemory();
     const auto query_context = CurrentThread::tryGetQueryContext();
     const auto query_status = query_context ? query_context->getProcessListElement() : nullptr;
     if (MemoryReservation * reservation = query_status ? query_status->getMemoryReservation() : nullptr)
