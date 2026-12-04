@@ -1,0 +1,611 @@
+# The AI agent of the client answers with the default model of the provider unless another one is
+# configured, and a default is only a name: the account may have no access to it, or the provider
+# may have retired it. `? model` chooses the model among the ones the provider lists for the
+# credential. This walks through it:
+#
+# - When the provider answers that it does not serve the model, the client offers the choice right
+#   away and asks the question again with the chosen model. For a credential of the environment it
+#   asks whether to remember the choice, and what it saves is the provider with the model, never
+#   the credential. The next session uses it, and `? logout` forgets it.
+# - `? model <name>` sets the model of that name, or offers the models with the text in their
+#   names. For a provider that was saved by `? login`, the model is saved with it.
+# - With a provider of the client configuration the choice is for the session: the client does not
+#   write its configuration.
+# - When the provider cannot list its models, `? model <name>` takes the name as it is.
+# - The `openai` provider speaks Chat Completions to a custom base URL, and the Responses API when
+#   `ai.api` says so.
+# - `? logout` forgets the saved provider also when another session has removed its file already.
+#
+# The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
+# names that no real provider uses, so that the default model of the client is never among them.
+import json
+import os
+import pty
+import re
+import select
+import shlex
+import shutil
+import signal
+import stat
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from xml.sax.saxutils import escape
+
+TIMEOUT_SECONDS = 120
+
+# How long a client may take to end after its terminal was closed, before it is killed.
+TEARDOWN_SECONDS = 30
+
+NAME = os.path.basename(os.path.abspath(__file__)).removesuffix(".python")
+
+# `clickhouse-test` prints this file when the test fails, and it names it after the test case -
+# the `.sh` wrapper - not after this script.
+DEBUG_LOG = os.path.join(os.environ["CLICKHOUSE_TMP"], NAME + ".sh.debuglog")
+
+# Everything the sessions write: the configuration files and the saved provider.
+WORK_DIR = os.path.join(os.environ["CLICKHOUSE_TMP"], NAME + ".work")
+
+# The reply of the mock provider, followed by the model that was asked: no tool calls, so the
+# agent finishes the turn right away.
+ANSWER = "MOCK-ANSWER-OF-"
+
+# What the client prints before it uses a credential that it found in the environment.
+CONFIRMATION = "Do you want to continue? [Y/n]"
+
+CHOICE_PROMPT = "Your choice [0]:"
+
+# The client writes a line in pieces, so what is printed from a line is waited for to its end.
+ANSWER_LINE = re.compile(re.escape(ANSWER) + r"[\w.-]+[^\n]*\n")
+MODEL_PROMPT = re.compile(r"Model, by number or by name[^\n]*: ")
+REMEMBER_QUESTION = re.compile(r"Remember this model[^\n]*\[Y/n\] ")
+SAVED = re.compile(r"It is saved in[^\n]*\n")
+NOT_SAVED = re.compile(r"It is used until[^\n]*\n")
+FORGOTTEN = re.compile(r"is forgotten[^\n]*\n")
+NOTHING_TO_FORGET = re.compile(r"nothing to forget[^\n]*\n")
+
+# What the terminal is told along with the text: colors, cursor movements, modes.
+TERMINAL_SEQUENCE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+# In the order the provider lists them, which the client keeps for a service at a custom address.
+OPENAI_MODELS = ["luna-2", "embedding-1", "sol-3", "luna-1", "luna-2-2026-01-01"]
+
+# Listed in two pages, as the API of Anthropic does.
+ANTHROPIC_MODELS = ["opus-9", "haiku-9"]
+
+# Under this prefix the mock has no list of models and answers with any model.
+NO_LIST = "/nolist"
+
+requests = []
+
+# The address of the mock provider. Its port is different in every run, so it is not printed.
+mock_url = ""
+
+# The model the client asks for when none is chosen. It is a name of the SDK, which changes with
+# the models of the providers, so it is not printed either.
+default_model = None
+
+
+def show(text):
+    text = text.replace(mock_url, "http://MOCK").replace(WORK_DIR, "WORK")
+    if default_model:
+        text = text.replace(default_model, "DEFAULT-MODEL")
+    print(text)
+
+
+def screen(output):
+    """What the client printed, as the user reads it."""
+    return TERMINAL_SEQUENCE.sub("", output).replace("\r", "")
+
+
+def seen(marker, text):
+    return marker.search(text) is not None if isinstance(marker, re.Pattern) else marker in text
+
+
+def lines_with(marker, output):
+    return [line.strip() for line in screen(output).splitlines() if seen(marker, line + "\n")]
+
+
+class Handler(BaseHTTPRequestHandler):
+    """Speaks the three APIs, told apart by the path: `/v1/chat/completions` and `/v1/responses`
+    of OpenAI, and `/v1/messages` of Anthropic. It lists its models at `/v1/models`."""
+
+    def do_GET(self):
+        requests.append({"method": "GET", "path": self.path, "model": None})
+
+        if self.path.startswith(NO_LIST) or not self.path.startswith("/v1/models"):
+            self.reply(404, {"error": {"message": "There is no such page", "type": "invalid_request_error"}})
+        elif self.headers.get("anthropic-version"):
+            first = "after_id=" not in self.path
+            model = ANTHROPIC_MODELS[0 if first else 1]
+            self.reply(
+                200,
+                {
+                    "data": [{"type": "model", "id": model, "display_name": model}],
+                    "has_more": first,
+                    "first_id": model,
+                    "last_id": model,
+                },
+            )
+        else:
+            self.reply(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"id": model, "object": "model", "created": 1, "owned_by": "mock"} for model in OPENAI_MODELS],
+                },
+            )
+
+    def do_POST(self):
+        global default_model
+        length = int(self.headers.get("Content-Length", 0))
+        request = json.loads(self.rfile.read(length))
+        model = request.get("model", "")
+        anthropic = self.path.endswith("/messages")
+        requests.append({"method": "POST", "path": self.path, "model": model})
+
+        known = model in (ANTHROPIC_MODELS if anthropic else OPENAI_MODELS) or self.path.startswith(NO_LIST)
+        if not known:
+            # Nothing else is asked for without being chosen from the list first.
+            default_model = model
+
+        answer = ANSWER + model
+        if not known and anthropic:
+            self.reply(404, {"type": "error", "error": {"type": "not_found_error", "message": f"model: {model}"}})
+        elif not known:
+            # What OpenAI answers when the project of the key is not allowed to use the model.
+            self.reply(
+                403,
+                {
+                    "error": {
+                        "message": f"Project `proj_mock` does not have access to model `{model}`",
+                        "type": "invalid_request_error",
+                        "param": None,
+                        "code": "model_not_found",
+                    }
+                },
+            )
+        elif anthropic:
+            self.reply(
+                200,
+                {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model,
+                    "content": [{"type": "text", "text": answer}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                },
+            )
+        elif self.path.endswith("/responses"):
+            self.reply(
+                200,
+                {
+                    "id": "resp_1",
+                    "object": "response",
+                    "created_at": 1,
+                    "status": "completed",
+                    "model": model,
+                    "output": [
+                        {
+                            "type": "message",
+                            "id": "msg_1",
+                            "status": "completed",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": answer, "annotations": []}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+                },
+            )
+        else:
+            self.reply(
+                200,
+                {
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": answer},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                },
+            )
+
+    def reply(self, status, response):
+        body = json.dumps(response).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def write_file(path, text, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(path, mode)
+    return path
+
+
+def ai_section(settings):
+    return "<clickhouse><ai>" + "".join(f"<{k}>{escape(v)}</{k}>" for k, v in settings.items()) + "</ai></clickhouse>"
+
+
+class Session:
+    """One client on a pseudo-terminal, with a home directory of its own."""
+
+    def __init__(self, name, base, home=None, environment=None, configuration=None, saved=None):
+        self.name = name
+        self.home = home or os.path.join(WORK_DIR, name)
+        self.saved_path = os.path.join(self.home, "xdg", "clickhouse", "ai.xml")
+        self.output = ""
+        # Set when the pseudo-terminal reaches end of file: the client is gone. Every later read
+        # then returns at once, so without noticing it the test would report every expectation
+        # as unmet and say nothing about the client having died.
+        self.client_gone = False
+        requests.clear()
+
+        os.makedirs(self.home, exist_ok=True)
+        argv = base + ["--history_file=/dev/null"]
+        if configuration is not None:
+            argv += ["--config-file", write_file(os.path.join(self.home, "config.xml"), ai_section(configuration))]
+        if saved is not None:
+            write_file(self.saved_path, ai_section(saved), 0o600)
+
+        show(f"{name}:")
+        self.child_pid, self.master = pty.fork()
+        if self.child_pid == 0:
+            os.environ["TERM"] = "xterm"
+            # Only what the case sets: a credential of the machine that runs the test would be
+            # picked up as a provider, and a provider saved there would be too.
+            for variable in [
+                "OPENAI_API_KEY",
+                "OPENAI_BASE_URL",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+            ]:
+                os.environ.pop(variable, None)
+            os.environ["HOME"] = self.home
+            os.environ["XDG_CONFIG_HOME"] = os.path.join(self.home, "xdg")
+            # No `ant` and no model server of the machine: the setup offers only the keys.
+            os.environ["PATH"] = os.path.join(self.home, "bin")
+            os.environ["OLLAMA_HOST"] = "127.0.0.1:9"
+            os.environ.update(environment or {})
+            os.execv(argv[0], argv)
+
+        self.debug_log_fd = open(DEBUG_LOG, "a")
+        self.expect(":)")
+
+    def expect(self, *markers):
+        """Read until one of the markers shows up, and return what was read since the last call
+        as the user reads it. A marker that does not show up is reported, so it is seen in the
+        diff of the failure."""
+        start = len(self.output)
+        deadline = time.time() + TIMEOUT_SECONDS
+        while not any(seen(marker, screen(self.output[start:])) for marker in markers):
+            if self.client_gone or time.time() >= deadline:
+                names = [marker.pattern if isinstance(marker, re.Pattern) else marker for marker in markers]
+                show(f"  NOT SEEN: {' / '.join(names)}")
+                break
+            r, _, _ = select.select([self.master], [], [], 0.3)
+            if not r:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.client_gone = True
+                continue
+            self.debug_log_fd.write(repr(chunk) + "\n")
+            self.debug_log_fd.flush()
+            self.output += chunk.decode(errors="replace")
+        return screen(self.output[start:])
+
+    def send(self, text):
+        os.write(self.master, text.encode() + b"\n")
+
+    def ask(self, confirm=False):
+        """Ask a question and return what the client printed up to the answer or to the choice
+        of a model. A credential of the environment is confirmed first."""
+        self.send("? say hello")
+        if confirm:
+            self.expect(CONFIRMATION)
+            self.send("y")
+        return self.expect(ANSWER_LINE, MODEL_PROMPT, CHOICE_PROMPT)
+
+    def saved(self):
+        """What the file of the saved provider holds, or how it is absent."""
+        if not os.path.exists(self.saved_path):
+            return "no file"
+        with open(self.saved_path) as f:
+            text = f.read()
+        mode = stat.S_IMODE(os.stat(self.saved_path).st_mode)
+        settings = " ".join(f"{k}={v}" for k, v in re.findall(r"<(\w+)>([^<]*)</\1>", text))
+        return f"mode {mode:o}: {settings}"
+
+    def show_requests(self):
+        for request in requests:
+            model = f" model={request['model']}" if request["model"] is not None else ""
+            show(f"  request: {request['method']} {request['path']}{model}")
+        requests.clear()
+
+    def close(self):
+        if self.client_gone:
+            try:
+                _, status = os.waitpid(self.child_pid, os.WNOHANG)
+                if os.WIFSIGNALED(status):
+                    show(f"  client_gone: killed by signal {os.WTERMSIG(status)}")
+                elif os.WIFEXITED(status):
+                    show(f"  client_gone: exited with code {os.WEXITSTATUS(status)}")
+                else:
+                    show("  client_gone: yes")
+            except ChildProcessError:
+                show("  client_gone: already reaped")
+
+        # The client is in AI-chat mode after a `?`, where `exit` is a question as well, so it is
+        # ended by closing its terminal rather than by typing anything.
+        os.close(self.master)
+        self.debug_log_fd.close()
+
+        deadline = time.time() + TEARDOWN_SECONDS
+        while time.time() < deadline:
+            try:
+                reaped, _ = os.waitpid(self.child_pid, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if reaped == self.child_pid:
+                return
+            time.sleep(0.05)
+        try:
+            os.kill(self.child_pid, signal.SIGKILL)
+            os.waitpid(self.child_pid, 0)
+        except (ChildProcessError, ProcessLookupError):
+            pass
+
+
+def show_lines(label, marker, text):
+    lines = lines_with(marker, text)
+    if not lines:
+        show(f"  {label}: NOT PRINTED")
+    for line in lines:
+        show(f"  {label}: {line}")
+
+
+def show_models(text):
+    """The numbered entries of the list of models."""
+    for line in text.splitlines():
+        if re.match(r"^\s*[1-9]\d*\. \S", line) or line.strip().startswith("... and"):
+            show(f"  offered: {line.strip()}")
+
+
+def show_answer(text):
+    answers = re.findall(re.escape(ANSWER) + r"[\w.-]+", text)
+    show(f"  answered by: {answers[-1].removeprefix(ANSWER) if answers else 'nobody'}")
+
+
+def unavailable_default_model(base, url):
+    environment = {"OPENAI_API_KEY": "environment-key", "OPENAI_BASE_URL": url + "/v1"}
+
+    session = Session("unavailable_default_model", base, environment=environment)
+    try:
+        # The provider refuses the default model, so the choice is offered instead of the answer.
+        text = session.ask(confirm=True)
+        show(f"  error of the provider shown: {'yes' if 'AI agent error' in text and 'model_not_found' in text else 'no'}")
+        show_lines("reason", "is not available with this credential", text)
+        show_lines("header", "The models to choose from", text)
+        show_models(text)
+        show_lines("prompt", MODEL_PROMPT, text)
+
+        session.send("4")
+        text = session.expect(REMEMBER_QUESTION)
+        show_lines("uses", "The AI agent uses", text)
+        show_lines("question", REMEMBER_QUESTION, text)
+
+        # The question that failed is asked again by itself.
+        session.send("y")
+        text = session.expect(ANSWER_LINE)
+        show_lines("kept", SAVED, text)
+        show_answer(text)
+        session.show_requests()
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+    # What is saved is the provider and the model: the key is still the one of the environment,
+    # and its use is still confirmed.
+    session = Session("unavailable_default_model_next_session", base, home=session.home, environment=environment)
+    try:
+        text = session.ask(confirm=True)
+        show(f"  offered a choice: {'yes' if seen(MODEL_PROMPT, text) else 'no'}")
+        show_answer(text)
+        session.show_requests()
+
+        session.send("? logout")
+        text = session.expect(FORGOTTEN, NOTHING_TO_FORGET)
+        show(f"  forgotten: {'yes' if seen(FORGOTTEN, text) else 'no'}")
+        show(f"  saved after logout: {session.saved()}")
+    finally:
+        session.close()
+
+
+def model_by_name(base, url):
+    session = Session(
+        "model_by_name", base, saved={"provider": "openai", "api_key": "saved-key", "base_url": url + "/v1"}
+    )
+    try:
+        # Several models have the text in their names: the choice is among them.
+        session.send("? model LUNA")
+        text = session.expect(MODEL_PROMPT)
+        show_models(text)
+        session.send("luna-1")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show(f"  saved: {session.saved()}")
+
+        # The name of a model.
+        session.send("? model sol-3")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+
+        # One model has the text in its name.
+        session.send("? model embed")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show(f"  saved: {session.saved()}")
+
+        session.send("? model nothing-like-this")
+        no_such_model = re.compile(r"in its name[^\n]*\n")
+        text = session.expect(no_such_model)
+        show_lines("no such model", no_such_model, text)
+
+        # An empty answer keeps the model, which is marked in the list.
+        session.send("? model")
+        text = session.expect(MODEL_PROMPT)
+        show_models(text)
+        show_lines("prompt", MODEL_PROMPT, text)
+        session.send("")
+        text = session.expect("The model is not changed.")
+        show(f"  kept: {'yes' if 'The model is not changed.' in text else 'no'}")
+
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
+def model_of_configured_provider(base, url):
+    session = Session(
+        "model_of_configured_provider",
+        base,
+        configuration={"provider": "anthropic", "api_key": "configured-key", "base_url": url},
+    )
+    try:
+        session.send("? model haiku")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show_lines("kept", NOT_SAVED, text)
+        show_answer(session.ask())
+        session.show_requests()
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+
+def models_are_not_listed(base, url):
+    session = Session(
+        "models_are_not_listed",
+        base,
+        configuration={"provider": "openai", "api_key": "configured-key", "base_url": url + NO_LIST},
+    )
+    try:
+        session.send("? model")
+        text = session.expect(re.compile(r"Type `\? model <name>`[^\n]*\n"))
+        show(f"  said why: {'yes' if 'The models to choose from are not known' in text else 'no'}")
+
+        session.send("? model my-model")
+        text = session.expect(SAVED, NOT_SAVED)
+        show(f"  said the name is not checked: {'yes' if 'The name is not checked' in text else 'no'}")
+        show_lines("uses", "The AI agent uses", text)
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
+def api_of_openai(base, url):
+    # A custom base URL is asked with Chat Completions, which every compatible service has.
+    session = Session(
+        "chat_completions_for_a_custom_base_url",
+        base,
+        configuration={"provider": "openai", "api_key": "configured-key", "base_url": url, "model": "sol-3"},
+    )
+    try:
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+    session = Session(
+        "responses_api",
+        base,
+        configuration={
+            "provider": "openai",
+            "api_key": "configured-key",
+            "base_url": url,
+            "api": "responses",
+            "model": "sol-3",
+        },
+    )
+    try:
+        show_answer(session.ask())
+        session.show_requests()
+    finally:
+        session.close()
+
+
+def logout_after_the_saved_file_is_gone(base, url):
+    session = Session(
+        "logout_after_the_saved_file_is_gone",
+        base,
+        saved={"provider": "openai", "api_key": "saved-key", "base_url": url + "/v1", "model": "luna-2"},
+    )
+    try:
+        show_answer(session.ask())
+        session.show_requests()
+
+        # As if `? logout` of another session had removed it.
+        os.remove(session.saved_path)
+
+        session.send("? logout")
+        text = session.expect(FORGOTTEN, NOTHING_TO_FORGET)
+        show(f"  forgotten: {'yes' if seen(FORGOTTEN, text) else 'no'}")
+
+        # Nothing is configured now, so the question leads to the setup, not to the provider.
+        text = session.ask()
+        show(f"  setup offered: {'yes' if CHOICE_PROMPT in text else 'no'}")
+        session.send("0")
+        session.expect("No AI provider was chosen")
+        show(f"  requests after logout: {len(requests)}")
+    finally:
+        session.close()
+
+
+def main():
+    shutil.rmtree(WORK_DIR, ignore_errors=True)
+    os.makedirs(WORK_DIR)
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    global mock_url
+    mock_url = url = f"http://127.0.0.1:{server.server_port}"
+
+    base = shlex.split(os.environ["CLICKHOUSE_LOCAL"])
+
+    try:
+        unavailable_default_model(base, url)
+        model_by_name(base, url)
+        model_of_configured_provider(base, url)
+        models_are_not_listed(base, url)
+        api_of_openai(base, url)
+        logout_after_the_saved_file_is_gone(base, url)
+    finally:
+        server.shutdown()
+        shutil.rmtree(WORK_DIR, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

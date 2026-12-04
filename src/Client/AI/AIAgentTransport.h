@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <Client/AI/AIConfiguration.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <base/types.h>
 #include <ai/ai.h>
@@ -34,6 +35,9 @@ struct AIAgentStep
     [[nodiscard]] bool ok() const { return error.empty(); }
 };
 
+/// The names of the models of a backend.
+using AIModelList = VectorWithMemoryTracking<String>;
+
 /// A backend that can run one step of the agent conversation:
 /// send the conversation to a model and get back text and tool calls.
 class IAIAgentTransport
@@ -45,6 +49,17 @@ public:
 
     /// Human-readable description of the backend, e.g. `anthropic (claude-sonnet-4-5)`.
     [[nodiscard]] virtual String description() const = 0;
+
+    /// The model that answers. Empty when it is not chosen here: the backend has a default of its own.
+    [[nodiscard]] virtual String getModel() const = 0;
+
+    /// Let another model answer, from the next step on. The name is not checked: the backend
+    /// reports a model it does not have when it is asked.
+    virtual void setModel(const String & model_) = 0;
+
+    /// The models that can be chosen, in the order the backend lists them. Throws if the backend
+    /// cannot list them.
+    [[nodiscard]] virtual AIModelList listModels() = 0;
 };
 
 /// Talks to an AI provider directly through the ai-sdk-cpp client, using native tool calling.
@@ -61,11 +76,24 @@ public:
 
     AIAgentStep step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools) override;
     [[nodiscard]] String description() const override;
+    [[nodiscard]] String getModel() const override { return model; }
+    void setModel(const String & model_) override { model = model_; }
+    /// Asks the provider (`GET /v1/models`) which models it serves to the credential.
+    [[nodiscard]] AIModelList listModels() override;
 
     /// Whether the error of a model call says that the provider did not accept the credential.
     /// The SDK reports a failed request as a text, with the body of the response in it and
     /// without the status code, so this looks for what the providers write there. Exposed for tests.
     static bool isAuthenticationError(std::string_view error);
+
+    /// Whether the error of a model call says that the provider does not serve the model to the
+    /// credential: there is no such model (it was retired, the name is wrong), or the account has
+    /// no access to it. Another model has to be chosen then. Exposed for tests.
+    static bool isModelUnavailableError(std::string_view error);
+
+    /// Whether a model name can be shown in a terminal as it is and offered for a choice: the
+    /// names come from whatever answers at the address of the provider.
+    static bool isPresentableModelName(std::string_view name);
 
 private:
     AIAgentStep generate(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools);
@@ -100,6 +128,12 @@ public:
 
     AIAgentStep step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools) override;
     [[nodiscard]] String description() const override;
+    /// The model that `aiGenerate` is asked for. When it is not set, the function uses the model
+    /// of its default credentials on the server.
+    [[nodiscard]] String getModel() const override { return config.model; }
+    void setModel(const String & model_) override { config.model = model_; }
+    /// The function has no way to list the models of the provider behind it.
+    [[nodiscard]] AIModelList listModels() override;
 
     /// The name the agent recognizes to report a malformed tool call block back to the model.
     static constexpr auto malformed_tool_call_name = "__malformed_tool_call__";

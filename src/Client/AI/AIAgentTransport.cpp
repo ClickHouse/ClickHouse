@@ -19,6 +19,27 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
+extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace
+{
+
+constexpr size_t MAX_MODEL_NAME_BYTES = 200;
+
+/// `toLowerIfAlphaASCII` is for letters only: it would turn the `_` of a marker into another character.
+String toLowerASCII(std::string_view text)
+{
+    String result(text);
+    std::ranges::transform(result, result.begin(), [](char c) { return isAlphaASCII(c) ? toLowerIfAlphaASCII(c) : c; });
+    return result;
+}
+
+}
+
 /// AIClientTransport
 
 AIClientTransport::AIClientTransport(ai::Client client_, const AIConfiguration & config_, String base_url_, ClientRefresher refresh_client_)
@@ -41,10 +62,62 @@ bool AIClientTransport::isAuthenticationError(std::string_view error)
     static constexpr std::string_view markers[]
         = {"authentication_error", "authentication error", "invalid_api_key", "unauthorized", "(401)", "http 401"};
 
-    /// `toLowerIfAlphaASCII` is for letters only: it would turn the `_` of a marker into another character.
-    String lowercase_error(error);
-    std::ranges::transform(lowercase_error, lowercase_error.begin(), [](char c) { return isAlphaASCII(c) ? toLowerIfAlphaASCII(c) : c; });
+    const String lowercase_error = toLowerASCII(error);
     return std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); });
+}
+
+bool AIClientTransport::isModelUnavailableError(std::string_view error)
+{
+    /// OpenAI answers `{"error":{"message":"The model `x` does not exist or you do not have access
+    /// to it.","code":"model_not_found"}}`, or `Project ... does not have access to model `x``
+    /// with the same code. Anthropic answers `{"type":"error","error":{"type":"not_found_error",
+    /// "message":"model: x"}}`. A local model server says `model "x" not found`.
+    static constexpr std::string_view markers[]
+        = {"model_not_found", "not_found_error", "does not have access to model", "no such model", "unknown model"};
+
+    const String lowercase_error = toLowerASCII(error);
+    if (std::ranges::any_of(markers, [&](std::string_view marker) { return lowercase_error.contains(marker); }))
+        return true;
+
+    /// What is said about the model, after it is named.
+    const auto model_pos = lowercase_error.find("model");
+    if (model_pos == String::npos)
+        return false;
+
+    static constexpr std::string_view complaints[] = {"not found", "does not exist", "not available", "not supported"};
+    return std::ranges::any_of(complaints, [&](std::string_view complaint) { return lowercase_error.find(complaint, model_pos) != String::npos; });
+}
+
+bool AIClientTransport::isPresentableModelName(std::string_view name)
+{
+    return !name.empty() && name.size() <= MAX_MODEL_NAME_BYTES
+        && std::ranges::none_of(name, [](char c) { return isControlOrDeleteASCII(c) || isWhitespaceASCII(c); });
+}
+
+AIModelList AIClientTransport::listModels()
+{
+    auto listed = client.list_models();
+
+    /// As for a model call: a credential that a command prints is asked for again when the
+    /// provider does not accept it.
+    if (!listed.is_success() && refresh_client && isAuthenticationError(listed.error_message()))
+    {
+        client = refresh_client();
+        credential_may_be_stale = false;
+        listed = client.list_models();
+    }
+
+    if (!listed.is_success())
+        throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "{}", listed.error_message());
+
+    AIModelList models;
+    models.reserve(listed.models.size());
+    for (const auto & name : listed.models)
+    {
+        if (isPresentableModelName(name) && std::ranges::find(models, name) == models.end())
+            models.push_back(name);
+    }
+    return models;
 }
 
 AIAgentStep AIClientTransport::step(const String & system_prompt, const ai::Messages & messages, const ai::ToolSet & tools)
@@ -988,7 +1061,17 @@ AIAgentStep AIServerFunctionTransport::step(const String & system_prompt, const 
 
 String AIServerFunctionTransport::description() const
 {
-    return "server-side aiGenerate function";
+    String result = "server-side aiGenerate function";
+    if (!config.model.empty())
+        result += " (" + config.model + ")";
+    return result;
+}
+
+AIModelList AIServerFunctionTransport::listModels()
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "The models of the server-side `aiGenerate` function cannot be listed: the function answers with the model of its "
+        "default credentials on the server, unless it is asked for another one by name");
 }
 
 }

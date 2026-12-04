@@ -29,6 +29,18 @@ public:
     /// Run one turn of the conversation.
     void chat(const String & user_text);
 
+    /// Go on with the turn that a failed model call has ended, without asking the question again:
+    /// for when what made the call fail was changed (see `setModel`).
+    void retry();
+
+    /// The error of the model call that ended the last turn, if one did.
+    [[nodiscard]] const String & lastError() const { return last_error; }
+
+    /// The model that answers (see `IAIAgentTransport`). Another one keeps the conversation.
+    [[nodiscard]] String getModel() const { return transport->getModel(); }
+    void setModel(const String & model) { transport->setModel(model); }
+    [[nodiscard]] AIModelList listModels() { return transport->listModels(); }
+
     /// Forget the conversation.
     void reset();
 
@@ -52,6 +64,7 @@ private:
     UInt64 last_seen_seqno = 0;
     size_t used_prompt_tokens = 0;
     size_t used_completion_tokens = 0;
+    String last_error;
 
     /// Whether `read_query_log` is currently offered to the model. The tool set is rebuilt when
     /// the session state stops or starts allowing it.
@@ -60,6 +73,9 @@ private:
     /// Whether the session was replaced under the running turn (see `AIAgentHooks`), in which case
     /// the user is told that the turn stops here.
     bool stopTurnIfSessionWasReplaced();
+
+    /// The steps of a turn: the model is called until it answers without asking for a tool.
+    void runTurn();
 
     /// The history must not grow without a bound: old turns are dropped from the front, and the
     /// tool results of a turn that is over the budget on its own are elided. Both caps matter:

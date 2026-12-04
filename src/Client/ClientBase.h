@@ -298,8 +298,19 @@ protected:
     /// session in which no provider is configured anywhere. Returns whether a provider was set up.
     bool setUpAIProvider(std::string_view header);
 
-    /// `? logout`: forget the provider that was set up with `? login`.
+    /// `? logout`: forget the provider that was set up with `? login`, and the model that was
+    /// chosen with `? model`.
     void forgetAIProvider();
+
+    /// `? model`: let the user choose the model of the AI agent among the ones the provider lists
+    /// for the credential. With `name_part` (`? model <name>`), the model of that name is set, or
+    /// the choice is among the models with it in their names; when the models cannot be listed,
+    /// the name is taken as it is. `reason` is said first when the choice is offered because the
+    /// model in use turned out to be unavailable. Returns whether another model was set.
+    bool chooseAIModel(const String & name_part, const String & reason = {});
+
+    /// Let `model` answer from now on, and keep the choice where the provider it belongs to is kept.
+    void setAIModel(const String & model);
 
     /// Execute a query internally for the AI agent (not displayed to the user) and return
     /// the result as tab-separated text with a header line. Throws on error.
@@ -841,6 +852,28 @@ protected:
     /// The provider chosen with `? login` in this session, whether it was saved or not. Like a
     /// saved one, it is used when the client configuration does not select a provider.
     std::optional<AIConfiguration> ai_session_provider;
+    /// Whether `ai_session_provider` was saved for the future sessions.
+    bool ai_session_provider_saved = false;
+    /// Where the provider of `ai_agent` comes from, which is also where a model chosen with
+    /// `? model` belongs: the client configuration is not written by the client, a provider of
+    /// `? login` is kept with its model, and for a credential of the environment the user is asked.
+    enum class AIProviderOrigin : uint8_t
+    {
+        /// `ai.provider` of the client configuration.
+        Configuration,
+        /// `? login` in this session.
+        Login,
+        /// The file that `? login` or `? model` of an earlier session saved.
+        Saved,
+        /// A credential in the environment.
+        Environment,
+        /// The `aiGenerate` function of the server.
+        Server,
+    };
+    AIProviderOrigin ai_provider_origin = AIProviderOrigin::Server;
+    /// The model chosen with `? model` in this session. It outlives the agent, which is created
+    /// anew when the client connects again.
+    std::optional<String> ai_session_model;
     /// The interactive setup was offered in this session because no provider is configured.
     /// It is offered by itself once: after that, `? login` runs it.
     bool ai_provider_setup_offered = false;

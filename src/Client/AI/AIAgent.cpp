@@ -225,6 +225,19 @@ void AIAgent::chat(const String & user_text)
     pushUserMessage(full_text);
     trimHistory();
 
+    runTurn();
+}
+
+void AIAgent::retry()
+{
+    refreshToolSet();
+    runTurn();
+}
+
+void AIAgent::runTurn()
+{
+    last_error.clear();
+
     for (size_t step_index = 0; step_index < config.max_steps; ++step_index)
     {
         /// A tool of the previous step can have made the client connect again, e.g. after a query
@@ -248,6 +261,7 @@ void AIAgent::chat(const String & user_text)
         if (!step.ok())
         {
             display.showError(step.error);
+            last_error = step.error;
             return;
         }
 

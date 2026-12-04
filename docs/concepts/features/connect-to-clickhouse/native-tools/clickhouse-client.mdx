@@ -507,13 +507,44 @@ The list has what the client found on your machine, followed by the ways that ne
 
 The client then asks whether to keep the choice for future sessions. If you agree, it is written to `ai.xml` in the configuration directory of the client (`~/.config/clickhouse/`, or `$XDG_CONFIG_HOME/clickhouse/`), a file that only you can read. It holds an `ai` section with the same settings as the client configuration file. If you decline, the choice is used until the client exits.
 
-Type `? logout` to forget the choice: it removes the file.
+Type `? logout` to forget the choice: it removes the file, together with a model chosen with `? model`.
 
 The same list is shown by the first question of a session when no provider is configured anywhere. A provider set in the client configuration file takes precedence, so `? login` does not offer a choice then.
 
 <Note>
 The client does not read the credentials that other tools keep, such as the Claude or ChatGPT subscription sign-in of Claude Code or Codex. A Claude Console account (through the `ant` tool) and API keys are billed as API usage.
 </Note>
+
+### Choosing a model {#ai-sql-generation-model}
+
+Without a model of your choice, the assistant uses the default model of the provider. Type `? model` to see the models that the provider offers to your credential and to choose one, by its number or by its name:
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+  1. gpt-6.2-sol (in use)
+  2. gpt-6.2-astra
+  3. gpt-6.1-terra
+  4. gpt-6-luna
+  ...
+
+Model, by number or by name [gpt-6.2-sol]: 4
+
+The AI agent uses openai (gpt-6-luna).
+```
+
+`? model <name>` sets a model without the list, and a part of a name is enough: `? model luna` sets the only model with `luna` in its name, or shows the models with it for you to choose from. The conversation continues with the new model.
+
+When the provider answers that the model is not available to your credential (for example, the default model is not enabled for your project), the assistant shows the same list right away and repeats the question with the model you choose.
+
+Where the model is kept depends on where the provider comes from:
+
+- For a provider chosen with `? login` and saved, the model is written to the same `ai.xml` file.
+- For a credential from an environment variable, the client asks whether to remember the model. If you agree, `ai.xml` gets the name of the provider and the model, and never the credential, which stays in the environment.
+- For a provider of the client configuration file and for the server-side `aiGenerate` function, the model is used until the client exits. Set `model` in the `ai` section of the configuration file to keep it.
+
+If the provider does not list its models, `? model <name>` sets the model by the name as you typed it. The server-side `aiGenerate` function has no list either: the name is passed to the function as its `model` parameter.
 
 ### Configuration {#ai-sql-generation-configuration}
 
@@ -569,7 +600,7 @@ clickhouse-client
             <provider>anthropic</provider>
 
             <!-- Model to use (defaults vary by provider) -->
-            <model>claude-sonnet-4-5</model>
+            <model>claude-sonnet-5-5</model>
 
             <!-- Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
@@ -605,7 +636,7 @@ clickhouse-client
       provider: anthropic
 
       # Model to use
-      model: claude-sonnet-4-5
+      model: claude-sonnet-5-5
 
       # Optional: custom API endpoint - an OpenAI-compatible service, or a gateway in front of the Anthropic API
       # base_url: https://openrouter.ai/api/v1
@@ -673,7 +704,7 @@ ai:
 # Only override the model - uses env var for the API key
 ai:
   provider: openai
-  model: gpt-4o
+  model: gpt-6-luna
 ```
 
 ### Parameters {#ai-sql-generation-parameters}
@@ -683,11 +714,12 @@ ai:
 - `api_key` - Your API key for the AI service. Can be omitted if set via an environment variable (`OPENAI_API_KEY` or `ANTHROPIC_API_KEY`); the config file takes precedence over the environment variable.
 - `auth_token` - A bearer token for the `anthropic` provider, used instead of an API key and sent as `Authorization: Bearer`: an OAuth access token of the Anthropic API, or the token of an LLM gateway. Can be omitted if set via the `ANTHROPIC_AUTH_TOKEN` environment variable; an API key takes precedence over a token there. The `openai` provider has no such setting, because its API key is sent as a bearer token already.
 - `api_key_command`, `auth_token_command` - A shell command that prints the API key or the bearer token, for a credential that is kept in a password manager (`op read ...`, `pass show ...`) or is short-lived (`ant auth print-credentials --access-token`). The client runs the command when the assistant first needs the credential, and again when the provider rejects it, so a token that has expired is renewed. Only one of `api_key`, `auth_token`, `api_key_command` and `auth_token_command` can be set, and the commands require `provider`.
-- `model` - The model to use (default: provider-specific).
-  - OpenAI: `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`, etc.
-  - Anthropic: `claude-sonnet-4-5`, `claude-opus-4-1`, etc.
-  - OpenRouter: use their model naming, like `anthropic/claude-3.5-sonnet`.
+- `model` - The model to use. `? model` lists the models of the provider and sets one without editing the file (see [Choosing a model](#ai-sql-generation-model)). If omitted, the default model of the provider is used:
+  - OpenAI: `gpt-6.2-sol`. Other models: `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
+  - Anthropic: `claude-sonnet-5-5`. Other models: `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+  - An OpenAI-compatible service has models of its own, so set the model: `anthropic/claude-3.5-sonnet` in the naming of OpenRouter, `qwen3` on a model server of your own.
 - `base_url` - Custom API endpoint (optional): an OpenAI-compatible service with the `openai` provider, or a gateway in front of the Anthropic API with the `anthropic` provider. Requires `provider`. A trailing `/v1` is optional: `https://openrouter.ai/api` and `https://openrouter.ai/api/v1` are the same endpoint. When the credential comes from the environment and `base_url` is not set, the `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` environment variable is used.
+- `api` - Which API of the `openai` provider to use: `responses` (the Responses API, `/v1/responses`) or `chat_completions` (the Chat Completions API, `/v1/chat/completions`). By default, OpenAI itself is asked through the Responses API, where its current models support tool calling, and a custom `base_url` through Chat Completions, which is what OpenAI-compatible services implement. Set it for a gateway in front of OpenAI that serves the Responses API, or to keep Chat Completions with OpenAI. Requires `provider` set to `openai`. The assistant stores nothing at the provider with either API: every request carries the whole conversation.
 </Accordion>
 
 <Accordion title="Behavior">

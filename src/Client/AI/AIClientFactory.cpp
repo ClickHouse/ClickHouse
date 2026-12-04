@@ -46,6 +46,18 @@ std::string getBaseURLFromEnvironment(const char * name)
     return value ? AIClientFactory::normalizeBaseURL(value) : "";
 }
 
+constexpr auto OPENAI_BASE_URL = "https://api.openai.com";
+
+constexpr auto API_RESPONSES = "responses";
+constexpr auto API_CHAT_COMPLETIONS = "chat_completions";
+
+ai::Client createOpenAIClient(const AIConfiguration & config, const std::string & api_key, const std::string & base_url)
+{
+    if (AIClientFactory::usesResponsesAPI(config, base_url))
+        return ai::openai::create_responses_client(api_key, base_url);
+    return ai::openai::create_client(api_key, base_url);
+}
+
 /// A credential is short and the diagnostics of a failed command are a few lines.
 constexpr size_t MAX_COMMAND_OUTPUT_BYTES = 1 << 16;
 
@@ -114,6 +126,22 @@ std::string AIClientFactory::normalizeBaseURL(std::string base_url)
     return base_url;
 }
 
+bool AIClientFactory::isOpenAIItself(const std::string & base_url)
+{
+    return base_url.empty() || base_url == OPENAI_BASE_URL;
+}
+
+bool AIClientFactory::usesResponsesAPI(const AIConfiguration & config, const std::string & base_url)
+{
+    if (!config.api.empty())
+        return config.api == API_RESPONSES;
+
+    /// OpenAI serves the tool calling of its current models through the Responses API only, and
+    /// the agent is nothing without tools. Another service at the address is asked the way all
+    /// of them understand.
+    return isOpenAIItself(base_url);
+}
+
 AIClientFactory::CommandResult AIClientFactory::runCommand(const std::string & command)
 {
     /// If the command is given up before it ends - reading its output has failed - it is
@@ -168,7 +196,7 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
         {
 #if defined(AI_SDK_HAS_OPENAI)
             result.base_url = getBaseURLFromEnvironment("OPENAI_BASE_URL");
-            result.client = ai::openai::create_client(openai_key, result.base_url);
+            result.client = createOpenAIClient(config, openai_key, result.base_url);
             result.inferred_from_env = true;
             result.provider = "openai";
             result.environment_variable = "OPENAI_API_KEY";
@@ -226,7 +254,7 @@ AIClientResult AIClientFactory::createClient(const AIConfiguration & config)
                 result.base_url = getBaseURLFromEnvironment("OPENAI_BASE_URL");
         }
 
-        result.client = ai::openai::create_client(api_key, result.base_url);
+        result.client = createOpenAIClient(config, api_key, result.base_url);
         return result;
     }
     else if (config.provider == "anthropic")
@@ -289,6 +317,9 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
     if (config.has("ai.provider"))
         ai_config.provider = config.getString("ai.provider");
 
+    if (config.has("ai.api"))
+        ai_config.api = config.getString("ai.api");
+
     if (config.has("ai.model"))
         ai_config.model = config.getString("ai.model");
 
@@ -331,6 +362,16 @@ AIConfiguration AIClientFactory::loadConfiguration(const Poco::Util::AbstractCon
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `ai.api_key_command` and `ai.auth_token_command` settings require the `ai.provider` setting");
     }
 
+    if (!ai_config.api.empty())
+    {
+        if (ai_config.provider != "openai")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The `ai.api` setting chooses between the two APIs of the 'openai' provider, so it requires `ai.provider` to be 'openai'");
+        if (ai_config.api != API_RESPONSES && ai_config.api != API_CHAT_COMPLETIONS)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Invalid `ai.api` setting: '{}'. Must be '{}' or '{}'", ai_config.api, API_RESPONSES, API_CHAT_COMPLETIONS);
+    }
+
     if ((!ai_config.auth_token.empty() || !ai_config.auth_token_command.empty()) && ai_config.provider != "anthropic")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `ai.auth_token` and `ai.auth_token_command` settings are for the 'anthropic' provider. "
@@ -353,6 +394,7 @@ void AIClientFactory::applyProvider(AIConfiguration & config, const AIConfigurat
     config.api_key_command = provider.api_key_command;
     config.auth_token_command = provider.auth_token_command;
     config.base_url = provider.base_url;
+    config.api = provider.api;
 
     /// A model that is named in the client configuration without a provider is meant for
     /// whichever provider is in use, so it stays unless the provider was chosen with a model.

@@ -32,7 +32,15 @@ struct AIConfiguration
     /// the Anthropic API
     std::string base_url;
 
-    /// Model to use (e.g., "gpt-4", "claude-3-opus-20240229")
+    /// Which API of the `openai` provider is spoken: `responses` (the Responses API,
+    /// `/v1/responses`) or `chat_completions` (`/v1/chat/completions`). When it is not set, it is
+    /// the Responses API for OpenAI itself, where the current models of OpenAI call tools, and
+    /// Chat Completions for a custom `base_url`: that is what the OpenAI-compatible services and
+    /// the local model servers implement.
+    std::string api;
+
+    /// The model to use. When it is not set, it is the default model of the provider's client in
+    /// the SDK. The models a credential can use are listed by the provider (see `? model`).
     std::string model;
 
     /// Temperature for generation (0.0 = deterministic, higher = more creative).

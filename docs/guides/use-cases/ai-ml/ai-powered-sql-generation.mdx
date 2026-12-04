@@ -34,6 +34,8 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
+The assistant uses the default model of the provider. Type `? model` to see the models that the provider offers and to choose another one, or `? model <name>` to set one by its name - see [choosing a model](/concepts/features/interfaces/client#ai-sql-generation-model).
+
 Alternatively, you can [provide a configuration file](/concepts/features/interfaces/client#ai-sql-generation-configuration). When none of these is set, the assistant uses the [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to. This takes two things on the server: default credentials configured for AI functions (the `ai_function_text_default_credentials` setting), and AI functions not being disabled (the `allow_ai_functions` setting, which is on by default) - see [providers](/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## Connecting to the ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}

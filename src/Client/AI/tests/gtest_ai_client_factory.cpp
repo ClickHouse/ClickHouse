@@ -567,6 +567,154 @@ TEST(AIClientTransport, AuthenticationErrors)
         R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: 4010 > 4000"}})"));
 }
 
+/// The provider says that it does not serve the model to the credential: another model is to be
+/// chosen. Any other error is not about the choice of the model.
+TEST(AIClientTransport, ModelUnavailableErrors)
+{
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
+        R"(Failed after 1 attempts with non-retryable error: {"error":{"message":"Project `proj_1` does not have access to model `gpt-5.6`","type":"invalid_request_error","param":null,"code":"model_not_found"}})"));
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
+        R"(Failed after 1 attempts with non-retryable error: {"error":{"message":"The model `gpt-9` does not exist or you do not have access to it.","type":"invalid_request_error"}})"));
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(
+        R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-opus-20240229"}})"));
+    EXPECT_TRUE(AIClientTransport::isModelUnavailableError(R"({"error":{"message":"model \"llama9\" not found, try pulling it first"}})"));
+
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError(""));
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError("Network error: Failed to connect to API"));
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError(
+        R"(Failed after 1 attempts with non-retryable error: {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}})"));
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError(
+        R"(Failed after 3 attempts: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}})"));
+    /// The page is not found, and no model is named: a wrong base URL.
+    EXPECT_FALSE(AIClientTransport::isModelUnavailableError("Failed after 1 attempts with non-retryable error: 404 page not found"));
+}
+
+/// The names of the models are printed and offered for a choice as they come from the provider.
+TEST(AIClientTransport, PresentableModelNames)
+{
+    EXPECT_TRUE(AIClientTransport::isPresentableModelName("gpt-6-luna"));
+    EXPECT_TRUE(AIClientTransport::isPresentableModelName("llama3.2:latest"));
+    EXPECT_TRUE(AIClientTransport::isPresentableModelName("anthropic/claude-opus-5-5"));
+
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName(""));
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("bad\x1b[2J"));
+    /// `? model <name>` takes one word.
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName("two words"));
+    EXPECT_FALSE(AIClientTransport::isPresentableModelName(std::string(1000, 'a')));
+}
+
+/// OpenAI itself is asked through the Responses API, where its current models call tools, and a
+/// custom base URL through Chat Completions, which is what a compatible service implements.
+/// `ai.api` says otherwise.
+TEST(AIClientFactory, OpenAIAPI)
+{
+    EXPECT_TRUE(AIClientFactory::isOpenAIItself(""));
+    EXPECT_TRUE(AIClientFactory::isOpenAIItself(AIClientFactory::normalizeBaseURL("https://api.openai.com/v1/")));
+    EXPECT_FALSE(AIClientFactory::isOpenAIItself("http://127.0.0.1:1234"));
+
+    AIConfiguration config;
+    EXPECT_TRUE(AIClientFactory::usesResponsesAPI(config, ""));
+    EXPECT_TRUE(AIClientFactory::usesResponsesAPI(config, AIClientFactory::normalizeBaseURL("https://api.openai.com/v1")));
+    EXPECT_FALSE(AIClientFactory::usesResponsesAPI(config, "http://127.0.0.1:11434"));
+    EXPECT_FALSE(AIClientFactory::usesResponsesAPI(config, "https://openrouter.ai/api"));
+
+    config.api = "responses";
+    EXPECT_TRUE(AIClientFactory::usesResponsesAPI(config, "https://gateway.example.com"));
+    config.api = "chat_completions";
+    EXPECT_FALSE(AIClientFactory::usesResponsesAPI(config, ""));
+
+    auto load = [](std::initializer_list<std::pair<std::string, std::string>> settings)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> configuration = new Poco::Util::XMLConfiguration();
+        for (const auto & [name, value] : settings)
+            configuration->setString("ai." + name, value);
+        return AIClientFactory::loadConfiguration(*configuration);
+    };
+
+    EXPECT_EQ("responses", load({{"provider", "openai"}, {"api", "responses"}}).api);
+    EXPECT_EQ("chat_completions", load({{"provider", "openai"}, {"api", "chat_completions"}}).api);
+    EXPECT_TRUE(load({{"provider", "openai"}}).api.empty());
+    EXPECT_THROW(load({{"provider", "openai"}, {"api", "completions"}}), Exception);
+    /// The API of Anthropic is one, and without a provider the setting would apply to whichever
+    /// the environment selects.
+    EXPECT_THROW(load({{"provider", "anthropic"}, {"api", "responses"}}), Exception);
+    EXPECT_THROW(load({{"api", "responses"}}), Exception);
+
+    /// A provider that was chosen interactively comes with its API.
+    AIConfiguration provider;
+    provider.provider = "openai";
+    provider.api = "responses";
+    AIConfiguration applied;
+    AIClientFactory::applyProvider(applied, provider);
+    EXPECT_EQ("responses", applied.api);
+}
+
+/// The list of the models of OpenAI is in no order and has everything the account can use. The
+/// newest generation comes first, and an alias before its dated snapshots.
+TEST(AIProviderSetup, SortModelsByVersion)
+{
+    AIProviderSetup::ModelList models{
+        "gpt-4o-2024-08-06",
+        "text-embedding-3-large",
+        "gpt-6-luna",
+        "gpt-5.6",
+        "whisper-1",
+        "gpt-6.2-sol",
+        "gpt-6-luna-2026-10-01",
+        "o4-mini",
+        "gpt-5.6-luna",
+        "gpt-6.1-terra",
+        "omni-moderation-latest",
+        "gpt-6.2-astra",
+        "gpt-5-2025-08-07",
+    };
+
+    AIProviderSetup::sortModelsByVersion(models);
+
+    EXPECT_EQ(
+        (AIProviderSetup::ModelList{
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "gpt-6-luna-2026-10-01",
+            "gpt-5.6",
+            "gpt-5.6-luna",
+            "gpt-5-2025-08-07",
+            "o4-mini",
+            "gpt-4o-2024-08-06",
+            "text-embedding-3-large",
+            "whisper-1",
+            "omni-moderation-latest",
+        }),
+        models);
+
+    /// The version of the models of Anthropic is written with dashes, and the date of a snapshot
+    /// is not a part of it.
+    models = {"claude-haiku-4-5-20251001", "claude-opus-5-5", "claude-sonnet-4-6", "claude-fable-5-2", "claude-opus-5"};
+    AIProviderSetup::sortModelsByVersion(models);
+    EXPECT_EQ(
+        (AIProviderSetup::ModelList{"claude-opus-5-5", "claude-fable-5-2", "claude-opus-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"}),
+        models);
+}
+
+TEST(AIProviderSetup, KeepModelsWithNamePart)
+{
+    const AIProviderSetup::ModelList all{"gpt-6-luna", "gpt-6.2-sol", "gpt-5.6-luna", "gpt-6-Luna-2026-10-01"};
+
+    auto models = all;
+    AIProviderSetup::keepModelsWithNamePart(models, "LUNA");
+    EXPECT_EQ((AIProviderSetup::ModelList{"gpt-6-luna", "gpt-5.6-luna", "gpt-6-Luna-2026-10-01"}), models);
+
+    models = all;
+    AIProviderSetup::keepModelsWithNamePart(models, "6.2");
+    EXPECT_EQ((AIProviderSetup::ModelList{"gpt-6.2-sol"}), models);
+
+    models = all;
+    AIProviderSetup::keepModelsWithNamePart(models, "opus");
+    EXPECT_TRUE(models.empty());
+}
+
 TEST(AIProviderSetup, ModelList)
 {
     auto models = AIProviderSetup::parseModelList(R"({"object":"list","data":[{"id":"llama3.2:latest","object":"model"},{"id":"qwen3"}]})");

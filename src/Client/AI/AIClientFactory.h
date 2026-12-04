@@ -35,7 +35,7 @@ public:
     /// Load AI configuration from Poco configuration
     static AIConfiguration loadConfiguration(const Poco::Util::AbstractConfiguration & config);
 
-    /// Take what selects a provider - its name, its credential, its base URL and its model - from
+    /// Take what selects a provider - its name, its credential, its base URL, its API and its model - from
     /// `provider`, and keep the rest of `config`. Used for a provider that was not set in the
     /// client configuration but chosen interactively (see `AIProviderSetup`).
     static void applyProvider(AIConfiguration & config, const AIConfiguration & provider);
@@ -46,6 +46,15 @@ public:
     /// the `OPENAI_BASE_URL` environment variable holds it this way). So a trailing `/v1` is
     /// removed, instead of sending the requests to `/v1/v1/...`.
     static std::string normalizeBaseURL(std::string base_url);
+
+    /// Whether the base URL of the `openai` provider (normalized; empty by default) is the API of
+    /// OpenAI itself, and not of a compatible service, a model server or a gateway.
+    static bool isOpenAIItself(const std::string & base_url);
+
+    /// Whether the `openai` provider speaks the Responses API rather than Chat Completions, for
+    /// the requests that go to `base_url` (normalized; empty for OpenAI itself). See
+    /// `AIConfiguration::api`.
+    static bool usesResponsesAPI(const AIConfiguration & config, const std::string & base_url);
 
     struct CommandResult
     {

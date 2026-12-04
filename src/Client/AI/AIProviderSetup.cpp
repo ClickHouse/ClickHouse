@@ -238,6 +238,40 @@ std::optional<size_t> parseChoice(std::string_view text, size_t max)
     return number;
 }
 
+/// The version in the name of a model: the numbers of the first place where a number is written,
+/// with the ones that follow it after a `.` or a `-`. A number of four digits or more is the date
+/// of a snapshot, and it ends the version.
+VectorWithMemoryTracking<UInt64> getVersionOfModel(std::string_view name)
+{
+    VectorWithMemoryTracking<UInt64> version;
+
+    size_t pos = 0;
+    while (pos < name.size() && !isNumericASCII(name[pos]))
+        ++pos;
+
+    while (pos < name.size() && isNumericASCII(name[pos]))
+    {
+        const size_t begin = pos;
+        while (pos < name.size() && isNumericASCII(name[pos]))
+            ++pos;
+
+        if (pos - begin >= 4)
+            break;
+
+        UInt64 number = 0;
+        std::from_chars(name.data() + begin, name.data() + pos, number);
+        version.push_back(number);
+
+        /// `6.2`, `5-5`: the next number is a part of the version when only a separator is between them.
+        if (pos + 1 < name.size() && (name[pos] == '.' || name[pos] == '-') && isNumericASCII(name[pos + 1]))
+            ++pos;
+        else
+            break;
+    }
+
+    return version;
+}
+
 }
 
 fs::path AISavedProvider::getPath()
@@ -626,30 +660,11 @@ std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServ
             writeString(fmt::format("  ... and {} more: type the name of one.\n", server.models.size() - shown), out);
         writeChar('\n', out);
 
-        while (true)
-        {
-            const auto answer = readLine("Model, by number or by name [1]: ");
-            if (!answer)
-                return {};
-
-            const auto text = trimWhitespace(*answer);
-            if (text.empty())
-                break;
-
-            if (const auto number = parseChoice(text, shown))
-            {
-                model = server.models[*number - 1];
-                break;
-            }
-
-            if (std::ranges::find(server.models, text) != server.models.end())
-            {
-                model = String(text);
-                break;
-            }
-
-            writeString("There is no such model.\n", out);
-        }
+        const auto chosen = readModelChoice(server.models, shown, "Model, by number or by name [1]: ");
+        if (!chosen)
+            return {};
+        if (!chosen->empty())
+            model = *chosen;
     }
 
     AIConfiguration provider;
@@ -658,6 +673,83 @@ std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServ
     provider.api_key = KEY_FOR_SERVER_WITHOUT_KEYS;
     provider.model = model;
     return provider;
+}
+
+std::optional<String> AIProviderSetup::readModelChoice(const ModelList & models, size_t shown, const String & prompt)
+{
+    while (true)
+    {
+        const auto answer = readLine(prompt);
+        if (!answer)
+            return {};
+
+        const auto text = trimWhitespace(*answer);
+        if (text.empty())
+            return String();
+
+        if (const auto number = parseChoice(text, shown))
+            return models[*number - 1];
+
+        if (std::ranges::find(models, text) != models.end())
+            return String(text);
+
+        writeString("There is no such model.\n", out);
+    }
+}
+
+std::optional<String> AIProviderSetup::chooseModel(std::string_view header, const ModelList & models, const String & current)
+{
+    const size_t shown = std::min(models.size(), MAX_MODELS_SHOWN);
+
+    writeString(header, out);
+    writeString("\n\n", out);
+    for (size_t i = 0; i < shown; ++i)
+        writeString(fmt::format("  {}. {}{}\n", i + 1, models[i], models[i] == current ? " (in use)" : ""), out);
+    if (shown < models.size())
+        writeString(
+            fmt::format("  ... and {} more: type the name of one, or `? model <part of a name>` for the models with it in their names.\n",
+                models.size() - shown),
+            out);
+    writeChar('\n', out);
+
+    auto chosen = readModelChoice(
+        models, shown, current.empty() ? String("Model, by number or by name: ") : fmt::format("Model, by number or by name [{}]: ", current));
+    if (!chosen || chosen->empty())
+        return {};
+    return chosen;
+}
+
+void AIProviderSetup::sortModelsByVersion(ModelList & models)
+{
+    VectorWithMemoryTracking<std::pair<VectorWithMemoryTracking<UInt64>, String>> with_versions;
+    with_versions.reserve(models.size());
+    for (auto & model : models)
+    {
+        auto version = getVersionOfModel(model);
+        with_versions.emplace_back(std::move(version), std::move(model));
+    }
+
+    std::ranges::sort(with_versions, [](const auto & lhs, const auto & rhs)
+    {
+        if (lhs.first != rhs.first)
+            return lhs.first > rhs.first;
+        if (lhs.second.size() != rhs.second.size())
+            return lhs.second.size() < rhs.second.size();
+        return lhs.second < rhs.second;
+    });
+
+    for (size_t i = 0; i < models.size(); ++i)
+        models[i] = std::move(with_versions[i].second);
+}
+
+void AIProviderSetup::keepModelsWithNamePart(ModelList & models, std::string_view name_part)
+{
+    auto same_letter = [](char lhs, char rhs)
+    {
+        return (isAlphaASCII(lhs) ? toLowerIfAlphaASCII(lhs) : lhs) == (isAlphaASCII(rhs) ? toLowerIfAlphaASCII(rhs) : rhs);
+    };
+
+    std::erase_if(models, [&](const String & model) { return std::ranges::search(model, name_part, same_letter).empty(); });
 }
 
 std::optional<AIConfiguration> AIProviderSetup::setUpAPIKey(const String & provider_name, const String & provider_title)
