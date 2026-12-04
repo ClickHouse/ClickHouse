@@ -1,0 +1,14 @@
+-- several samples in a bucket
+[50,25]
+-- window is not a multiple of step
+[55,45]
+-- one grid point
+[45]
+-- one sample in the window
+[0]
+-- all samples in the window
+[85]
+-- a gap longer than the window
+[15,0,NULL,NULL,0,35]
+-- a gap inside the window
+[175]
