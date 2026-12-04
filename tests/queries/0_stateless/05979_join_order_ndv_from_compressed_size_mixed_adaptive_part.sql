@@ -17,8 +17,10 @@ CREATE TABLE t_mixed (id UInt32 CODEC(LZ4), k UInt64)
 ENGINE = MergeTree ORDER BY id
 SETTINGS auto_statistics_types = '', min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4',
     enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1,
-    min_compress_block_size = 65536, max_compress_block_size = 65536;
+    min_compress_block_size = 65536, max_compress_block_size = 65536,
+    ratio_of_defaults_for_sparse_serialization = 1;
 
+-- A sparse `k` (randomized `ratio_of_defaults_for_sparse_serialization`) would not store its zeros.
 -- The first frames of `k` hold hashes and are stored raw, the others hold zeros and are stored by `T64`.
 INSERT INTO t_mixed SELECT number, if(number < 65536, cityHash64(number), 0) FROM numbers(400000);
 INSERT INTO t_mixed SELECT number + 400000, 0 FROM numbers(400000);
