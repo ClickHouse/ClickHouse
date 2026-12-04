@@ -362,8 +362,20 @@ void IcebergMetadata::update(const ContextPtr & local_context)
 
     auto & trusted_table_uuid = *persistent_components.trusted_table_uuid;
 
-    const auto [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity]
+    const auto latest_metadata
         = fetchLatestMetadata(local_context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
+    const auto & [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity]
+        = latest_metadata;
+
+    /// Publish the file this update has validated, so that the state of the query that called
+    /// `update` is built from that very file. Listing the metadata again in `getRelevantState`
+    /// could select a file that replaced the table in between, and that file would then be read
+    /// from the content cache under a UUID that was never validated against it.
+    auto publish_validated_metadata = [&]
+    {
+        std::lock_guard lock(cached_latest_metadata_mutex);
+        cached_latest_metadata = latest_metadata;
+    };
 
     if (!trusted_table_uuid.needsRevalidation(metadata_version, metadata_file_path, metadata_file_identity))
     {
@@ -374,6 +386,7 @@ void IcebergMetadata::update(const ContextPtr & local_context)
         /// watermark: leaving the watermark behind would let every later `update` take this same
         /// branch, and a replacement reusing the version would never be revalidated at all.
         trusted_table_uuid.markValidated(metadata_version, metadata_file_path, metadata_file_identity);
+        publish_validated_metadata();
         return;
     }
 
@@ -407,6 +420,7 @@ void IcebergMetadata::update(const ContextPtr & local_context)
                 persistent_components.metadata_cache->remove(*previous_table_uuid);
         }
     }
+    publish_validated_metadata();
 }
 
 IcebergMetadata::IcebergMetadata(
