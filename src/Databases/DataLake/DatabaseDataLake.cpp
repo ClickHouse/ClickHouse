@@ -1503,6 +1503,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     storage_settings->loadFromSettingsChanges(settings.allChanged());
 
     String explicit_metadata_location;
+    String catalog_uuid_hint;
     if (auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
         table_specific_properties.has_value())
     {
@@ -1514,6 +1515,8 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
         (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
         explicit_metadata_location = metadata_location;
+
+        catalog_uuid_hint = table_specific_properties->iceberg_table_uuid;
     }
 
     const auto catalog_uuid = table_metadata.getTableUUID();
@@ -1569,6 +1572,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     }
 
     const auto configuration = getConfiguration(storage_type, storage_settings, table_metadata.getTableFormat());
+    configuration->catalog_uuid_hint = catalog_uuid_hint;
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
     /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
