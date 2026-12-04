@@ -100,6 +100,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionStability.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -293,6 +294,8 @@ namespace Setting
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
+    extern const SettingsBool allow_time_zone_dependent_functions_in_keys;
+    extern const SettingsBool allow_unstable_functions_in_keys;
     extern const SettingsBool allow_minmax_index_for_json;
     extern const SettingsBool alter_move_to_space_execute_async;
     extern const SettingsBool alter_partition_verbose_result;
@@ -2513,6 +2516,60 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
             "other when it is written or queried. Rename the column or change the expression. "
             "To suppress this exception, rerun the command with setting 'allow_suspicious_indices = 1'",
             name, owner, backQuote(name));
+    }
+}
+
+void MergeTreeData::checkStabilityOfKeyExpressions(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const Settings & settings)
+{
+    const bool allow_unstable = settings[Setting::allow_unstable_functions_in_keys];
+    const bool allow_time_zone_dependent = settings[Setting::allow_time_zone_dependent_functions_in_keys];
+    if (allow_unstable && allow_time_zone_dependent)
+        return;
+
+    using Violations = VectorWithMemoryTracking<std::pair<String, UnstableFunction>>;
+    auto get_violations = [&](const StorageInMemoryMetadata & metadata)
+    {
+        Violations violations;
+        auto add = [&](const String & owner, const ExpressionActionsPtr & expression)
+        {
+            if (!expression)
+                return;
+            for (auto & function : collectUnstableFunctions(expression->getActionsDAG()))
+                if (!(isTimeZoneDependent(function.stability) ? allow_time_zone_dependent : allow_unstable))
+                    violations.emplace_back(owner, std::move(function));
+        };
+
+        add("partition key", metadata.partition_key.expression);
+        /// The primary key is a prefix of the sorting key, and the sampling key is one of its elements.
+        add("sorting key", metadata.sorting_key.expression);
+        add("unique key", metadata.unique_key.expression);
+        for (const auto & index : metadata.secondary_indices)
+            if (!index.isImplicitlyCreated())
+                add("skip index " + backQuoteIfNeed(index.name), index.expression);
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
+    for (const auto & violation : get_violations(new_metadata))
+    {
+        if (std::ranges::contains(old_violations, violation))
+            continue;
+
+        const auto & [owner, function] = violation;
+        if (isTimeZoneDependent(function.stability))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
+                "written no longer matches the {}. Use the time zone UTC or a time zone with a fixed offset, as the time zone "
+                "of the column or as an argument of the function. "
+                "To suppress this exception, rerun the command with setting 'allow_time_zone_dependent_functions_in_keys = 1'",
+                owner, backQuote(function.name), getFunctionStabilityDependency(function.stability), owner);
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The {} uses the function {}, whose result depends on {}. If the result changes, the data that is already "
+            "written no longer matches the {}. "
+            "To suppress this exception, rerun the command with setting 'allow_unstable_functions_in_keys = 1'",
+            owner, backQuote(function.name), getFunctionStabilityDependency(function.stability), owner);
     }
 }
 
@@ -7803,6 +7860,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay)
+        checkStabilityOfKeyExpressions(new_metadata, &old_metadata, settings);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });

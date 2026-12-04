@@ -1,0 +1,12 @@
+allowed by default
+the default time zone
+conversions in the default time zone
+an explicit time zone other than UTC
+intervals and formatting
+a point in time itself
+UTC and fixed offsets
+dates without a point in time
+ALTER
+an existing table is loaded and altered
+t, toStartOfDay(v)
+idx	toHour(u)

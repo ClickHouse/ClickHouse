@@ -181,6 +181,10 @@ char * removeGarbageParameters(const char * pos, const char * end, char * out)
 
 struct RemoveGarbageParametersFromURLImpl
 {
+    /// The rules are heuristics: the formats of the tokens and the thresholds of the statistical tests are refined
+    /// from release to release, so the result for the same URL changes.
+    static constexpr auto stability = FunctionStability::DependsOnVersion;
+
     static void vector(
         const ColumnString::Chars & data,
         const ColumnString::Offsets & offsets,
@@ -237,6 +241,8 @@ A removed parameter goes together with one `&` next to it. The `?` and `#` delim
 Parameters without `=` are kept. Values are not decoded, so `%2B`, `%2F` and `%3D` are not base64 symbols.
 
 Short values that mix letters and digits, such as `BlackFriday2024`, can look random and be removed.
+
+The rules are a heuristic and are expected to change in new releases, so the function can return another result for the same URL after an upgrade. For this reason, the function is not allowed in the partition key, the sorting key and the data skipping indices of `MergeTree` tables, unless the setting `allow_unstable_functions_in_keys` is enabled.
     )";
     FunctionDocumentation::Syntax syntax = "removeGarbageParametersFromURL(url)";
     FunctionDocumentation::Arguments arguments = {

@@ -1024,6 +1024,12 @@ public:
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
+    /// For a date as well, to be on the safe side: the time zone is available to every formatter.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return getStabilityOfDateTimeFunction(arguments, 2, 0, /*uses_time_zone_for_dates=*/true);
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 

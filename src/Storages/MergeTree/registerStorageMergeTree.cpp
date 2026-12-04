@@ -1212,6 +1212,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         && !(*storage_settings)[MergeTreeSetting::allow_suspicious_indices])
         MergeTreeData::checkKeyExpressionNamesForCollision(metadata, nullptr);
 
+    /// Not for a `RESTORE` either: a table that was created with such a function stays restorable.
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
+        MergeTreeData::checkStabilityOfKeyExpressions(metadata, nullptr, local_settings);
+
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition)
         MergeTreeData::checkStoredExpressions(
             metadata, args.getLocalContext(), /*analyze_ttl_defaults=*/args.mode != LoadingStrictnessLevel::RESTORE);

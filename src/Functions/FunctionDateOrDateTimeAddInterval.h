@@ -368,6 +368,9 @@ struct AddDaysImpl
 {
     static constexpr auto name = "addDays";
 
+    /// The unit is added to the calendar date. See `FunctionDateOrDateTimeAddInterval::getStability`.
+    static constexpr bool is_calendar_unit = true;
+
     /// Kept out of line: in a fixed-offset time zone every row takes the arithmetic shortcut, so the
     /// table walk must not be inlined into that loop.
     static NO_INLINE NO_SANITIZE_UNDEFINED UInt32 addDaysThroughLUT(
@@ -465,6 +468,9 @@ struct AddDaysImpl
 struct AddWeeksImpl
 {
     static constexpr auto name = "addWeeks";
+
+    /// The unit is added to the calendar date. See `FunctionDateOrDateTimeAddInterval::getStability`.
+    static constexpr bool is_calendar_unit = true;
 
     /// Wraps like the plain multiplication the calendar path used to do, but reports the overflow so
     /// that the fast path can decline it instead of deciding on a wrapped shift.
@@ -575,6 +581,9 @@ struct AddMonthsImpl
 {
     static constexpr auto name = "addMonths";
 
+    /// The unit is added to the calendar date. See `FunctionDateOrDateTimeAddInterval::getStability`.
+    static constexpr bool is_calendar_unit = true;
+
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
         auto multiplier = DecimalUtils::scaleMultiplier<DateTime64>(scale);
@@ -620,6 +629,9 @@ struct AddQuartersImpl
 {
     static constexpr auto name = "addQuarters";
 
+    /// The unit is added to the calendar date. See `FunctionDateOrDateTimeAddInterval::getStability`.
+    static constexpr bool is_calendar_unit = true;
+
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
         auto multiplier = DecimalUtils::scaleMultiplier<DateTime64>(scale);
@@ -664,6 +676,9 @@ struct AddQuartersImpl
 struct AddYearsImpl
 {
     static constexpr auto name = "addYears";
+
+    /// The unit is added to the calendar date. See `FunctionDateOrDateTimeAddInterval::getStability`.
+    static constexpr bool is_calendar_unit = true;
 
     static NO_SANITIZE_UNDEFINED DateTime64 execute(DateTime64 t, Int64 delta, const DateLUTImpl & time_zone, const DateLUTImpl &, UInt16 scale)
     {
@@ -1064,6 +1079,23 @@ public:
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
         return arguments.empty() || !isString(removeLowCardinalityAndNullable(arguments[0].type));
+    }
+
+    /// A unit of days or larger is added to the calendar date, which a point in time has only in a time zone,
+    /// and which a date is by itself. A smaller unit is added to a point in time as a number of seconds, and it turns a date
+    /// into a point in time: the midnight of the date in the time zone. A string is parsed in the time zone.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        static constexpr bool is_calendar_unit = requires { Transform::is_calendar_unit; };
+
+        if (!arguments.empty())
+        {
+            const auto type = removeLowCardinalityAndNullable(arguments[0].type);
+            if (is_calendar_unit ? isDateOrDate32(type) : isDateTimeOrDateTime64(type))
+                return FunctionStability::Stable;
+        }
+
+        return getStabilityOfTimeZoneFromFunctionArguments(arguments, 2, 0);
     }
 
     /// Documentation-only — adds/subtracts the integer/float `delta` of the

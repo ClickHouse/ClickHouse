@@ -1553,6 +1553,37 @@ In CREATE TABLE statement allows specifying Variant type with similar variant ty
 Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFunction).
 )", 0, \
         {"24.3", true, false, "Forbid suspicious PRIMARY KEY/ORDER BY for MergeTree (i.e. SimpleAggregateFunction)"}) \
+    DECLARE(Bool, allow_unstable_functions_in_keys, false, R"(
+Allow the partition key, the sorting key (`ORDER BY`, `PRIMARY KEY`, `SAMPLE BY`) and the data skipping indices of a `MergeTree` table to use a function whose result for the same arguments is not guaranteed to stay the same for the whole life of the table, although the function is deterministic.
+
+These are the functions whose result depends on:
+- an object that is defined by a user and can be replaced at any time: an executable or WebAssembly user-defined function, even if it is declared deterministic;
+- the version of the server: a function that is a heuristic and is expected to change in new releases, such as [`removeGarbageParametersFromURL`](/reference/functions/regular-functions/url-functions#removeGarbageParametersFromURL);
+- the configuration of the server, such as `lemmatize`, whose lemmatizers are listed in the configuration.
+
+The results of such an expression are stored with the data: the rows of a part are sorted by the sorting key, a part belongs to a partition by the value of the partition key, and an index describes the values of its expression. If the function starts to return another result, the data that is already written no longer matches it, and queries return wrong results.
+
+The functions that depend on the time zone are controlled separately by the setting `allow_time_zone_dependent_functions_in_keys`.
+
+The setting is checked in `CREATE TABLE` and in `ALTER TABLE` queries that add such a function to a key or to an index. Existing tables are loaded regardless of it, and other `ALTER TABLE` queries of a table that already has such a function are not affected.
+)", 0, \
+        {"26.12", true, false, "New setting. Functions whose result can change with the configuration of the server, with a new release, or with a redefinition of a user-defined object are no longer allowed in the keys and the data skipping indices of MergeTree tables by default"}) \
+    DECLARE(Bool, allow_time_zone_dependent_functions_in_keys, true, R"(
+Allow the partition key, the sorting key (`ORDER BY`, `PRIMARY KEY`, `SAMPLE BY`) and the data skipping indices of a `MergeTree` table to use a function whose result depends on a time zone other than UTC.
+
+There are two cases:
+- The function uses the default time zone, which is taken from the server configuration ([timezone](/reference/settings/server-settings/settings/other#timezone)) or from the setting [session_timezone](/reference/settings/session-settings/other#session_timezone). For example, `toStartOfDay(t)` or `toDate(t)` where `t` is `DateTime` without a time zone. If the default time zone changes, the function returns another result for the same value.
+- The function uses an explicitly specified time zone other than UTC. For example, `toStartOfDay(t)` where `t` is `DateTime('Europe/Amsterdam')`, or `toYYYYMM(t, 'Europe/Amsterdam')`. The rules of time zones (offsets and daylight saving time transitions) are a part of the server and are updated in new releases, which can change the result for some values.
+
+In both cases the data that is already written no longer matches the key or the index, see the setting `allow_unstable_functions_in_keys`.
+
+If the setting is disabled, such a function is rejected. Use UTC or a time zone with a fixed offset (such as `Etc/GMT-3`) instead: declare the column as `DateTime('UTC')`, or pass the time zone to the function. The functions of `Date` and `Date32` that do not involve a point in time, such as `toYYYYMM(d)` or `toMonday(d)`, do not depend on the time zone and are always allowed.
+
+The check knows about the functions that round or extract a part of a date or a date with time (`toStartOf*`, `toYYYYMM`, `toMonday`, `toHour`, `toStartOfInterval`, `dateTrunc` and so on) and about the conversions between `Date`, `DateTime`, `String` and numbers (`toDate`, `toDateTime`, `toString`, `toUnixTimestamp`, `CAST` and so on).
+
+The setting is checked in `CREATE TABLE` and in `ALTER TABLE` queries that add such a function to a key or to an index. Existing tables are loaded regardless of it.
+)", 0, \
+        {"26.12", true, true, "New setting to forbid the functions that depend on a time zone other than UTC in the keys and the data skipping indices of MergeTree tables"}) \
     DECLARE(Bool, allow_reserved_column_names, false, R"(
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected.
 )", 0, \

@@ -225,15 +225,21 @@ private:
     ToStartOfIntervalOverload overload;
     bool preserve_argument_type;
     std::optional<Date32RoundingNarrowing> date32_narrowing;
+    /// Whether the result is `DateTime` or `DateTime64`.
+    bool result_is_date_time;
 
 public:
     static constexpr auto name = "toStartOfInterval";
 
     FunctionToStartOfInterval(
-        ToStartOfIntervalOverload overload_, bool preserve_argument_type_, std::optional<Date32RoundingNarrowing> date32_narrowing_)
+        ToStartOfIntervalOverload overload_,
+        bool preserve_argument_type_,
+        std::optional<Date32RoundingNarrowing> date32_narrowing_,
+        bool result_is_date_time_)
         : overload(overload_)
         , preserve_argument_type(preserve_argument_type_)
         , date32_narrowing(date32_narrowing_)
+        , result_is_date_time(result_is_date_time_)
     {
     }
 
@@ -258,6 +264,14 @@ public:
     {
         /// Not called through the overload resolver path.
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} should only be used through the overload resolver", getName());
+    }
+
+    /// As in `executeImpl`: the time zone takes part when the argument or the result is a date with time,
+    /// and a date rounded to a date is the same in every time zone.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
+        return getStabilityOfDateTimeFunction(arguments, time_zone_arg_num, /*datetime_arg_num=*/ 0, /*uses_time_zone_for_dates=*/ result_is_date_time);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /* input_rows_count */) const override
@@ -1000,7 +1014,8 @@ public:
             date32_narrowing = describeDate32RoundingNarrowing(return_type, interval_type->getKind(), num_units);
         }
 
-        auto function = std::make_shared<FunctionToStartOfInterval>(overload, preserve_argument_type, date32_narrowing);
+        const bool result_is_date_time = isDateTimeOrDateTime64(removeLowCardinalityAndNullable(return_type));
+        auto function = std::make_shared<FunctionToStartOfInterval>(overload, preserve_argument_type, date32_narrowing, result_is_date_time);
 
         DataTypes data_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)

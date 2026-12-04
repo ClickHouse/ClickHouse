@@ -1,10 +1,20 @@
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/typeid_cast.h>
+
+#include <algorithm>
+#include <optional>
 
 
 namespace DB
@@ -78,6 +88,201 @@ const DateLUTImpl & extractTimeZoneFromFunctionArguments(const ColumnsWithTypeAn
         return type->getTimeZone();
 
     return DateLUT::instance();
+}
+
+bool isTimeZoneWithFixedOffset(std::string_view time_zone)
+{
+    /// The `Etc` area of the time zone database holds UTC and the zones with a whole number of hours of offset from it,
+    /// and `Fixed/UTC+hh:mm:ss` is a fixed offset by its name.
+    if (time_zone.starts_with("Etc/") || time_zone.starts_with("Fixed/UTC"))
+        return true;
+
+    /// The other names of UTC.
+    static constexpr std::string_view names[] = {"UTC", "UCT", "GMT", "GMT0", "GMT+0", "GMT-0", "Greenwich", "Universal", "Zulu"};
+    return std::ranges::contains(names, time_zone);
+}
+
+FunctionStability getStabilityOfTimeZoneFromFunctionArguments(
+    const ColumnsWithTypeAndName & arguments, size_t time_zone_arg_num, size_t datetime_arg_num)
+{
+    std::string time_zone;
+
+    if (arguments.size() == time_zone_arg_num + 1)
+    {
+        const auto & column = arguments[time_zone_arg_num].column;
+        const auto full_column = column ? column->convertToFullColumnIfLowCardinality() : nullptr;
+        const ColumnConst * time_zone_column = full_column ? checkAndGetColumnConstStringOrFixedString(full_column.get()) : nullptr;
+
+        /// A time zone that is not a constant can be any time zone.
+        if (!time_zone_column)
+            return FunctionStability::DependsOnTimeZoneRules;
+
+        time_zone = time_zone_column->getValue<String>();
+    }
+    else if (arguments.size() > datetime_arg_num)
+    {
+        /// The functions get the type without these wrappers, but the arguments of a node of an expression have them.
+        const auto type = removeNullable(removeLowCardinality(arguments[datetime_arg_num].type));
+        if (const auto * type_with_time_zone = dynamic_cast<const TimezoneMixin *>(type.get());
+            type_with_time_zone && type_with_time_zone->hasExplicitTimeZone())
+            time_zone = type_with_time_zone->getTimeZone().getTimeZone();
+    }
+
+    if (time_zone.empty())
+        return FunctionStability::DependsOnDefaultTimeZone;
+
+    return isTimeZoneWithFixedOffset(time_zone) ? FunctionStability::Stable : FunctionStability::DependsOnTimeZoneRules;
+}
+
+FunctionStability getStabilityOfDateTimeFunction(
+    const ColumnsWithTypeAndName & arguments, size_t time_zone_arg_num, size_t datetime_arg_num, bool uses_time_zone_for_dates)
+{
+    if (arguments.size() > datetime_arg_num)
+    {
+        const auto type = removeNullable(removeLowCardinality(arguments[datetime_arg_num].type));
+
+        if (isInterval(type))
+            return FunctionStability::Stable;
+
+        /// With an explicit time zone argument the date is converted with it.
+        if (isDateOrDate32(type) && !uses_time_zone_for_dates && arguments.size() != time_zone_arg_num + 1)
+            return FunctionStability::Stable;
+    }
+
+    return getStabilityOfTimeZoneFromFunctionArguments(arguments, time_zone_arg_num, datetime_arg_num);
+}
+
+namespace
+{
+
+/// The stability of the time zone of a type that is a point in time.
+FunctionStability getStabilityOfTimeZoneOfType(const IDataType & type)
+{
+    const auto * type_with_time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+    if (!type_with_time_zone || !type_with_time_zone->hasExplicitTimeZone())
+        return FunctionStability::DependsOnDefaultTimeZone;
+
+    return isTimeZoneWithFixedOffset(type_with_time_zone->getTimeZone().getTimeZone())
+        ? FunctionStability::Stable
+        : FunctionStability::DependsOnTimeZoneRules;
+}
+
+/// The least stable time zone of the points in time inside a type: its values are written and read as text with them.
+FunctionStability getStabilityOfTimeZonesInTypeTree(const IDataType & type)
+{
+    FunctionStability res = FunctionStability::Stable;
+    forEachInTypeTree(type, [&](const IDataType & nested)
+    {
+        if (isDateTimeOrDateTime64(nested))
+            res = std::max(res, getStabilityOfTimeZoneOfType(nested));
+    });
+    return res;
+}
+
+/// `target_time_zone` is the stability of the time zone that is specified for the conversion: by the argument of a function
+/// or by the type of the result. Without it, a point in time is converted in its own time zone, and anything else
+/// in the default one.
+FunctionStability getStabilityOfConversionImpl(
+    const DataTypePtr & from_type, ConversionTarget target, std::optional<FunctionStability> target_time_zone)
+{
+    const auto from = removeNullable(removeLowCardinality(from_type));
+    const bool from_is_date_time = isDateTimeOrDateTime64(from);
+    const auto time_zone_for_date_time = [&] { return target_time_zone ? *target_time_zone : getStabilityOfTimeZoneOfType(*from); };
+    const auto time_zone_for_others = target_time_zone.value_or(FunctionStability::DependsOnDefaultTimeZone);
+
+    switch (target)
+    {
+        case ConversionTarget::DateTime:
+        case ConversionTarget::UnixTimestamp:
+            /// A point in time and a number of seconds are the same in every time zone,
+            /// and a date, a time of day or a text is taken in the time zone of the conversion.
+            if (from_is_date_time || isNumber(from))
+                return FunctionStability::Stable;
+            return time_zone_for_others;
+
+        case ConversionTarget::Date:
+            if (isDateOrDate32(from) || isStringOrFixedString(from))
+                return FunctionStability::Stable;
+            if (from_is_date_time)
+                return time_zone_for_date_time();
+            /// A small number is a number of days. A larger one can be a number of seconds, which is a point in time.
+            if (isUInt8(from) || isUInt16(from) || isInt8(from) || isInt16(from))
+                return FunctionStability::Stable;
+            return time_zone_for_others;
+
+        case ConversionTarget::Time:
+            return from_is_date_time ? time_zone_for_date_time() : FunctionStability::Stable;
+
+        case ConversionTarget::Text:
+            if (from_is_date_time)
+                return time_zone_for_date_time();
+            return getStabilityOfTimeZonesInTypeTree(*from);
+
+        case ConversionTarget::Other:
+            return FunctionStability::Stable;
+    }
+}
+
+}
+
+FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target)
+{
+    if (target == ConversionTarget::Other)
+        return FunctionStability::Stable;
+
+    /// For any arguments: there is a type that is converted in the default time zone.
+    if (arguments.empty())
+        return FunctionStability::DependsOnDefaultTimeZone;
+
+    std::optional<FunctionStability> time_zone_argument;
+    if (arguments.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(arguments.back().type))))
+        time_zone_argument = getStabilityOfTimeZoneFromFunctionArguments(arguments, arguments.size() - 1, arguments.size());
+
+    return getStabilityOfConversionImpl(arguments.front().type, target, time_zone_argument);
+}
+
+FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeNullable(removeLowCardinality(from_type));
+    const auto to = removeNullable(removeLowCardinality(to_type));
+
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(to.get()))
+        if (const auto * from_array = typeid_cast<const DataTypeArray *>(from.get()))
+            return getStabilityOfConversion(from_array->getNestedType(), to_array->getNestedType());
+
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
+        if (const auto * from_map = typeid_cast<const DataTypeMap *>(from.get()))
+            return std::max(
+                getStabilityOfConversion(from_map->getKeyType(), to_map->getKeyType()),
+                getStabilityOfConversion(from_map->getValueType(), to_map->getValueType()));
+
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
+    {
+        const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+        if (from_tuple && from_tuple->getElements().size() == to_tuple->getElements().size())
+        {
+            FunctionStability res = FunctionStability::Stable;
+            for (size_t i = 0; i < to_tuple->getElements().size(); ++i)
+                res = std::max(res, getStabilityOfConversion(from_tuple->getElement(i), to_tuple->getElement(i)));
+            return res;
+        }
+    }
+
+    if (isDateTimeOrDateTime64(to))
+        return getStabilityOfConversionImpl(from, ConversionTarget::DateTime, getStabilityOfTimeZoneOfType(*to));
+    if (isDateOrDate32(to))
+        return getStabilityOfConversionImpl(from, ConversionTarget::Date, {});
+    if (isTime(to) || isTime64(to))
+        return getStabilityOfConversionImpl(from, ConversionTarget::Time, {});
+    if (isStringOrFixedString(to))
+        return getStabilityOfConversionImpl(from, ConversionTarget::Text, {});
+
+    /// A number, or a type whose structure differs from the source, such as a text that is parsed into an array:
+    /// the points in time on both sides are written and read in their time zones. Between two points in time
+    /// it is only a guess that errs on the side of caution.
+    if (isNumber(to) || isNumber(from))
+        return FunctionStability::Stable;
+    return std::max(getStabilityOfTimeZonesInTypeTree(*from), getStabilityOfTimeZonesInTypeTree(*to));
 }
 
 }

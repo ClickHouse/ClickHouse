@@ -47,6 +47,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
 #include <Functions/castTypeToEither.h>
+#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <base/TypeList.h>
@@ -2513,6 +2514,29 @@ public:
         /// divideOrNull, intDivOrNull, moduloOrNull or positiveModuloOrNull, because it will return
         /// null when the divisor is zero, and it is conflict with the default implementation.
         return !division_by_nullable && !is_division_or_null;
+    }
+
+    /// `t + INTERVAL 1 DAY` is `addDays(t, 1)`, whose result can depend on a time zone.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (!prepared_interval_function && !prepared_date_tuple_of_intervals_function)
+            return FunctionStability::Stable;
+
+        if (arguments.size() != 2)
+            return FunctionStability::DependsOnDefaultTimeZone;
+
+        /// The date or the time is the first argument of the function that adds an interval.
+        ColumnsWithTypeAndName new_arguments = arguments;
+        const auto second_type = removeLowCardinalityAndNullable(new_arguments[1].type);
+        if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(second_type) || isString(second_type))
+            std::swap(new_arguments[0], new_arguments[1]);
+
+        if (prepared_interval_function)
+            return prepared_interval_function->getStability(new_arguments);
+
+        /// A tuple of intervals can have any units.
+        new_arguments.pop_back();
+        return getStabilityOfTimeZoneFromFunctionArguments(new_arguments, 1, 0);
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override

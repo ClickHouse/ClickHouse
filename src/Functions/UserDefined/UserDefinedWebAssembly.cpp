@@ -516,6 +516,8 @@ public:
     /// as query-deterministic. `IFunction` answers `true` by default, which would let query plan
     /// optimizations duplicate or reorder such a call. `Executable` UDFs answer `false` here as well.
     bool isDeterministicInScopeOfQuery() const override { return user_defined_function->getIsDeterministic(); }
+    /// Even a function that is declared `DETERMINISTIC` can be replaced with another one, or with another module.
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
     bool isSpatialPredicate() const override
     {
         auto val = user_defined_function->getSettings().getValue("is_spatial_predicate");

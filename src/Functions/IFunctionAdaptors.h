@@ -134,6 +134,8 @@ public:
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments_) const override { return function->getStability(arguments_); }
+
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
         return function->isShortCircuitForArgumentTypes(settings, arguments);
@@ -186,6 +188,7 @@ public:
     bool isStateful() const override { return function->isStateful(); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override { return function->getStability(arguments); }
     bool isVolumeReducing() const override { return function->isVolumeReducing(); }
     bool isShortCircuit(IFunctionBase::ShortCircuitSettings & settings, size_t number_of_arguments) const override { return function->isShortCircuit(settings, number_of_arguments); }
     bool isHigherOrderFunction() const override { return function->isHigherOrderFunction(); }

@@ -2,6 +2,7 @@
 
 #include <Common/DateLUT.h>
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Functions/FunctionStability.h>
 
 #include <string>
 
@@ -28,5 +29,43 @@ std::string extractTimeZoneNameFromFunctionArguments(
 
 const DateLUTImpl & extractTimeZoneFromFunctionArguments(
     const ColumnsWithTypeAndName & arguments, size_t time_zone_arg_num, size_t datetime_arg_num);
+
+/// Whether the time zone is UTC or has a fixed offset from it, such as `Etc/GMT-3`. Such a time zone has no rules,
+/// so an update of the time zone database cannot change the result of a calculation in it.
+bool isTimeZoneWithFixedOffset(std::string_view time_zone);
+
+/// The stability of a function whose result depends on the time zone that `extractTimeZoneFromFunctionArguments`
+/// takes for the same arguments: `Stable` for a time zone with a fixed offset, `DependsOnTimeZoneRules` for another
+/// explicitly specified one, and `DependsOnDefaultTimeZone` when the default time zone is used.
+/// Empty `arguments` stand for any arguments, so the answer is for the default time zone.
+FunctionStability getStabilityOfTimeZoneFromFunctionArguments(
+    const ColumnsWithTypeAndName & arguments, size_t time_zone_arg_num, size_t datetime_arg_num);
+
+/// The same for a function of a date or a date with time, which converts with the time zone only the values that are points
+/// in time. A `Date` or a `Date32` is a calendar date, so unless `uses_time_zone_for_dates` is set (the function turns
+/// a date into a point in time, as `toStartOfDay` does), the function is stable for it. An `Interval` has no time zone.
+FunctionStability getStabilityOfDateTimeFunction(
+    const ColumnsWithTypeAndName & arguments, size_t time_zone_arg_num, size_t datetime_arg_num, bool uses_time_zone_for_dates);
+
+/// What a conversion function produces, as far as the time zone is concerned.
+enum class ConversionTarget : uint8_t
+{
+    DateTime,       /// A point in time: `DateTime`, `DateTime64`.
+    Date,           /// A calendar date: `Date`, `Date32`.
+    Time,           /// A time of day: `Time`, `Time64`.
+    Text,           /// `String`, `FixedString`.
+    UnixTimestamp,  /// The number of seconds, as `toUnixTimestamp` returns.
+    Other,          /// Numbers and everything else: no time zone takes part.
+};
+
+/// The stability of a conversion function such as `toDate`, `toDateTime` or `toString`. A conversion takes a time zone
+/// when it goes between a point in time and a calendar date, a time of day or a text: `toDate` of a `DateTime` does,
+/// and `toDateTime` of a `DateTime64` or of a number of seconds does not. The first argument is the value,
+/// and the last one, if it is a string, is the time zone.
+FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName & arguments, ConversionTarget target);
+
+/// The same for a conversion from one type to another, as `CAST` does it. The elements of arrays, tuples and maps
+/// are converted pairwise.
+FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
 }

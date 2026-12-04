@@ -33,6 +33,11 @@ public:
     {
     }
 
+private:
+    /// The result is a point in time, so a date is converted with the time zone as well.
+    [[nodiscard]] bool usesTimeZoneForDates() const override { return true; }
+
+public:
     [[nodiscard]] String getSignatureString() const override
     {
         /// When extended results are enabled, Date32 and DateTime64 inputs get a DateTime64 return
