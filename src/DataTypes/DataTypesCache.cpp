@@ -17,6 +17,19 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Serializations are shared between threads (see `SerializationObjectPool`), so copies of the same pointer made by different
+/// threads would contend on one reference counter. The thread-local caches hold a pointer with a control block of their own.
+SerializationPtr withOwnReferenceCounter(SerializationPtr serialization)
+{
+    const ISerialization * object = serialization.get();
+    return SerializationPtr(object, [holder = std::move(serialization)](const ISerialization *) {});
+}
+
+}
+
 SimpleDataTypesCache::SimpleDataTypesCache()
 {
     addSimpleType(BinaryTypeIndex::Nothing, "Nothing");
@@ -47,7 +60,7 @@ SimpleDataTypesCache::SimpleDataTypesCache()
 void SimpleDataTypesCache::addSimpleType(BinaryTypeIndex index, const String & type_name)
 {
     auto type = DataTypeFactory::instance().get(type_name);
-    Element element{type_name, type, type->getDefaultSerialization()};
+    Element element{type_name, type, withOwnReferenceCounter(type->getDefaultSerialization())};
     by_index[static_cast<uint8_t>(index)] = element;
     by_name.emplace(type_name, std::move(element));
 }
@@ -183,7 +196,7 @@ const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & t
         cache.clear();
 
     auto type = known_type ? *known_type : DataTypeFactory::instance().get(type_name);
-    it = cache.emplace(type_name, Element{type, type->getDefaultSerialization()}).first;
+    it = cache.emplace(type_name, Element{type, withOwnReferenceCounter(type->getDefaultSerialization())}).first;
     return it->second;
 }
 

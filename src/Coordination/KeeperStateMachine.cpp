@@ -1414,7 +1414,7 @@ KeeperResponseForSession KeeperStateMachine::processReconfiguration(
             return bad_request();
     }
 
-    if (!isValidClusterUpdate(config, updates))
+    if (!isValidClusterUpdate(config, updates, dispatcher.getLeaderID()))
         return bad_request();
 
     auto response = std::make_shared<Coordination::ZooKeeperReconfigResponse>();

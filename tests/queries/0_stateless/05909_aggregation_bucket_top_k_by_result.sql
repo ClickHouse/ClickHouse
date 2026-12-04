@@ -7,8 +7,7 @@
 -- fewer groups than the limit (its twin with `LIMIT 1` selects), `adaptive off`, where the threshold merge serves `max`
 -- of an integer first, and `many groups limit 1000` and `many groups classic limit 100`, whose buckets hold fewer than
 -- 64 groups per selected row above a limit of 50 (`many groups classic limit 51` selects). A query without the
--- optimization is the negative control. The cases with at most about 20000 groups freeze the adaptive tables at once
--- (`adaptive_aggregator_freeze_threshold = 0`), so that they take the bucket conversion.
+-- optimization is the negative control.
 
 DROP TABLE IF EXISTS t_bucket_top_k_result;
 CREATE TABLE t_bucket_top_k_result (k UInt64, v Int64, f Float64, s String, u String, n Nullable(Int64), d Decimal(18, 4))
@@ -45,6 +44,10 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 1000) WHERE explain LIKE '%Bucket top-K by result: 1000 descending%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 46 OFFSET 5) WHERE explain LIKE '%Bucket top-K by result: 51 descending%';
 
+-- Tables that never freeze stay single-level and merge without the selection, and whether a table reaches the default
+-- threshold depends on the blocks its thread scans, so every adaptive table freezes at its first row.
+SET adaptive_aggregator_freeze_threshold = 0;
+
 -- Every query runs with the optimization and without it; the two halves of the reference are equal.
 SELECT 'on';
 SET query_plan_aggregation_bucket_top_k = 1;
@@ -63,7 +66,7 @@ SELECT 'sum asc offset', groupArray(r) FROM (SELECT k, sum(v) AS r FROM t_bucket
 SELECT 'avg desc', groupArray(r) FROM (SELECT k, avg(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_avg_desc';
 SELECT 'avg desc nulls first', groupArray(r) FROM (SELECT k, avg(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC NULLS FIRST LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_avg_desc_nulls_first';
 SELECT 'max f asc', groupArray(r) FROM (SELECT k, max(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_max_f_asc';
-SELECT 'uniq desc', groupArray(r) FROM (SELECT intDiv(k, 2) AS g, uniq(s) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_uniq_desc';
+SELECT 'uniq desc', groupArray(r) FROM (SELECT intDiv(k, 2) AS g, uniq(s) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_uniq_desc';
 SELECT 'min s asc', groupArray(r) FROM (SELECT k, min(s) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_min_s_asc';
 SELECT 'sum nullable desc', groupArray(r) FROM (SELECT k, sum(n) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_sum_nullable_desc';
 SELECT 'sum nullable desc nulls first', groupArray(r) FROM (SELECT k, sum(n) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC NULLS FIRST LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_sum_nullable_desc_nulls_first';
@@ -73,14 +76,14 @@ SELECT 'quantileTDigest desc', groupArray(r) FROM (SELECT k, quantileTDigest(f) 
 SELECT 'jit', groupArray(r) FROM (SELECT k, sum(v) AS r, max(v) AS m FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_jit';
 SELECT 'string key', groupArray(r) FROM (SELECT s, sum(v) AS r FROM t_bucket_top_k_result GROUP BY s ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_string_key';
 SELECT 'two keys', groupArray((g, r)) FROM (SELECT k % 1000 AS g, s, max(v) AS r FROM t_bucket_top_k_result GROUP BY g, s ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_two_keys';
-SELECT 'nullable key', groupArray((g, r)) FROM (SELECT n % 10000 AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_nullable_key';
-SELECT 'nullable key null first', groupArray((g, r)) FROM (SELECT n % 10000 AS g, min(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r ASC LIMIT 3) SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_nullable_key_null_first';
+SELECT 'nullable key', groupArray((g, r)) FROM (SELECT n % 10000 AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_nullable_key';
+SELECT 'nullable key null first', groupArray((g, r)) FROM (SELECT n % 10000 AS g, min(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r ASC LIMIT 3) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_nullable_key_null_first';
 SELECT 'low cardinality key', groupArray((g, r)) FROM (SELECT toLowCardinality(toString(k % 5000)) AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_low_cardinality_key';
 SELECT 'other aggregates', groupArray((k, r, c, a)) FROM (SELECT k, max(v) AS r, count() AS c, any(s) = any(s) AS a FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_other_aggregates';
 SELECT 'adaptive off', groupArray((k, r)) FROM (SELECT k, max(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS enable_adaptive_aggregator = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_adaptive_off';
 SELECT 'adaptive off sum', groupArray(r) FROM (SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS enable_adaptive_aggregator = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_adaptive_off_sum';
-SELECT 'small buckets', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 50) SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_small_buckets';
-SELECT 'small buckets twin', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 1) SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '05909_aggregation_bucket_top_k_by_result_on_small_buckets_twin';
+SELECT 'small buckets', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 50) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_small_buckets';
+SELECT 'small buckets twin', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 1) SETTINGS log_comment = '05909_aggregation_bucket_top_k_by_result_on_small_buckets_twin';
 
 SELECT 'off';
 SET query_plan_aggregation_bucket_top_k = 0;
@@ -99,7 +102,7 @@ SELECT 'sum asc offset', groupArray(r) FROM (SELECT k, sum(v) AS r FROM t_bucket
 SELECT 'avg desc', groupArray(r) FROM (SELECT k, avg(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10);
 SELECT 'avg desc nulls first', groupArray(r) FROM (SELECT k, avg(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC NULLS FIRST LIMIT 10);
 SELECT 'max f asc', groupArray(r) FROM (SELECT k, max(f) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10);
-SELECT 'uniq desc', groupArray(r) FROM (SELECT intDiv(k, 2) AS g, uniq(s) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS adaptive_aggregator_freeze_threshold = 0;
+SELECT 'uniq desc', groupArray(r) FROM (SELECT intDiv(k, 2) AS g, uniq(s) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10);
 SELECT 'min s asc', groupArray(r) FROM (SELECT k, min(s) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r ASC LIMIT 10);
 SELECT 'sum nullable desc', groupArray(r) FROM (SELECT k, sum(n) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10);
 SELECT 'sum nullable desc nulls first', groupArray(r) FROM (SELECT k, sum(n) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC NULLS FIRST LIMIT 10);
@@ -109,14 +112,14 @@ SELECT 'quantileTDigest desc', groupArray(r) FROM (SELECT k, quantileTDigest(f) 
 SELECT 'jit', groupArray(r) FROM (SELECT k, sum(v) AS r, max(v) AS m FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0;
 SELECT 'string key', groupArray(r) FROM (SELECT s, sum(v) AS r FROM t_bucket_top_k_result GROUP BY s ORDER BY r DESC LIMIT 10);
 SELECT 'two keys', groupArray((g, r)) FROM (SELECT k % 1000 AS g, s, max(v) AS r FROM t_bucket_top_k_result GROUP BY g, s ORDER BY r DESC LIMIT 10);
-SELECT 'nullable key', groupArray((g, r)) FROM (SELECT n % 10000 AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10) SETTINGS adaptive_aggregator_freeze_threshold = 0;
-SELECT 'nullable key null first', groupArray((g, r)) FROM (SELECT n % 10000 AS g, min(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r ASC LIMIT 3) SETTINGS adaptive_aggregator_freeze_threshold = 0;
+SELECT 'nullable key', groupArray((g, r)) FROM (SELECT n % 10000 AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10);
+SELECT 'nullable key null first', groupArray((g, r)) FROM (SELECT n % 10000 AS g, min(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r ASC LIMIT 3);
 SELECT 'low cardinality key', groupArray((g, r)) FROM (SELECT toLowCardinality(toString(k % 5000)) AS g, max(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 10);
 SELECT 'other aggregates', groupArray((k, r, c, a)) FROM (SELECT k, max(v) AS r, count() AS c, any(s) = any(s) AS a FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10);
 SELECT 'adaptive off', groupArray((k, r)) FROM (SELECT k, max(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS enable_adaptive_aggregator = 0;
 SELECT 'adaptive off sum', groupArray(r) FROM (SELECT k, sum(v) AS r FROM t_bucket_top_k_result GROUP BY k ORDER BY r DESC LIMIT 10) SETTINGS enable_adaptive_aggregator = 0;
-SELECT 'small buckets', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 50) SETTINGS adaptive_aggregator_freeze_threshold = 0;
-SELECT 'small buckets twin', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 1) SETTINGS adaptive_aggregator_freeze_threshold = 0;
+SELECT 'small buckets', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 50);
+SELECT 'small buckets twin', cityHash64(groupArray(r)) FROM (SELECT k % toUInt64(1600) AS g, sum(v) AS r FROM t_bucket_top_k_result GROUP BY g ORDER BY r DESC LIMIT 1);
 
 SELECT 'events';
 SYSTEM FLUSH LOGS query_log;
