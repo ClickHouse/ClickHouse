@@ -88,7 +88,7 @@ skips a pair if either of its values is a null.
 
 The nulls are compared by the rules of q, not of SQL: a null is equal to a null and is less than every other
 value, so `0N=0N` is true and `where x=0N` selects the rows with nulls. The same holds for `~`, `differ`,
-and the keys of the joins.
+`in`, `within`, and the keys of the joins: `0N in 0N` is true, and so is `0N within (0N;1)`.
 
 A cast with `$` converts like q: a number is rounded when it becomes an integer (`` `int$3.7 `` is `4`), and
 a number that becomes a temporal value counts the units of the type since 2000.01.01: `"p"$42` is 42
@@ -156,5 +156,12 @@ digits it is a timestamp.
   `iasc`, `select[n;<col]`, the groups of `by`) and the last in the descending one.
 - `where` takes a list of booleans or of integers: for integers, the index of an item is repeated as many times as
   the item says.
+- An index out of the bounds of a list, a negative one included, and a key that is not in a dictionary give a null:
+  `(10 20 30)[-1]` and `` (`a`b!1 2)`c `` are `0N`. An item that is itself a list cannot be a null in ClickHouse, so it
+  is an empty list then.
+- `ij` keeps every row of the left table that matches a key of the right one, also when the key repeats in the left table.
+- The equal items keep their order in a grade (`iasc`, `idesc`), as in q.
+- A list in a select phrase without aggregates is the column of the result: `select y:10 20 from t` returns two rows,
+  and an atom of the same phrase is repeated for each of them.
 - `prds` of a column collects the rows before every row, so its memory grows with the square of the number of the rows
   of a group: ClickHouse has no running product. `prds` of a list does not have this cost.
