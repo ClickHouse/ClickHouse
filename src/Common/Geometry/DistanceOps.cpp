@@ -1338,30 +1338,73 @@ struct Interval
     Float64 end = 0;
 };
 
+/// The terms of the equation `|q + t * w|^2 = distance^2` for `t`.
+struct DiscTerms
+{
+    /// `|w|^2` and `q * w`.
+    Float64 a = 0;
+    Float64 b = 0;
+    /// `q x w`: the distance of the centre from the line of the segment times the length of the segment.
+    Float64 cross = 0;
+    /// The two parts of the discriminant, `a * distance^2` and `(q x w)^2`.
+    Float64 reach = 0;
+    Float64 cross_squared = 0;
+};
+
+inline DiscTerms discTerms(Float64 qx, Float64 qy, Float64 wx, Float64 wy, Float64 distance)
+{
+    DiscTerms terms;
+    terms.a = wx * wx + wy * wy;
+    terms.b = qx * wx + qy * wy;
+    terms.cross = qx * wy - qy * wx;
+    terms.reach = terms.a * distance * distance;
+    terms.cross_squared = terms.cross * terms.cross;
+    return terms;
+}
+
+/// The same terms for numbers whose products of four are not in the range of `Float64`, while the numbers and
+/// their squares are (a segment of the length 1e100 and the distance 1e60, or 1e-100 and 1e-110). The values
+/// of `t` do not depend on the unit of length, so all the numbers are multiplied by the power of two that makes
+/// the largest of them about one, which changes no digit of them.
+NO_INLINE DiscTerms discTermsOfExtremeNumbers(Float64 qx, Float64 qy, Float64 wx, Float64 wy, Float64 distance)
+{
+    const Float64 magnitude = std::max({std::abs(qx), std::abs(qy), std::abs(wx), std::abs(wy), distance});
+    if (!(magnitude > 0) || !std::isfinite(magnitude))
+        return discTerms(qx, qy, wx, wy, distance);
+
+    const int shift = -std::ilogb(magnitude);
+    return discTerms(
+        std::scalbn(qx, shift), std::scalbn(qy, shift), std::scalbn(wx, shift), std::scalbn(wy, shift), std::scalbn(distance, shift));
+}
+
 /// The part of the segment `p + t * w`, `t` in [0, 1], that is not farther than `distance` from the point `center`.
 inline bool discInterval(const Point & p, Float64 wx, Float64 wy, const Point & center, Float64 distance, Interval & res)
 {
     const Float64 qx = p.x - center.x;
     const Float64 qy = p.y - center.y;
 
-    /// `|q + t * w|^2 = distance^2` is solved along the unit vector `u = w / |w|`: with `h = q x u` (the distance of the
-    /// centre from the line of the segment) and `along = q . u`, the roots are `t = (-along +- sqrt(distance^2 - h^2)) / |w|`.
-    /// Nothing here is a product of more than two coordinate differences, and the products of two are only taken as
-    /// `(distance - h) * (distance + h)`: the discriminant in the form `a * distance^2 - (q x w)^2` multiplies four of them,
-    /// which overflows for the differences of `1e60` and more and underflows for `1e-80` and less, and the form
-    /// `b^2 - a * (|q|^2 - distance^2)` loses the distance entirely when the segment is much longer than it.
-    const Float64 length = std::hypot(wx, wy);
-    if (!(length > 0) || !std::isfinite(length))
+    /// The discriminant of `|q + t * w|^2 = distance^2` is `b^2 - a * (|q|^2 - distance^2)`: the difference of two
+    /// numbers of the size of `|q|^2 * |w|^2`, in which nothing is left of the distance when the segment is
+    /// a hundred million times longer than it. The same number is `a * distance^2 - (q x w)^2`, where the cross
+    /// product is the distance of the centre from the line of the segment times the length of the segment.
+    DiscTerms terms = discTerms(qx, qy, wx, wy, distance);
+
+    /// Both parts are products of four numbers. If the larger of them is far inside of the range, it has all its
+    /// digits, and the smaller one has them or does not matter next to it. Otherwise one of them is infinite or has
+    /// lost its digits (an infinite one made an infinite root, and one disc covered the whole segment), unless both
+    /// are exact zeros: the centre is on the line of the segment and the distance is zero.
+    constexpr Float64 min_product = 0x1p-768;
+    constexpr Float64 max_product = 0x1p768;
+    const Float64 larger = std::max(terms.reach, terms.cross_squared);
+    if (!(larger >= min_product && larger <= max_product) && !(distance == 0 && terms.cross == 0)) [[unlikely]]
+        terms = discTermsOfExtremeNumbers(qx, qy, wx, wy, distance);
+
+    const Float64 discriminant = terms.reach - terms.cross_squared;
+    if (!(discriminant >= 0) || terms.a == 0)
         return false;
-    const Float64 ux = wx / length;
-    const Float64 uy = wy / length;
-    const Float64 h = std::abs(qx * uy - qy * ux);
-    if (!(h <= distance))
-        return false;
-    const Float64 along = qx * ux + qy * uy;
-    const Float64 half = std::sqrt((distance - h) * (distance + h));
-    res.begin = (-along - half) / length;
-    res.end = (-along + half) / length;
+    const Float64 root = std::sqrt(discriminant);
+    res.begin = (-terms.b - root) / terms.a;
+    res.end = (-terms.b + root) / terms.a;
     return true;
 }
 
