@@ -1,0 +1,9 @@
+version 2
+dimensions [('ns_strlen', 1), ('row', 3), ('s_strlen', 2)]
+d32 ('row',) >i4 {'units': 'days since 1970-01-01'} ['1950-01-02T00:00:00', '1950-01-03T00:00:00', '1950-01-04T00:00:00']
+n ('row',) >i4 {'_FillValue': '-2147483647'} ['0', 'missing', '2']
+fill_collision ('row',) >i4 {'_FillValue': '-2147483648'} ['-2147483647', '-2147483647', '-2147483647']
+i16 ('row',) >i2 {} ['0', '1', '2']
+f64 ('row',) >f8 {} ['0.0', '0.25', '0.5']
+s ('row', 's_strlen') |S1 {} ["b'a'", "b'bb'", "b''"]
+ns ('row', 'ns_strlen') |S1 {'_FillValue': "b'\\x01'"} ['missing', "b'x'", "b'x'"]
