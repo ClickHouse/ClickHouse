@@ -37,15 +37,6 @@ namespace
                         toString(result.step, context.result_timestamp_scale));
     }
 
-    /// CAST(<the default value of `type`>, '<type>') AS <name>, e.g. NULL of a `Nullable` type or [] of an `Array`.
-    ASTPtr makeDefaultValueColumn(const String & name, const DataTypePtr & type)
-    {
-        ASTPtr column = makeASTFunction(
-            "CAST", make_intrusive<ASTLiteral>(type->getDefault()), make_intrusive<ASTLiteral>(type->getName()));
-        column->setAlias(name);
-        return column;
-    }
-
     /// Finalizes a SQL query returning a scalar as two columns "time", "value".
     ASTPtr finalizeScalarAsSQL(SQLQueryPiece && result, ConverterContext & context)
     {
@@ -168,8 +159,7 @@ namespace
     }
 
 
-    /// Finalizes a SQL query returning an instant vector as columns "tags", "time", "value", and "histogram" over a table storing native
-    /// histograms.
+    /// Finalizes a SQL query returning an instant vector as three columns "tags", "time", "value".
     ASTPtr finalizeInstantVectorAsSQL(SQLQueryPiece && result, ConverterContext & context)
     {
         chassert(result.type == ResultType::INSTANT_VECTOR);
@@ -182,21 +172,14 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT *[, CAST(NULL, '<histogram type>') AS histogram]
-                /// FROM null('tags Map(String, String), timestamp result_timestamp_type, value <value type>')
+                /// SELECT * FROM null('tags Map(String, String), timestamp result_timestamp_type, value Float64')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                /// Not in the structure: `null` checks its types with the settings of the query context, where
-                /// `Nullable(Tuple)` may be disabled. It's still ok to create the column, because the setting
-                /// protects user query, not generated result columns.
-                if (context.result_histogram_type)
-                    builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, context.result_histogram_type));
-
-                String structure = fmt::format("{} Map(String, String), {} {}, {} {}",
+                String structure = fmt::format("{} Map(String, String), {} {}, {} Float64",
                     ColumnNames::Tags,
                     ColumnNames::Timestamp, context.result_timestamp_type->getName(),
-                    ColumnNames::Value, context.result_value_type->getName());
+                    ColumnNames::Value);
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -209,8 +192,9 @@ namespace
                 ///        <start_time> AS timestamp,
                 ///        <scalar_value> AS value
 
-                /// <scalar_value>
+                /// <scalar_value> AS value
                 value = timeSeriesScalarToAST(result.scalar_value);
+                value->setAlias(ColumnNames::Value);
                 break;
             }
 
@@ -223,6 +207,7 @@ namespace
 
                 /// value::Float64
                 value = timeSeriesScalarASTCast(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+                value->setAlias(ColumnNames::Value);
                 break;
             }
 
@@ -233,9 +218,10 @@ namespace
                 ///        values[1]::Float64 AS value
                 /// FROM <scalar_grid>
 
-                /// values[1]::Float64
+                /// values[1]::Float64 AS value
                 value = timeSeriesScalarASTCast(
                     makeASTFunction("arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u)));
+                value->setAlias(ColumnNames::Value);
                 break;
             }
 
@@ -251,12 +237,13 @@ namespace
                 tags = makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(ColumnNames::Group));
                 tags->setAlias(ColumnNames::Tags);
 
-                /// assumeNotNull(values[1])::Float64
+                /// assumeNotNull(values[1]) AS value
                 value = timeSeriesScalarASTCast(
                     makeASTFunction(
                         "assumeNotNull",
                         makeASTFunction(
                             "arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u))));
+                value->setAlias(ColumnNames::Value);
 
                 /// WHERE isNotNull(values[1])
                 where = makeASTFunction(
@@ -275,11 +262,6 @@ namespace
         }
 
         chassert(value);
-        chassert(context.result_value_type);
-
-        /// The column must have the type `getResultColumns` declares. Cast to the same type is a no-op.
-        value = makeASTFunction("CAST", std::move(value), make_intrusive<ASTLiteral>(context.result_value_type->getName()));
-        value->setAlias(ColumnNames::Value);
 
         if (!tags)
         {
@@ -301,9 +283,6 @@ namespace
         builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(std::move(timestamp));
         builder.select_list.push_back(std::move(value));
-        /// The functions evaluate the float samples only, so no row has a histogram.
-        if (context.result_histogram_type)
-            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histogram, context.result_histogram_type));
 
         builder.where = std::move(where);
 
@@ -343,15 +322,13 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Map(String, String), samples Array(Tuple(result_timestamp_type, Float64))[, histograms <type>]')
+                /// SELECT * FROM null('tags Map(String, String), samples Array(Tuple(result_timestamp_type, Float64))')
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
                 String structure = fmt::format("{} Map(String, String), {} Array(Tuple({}, Float64))",
                     ColumnNames::Tags,
                     samples_outer_column_name, context.result_timestamp_type->getName());
-                if (context.result_histograms_type)
-                    structure += fmt::format(", {} {}", ColumnNames::Histograms, context.result_histograms_type->getName());
 
                 builder.from_table_function = makeASTFunction("null", make_intrusive<ASTLiteral>(std::move(structure)));
 
@@ -536,9 +513,6 @@ namespace
         SelectQueryBuilder builder;
         builder.select_list.push_back(std::move(tags));
         builder.select_list.push_back(std::move(time_series));
-        /// The functions evaluate the float samples only, so no series has histograms.
-        if (context.result_histograms_type)
-            builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histograms, context.result_histograms_type));
 
         builder.where = std::move(where);
         builder.group_by = std::move(group_by);
