@@ -30,7 +30,7 @@ namespace DB
 /// that makes them, never by the host alone, so that a client library cannot be pointed at an internal host
 /// (a NATS server advertising a replica of a cluster in `connect_urls`):
 /// - a resolution made by a thread inside an `InternalScope` is not checked: ZooKeeper nodes, cloud credential
-///   providers, fetches of parts from other replicas;
+///   providers, fetches of parts from other replicas, the ACME server of `acme.directory_url`;
 /// - hosts registered with `addInternalHost` (cluster replicas, the ODBC and library bridges, the endpoints of
 ///   the disks from the server configuration) are exempt only in the resolver of the server itself, `DNSResolver`
 ///   and the HTTP connection pool, which is what `check` is for. A `getaddrinfo` call of a library does not
