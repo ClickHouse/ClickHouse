@@ -59,30 +59,41 @@ queries=(
 # Partial sums can differ in the last bits of a float, so the values are rounded.
 result() { echo "SELECT groupArray(tuple(tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQueryRange($1, '$2', 100, 160, 10) ORDER BY ALL)"; }
 
+# Whether the answer equals one local table's and the number of its series. The log comment marks the queries to the shards.
+check() { echo "
+    SELECT ($(result "$1" "$2")) = ($(result ts_all "$2")),
+           (SELECT count() FROM prometheusQueryRange(ts_all, '$2', 100, 160, 10))
+    SETTINGS optimize_distributed_group_by_sharding_key = 1, log_comment = '${CLICKHOUSE_DATABASE}_aggregation_${#cases[@]}';"; }
+
+# One client runs all the checks, as starting a client takes most of the time of a check.
 cases=()
-equal=()
+checks=""
 for table in ts_by_series ts_split; do
     for query in "${queries[@]}"; do
+        checks+=$(check "$table" "$query")
         cases+=("$table	$query")
-        equal+=("$($CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_aggregation_${#equal[@]}" -q "
-            SELECT ($(result "$table" "$query")) = ($(result ts_all "$query")),
-                   (SELECT count() FROM prometheusQueryRange(ts_all, '$query', 100, 160, 10))
-            SETTINGS optimize_distributed_group_by_sharding_key = 1")")
     done
 done
+equal=$($CLICKHOUSE_CLIENT -q "$checks")
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 
 # The queries to the shards run in the databases shard_0 and shard_1, not in $CLICKHOUSE_DATABASE,
-# so they are found by the initial query id, which starts with the name of the test database.
+# so they are found by the log comment, which starts with the name of the test database.
+shards=$($CLICKHOUSE_CLIENT -q "
+    SELECT countIf(query LIKE '%ToGrid%') > 0, countIf(query LIKE '%ForEachState%') > 0
+    FROM numbers(${#cases[@]}) AS cases
+    LEFT JOIN
+    (
+        SELECT toUInt64(substring(log_comment, length('${CLICKHOUSE_DATABASE}_aggregation_') + 1)) AS number, query FROM system.query_log
+        WHERE event_date >= yesterday() AND startsWith(log_comment, '${CLICKHOUSE_DATABASE}_aggregation_')
+            AND NOT is_initial_query AND type = 'QueryFinish'
+    ) AS shard_queries USING number
+    GROUP BY number
+    ORDER BY number")
+
 echo "--- table, query, equal to one local table, its series, the shards evaluated range functions, the shards aggregated ---"
-for i in "${!cases[@]}"; do
-    echo -n "${cases[$i]}	${equal[$i]}	"
-    $CLICKHOUSE_CLIENT -q "
-        SELECT countIf(query LIKE '%ToGrid%') > 0, countIf(query LIKE '%ForEachState%') > 0 FROM system.query_log
-        WHERE event_date >= yesterday() AND initial_query_id = '${CLICKHOUSE_DATABASE}_aggregation_$i'
-            AND NOT is_initial_query AND type = 'QueryFinish'"
-done
+paste <(printf '%s\n' "${cases[@]}") <(echo "$equal") <(echo "$shards")
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE ts_by_series;
