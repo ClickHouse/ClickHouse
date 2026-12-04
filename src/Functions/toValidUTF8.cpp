@@ -53,9 +53,7 @@ struct ToValidUTF8Impl
         };
 
 #if USE_SIMDUTF
-        /// Rows whose bytes are valid UTF-8 together are valid each if none of them starts inside a character, with a
-        /// continuation byte. So a block of short rows is validated with one call, and the rows before the first invalid
-        /// one are copied as they are.
+        /// Rows whose bytes are valid UTF-8 together are each valid if none of them starts with a continuation byte.
         static constexpr size_t block_rows = 64;
         /// writeValidUTF8 validates a row of this size or more with one simdutf call.
         static constexpr size_t long_row_bytes = 128;
