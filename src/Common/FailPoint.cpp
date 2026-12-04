@@ -32,14 +32,12 @@ namespace DB
     REGULAR(replicas_status_replica_turns_readonly) \
     REGULAR(parallel_sync_paths_fail_fsync) \
     REGULAR(deduplication_log_fail_durable_drop_sync) \
-    REGULAR(deduplication_log_throw_after_first_added_record) \
     REGULAR(parallel_sync_paths_interrupt_fsync) \
     REGULAR(smt_dedup_conflict_part_name_missing) \
     REGULAR(smt_blobs_list_split_file_writes) \
     REGULAR(smt_blobs_list_split_file_writes_small) \
     REGULAR(smt_blobs_list_zero_byte_append) \
     REGULAR(merge_tree_sink_on_start_random_sleep) \
-    REGULAR(merge_tree_sink_throw_before_transaction_commit) \
     REGULAR(merge_tree_marks_load_sync_sleep) \
     REGULAR(merge_tree_sequential_source_sleep_before_read) \
     REGULAR(merge_tree_sequential_source_throw_in_constructor) \

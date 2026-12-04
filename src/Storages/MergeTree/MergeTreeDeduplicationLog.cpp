@@ -26,13 +26,11 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int CANNOT_FSYNC;
-    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
 {
     extern const char deduplication_log_fail_durable_drop_sync[];
-    extern const char deduplication_log_throw_after_first_added_record[];
 }
 
 namespace
@@ -363,58 +361,20 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
 
     prepareToWrite();
 
-    /// The ids enter the map only after all their records are written, so if a write fails, a retry of the insert is not
-    /// deduplicated against a part that was never added. The records already written would be loaded after a restart,
-    /// so they are canceled by DROP records, which is best effort, because the log may not be writable.
-    size_t written_records = 0;
-    try
-    {
-        for (const auto & block_id : block_ids)
-        {
-            if (written_records > 0)
-                fiu_do_on(FailPoints::deduplication_log_throw_after_first_added_record,
-                    { throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the first record of an added part"); });
-
-            /// Create new record
-            MergeTreeDeduplicationLogRecord record;
-            record.operation = MergeTreeDeduplicationOp::ADD;
-            record.part_name = part_info.getPartNameAndCheckFormat(format_version);
-            record.block_id = block_id;
-            /// Write it to disk
-            writeRecord(record, *current_writer);
-            /// We have one more record in current log
-            existing_logs[current_log_number].entries_count++;
-            ++written_records;
-        }
-    }
-    catch (...)
-    {
-        /// With nothing to cancel, a dead writer is left for the next write to replace, as `dropPart` does.
-        if (written_records == 0)
-            throw;
-
-        try
-        {
-            prepareToWrite();
-            for (size_t i = 0; i < written_records; ++i)
-            {
-                MergeTreeDeduplicationLogRecord record;
-                record.operation = MergeTreeDeduplicationOp::DROP;
-                record.part_name = part_info.getPartNameAndCheckFormat(format_version);
-                record.block_id = block_ids[i];
-                writeRecord(record, *current_writer);
-                existing_logs[current_log_number].entries_count++;
-            }
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__, "Error while canceling the records of part " + part_info.getPartNameForLogs() + " in MergeTree deduplication log in " + logs_dir);
-        }
-        throw;
-    }
-
     for (const auto & block_id : block_ids)
-        deduplication_map.insert(block_id, part_info);
+    {
+        /// Create new record
+        MergeTreeDeduplicationLogRecord record;
+        record.operation = MergeTreeDeduplicationOp::ADD;
+        record.part_name = part_info.getPartNameAndCheckFormat(format_version);
+        record.block_id = block_id;
+        /// Write it to disk
+        writeRecord(record, *current_writer);
+        /// We have one more record in current log
+        existing_logs[current_log_number].entries_count++;
+        /// Add to deduplication map
+        deduplication_map.insert(record.block_id, part_info);
+    }
 
     rotateAndDropIfNeededAfterWrite();
 
