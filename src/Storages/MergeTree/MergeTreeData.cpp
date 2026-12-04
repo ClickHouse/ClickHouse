@@ -16205,8 +16205,11 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     /// and `ALTER` that changes the keys is refused only while an update has one (see `getLightweightUpdateInProgress`).
     /// So the keys could have been changed since then: the query could have cached the metadata with the keys
     /// that the table had before, and the data parts could have got a previous sorting key.
+    /// A change of the sorting key that the existing data parts satisfy starts no new version of the keys,
+    /// so the sorting keys themselves are compared as well.
     if (const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
-        current_metadata->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+        current_metadata->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion()
+        || sortingKeyChanged(metadata_snapshot->getSortingKey(), current_metadata->getSortingKey()))
     {
         throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
             "Cannot execute a lightweight update: the sorting key of the table has been changed since the query started. Try again");
@@ -17282,11 +17285,14 @@ static NameSet getStorageColumnsRequiredForSortingKey(const StorageInMemoryMetad
 /// Returns a column of `key_columns` that the mutation changes, if there is one. A mutation also calculates again
 /// the materialized columns that depend on the columns it writes, directly or through other columns:
 /// `materialized_dependencies` is the analysis that it does itself (see `MutationsInterpreter`).
+/// With `with_column_ttls`, `MATERIALIZE TTL` counts as a change of the columns that have a TTL. It matters for the columns
+/// of previous sorting keys only: a column of the sorting key of the table does not get a TTL.
 static std::optional<String> findKeyColumnChangedByMutation(
     const NameSet & key_columns,
     const MaterializedColumnDependencies & materialized_dependencies,
     const MutationCommands & mutation_commands,
-    const StorageInMemoryMetadata & metadata)
+    const StorageInMemoryMetadata & metadata,
+    bool with_column_ttls = true)
 {
     for (const auto & mutation_command : mutation_commands)
     {
@@ -17310,8 +17316,9 @@ static std::optional<String> findKeyColumnChangedByMutation(
                 break;
             /// The TTL of a column replaces its expired values with the default ones.
             case MutationCommand::MATERIALIZE_TTL:
-                for (const auto & [name, _] : metadata.column_ttls_by_name)
-                    changed_columns.insert(name);
+                if (with_column_ttls)
+                    for (const auto & [name, _] : metadata.column_ttls_by_name)
+                        changed_columns.insert(name);
                 break;
             default:
                 break;
@@ -17396,23 +17403,26 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
     ContextPtr local_context,
     bool with_all_previous_sorting_keys) const
 {
-    /// The sorting key of a table is changed this way rarely. Without such a change,
-    /// the check that was made before the mutation was assigned is enough.
-    if (!metadata.hasPreviousSortingKeys())
-        return;
-
+    /// The sorting key can be changed by ALTER after the mutation was checked, also without a new version of the keys
+    /// (when the existing data parts satisfy the new sorting key), so the columns of the sorting key that the table
+    /// has now are checked in any case: it is the check of `MutationsInterpreter` for the columns that the mutation writes.
+    const bool has_previous_sorting_keys = metadata.hasPreviousSortingKeys();
     NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
 
     /// The data parts that were written with a previous sorting key keep it, and a mutation cannot change its columns
     /// in these parts either. It is what the check before the assignment covers as well, see `getKeyColumns`
     /// in `MutationsInterpreter`. The sorting key could have been changed more than once since then.
-    for (UInt32 version : getSortingKeyVersionsOfParts())
-        if (version < metadata.previous_sorting_keys.size())
-            addStorageColumnsRequiredForKey(key_columns, metadata.previous_sorting_keys[version].sorting_key, metadata.columns);
+    if (has_previous_sorting_keys)
+    {
+        for (UInt32 version : getSortingKeyVersionsOfParts())
+            if (version < metadata.previous_sorting_keys.size())
+                addStorageColumnsRequiredForKey(key_columns, metadata.previous_sorting_keys[version].sorting_key, metadata.columns);
+    }
 
     MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
 
-    if (const auto name = findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands, metadata))
+    if (const auto name = findKeyColumnChangedByMutation(
+            key_columns, materialized_dependencies, commands, metadata, /*with_column_ttls=*/ has_previous_sorting_keys))
         throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
             "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
             "that some of its data parts still have, depends on it. "
@@ -17420,7 +17430,7 @@ void MergeTreeData::checkMutationDoesNotAffectSortingKey(
             "after the mutation was checked",
             backQuoteIfNeed(*name));
 
-    if (!with_all_previous_sorting_keys)
+    if (!with_all_previous_sorting_keys || !has_previous_sorting_keys)
         return;
 
     /// The data parts that this replica does not have yet can have any of the previous sorting keys.

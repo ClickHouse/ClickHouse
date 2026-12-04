@@ -1629,7 +1629,8 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
         /// which it cannot do: it would never finish. A new part gets its block number and becomes visible under
         /// one lock of the data parts, so now every part that the mutation covers is in the table, and the parts
         /// are looked at again. If the mutation is refused, the entry that is not registered removes its file.
-        checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
+        if (metadata_snapshot->hasPreviousSortingKeys())
+            checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
 
         /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
         prepared_mutation_file_name = prepared->entry.file_name;

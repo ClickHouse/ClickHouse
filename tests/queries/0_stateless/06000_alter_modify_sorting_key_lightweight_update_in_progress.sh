@@ -21,7 +21,9 @@ FAILPOINT_AFTER_REPLICATED="rmt_lightweight_update_pause_after_block_allocation"
 FAILPOINT_ALTER="mt_alter_pause_before_sorting_key_change"
 FAILPOINT_ALTER_REPLICATED="rmt_alter_pause_before_sorting_key_change"
 
-CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_modify_sorting_key 1 --insert_keeper_fault_injection_probability 0"
+# The direction of the key is fixed: with a descending key, adding a column to the end of the key changes the direction
+# of the first one, and that starts a new version of the keys.
+CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_modify_sorting_key 1 --insert_keeper_fault_injection_probability 0 --force_primary_key_reverse_order 0"
 
 function cleanup()
 {
@@ -47,6 +49,7 @@ TABLE_SETTINGS="enable_block_number_column = 1, enable_block_offset_column = 1, 
 $CLIENT -q "
     DROP TABLE IF EXISTS t_modify_key_lwu_progress;
     DROP TABLE IF EXISTS t_modify_key_lwu_late;
+    DROP TABLE IF EXISTS t_modify_key_lwu_same_version;
     DROP TABLE IF EXISTS t_modify_key_lwu_alter;
     DROP TABLE IF EXISTS t_modify_key_lwu_r1 SYNC;
     DROP TABLE IF EXISTS t_modify_key_lwu_r2 SYNC;
@@ -57,6 +60,7 @@ $CLIENT -q "
 
     CREATE TABLE t_modify_key_lwu_progress (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
     CREATE TABLE t_modify_key_lwu_late (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
+    CREATE TABLE t_modify_key_lwu_same_version (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
     CREATE TABLE t_modify_key_lwu_alter (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a SETTINGS $TABLE_SETTINGS;
 
     CREATE TABLE t_modify_key_lwu_r1 (a UInt64, b UInt64, v UInt64)
@@ -66,6 +70,7 @@ $CLIENT -q "
 
     INSERT INTO t_modify_key_lwu_progress VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     INSERT INTO t_modify_key_lwu_late VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
+    INSERT INTO t_modify_key_lwu_same_version VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     INSERT INTO t_modify_key_lwu_alter VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     INSERT INTO t_modify_key_lwu_r1 VALUES (1, 30, 0), (2, 20, 0), (3, 10, 0);
     SYSTEM SYNC REPLICA t_modify_key_lwu_r2;
@@ -145,6 +150,21 @@ $CLIENT -q "
     SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_lwu_late' AND startsWith(name, 'patch');
 "
 
+echo "-- MergeTree: a change of the sorting key without a new version of the keys does not refuse the update"
+# A column that is added by the same ALTER to the end of the sorting key leaves the existing parts as they are,
+# and it starts no new version of the keys. The update takes the metadata of the table again when it has got
+# its block number (the metadata that the query has cached is discarded), so its patch part is for the new sorting key.
+$CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT_BEFORE"
+$CLIENT -q "UPDATE t_modify_key_lwu_same_version SET v = v + 1 WHERE a IN (1, 2, 3)" &
+$CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT_BEFORE PAUSE"
+$CLIENT -q "ALTER TABLE t_modify_key_lwu_same_version ADD COLUMN c UInt64, MODIFY ORDER BY (a, c)"
+$CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT_BEFORE"
+wait
+$CLIENT -q "
+    SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_modify_key_lwu_same_version';
+    SELECT a, b, c, v FROM t_modify_key_lwu_same_version ORDER BY a;
+"
+
 echo "-- MergeTree: a lightweight update does not get a block number while the keys are being changed"
 $CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT_ALTER"
 $CLIENT -q "ALTER TABLE t_modify_key_lwu_alter MODIFY ORDER BY b" &
@@ -201,6 +221,7 @@ $CLIENT -q "
 
     DROP TABLE t_modify_key_lwu_progress;
     DROP TABLE t_modify_key_lwu_late;
+    DROP TABLE t_modify_key_lwu_same_version;
     DROP TABLE t_modify_key_lwu_alter;
     DROP TABLE t_modify_key_lwu_r1 SYNC;
     DROP TABLE t_modify_key_lwu_r2 SYNC;

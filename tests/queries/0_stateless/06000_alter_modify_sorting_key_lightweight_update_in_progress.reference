@@ -13,6 +13,11 @@ b
 2	20	0
 3	10	0
 0
+-- MergeTree: a change of the sorting key without a new version of the keys does not refuse the update
+a, c
+1	30	0	1
+2	20	0	1
+3	10	0	1
 -- MergeTree: a lightweight update does not get a block number while the keys are being changed
 the sorting key of the table is being changed. Try again later. (CANNOT_ASSIGN_ALTER)
 b
