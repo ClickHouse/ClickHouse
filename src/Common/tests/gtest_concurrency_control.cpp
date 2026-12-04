@@ -1272,6 +1272,49 @@ TEST(ConcurrencyControl, TryAcquireWhenLastAllocationFails)
     }
 }
 
+/// A non-competing slot is taken from its counter before it is created. If creating it fails, the allocation cannot
+/// give out all of its slots any more.
+TEST(ConcurrencyControl, TryAcquireNonCompetingWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        Int64 bytes = 0;
+        {
+            auto probe = t.cc.allocate(1, 4);
+            AcquiredSlotPtr probe_first;
+            bytes = peakAllocatedBytes([&] { probe_first = probe->tryAcquire(); });
+            ASSERT_TRUE(probe_first);
+        }
+        ASSERT_GT(bytes, 0);
+
+        auto allocation = t.cc.allocate(1, 4);
+        std::vector<AcquiredSlotPtr> acquired;
+        acquired.reserve(4);
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                if (auto slot = allocation->tryAcquire())
+                    acquired.emplace_back(std::move(slot));
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        EXPECT_EQ(error_code, 0);
+
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
+    }
+}
+
 /// Growing a saturated allocation inserts it into the waiters, which allocates a list node under the mutex.
 /// The max_min_fair waiters are an intrusive set, so its `setMax` does not allocate.
 TEST(ConcurrencyControl, SetMaxWhenWaiterInsertionFails)

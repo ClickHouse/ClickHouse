@@ -331,6 +331,9 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
 
 [[nodiscard]] AcquiredSlotPtr ConcurrencyControlFairRoundRobinScheduler::Allocation::tryAcquire()
 {
+    /// Creating a slot must not throw: its counter is already decremented, and `~Slot` of a competing slot takes `mutex`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     // First try acquire non-competing slot (if any)
     SlotCount value = noncompeting.load();
     while (value)
@@ -350,7 +353,6 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
         if (granted.compare_exchange_strong(value, value - 1))
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
-            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             std::unique_lock lock{mutex};
             return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
@@ -570,6 +572,9 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
 
 [[nodiscard]] AcquiredSlotPtr ConcurrencyControlMaxMinFairScheduler::Allocation::tryAcquire()
 {
+    /// Creating a slot must not throw: its counter is already decremented, and `~Slot` of a competing slot takes `mutex`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
     SlotCount value = noncompeting.load();
     while (value)
     {
@@ -587,7 +592,6 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
         if (granted.compare_exchange_strong(value, value - 1))
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
-            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
             std::unique_lock lock{mutex};
             return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
         }
