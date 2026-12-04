@@ -197,18 +197,18 @@ static Plan getPlan(
     Plan plan;
     plan.generator = FileNamesGenerator(persistent_table_components.path_resolver.getTableLocation(), false, compression_method, write_format);
 
-    const auto [metadata_version, metadata_file_path, _] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, _, _identity] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_table_components.table_path,
         data_lake_settings,
         persistent_table_components.metadata_cache,
         context,
         log.get(),
-        persistent_table_components.table_uuid,
+        persistent_table_components.getTableUuid(),
         persistent_table_components.metadata_compression_method);
 
     Poco::JSON::Object::Ptr initial_metadata_object
-        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid);
+        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.getTableUuid());
 
     /// Exactly version 2: v1 lacks the sequence-number machinery the rewrite relies on, and
     /// a v3 table must not be accepted either -- writeMetadataFiles rebuilds the metadata
@@ -1364,14 +1364,14 @@ void compactIcebergManifests(
         if (attempt > 0)
             LOG_INFO(log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
 
-        const auto [metadata_version, metadata_file_path, _] = getLatestOrExplicitMetadataFileAndVersion(
+        const auto [metadata_version, metadata_file_path, _, _identity] = getLatestOrExplicitMetadataFileAndVersion(
             object_storage_,
             persistent_table_components.table_path,
             data_lake_settings,
             persistent_table_components.metadata_cache,
             context_,
             log.get(),
-            persistent_table_components.table_uuid,
+            persistent_table_components.getTableUuid(),
             persistent_table_components.metadata_compression_method,
             /* force_fetch_latest_metadata */ true,
             /* ignore_explicit_metadata_file_path */ true);
@@ -1383,7 +1383,7 @@ void compactIcebergManifests(
             context_,
             log,
             persistent_table_components.metadata_compression_method,
-            persistent_table_components.table_uuid);
+            persistent_table_components.getTableUuid());
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
         const Int32 format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
@@ -1423,8 +1423,8 @@ void compactIcebergManifests(
             if (persistent_table_components.metadata_cache)
             {
                 persistent_table_components.metadata_cache->remove(persistent_table_components.table_path);
-                if (persistent_table_components.table_uuid)
-                    persistent_table_components.metadata_cache->remove(*persistent_table_components.table_uuid);
+                if (auto table_uuid = persistent_table_components.getTableUuid())
+                    persistent_table_components.metadata_cache->remove(*table_uuid);
             }
             LOG_INFO(log, "Successfully compacted manifest list");
             return;

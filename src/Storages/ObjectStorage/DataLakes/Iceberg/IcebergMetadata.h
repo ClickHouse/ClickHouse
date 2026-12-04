@@ -14,6 +14,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
 
+#include <mutex>
 #include <optional>
 #include <base/defines.h>
 
@@ -105,6 +106,11 @@ public:
         LoggerPtr metadata_logger);
 
     bool supportsUpdate() const override { return true; }
+
+    /// Refresh the `table-uuid` trusted as a metadata content cache key, so that a table dropped
+    /// and recreated at the same storage root by an external writer is not served the previous
+    /// table's `metadata.json` out of `IcebergMetadataFilesCache`.
+    void update(const ContextPtr & local_context) override;
     bool supportsWrites() const override { return true; }
     bool supportsParallelInsert() const override { return true; }
 
@@ -200,6 +206,12 @@ public:
     }
 
 private:
+    /// Serializes `update`, whose revalidation of the trusted `table-uuid` is a read-modify-write
+    /// spanning several steps. `DataLakeConfiguration::update` reuses one metadata object across
+    /// concurrent queries, so without this two of them could commit their observations out of
+    /// order and move the trusted UUID back to an already replaced table.
+    std::mutex update_mutex;
+
     static Iceberg::PersistentTableComponents initializePersistentTableComponents(
         ObjectStoragePtr object_storage,
         StorageObjectStorageConfigurationPtr configuration,

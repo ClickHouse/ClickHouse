@@ -129,14 +129,14 @@ ReachableFilesResult collectReachableFiles(
     ContextPtr context,
     LoggerPtr log)
 {
-    auto [version, metadata_path, compression_method] = getLatestOrExplicitMetadataFileAndVersion(
+    auto [version, metadata_path, compression_method, _identity] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_table_components.table_path,
         data_lake_settings,
         persistent_table_components.metadata_cache,
         context,
         log.get(),
-        persistent_table_components.table_uuid,
+        persistent_table_components.getTableUuid(),
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_explicit_metadata_file_path */ true);
@@ -148,7 +148,7 @@ ReachableFilesResult collectReachableFiles(
         context,
         log,
         compression_method,
-        persistent_table_components.table_uuid);
+        persistent_table_components.getTableUuid());
 
     std::unordered_set<String> reachable;
     const auto & resolver = persistent_table_components.path_resolver;
