@@ -126,6 +126,11 @@ IcebergRESTCatalogWarehouse::IcebergRESTCatalogWarehouse(
 {
     /// The warehouse has one S3 client, bound to one bucket. Every location must be in that bucket.
     validateLocation(parseS3Location(base_location));
+
+    /// A path with `RESERVED_TABLES_DIRECTORY` belongs to catalog, so base location cannot have it.
+    if (hasReservedComponent(base_location))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", base_location, RESERVED_TABLES_DIRECTORY);
 }
 
 void IcebergRESTCatalogWarehouse::validateLocation(const String & location) const
