@@ -26,6 +26,13 @@ SELECT 'two level';
 SELECT k, length(space(k)), sum(v) FROM t_lc_unused_values WHERE id < 100 GROUP BY k ORDER BY k
 SETTINGS group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1;
 
+-- The partial results are written to temporary files and merged from them.
+SELECT 'external aggregation';
+SELECT k, length(space(k)), sum(v) FROM t_lc_unused_values WHERE id < 100 GROUP BY k ORDER BY k
+SETTINGS group_by_two_level_threshold = 1, max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0;
+SELECT n, length(space(n)), sum(v) FROM t_lc_unused_values WHERE id < 100 GROUP BY n ORDER BY n
+SETTINGS group_by_two_level_threshold = 1, max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0;
+
 SELECT 'several threads';
 SELECT k, length(space(k)), sum(v) FROM t_lc_unused_values WHERE id < 100 GROUP BY k ORDER BY k
 SETTINGS max_threads = 4, max_block_size = 8, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
