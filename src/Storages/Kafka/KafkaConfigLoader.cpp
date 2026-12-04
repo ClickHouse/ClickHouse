@@ -1703,6 +1703,8 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
     KafkaProperties properties;
     properties.set("metadata.broker.list", params.brokers);
     properties.set("client.id", params.client_id);
+    /// The default is set, so that the codec of a producer is always in the log, as it was.
+    properties.set("compression.codec", "none");
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadProducerConfig(properties, params);
