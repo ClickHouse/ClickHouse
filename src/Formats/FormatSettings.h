@@ -559,6 +559,7 @@ struct FormatSettings : FormatSettingsEnums
     {
         bool filter_push_down = true;
         bool preserve_order = false;
+        size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
     } vortex{};
 
@@ -639,5 +640,12 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
 };
+
+/// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
+[[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
 
 }

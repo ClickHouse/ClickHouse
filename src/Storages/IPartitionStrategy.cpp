@@ -387,7 +387,7 @@ std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefi
     ///  - `none`: the files carry no compression layer, so a suffix after the format extension is
     ///    not a compression spelling to accept but foreign data (`.parquet.crc` sidecars and the
     ///    like), and only the bare extensions match.
-    Strings alternatives = extensions;
+    VectorWithMemoryTracking<String> alternatives = extensions;
 
     std::string compression_hint = compression_method;
     boost::algorithm::to_lower(compression_hint);
