@@ -2867,6 +2867,33 @@ void ReadFromFile::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_valu
     output_header = std::make_shared<const Block>(info.source_header);
 }
 
+std::optional<String> ReadFromFile::getSinglePlainFilePath() const
+{
+    if (!storage->readsFilesByPath() || !storage->file_renamer.isEmpty())
+        return {};
+    if (paths_snapshot.size() != 1)
+        return {};
+
+    const auto & path = paths_snapshot.front();
+    if (!std::filesystem::is_regular_file(path) || chooseCompressionMethod(path, storage->compression_method) != CompressionMethod::None)
+        return {};
+
+    /// The path is relative when the data directory of `clickhouse-local` is.
+    return std::filesystem::absolute(path).lexically_normal();
+}
+
+ColumnsDescription ReadFromFile::getColumnsStoredInFile() const
+{
+    auto format_settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
+    format_settings.schema_inference_make_columns_nullable = 2;
+    format_settings.parquet.skip_columns_with_unsupported_types_in_schema_inference = true;
+
+    /// An insert may be writing the file right now.
+    const auto read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
+    return StorageFile::getTableStructureFromFile(
+        storage->format_name, paths_snapshot, storage->compression_method, format_settings, getContext());
+}
+
 bool ReadFromFile::canUseLazyMaterialization() const
 {
     if (need_only_count)

@@ -22,6 +22,7 @@ class DistinctStep;
 class JoinStepLogical;
 class LimitStep;
 class OffsetStep;
+class ReadFromFile;
 class ReadFromMergeTree;
 class SortingStep;
 class SourceStepWithFilter;
@@ -67,6 +68,7 @@ private:
     convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children);
     std::expected<NodeState, SubstraitBlockingReason> convertRead(const SourceStepWithFilter & read);
     std::expected<NodeState, SubstraitBlockingReason> convertReadFromMergeTree(const ReadFromMergeTree & read);
+    std::expected<NodeState, SubstraitBlockingReason> convertReadFromFile(const ReadFromFile & read);
     std::expected<NodeState, SubstraitBlockingReason> convertFilterOrExpression(
         const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child);
     std::expected<NodeState, SubstraitBlockingReason> convertAggregation(const AggregatingStep & aggregating, NodeState & child);

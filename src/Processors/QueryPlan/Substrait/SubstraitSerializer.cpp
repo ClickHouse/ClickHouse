@@ -7,6 +7,7 @@
 #include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Aggregator.h>
@@ -28,11 +29,14 @@
 #include <Processors/QueryPlan/Substrait/SubstraitExpressions.h>
 #include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <Processors/QueryPlan/UnionStep.h>
+#include <Storages/StorageFile.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <google/protobuf/util/json_util.h>
 #include <substrait/version_vendored.h>
+#include <Poco/URI.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -41,6 +45,7 @@ namespace Setting
 {
 extern const SettingsBool apply_mutations_on_fly;
 extern const SettingsBool apply_patch_parts;
+extern const SettingsBool engine_file_skip_empty_files;
 }
 
 namespace ErrorCodes
@@ -434,6 +439,8 @@ SubstraitPlanSerializer::convertStep(const QueryPlan::Node & node, VectorWithMem
 
     if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step))
         return convertReadFromMergeTree(*read);
+    if (const auto * read = typeid_cast<const ReadFromFile *>(step))
+        return convertReadFromFile(*read);
 
     /// FilterStep and ExpressionStep share everything but the FilterRel wrapper.
     if (const auto * filter = typeid_cast<const FilterStep *>(step))
@@ -547,6 +554,46 @@ SubstraitPlanSerializer::convertReadFromMergeTree(const ReadFromMergeTree & read
     auto * named_table = out->rel.mutable_read()->mutable_named_table();
     named_table->add_names(storage_id.database_name);
     named_table->add_names(storage_id.table_name);
+    return out;
+}
+
+std::expected<SubstraitPlanSerializer::NodeState, SubstraitBlockingReason>
+SubstraitPlanSerializer::convertReadFromFile(const ReadFromFile & read)
+{
+    const auto & format = typeid_cast<const StorageFile &>(read.getStorageSnapshot()->storage).getFormatName();
+    if (!equalsCaseInsensitive(format, "Parquet"))
+        return blocked(fmt::format("reading a {} file is not supported, only Parquet", format));
+
+    const auto path = read.getSinglePlainFilePath();
+    if (!path)
+        return blocked("only a read of one plain file is supported, not of several files, an archive or a compressed file");
+
+    if (read.getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files])
+        return blocked("engine_file_skip_empty_files is not supported");
+
+    auto out = convertRead(read);
+    if (!out)
+        return out;
+
+    /// ClickHouse casts what the file stores to the table types, another engine does not. So the two must already match.
+    const auto stored_columns = read.getColumnsStoredInFile();
+    for (const auto & column : *read.getOutputHeader())
+    {
+        const auto stored = stored_columns.tryGetPhysical(column.name);
+        if (!stored)
+            return blocked(fmt::format("the file does not store column {}", column.name));
+        if (!recursiveRemoveLowCardinality(stored->type)->equals(*recursiveRemoveLowCardinality(column.type)))
+            return blocked(
+                fmt::format(
+                    "the file stores column {} as {}, the read returns {}", column.name, stored->type->getName(), column.type->getName()));
+    }
+
+    String escaped_path;
+    Poco::URI::encode(*path, "?#", escaped_path);
+
+    auto * file = out->rel.mutable_read()->mutable_local_files()->add_items();
+    file->set_uri_file("file://" + escaped_path);
+    file->mutable_parquet();
     return out;
 }
 
