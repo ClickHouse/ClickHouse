@@ -7,7 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 nc="nc_substitutions_${CLICKHOUSE_DATABASE}"
+nc_secret="nc_substitutions_secret_${CLICKHOUSE_DATABASE}"
 user="user_substitutions_${CLICKHOUSE_DATABASE}"
+source_user="user_substitutions_source_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
@@ -16,8 +18,11 @@ function cleanup()
         DROP DICTIONARY IF EXISTS dict_definition;
         DROP DICTIONARY IF EXISTS dict_collection;
         DROP DICTIONARY IF EXISTS dict_collection_name;
+        DROP DICTIONARY IF EXISTS dict_override;
         DROP NAMED COLLECTION IF EXISTS ${nc};
-        DROP USER IF EXISTS ${user};"
+        DROP NAMED COLLECTION IF EXISTS ${nc_secret};
+        DROP USER IF EXISTS ${user};
+        DROP USER IF EXISTS ${source_user};"
 }
 trap cleanup EXIT
 cleanup
@@ -63,3 +68,17 @@ $CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
     CREATE DICTIONARY dict_collection_name (k UInt64, v String) PRIMARY KEY k
         SOURCE(CLICKHOUSE(NAME '\${dictionary.comment}')) LAYOUT(FLAT()) LIFETIME(0) COMMENT '${nc}';
     SELECT dictGet(dict_collection_name, 'v', 1);" 2>&1 | grep -o -F 'There is no named collection `${dictionary.comment}`' | head -1
+
+echo '--- An argument that overrides a key of a named collection'
+# The user may use the collection but may not see its secrets, and a reference to them is not a way to read them.
+$CLICKHOUSE_CLIENT --multiquery --query "
+    CREATE USER ${source_user} IDENTIFIED WITH plaintext_password BY 'The text of the password';
+    CREATE NAMED COLLECTION ${nc_secret} AS
+        host = 'localhost', port = ${CLICKHOUSE_PORT_TCP}, user = '${source_user}',
+        password = 'The text of the password', db = 'system';
+    GRANT NAMED COLLECTION ON ${nc_secret} TO ${user};"
+$CLICKHOUSE_CLIENT --user "${user}" --multiquery --query "
+    CREATE DICTIONARY dict_override (k UInt64, v String) PRIMARY KEY k
+        SOURCE(CLICKHOUSE(NAME ${nc_secret} QUERY 'SELECT 1 AS k, ''\${password}'' AS v'))
+        LAYOUT(FLAT()) LIFETIME(0);
+    SELECT dictGet(dict_override, 'v', 1);"
