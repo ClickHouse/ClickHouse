@@ -14,6 +14,7 @@ set -e
 
 nc_locked="${CLICKHOUSE_TEST_UNIQUE_NAME}_locked"
 nc_open="${CLICKHOUSE_TEST_UNIQUE_NAME}_open"
+nc_query="${CLICKHOUSE_TEST_UNIQUE_NAME}_query"
 user="${CLICKHOUSE_TEST_UNIQUE_NAME}_user"
 
 function cleanup()
@@ -27,11 +28,14 @@ function cleanup()
         DROP DICTIONARY IF EXISTS dict_leak_invalidate;
         DROP DICTIONARY IF EXISTS dict_open_expr;
         DROP DICTIONARY IF EXISTS dict_fresh_after_lock;
+        DROP DICTIONARY IF EXISTS dict_query_expr;
+        DROP DICTIONARY IF EXISTS dict_query_invalidate;
         DROP TABLE IF EXISTS safe_table;
         DROP TABLE IF EXISTS secret_table;
         DROP USER IF EXISTS $user;
         DROP NAMED COLLECTION IF EXISTS $nc_locked;
         DROP NAMED COLLECTION IF EXISTS $nc_open;
+        DROP NAMED COLLECTION IF EXISTS $nc_query;
     "
 }
 trap cleanup EXIT
@@ -49,12 +53,17 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE NAMED COLLECTION $nc_open AS
         host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, user = 'default', password = '',
         db = '${CLICKHOUSE_DATABASE}', table = 'safe_table';
+    CREATE NAMED COLLECTION $nc_query AS
+        host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, user = 'default', password = '',
+        db = '${CLICKHOUSE_DATABASE}',
+        query = 'SELECT id, value FROM ${CLICKHOUSE_DATABASE}.safe_table' NOT OVERRIDABLE;
 
     CREATE USER $user;
     GRANT SOURCES ON *.* TO $user;
     GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON ${CLICKHOUSE_DATABASE}.* TO $user;
     GRANT NAMED COLLECTION ON $nc_locked TO $user;
     GRANT NAMED COLLECTION ON $nc_open TO $user;
+    GRANT NAMED COLLECTION ON $nc_query TO $user;
 "
 
 echo 'A confined dictionary reads only the locked table'
@@ -115,4 +124,21 @@ ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
     CREATE DICTIONARY dict_fresh_after_lock
         (id UInt64, value UInt64 EXPRESSION '$secret')
     PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc_open)) LAYOUT(FLAT()) LIFETIME(0); -- { serverError BAD_ARGUMENTS }
+"
+
+# A locked custom `query` fixes the rows by itself, and `ExternalQueryBuilder` ignores the structure expressions
+# when a custom query is set, so an `EXPRESSION` is dead configuration there, not executable raw SQL.
+echo 'An EXPRESSION is allowed under a locked custom query, which ignores it'
+${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
+    CREATE DICTIONARY dict_query_expr
+        (id UInt64, value UInt64 EXPRESSION '$secret')
+    PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc_query)) LAYOUT(FLAT()) LIFETIME(0);
+    SELECT dictGet('dict_query_expr', 'value', toUInt64(1));
+"
+
+echo 'A source INVALIDATE_QUERY is rejected under a locked custom query'
+${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
+    CREATE DICTIONARY dict_query_invalidate (id UInt64, value UInt64) PRIMARY KEY id
+    SOURCE(CLICKHOUSE(NAME $nc_query INVALIDATE_QUERY 'SELECT value FROM ${CLICKHOUSE_DATABASE}.secret_table'))
+    LAYOUT(FLAT()) LIFETIME(MIN 1 MAX 2); -- { serverError BAD_ARGUMENTS }
 "

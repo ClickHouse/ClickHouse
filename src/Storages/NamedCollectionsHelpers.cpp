@@ -240,37 +240,47 @@ namespace
     /// raw SQL that the server runs on the dictionary source verbatim (see `ExternalQueryBuilder`). Unlike a column
     /// name or the source `table`, it is neither quoted nor confined to the pinned table, so a subquery in it reads
     /// whatever the source credentials can reach. Returns a description of the first such element, or an empty string
-    /// if there is none.
+    /// if there is none. If `source_has_custom_query`, the structure expressions and `where` are not reported: the
+    /// custom `query` replaces the composed `SELECT ... FROM table` entirely, and `ExternalQueryBuilder` then never
+    /// embeds them into the SQL it sends to the source (it refuses `where` together with `query` altogether), while
+    /// `update_field` and `invalidate_query` still run on the source verbatim.
     std::string findRawSourceSQLInDictionary(
-        const Poco::Util::AbstractConfiguration & config, const std::string & dict_root, const std::string & source_prefix)
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & dict_root,
+        const std::string & source_prefix,
+        bool source_has_custom_query)
     {
         const auto has_non_empty = [&](const std::string & path)
         { return config.has(path) && !config.getString(path, "").empty(); };
 
         const std::string structure_prefix = dict_root + ".structure";
 
-        if (has_non_empty(structure_prefix + ".id.expression"))
-            return "id EXPRESSION";
-        if (has_non_empty(structure_prefix + ".range_min.expression"))
-            return "RANGE MIN EXPRESSION";
-        if (has_non_empty(structure_prefix + ".range_max.expression"))
-            return "RANGE MAX EXPRESSION";
-
-        /// Attributes repeat as `attribute`, `attribute[1]`, ...; the composite key columns live under `structure.key`.
-        for (const std::string & container : {structure_prefix, structure_prefix + ".key"})
+        if (!source_has_custom_query)
         {
-            if (!config.has(container))
-                continue;
+            if (has_non_empty(structure_prefix + ".id.expression"))
+                return "id EXPRESSION";
+            if (has_non_empty(structure_prefix + ".range_min.expression"))
+                return "RANGE MIN EXPRESSION";
+            if (has_non_empty(structure_prefix + ".range_max.expression"))
+                return "RANGE MAX EXPRESSION";
 
-            Poco::Util::AbstractConfiguration::Keys children;
-            config.keys(container, children);
-            for (const auto & child : children)
-                if ((child == "attribute" || child.starts_with("attribute[")) && has_non_empty(container + "." + child + ".expression"))
-                    return "attribute EXPRESSION";
+            /// Attributes repeat as `attribute`, `attribute[1]`, ...; the composite key columns live under `structure.key`.
+            for (const std::string & container : {structure_prefix, structure_prefix + ".key"})
+            {
+                if (!config.has(container))
+                    continue;
+
+                Poco::Util::AbstractConfiguration::Keys children;
+                config.keys(container, children);
+                for (const auto & child : children)
+                    if ((child == "attribute" || child.starts_with("attribute[")) && has_non_empty(container + "." + child + ".expression"))
+                        return "attribute EXPRESSION";
+            }
+
+            if (has_non_empty(source_prefix + ".where"))
+                return "source WHERE";
         }
 
-        if (has_non_empty(source_prefix + ".where"))
-            return "source WHERE";
         if (has_non_empty(source_prefix + ".query"))
             return "source QUERY";
         /// `composeUpdateCondition` writes `update_field` into the remote `WHERE` verbatim, and `invalidate_query`
@@ -281,6 +291,21 @@ namespace
             return "source INVALIDATE_QUERY";
 
         return {};
+    }
+
+    /// Whether the dictionary source will run a custom `query` - from the source configuration or stored in the
+    /// collection - instead of a `SELECT ... FROM table` composed by the server.
+    bool sourceHasCustomQuery(
+        const Poco::Util::AbstractConfiguration & config, const std::string & source_prefix, const NamedCollection & collection)
+    {
+        if (!config.getString(source_prefix + ".query", "").empty())
+            return true;
+
+        for (const auto & stored_key : collection.getKeys())
+            if (areEquivalentKeys(normalizeKey(stored_key), "query") && !collection.getOrDefault<String>(stored_key, "").empty())
+                return true;
+
+        return false;
     }
 
     /// Rejects raw SQL in a dictionary whose source is confined by a `NOT OVERRIDABLE` key of `collection`.
@@ -294,7 +319,9 @@ namespace
             return;
 
         const auto dict_root = config_prefix.substr(0, config_prefix.find('.'));
-        if (const auto raw_sql = findRawSourceSQLInDictionary(config, dict_root, config_prefix); !raw_sql.empty())
+        const auto raw_sql
+            = findRawSourceSQLInDictionary(config, dict_root, config_prefix, sourceHasCustomQuery(config, config_prefix, collection));
+        if (!raw_sql.empty())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "A dictionary {} is raw SQL executed on the source of named collection '{}', which has a NOT OVERRIDABLE "

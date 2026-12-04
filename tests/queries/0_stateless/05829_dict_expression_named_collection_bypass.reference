@@ -8,3 +8,6 @@ The same EXPRESSION is allowed when the collection does not lock the confining k
 999
 Locking the collection later keeps the dictionary attachable, but its raw SQL no longer loads
 The same fresh definition is rejected after the collection is locked
+An EXPRESSION is allowed under a locked custom query, which ignores it
+100
+A source INVALIDATE_QUERY is rejected under a locked custom query
