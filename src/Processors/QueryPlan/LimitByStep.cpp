@@ -222,7 +222,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
             settings.prefer_external_sort_block_bytes,
             preservesInputOrder(),
             /*shared_filter_bytes_=*/ nullptr,
-            /*key_limits_=*/ {},
+            /*key_limits_=*/ SizeLimits{},
             /*estimated_keys_=*/ nullptr,
             input_order);
     };
