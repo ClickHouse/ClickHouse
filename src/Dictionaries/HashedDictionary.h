@@ -291,7 +291,7 @@ private:
     void getItemsImpl(
         const Attribute & attribute,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     /// The loops over the keys take the hash maps of the attribute, which the caller gets from `Attribute::containers`
@@ -299,20 +299,23 @@ private:
     /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
     /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
     /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
+    /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
+    /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename DefaultValueExtractor>
     NO_INLINE void getItemsImpl(
         const Attribute & attribute,
         const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename NullAndDefaultSetter>
     void getItemsShortCircuitImpl(
         const Attribute & attribute,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
-        NullAndDefaultSetter && set_null_and_default,
+        ValueSetter set_value,
+        NullAndDefaultSetter set_null_and_default,
         IColumn::Filter & default_mask) const;
 
     template <typename AttributeType, bool is_nullable, bool sharded_, typename ValueSetter, typename NullAndDefaultSetter>
@@ -320,8 +323,8 @@ private:
         const Attribute & attribute,
         const CollectionsHolder<AttributeType> & collections,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
-        NullAndDefaultSetter && set_null_and_default,
+        ValueSetter set_value,
+        NullAndDefaultSetter set_null_and_default,
         IColumn::Filter & default_mask) const;
 
     template <typename GetContainersFunc>
@@ -471,11 +474,11 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
     bool is_attribute_nullable = attribute.is_nullable_sets.has_value();
 
     ColumnUInt8::MutablePtr col_null_map_to;
-    ColumnUInt8::Container * vec_null_map_to = nullptr;
+    UInt8 * null_map = nullptr;
     if (is_attribute_nullable)
     {
         col_null_map_to = ColumnUInt8::create(size, false);
-        vec_null_map_to = &col_null_map_to->getData();
+        null_map = col_null_map_to->getData().data();
     }
 
     auto type_call = [&](const auto & dictionary_attribute_type)
@@ -499,14 +502,14 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const ColumnAttributeValue<ValueType> & value)
+                        [out, null_map](size_t row, const ColumnAttributeValue<ValueType> & value)
                         {
-                            (*vec_null_map_to)[row] = false;
+                            null_map[row] = false;
                             value.insertInto(*out);
                         },
-                        [&](size_t row)
+                        [out, null_map](size_t row)
                         {
-                            (*vec_null_map_to)[row] = true;
+                            null_map[row] = true;
                             out->insertDefault();
                         },
                         default_mask);
@@ -515,8 +518,8 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](const size_t, const ColumnAttributeValue<ValueType> & value) { value.insertInto(*out); },
-                        [&](size_t) { out->insertDefault(); },
+                        [out](const size_t, const ColumnAttributeValue<ValueType> & value) { value.insertInto(*out); },
+                        [out](size_t) { out->insertDefault(); },
                         default_mask);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
@@ -528,14 +531,14 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, std::string_view value)
+                        [out, null_map](size_t row, std::string_view value)
                         {
-                            (*vec_null_map_to)[row] = false;
+                            null_map[row] = false;
                             out->insertData(value.data(), value.size());
                         },
-                        [&](size_t row)
+                        [out, null_map](size_t row)
                         {
-                            (*vec_null_map_to)[row] = true;
+                            null_map[row] = true;
                             out->insertDefault();
                         },
                         default_mask);
@@ -544,28 +547,28 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsShortCircuitImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t, std::string_view value) { out->insertData(value.data(), value.size()); },
-                        [&](size_t) { out->insertDefault(); },
+                        [out](size_t, std::string_view value) { out->insertData(value.data(), value.size()); },
+                        [out](size_t) { out->insertDefault(); },
                         default_mask);
             }
             else
             {
-                auto & out = column->getData();
+                auto * out = column->getData().data();
 
                 if (is_attribute_nullable)
                     getItemsShortCircuitImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value)
+                        [out, null_map](size_t row, const auto value)
                         {
-                            (*vec_null_map_to)[row] = false;
+                            null_map[row] = false;
                             out[row] = value;
                         },
-                        [&](size_t row) { (*vec_null_map_to)[row] = true; },
+                        [null_map](size_t row) { null_map[row] = true; },
                         default_mask);
                 else
                     getItemsShortCircuitImpl<ValueType, false>(
-                        attribute, extractor, [&](size_t row, const auto value) { out[row] = value; }, [&](size_t) {}, default_mask);
+                        attribute, extractor, [out](size_t row, const auto value) { out[row] = value; }, [](size_t) {}, default_mask);
             }
         }
         else
@@ -582,9 +585,9 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
+                        [out, null_map](size_t row, const ColumnAttributeValue<ValueType> & value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
+                            null_map[row] = is_null;
                             value.insertInto(*out);
                         },
                         default_value_extractor);
@@ -592,7 +595,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
+                        [out](const size_t, const ColumnAttributeValue<ValueType> & value, bool) { value.insertInto(*out); },
                         default_value_extractor);
             }
             else if constexpr (std::is_same_v<ValueType, std::string_view>)
@@ -603,9 +606,9 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, std::string_view value, bool is_null)
+                        [out, null_map](size_t row, std::string_view value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
+                            null_map[row] = is_null;
                             out->insertData(value.data(), value.size());
                         },
                         default_value_extractor);
@@ -613,20 +616,20 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
+                        [out](size_t, std::string_view value, bool) { out->insertData(value.data(), value.size()); },
                         default_value_extractor);
             }
             else
             {
-                auto & out = column->getData();
+                auto * out = column->getData().data();
 
                 if (is_attribute_nullable)
                     getItemsImpl<ValueType, true>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value, bool is_null)
+                        [out, null_map](size_t row, const auto value, bool is_null)
                         {
-                            (*vec_null_map_to)[row] = is_null;
+                            null_map[row] = is_null;
                             out[row] = value;
                         },
                         default_value_extractor);
@@ -634,7 +637,7 @@ ColumnPtr HashedDictionary<dictionary_key_type, sparse>::getColumn(
                     getItemsImpl<ValueType, false>(
                         attribute,
                         extractor,
-                        [&](size_t row, const auto value, bool) { out[row] = value; },
+                        [out](size_t row, const auto value, bool) { out[row] = value; },
                         default_value_extractor);
             }
         }
@@ -1260,7 +1263,7 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter, typena
 void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     const Attribute & attribute,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
+    ValueSetter set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
     /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
@@ -1268,10 +1271,10 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
 
     if (sharded())
         getItemsImpl<AttributeType, is_nullable, true>(
-            attribute, collections, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, set_value, default_value_extractor);
     else
         getItemsImpl<AttributeType, is_nullable, false>(
-            attribute, collections, keys_extractor, std::forward<ValueSetter>(set_value), default_value_extractor);
+            attribute, collections, keys_extractor, set_value, default_value_extractor);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1280,7 +1283,7 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsImpl(
     const Attribute & attribute,
     const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
+    ValueSetter set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.
@@ -1328,8 +1331,8 @@ template <typename AttributeType, bool is_nullable, typename ValueSetter, typena
 void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     const Attribute & attribute,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    NullAndDefaultSetter && set_null_and_default,
+    ValueSetter set_value,
+    NullAndDefaultSetter set_null_and_default,
     IColumn::Filter & default_mask) const
 {
     /// The type of the attribute is checked here and not in the loop over the keys, see the declaration of the loop.
@@ -1338,11 +1341,11 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     if (sharded())
         getItemsShortCircuitImpl<AttributeType, is_nullable, true>(
             attribute, collections, keys_extractor,
-            std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            set_value, set_null_and_default, default_mask);
     else
         getItemsShortCircuitImpl<AttributeType, is_nullable, false>(
             attribute, collections, keys_extractor,
-            std::forward<ValueSetter>(set_value), std::forward<NullAndDefaultSetter>(set_null_and_default), default_mask);
+            set_value, set_null_and_default, default_mask);
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sparse>
@@ -1351,8 +1354,8 @@ void HashedDictionary<dictionary_key_type, sparse>::getItemsShortCircuitImpl(
     const Attribute & attribute,
     const CollectionsHolder<AttributeType> & collections,
     DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-    ValueSetter && set_value,
-    NullAndDefaultSetter && set_null_and_default,
+    ValueSetter set_value,
+    NullAndDefaultSetter set_null_and_default,
     IColumn::Filter & default_mask) const
 {
     /// `getShard` returns an index below the number of shards, which is the size of both vectors.

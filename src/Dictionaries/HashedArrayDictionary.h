@@ -226,12 +226,15 @@ private:
     /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
     /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
     /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
+    /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
+    /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
     NO_INLINE void getItemsImpl(
         const Attribute & attribute,
         const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
@@ -239,7 +242,7 @@ private:
         const Attribute & attribute,
         const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         IColumn::Filter & default_mask) const;
 
     using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
@@ -249,7 +252,7 @@ private:
         const Attribute & attribute,
         const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
@@ -257,7 +260,7 @@ private:
         const Attribute & attribute,
         const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         IColumn::Filter & default_mask [[maybe_unused]]) const;
 
     template <typename GetContainerFunc>
