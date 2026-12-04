@@ -7,13 +7,10 @@
 #include <base/types.h>
 #include <base/sleep.h>
 #include <Common/ConcurrencyControl.h>
-#include <Common/CurrentMemoryTracker.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadStatus.h>
 #include <Common/randomSeed.h>
+#include <Common/tests/gtest_fail_allocations.h>
 
 namespace ProfileEvents
 {
@@ -1192,51 +1189,8 @@ TEST(ConcurrencyControl, FairShare)
     }
 }
 
-namespace
-{
-    /// While alive, every allocation of the current thread throws `MEMORY_LIMIT_EXCEEDED` once the thread has
-    /// allocated more than `budget` bytes in this scope (as `min_allocation_size_to_throw_on_memory_limit = 1` does).
-    /// A zero `budget` sets no limit.
-    struct FailAllocationsBeyond
-    {
-        explicit FailAllocationsBeyond(Int64 budget)
-        {
-            MainThreadStatus::getInstance();
-            auto & thread = CurrentThread::get();
-            saved_untracked_limit = thread.untracked_memory_limit;
-            saved_hard_limit = thread.memory_tracker.getHardLimit();
-            saved_min_allocation_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
-
-            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-            thread.untracked_memory_limit = 0;
-            CurrentThread::flushUntrackedMemory();
-            thread.memory_tracker.resetCounters();
-            thread.memory_tracker.setHardLimit(budget);
-        }
-
-        ~FailAllocationsBeyond()
-        {
-            auto & thread = CurrentThread::get();
-            thread.memory_tracker.setHardLimit(saved_hard_limit);
-            thread.untracked_memory_limit = saved_untracked_limit;
-            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_to_throw);
-        }
-
-        Int64 saved_untracked_limit = 0;
-        Int64 saved_hard_limit = 0;
-        UInt64 saved_min_allocation_to_throw = 0;
-    };
-
-    /// Peak of the bytes allocated by the current thread in `f`. With a budget of one byte less, the allocation that
-    /// reaches the peak fails, which is the last one if `f` frees nothing before it.
-    template <typename F>
-    Int64 peakAllocatedBytes(F && f)
-    {
-        FailAllocationsBeyond no_limit(0);
-        f();
-        return CurrentThread::get().memory_tracker.getPeak();
-    }
-}
+/// Sanitizer runtimes replace `operator new` with one the memory tracker does not see, so these allocations cannot fail.
+#if !defined(SANITIZER)
 
 /// The last allocation of `allocate` is the control block of the returned `shared_ptr`. If it fails, the allocation
 /// is destroyed while `allocate` still holds the mutex that its destructor takes.
@@ -1255,6 +1209,7 @@ TEST(ConcurrencyControl, AllocateWhenLastAllocationFails)
 
         SlotAllocationPtr allocation;
         int error_code = 0;
+        abortIfStuck([&]
         {
             FailAllocationsBeyond armed(bytes - 1);
             try
@@ -1265,7 +1220,7 @@ TEST(ConcurrencyControl, AllocateWhenLastAllocationFails)
             {
                 error_code = e.code();
             }
-        }
+        });
         ASSERT_EQ(error_code, 0);
         ASSERT_TRUE(allocation);
 
@@ -1300,6 +1255,7 @@ TEST(ConcurrencyControl, TryAcquireWhenLastAllocationFails)
 
         AcquiredSlotPtr second;
         int error_code = 0;
+        abortIfStuck([&]
         {
             FailAllocationsBeyond armed(bytes - 1);
             try
@@ -1310,7 +1266,7 @@ TEST(ConcurrencyControl, TryAcquireWhenLastAllocationFails)
             {
                 error_code = e.code();
             }
-        }
+        });
         ASSERT_EQ(error_code, 0);
         EXPECT_TRUE(second);
     }
@@ -1355,3 +1311,5 @@ TEST(ConcurrencyControl, SetMaxWhenWaiterInsertionFails)
         EXPECT_EQ(acquired.size(), 4u);
     }
 }
+
+#endif

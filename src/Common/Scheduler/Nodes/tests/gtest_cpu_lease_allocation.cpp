@@ -5,12 +5,9 @@
 #include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/CurrentThread.h>
-#include <Common/MemoryTracker.h>
-#include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
+#include <Common/tests/gtest_fail_allocations.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -363,43 +360,8 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
     scheduler.stop();
 }
 
-namespace
-{
-
-/// While alive, every allocation of the current thread throws `MEMORY_LIMIT_EXCEEDED` once the thread has
-/// allocated more than `budget` bytes in this scope (as `min_allocation_size_to_throw_on_memory_limit = 1` does).
-/// A zero `budget` sets no limit.
-struct FailAllocationsBeyond
-{
-    explicit FailAllocationsBeyond(Int64 budget)
-    {
-        MainThreadStatus::getInstance();
-        auto & thread = CurrentThread::get();
-        saved_untracked_limit = thread.untracked_memory_limit;
-        saved_hard_limit = thread.memory_tracker.getHardLimit();
-        saved_min_allocation_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
-
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-        thread.untracked_memory_limit = 0;
-        CurrentThread::flushUntrackedMemory();
-        thread.memory_tracker.resetCounters();
-        thread.memory_tracker.setHardLimit(budget);
-    }
-
-    ~FailAllocationsBeyond()
-    {
-        auto & thread = CurrentThread::get();
-        thread.memory_tracker.setHardLimit(saved_hard_limit);
-        thread.untracked_memory_limit = saved_untracked_limit;
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_to_throw);
-    }
-
-    Int64 saved_untracked_limit = 0;
-    Int64 saved_hard_limit = 0;
-    UInt64 saved_min_allocation_to_throw = 0;
-};
-
-}
+/// Sanitizer runtimes replace `operator new` with one the memory tracker does not see, so these allocations cannot fail.
+#if !defined(SANITIZER)
 
 /// The last allocation of `acquire` is the control block of the returned `shared_ptr`. If it fails, the lease is
 /// destroyed while `acquire` still holds the mutex that its destructor takes.
@@ -422,11 +384,7 @@ TEST(SchedulerCPULeaseAllocation, AcquireWhenLastAllocationFails)
     {
         auto probe = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, ResourceLink{}, worker_link, settings);
         AcquiredSlotPtr slot;
-        {
-            FailAllocationsBeyond no_limit(0);
-            slot = probe->acquire();
-            bytes = CurrentThread::get().memory_tracker.getPeak();
-        }
+        bytes = peakAllocatedBytes([&] { slot = probe->acquire(); });
         ASSERT_TRUE(slot);
         slot.reset();
         probe->free();
@@ -436,6 +394,7 @@ TEST(SchedulerCPULeaseAllocation, AcquireWhenLastAllocationFails)
     auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, ResourceLink{}, worker_link, settings);
     AcquiredSlotPtr slot;
     int error_code = 0;
+    abortIfStuck([&]
     {
         FailAllocationsBeyond armed(bytes - 1);
         try
@@ -446,7 +405,7 @@ TEST(SchedulerCPULeaseAllocation, AcquireWhenLastAllocationFails)
         {
             error_code = e.code();
         }
-    }
+    });
     EXPECT_EQ(error_code, 0);
     EXPECT_TRUE(slot);
 
@@ -454,3 +413,5 @@ TEST(SchedulerCPULeaseAllocation, AcquireWhenLastAllocationFails)
     allocation->free();
     scheduler.stop();
 }
+
+#endif
