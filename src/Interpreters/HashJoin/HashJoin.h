@@ -1038,6 +1038,8 @@ private:
         size_t reserved_bytes = 0;
         /// Peak bytes needed during inserts (arena growth and concurrent bucket rehashing), checked on admission only.
         size_t transient_bytes = 0;
+        /// The row-list nodes after the first one of each repeated key, at most. Only the hard memory limits count them.
+        size_t overflow_node_bytes = 0;
 
         [[nodiscard]] size_t bytes() const;
     };

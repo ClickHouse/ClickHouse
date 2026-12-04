@@ -355,9 +355,18 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
 
     /// A repeated key of `MapsAll` adds a row-list node. With `grown`, `keys` bounds the rows, and each may repeat a key.
     if (table.holds<MapsAll>())
+    {
         plan.transient_bytes = static_cast<size_t>(
                                    static_cast<double>(keys) * (grown ? 1.0 : two_phase->repeated_share.load(std::memory_order_relaxed)))
             * row_ref_list_node_bytes;
+        /// Each `RowRefList::Batch::SLOTS` rows of a key after its first node take one more node.
+        if (!grown)
+        {
+            const size_t new_keys = keys > table.keys() ? keys - table.keys() : 0;
+            plan.overflow_node_bytes = JoinSpillBudget::mul(
+                (waiting_rows > new_keys ? waiting_rows - new_keys : 0) / RowRefList::Batch::SLOTS, row_ref_list_node_bytes);
+        }
+    }
     if (two_phase->string_keys && waiting_rows)
         plan.transient_bytes = JoinSpillBudget::add(
             plan.transient_bytes,
@@ -1110,9 +1119,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         auto admit = [&](const RoundPlan & candidate)
         {
             const size_t bytes = candidate.bytes();
-            if (!tryAcquireForSpill(*spill_budget, bytes, /*also_fits=*/0, bytes))
+            /// The spill budget counts the arena after each insert of the round, the hard memory limits only here.
+            const size_t hard_limit_bytes = JoinSpillBudget::add(bytes, candidate.overflow_node_bytes);
+            if (!tryAcquireForSpill(*spill_budget, bytes, /*also_fits=*/0, hard_limit_bytes))
                 return false;
-            if (!reserveRoundGrowth(*round, bytes))
+            if (!reserveRoundGrowth(*round, hard_limit_bytes))
             {
                 spill_budget->release(bytes);
                 return false;

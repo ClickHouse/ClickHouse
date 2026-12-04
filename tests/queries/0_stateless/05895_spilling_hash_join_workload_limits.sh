@@ -38,6 +38,12 @@ $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '2Gi', max_memory_before_spill = '300Mi'"
 $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_soft" -q "$query"
 
+# 10 thousand rows per key: their row-list nodes take about 100 MiB, which do not fit under the hard limit with the stored blocks.
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '250Mi', max_memory_before_spill = '175Mi'"
+$CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_repeated" -q "
+SELECT count(), sum(r.v) FROM (SELECT number AS k FROM numbers(1000)) AS l
+INNER JOIN (SELECT number % 1000 AS k, number AS v FROM numbers_mt(10000000)) AS r ON l.k = r.k"
+
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
 SELECT replaceOne(log_comment, '${CLICKHOUSE_TEST_UNIQUE_NAME}_', ''), ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0
