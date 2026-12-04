@@ -1,10 +1,11 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 /// C bindings for reading and writing Vortex files, implemented in Rust on top of the `vortex`
-/// crate; the other half lives in `contrib/vortex-cmake/src/lib.rs`. Arrays cross the boundary as
-/// Arrow C Data Interface structs, and IO is delegated back through callbacks.
+/// crate. The scan exports into ClickHouse column buffers. Schema exchange and the writer use
+/// the Arrow C Data Interface. IO is delegated back through callbacks.
 ///
 /// THIS FILE IS GENERATED FROM `src/lib.rs` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
 /// side, including its doc comments, and regenerate with
@@ -14,10 +15,7 @@
 ///   - an Arrow struct passed into a function is consumed by it;
 ///   - an Arrow struct written to an out-parameter belongs to the caller, who has to call its
 ///     `release` - importing it with `arrow::ImportRecordBatch` or `arrow::ImportSchema` does that;
-///   - the Arrow struct passed to the scan's `on_chunk` is only borrowed for the duration of the
-///     call: the callback has to consume it before returning, by moving out of it (importing it
-///     with `arrow::ImportRecordBatch` does that) or by calling its `release`. The pointer must
-///     not be kept, and the struct must not be released after the callback has returned;
+///   - a delivered split and its views are borrowed until `on_chunk` returns;
 ///   - an error message has to be freed with `vortex_ffi_free_string`.
 ///
 /// Every `vortex_ffi_expr_*` builder returns nullptr for input it cannot use, borrows rather than
@@ -68,11 +66,14 @@ struct ArrowArray
 
 #endif // ARROW_C_DATA_INTERFACE
 
+struct FFI_VortexColumn;
+struct FFI_VortexSplit;
+
 
 /// The queue a task waits in.
 enum class FFI_VortexTaskQueue
 {
-    /// Decoding, filtering and exporting to Arrow: work that needs a core.
+    /// Decoding, filtering and exporting columns: work that needs a core.
     CPU = 0,
     /// Work that calls the read callback and blocks until it returns.
     IO = 1,
@@ -149,6 +150,19 @@ struct FFI_VortexReaderOptions
     uint64_t coalesce_max_read_bytes;
 };
 
+/// A borrowed row range and the dimensions needed to allocate its ClickHouse buffers.
+struct FFI_VortexColumnView
+{
+    const FFI_VortexColumn *column;
+    size_t offset;
+    size_t rows;
+    size_t value_bytes;
+    size_t num_children;
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    const char *clickhouse_type;
+};
+
 /// Nothing here is required: zero-initialize to read every row of every column.
 struct FFI_VortexScanOptions
 {
@@ -174,7 +188,7 @@ struct FFI_VortexScanOptions
     /// running ahead of the caller; the reads underneath are bounded separately by
     /// `io_concurrency` and `coalesce_max_read_bytes`.
     uint32_t max_splits_in_flight;
-    /// Whether a split the filter emptied is still handed to `on_chunk` as a null array. It only
+    /// Whether a split the filter emptied is still handed to `on_chunk` as a null pointer. It only
     /// tells the caller that the file order moved on, so a caller that does not restore the file
     /// order has nothing to do with it - and on a selective scan almost every split is empty, so
     /// reporting them costs far more than the rows do.
@@ -182,21 +196,19 @@ struct FFI_VortexScanOptions
 };
 
 /// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. Neither of them may call back into the library. `on_chunk` has no handle to call with in
-/// the first place - the scan is only handed over once `vortex_ffi_scan_create` returns, and chunks
-/// can arrive before that - so it stops the scan by returning non-zero instead. `on_finish` runs
+/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
+/// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
 /// `vortex_ffi_scan_cancel` and `vortex_ffi_scan_release` are for the other threads of the caller.
 struct FFI_VortexScanCallbacks
 {
     void *context;
-    /// Delivers one chunk: an Arrow struct array in the scan's schema, together with the position
-    /// of its split in the file. The array is borrowed for the duration of the call - the callback
-    /// takes the data out of it (or releases it) before returning, and must not keep the pointer.
-    /// A null array means the split matched no rows; it is reported only when
-    /// `report_empty_splits` is set, so that a caller restoring the file order can see the gap. Returning non-zero stops the scan; it is the only way `on_chunk` has
-    /// to stop it, and it surfaces from `on_finish` as an error.
-    int32_t (*on_chunk)(void *context, ArrowArray *array, uint64_t split_index);
+    /// Delivers a decoded split, borrowed until the callback returns. The callback reads it in
+    /// blocks with `vortex_ffi_split_next`.
+    /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
+    /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
+    int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index);
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -250,11 +262,40 @@ int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *ou
 /// Frees the reader. Every scan created on it has to be freed first.
 void vortex_ffi_reader_free(FFI_VortexReader *reader);
 
+/// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
+/// and its children are valid until `on_chunk` returns.
+///
+/// # Safety
+/// `split` must be the split of the current `on_chunk` call, `max_rows` must be positive, and
+/// `last` must be writable.
+FFI_VortexColumnView vortex_ffi_split_next(FFI_VortexSplit *split, size_t max_rows, bool *last);
+
+/// Returns a child view covering the parent rows or their list elements.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split and `index` must be below `num_children`.
+FFI_VortexColumnView vortex_ffi_column_child(FFI_VortexColumnView view, size_t index);
+
+/// Fills the host column's value storage, end offsets and byte null map.
+///
+/// # Safety
+/// `view` must be an unmodified view of a live split. Each output buffer
+/// must be disjoint, aligned and writable for its given length. Empty buffers may be null.
+/// A non-null `error` must point to a writable error pointer.
+int32_t vortex_ffi_column_write(FFI_VortexColumnView view,
+                                uint8_t *values,
+                                size_t value_bytes,
+                                uint64_t *offsets,
+                                size_t num_offsets,
+                                uint8_t *nulls,
+                                size_t num_nulls,
+                                char **error);
+
 /// Creates a scan and starts it. Optimizing the expression and computing the splits happens here,
 /// on the calling thread; from then on the scan is a driver task that spawns one task per split, as
-/// far ahead as the `max_splits_in_flight` permits allow. A split task reads, decodes and exports
-/// its data, then calls `on_chunk` on the thread it is running on, and the permit it took is only
-/// returned when the caller releases that chunk - so the caller sets the pace.
+/// far ahead as the `max_splits_in_flight` permits allow. A split task reads and decodes its data,
+/// then lends it to `on_chunk` on the same thread. The permit it took is only returned when the
+/// caller releases it with `vortex_ffi_scan_release` - so the caller sets the pace.
 ///
 /// A split that matched no rows returns its own permit, as there is nothing for the caller to
 /// release. The driver joins finished tasks even while it is waiting for a permit: with every
@@ -288,53 +329,54 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates an expression referencing the top-level column `name`.
-FFI_VortexExpression *vortex_ffi_expr_column(const char *name);
+FFI_VortexExpression *vortex_ffi_expr_column(const char *name, char **error);
 
 /// Creates a signed integer literal of the given type. Returns null if the value does not fit.
-FFI_VortexExpression *vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType ptype, int64_t value);
+FFI_VortexExpression *vortex_ffi_expr_literal_int(FFI_VortexPrimitiveType ptype, int64_t value, char **error);
 
 /// Creates an unsigned integer literal of the given type. Returns null if the value does not fit.
-FFI_VortexExpression *vortex_ffi_expr_literal_uint(FFI_VortexPrimitiveType ptype, uint64_t value);
+FFI_VortexExpression *vortex_ffi_expr_literal_uint(FFI_VortexPrimitiveType ptype, uint64_t value, char **error);
 
 /// Creates a floating-point literal of the given type. An `F32` value has to be exactly
 /// representable as `f32`; a rounded bound would change which rows the comparison matches.
-FFI_VortexExpression *vortex_ffi_expr_literal_float(FFI_VortexPrimitiveType ptype, double value);
+FFI_VortexExpression *vortex_ffi_expr_literal_float(FFI_VortexPrimitiveType ptype, double value, char **error);
 
 /// Creates a boolean literal.
-FFI_VortexExpression *vortex_ffi_expr_literal_bool(bool value);
+FFI_VortexExpression *vortex_ffi_expr_literal_bool(bool value, char **error);
 
 /// Creates a string literal. `is_utf8` selects a `Utf8` literal, whose bytes have to be valid
 /// UTF-8, or a `Binary` one. A null `data` is only accepted for length 0.
-FFI_VortexExpression *vortex_ffi_expr_literal_string(const uint8_t *data, uint64_t length, bool is_utf8);
+FFI_VortexExpression *vortex_ffi_expr_literal_string(const uint8_t *data, uint64_t length, bool is_utf8, char **error);
 
 /// Creates a `vortex.date` literal: days or milliseconds since the Unix epoch. The only units a
 /// date supports are `Days`, whose value has to fit `i32`, and `Milliseconds`. Returns null
 /// otherwise.
-FFI_VortexExpression *vortex_ffi_expr_literal_date(FFI_VortexTimeUnit unit, int64_t value);
+FFI_VortexExpression *vortex_ffi_expr_literal_date(FFI_VortexTimeUnit unit, int64_t value, char **error);
 
 /// Creates a `vortex.timestamp` literal: ticks of `unit` since the Unix epoch, with `timezone`
 /// naming the zone or null for a zone-less timestamp. `Days` is not a timestamp unit. The unit and
 /// the zone have to be exactly the file column's: Vortex only compares timestamps whose metadata
 /// is identical.
-FFI_VortexExpression *vortex_ffi_expr_literal_timestamp(FFI_VortexTimeUnit unit, const char *timezone, int64_t value);
+FFI_VortexExpression *vortex_ffi_expr_literal_timestamp(FFI_VortexTimeUnit unit, const char *timezone, int64_t value, char **error);
 
 /// Creates a comparison `lhs op rhs`. A comparison with a null value yields null, which the scan
 /// treats as a row that does not match.
 FFI_VortexExpression *vortex_ffi_expr_compare(FFI_VortexComparisonOperator comparison,
                                               const FFI_VortexExpression *lhs,
-                                              const FFI_VortexExpression *rhs);
+                                              const FFI_VortexExpression *rhs,
+                                              char **error);
 
 /// Creates a Kleene, three-valued AND of two boolean expressions.
-FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs);
+FFI_VortexExpression *vortex_ffi_expr_and(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
 
 /// Creates a Kleene, three-valued OR of two boolean expressions.
-FFI_VortexExpression *vortex_ffi_expr_or(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs);
+FFI_VortexExpression *vortex_ffi_expr_or(const FFI_VortexExpression *lhs, const FFI_VortexExpression *rhs, char **error);
 
 /// Creates a logical NOT of a boolean expression. NOT of a null is null.
-FFI_VortexExpression *vortex_ffi_expr_not(const FFI_VortexExpression *child);
+FFI_VortexExpression *vortex_ffi_expr_not(const FFI_VortexExpression *child, char **error);
 
 /// Creates an expression that is true for the rows where the child expression is null.
-FFI_VortexExpression *vortex_ffi_expr_is_null(const FFI_VortexExpression *child);
+FFI_VortexExpression *vortex_ffi_expr_is_null(const FFI_VortexExpression *child, char **error);
 
 /// Renders the expression the way the library prints it, for logs and error messages. The string
 /// has to be freed with `vortex_ffi_free_string`.

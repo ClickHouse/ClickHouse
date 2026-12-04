@@ -310,7 +310,8 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     query->names = std::move(names);
     query->new_short_name = std::move(new_short_name);
     query->is_restrictive = is_restrictive;
-    query->filters = std::move(filters);
+    for (auto & [filter_type, filter] : filters)
+        query->addFilter(filter_type, std::move(filter));
     query->roles = std::move(roles);
     query->storage_name = std::move(storage_name);
 
@@ -327,7 +328,7 @@ MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocu
 Creates a [row policy](/concepts/features/security/access-rights#row-policy-management), i.e. a filter used to determine which rows a user can read from a table.
 
 <Tip>
-Row policies make sense only for users with readonly access. If a user can modify a table or copy partitions between tables, it defeats the restrictions of row policies.
+Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
 </Tip>
 
 Syntax:

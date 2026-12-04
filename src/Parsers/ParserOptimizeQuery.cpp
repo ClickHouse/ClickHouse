@@ -110,6 +110,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     query->final = final;
     query->deduplicate = deduplicate;
     query->deduplicate_by_columns = deduplicate_by_columns;
+    if (deduplicate_by_columns)
+        query->children.push_back(deduplicate_by_columns);
     query->cleanup = cleanup;
     query->manifest = manifest;
     query->database = database;

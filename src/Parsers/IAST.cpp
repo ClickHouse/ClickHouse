@@ -405,6 +405,7 @@ void IAST::FormatSettings::writeIdentifier(WriteBuffer & ostr, const String & na
             break;
         }
         case IdentifierQuotingStyle::BackticksSQLite:
+        case IdentifierQuotingStyle::BackticksMySQLRemote:
             if (must_quote)
                 writeBackQuotedStringSQLite(name, ostr);
             else

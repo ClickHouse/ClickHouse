@@ -42,9 +42,19 @@ public:
     String new_short_name;
 
     std::optional<bool> is_restrictive;
-    /// `nullptr` means set to NONE. The filters are not in `children`: a filter is evaluated later, in the context of
-    /// the query reading the table, so the generic visitors rewriting this query must not see it.
+    /// `nullptr` means set to NONE. The expressions are among `children` as well, so add a filter with `addFilter`.
+    /// A filter is stored, and is evaluated later in the context of the query reading the table.
+    /// The settings of the query that creates the policy fix the meaning of the expression, as they do for
+    /// every stored expression (the division of integers, the mode of `UNION`). But a pass that replaces
+    /// something with its value in the session of that query has to skip the filters: `currentDatabase`
+    /// in a filter is the database of the reader. See `AddDefaultDatabaseVisitor::visitDDLWithParent`.
     VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+
+    /// A query can set the filter of one type more than once (`USING a, USING b`). The last one is in effect:
+    /// `InterpreterCreateRowPolicyQuery` applies them in order. Every one of them is kept and is formatted,
+    /// in this order: a filter that is replaced is still a part of the text of the query, and what has to be
+    /// hidden in the logs is searched for in the tree.
+    void addFilter(RowPolicyFilterType filter_type, ASTPtr expression);
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
@@ -59,6 +69,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        for (auto & [_, filter] : filters)
+            f(nullptr, &filter);
+    }
 };
 
 }

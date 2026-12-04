@@ -2447,7 +2447,6 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         }
 
         ASTPtr lambda;
-        String lambda_arg;
         ASTPtr func_name;
         ASTPtr expr_list_args;
         auto opos = pos;
@@ -2483,9 +2482,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
                 if (lambda_arg_asts.size() != 1)
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "APPLY column transformer can only accept lambda with one argument");
 
-                if (auto opt_arg_name = tryGetIdentifierName(lambda_arg_asts[0]); opt_arg_name)
-                    lambda_arg = *opt_arg_name;
-                else
+                if (!tryGetIdentifierName(lambda_arg_asts[0]))
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "lambda argument declarations must be identifiers");
 
                 func->setIsLambdaFunction(true);
@@ -2537,13 +2534,12 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         auto res = make_intrusive<ASTColumnsApplyTransformer>();
         if (lambda)
         {
-            res->lambda = lambda;
-            res->lambda_arg = lambda_arg;
+            res->set(res->lambda, lambda);
         }
         else
         {
             res->func_name = getIdentifierName(func_name);
-            res->parameters = expr_list_args;
+            res->set(res->parameters, expr_list_args);
         }
         res->column_name_prefix = column_name_prefix;
         node = std::move(res);
@@ -3319,14 +3315,10 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         ttl_element->setWhere(std::move(where_expr));
 
     if (mode == TTLMode::GROUP_BY)
-    {
-        ttl_element->group_by_key = std::move(group_by_key->children);
-        if (group_by_assignments)
-            ttl_element->group_by_assignments = std::move(group_by_assignments->children);
-    }
+        ttl_element->setGroupBy(std::move(group_by_key->children), group_by_assignments ? std::move(group_by_assignments->children) : ASTs{});
 
     if (mode == TTLMode::RECOMPRESS)
-        ttl_element->recompression_codec = recompression_codec;
+        ttl_element->setRecompressionCodec(recompression_codec);
 
     node = ttl_element;
     return true;
