@@ -49,6 +49,16 @@ EXPLAIN WHATIF WITH RECURSIVE r AS (SELECT a FROM t_full WHERE a = 1 UNION ALL S
 SELECT 'a recursive CTE in a subquery';
 EXPLAIN WHATIF SELECT a FROM (WITH RECURSIVE r AS (SELECT a FROM t_full UNION ALL SELECT a + 1 FROM r WHERE a < 3) SELECT a FROM r) WHERE a = 1; -- { serverError NOT_IMPLEMENTED }
 
+SELECT 'a recursive CTE in an IN subquery';
+EXPLAIN WHATIF SELECT a FROM t_empty WHERE a IN (WITH RECURSIVE r AS (SELECT a FROM t_full UNION ALL SELECT a + 1 FROM r WHERE a < 3) SELECT a FROM r); -- { serverError NOT_IMPLEMENTED }
+
+SELECT 'a recursive CTE in a view table function';
+EXPLAIN WHATIF SELECT a FROM view(WITH RECURSIVE r AS (SELECT a FROM t_full UNION ALL SELECT a + 1 FROM r WHERE a < 3) SELECT a FROM r) UNION ALL SELECT a FROM t_empty; -- { serverError NOT_IMPLEMENTED }
+
+SET enable_materialized_cte = 1;
+SELECT 'a recursive CTE in a materialized CTE';
+EXPLAIN WHATIF WITH m AS MATERIALIZED (WITH RECURSIVE r AS (SELECT a FROM t_full UNION ALL SELECT a + 1 FROM r WHERE a < 3) SELECT a FROM r) SELECT m1.a FROM m AS m1 JOIN m AS m2 USING (a) UNION ALL SELECT a FROM t_empty; -- { serverError NOT_IMPLEMENTED }
+
 DROP TABLE t_empty;
 DROP TABLE t_other;
 DROP TABLE t_full;
