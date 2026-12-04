@@ -5,6 +5,7 @@
 #include <DataTypes/Serializations/SerializationString.h>
 
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -1105,13 +1106,13 @@ size_t SerializationString::deserializeStringOffsetsAndGetDataSize(
         /// increase monotonically; their total is checked by the caller. Everything below `prev_num_rows`
         /// was verified by the previous call, and starting one element earlier covers the pair across the
         /// boundary.
-        auto * const scan_begin = offsets.begin() + (prev_num_rows ? prev_num_rows - 1 : 0);
-        auto * const it = std::adjacent_find(scan_begin, offsets.end(), std::greater<>());
+        const auto * const scan_begin = offsets.begin() + (prev_num_rows ? prev_num_rows - 1 : 0);
+        const auto * const it = findFirstDecrease(scan_begin, offsets.end());
         if (it != offsets.end())
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "String offsets are not monotonically increasing (starting at {}, value {})",
-                std::distance(offsets.begin(), it),
+                it - offsets.begin(),
                 *it);
 
         return offsets.back() - prev_last_offset;

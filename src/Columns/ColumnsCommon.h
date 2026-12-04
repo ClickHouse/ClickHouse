@@ -3,7 +3,9 @@
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
 
+#include <algorithm>
 #include <bit>
+#include <functional>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
@@ -123,6 +125,27 @@ VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, 
 /// Returns true, if the memory contains only zeros.
 bool memoryIsZero(const void * data, size_t start, size_t end);
 bool memoryIsByte(const void * data, size_t start, size_t end, uint8_t byte);
+
+/// Returns the first element that is greater than the next one, as `std::adjacent_find` with `std::greater` does,
+/// or `end` if there is none.
+template <typename T>
+const T * findFirstDecrease(const T * begin, const T * end)
+{
+    static constexpr size_t block_size = 1024;
+    const T * block_begin = begin;
+    while (end - block_begin >= 2)
+    {
+        /// Consecutive blocks share an element, to compare the pair across them.
+        const T * block_end = static_cast<size_t>(end - block_begin) > block_size ? block_begin + block_size : end;
+        bool decreases = false;
+        for (const T * it = block_begin + 1; it < block_end; ++it)
+            decreases |= it[-1] > it[0];
+        if (decreases)
+            return std::adjacent_find(block_begin, block_end, std::greater<>());
+        block_begin = block_end - 1;
+    }
+    return end;
+}
 
 /// The general implementation of `filter` function for ColumnArray and ColumnString.
 template <typename T>
