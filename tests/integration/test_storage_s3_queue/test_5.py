@@ -3342,7 +3342,7 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         # Ground truth right after the destination-less commit: a_001.csv must not be Failed
         # (its own partition pointer does not hide it), must have no failed node, and the
         # destination-less commit must not have written the /processed/a node.
-        failed_nodes = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/failed")
+        failed_nodes = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}/failed'")
         failed_files = [v for v in (line.strip() for line in failed_nodes.splitlines()) if v]
         assert not any("a_001.csv" in v for v in failed_files), f"a_001.csv has a failed node, it was lost permanently: {failed_files}"
         assert not any("b_001.csv" in v for v in failed_files), f"b_001.csv has a failed node, it was filtered out at listing time and never read: {failed_files}"
