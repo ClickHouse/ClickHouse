@@ -30,3 +30,21 @@ distinct target	1
 sorted target	2
 key vs key	1
 key vs key correctness	0
+asof inner	2
+asof inner where	2
+asof left where	2
+asof in set	2
+asof inner rhs	2
+asof left, filter on rhs	1
+asof ts not copied	1
+asof prunes	1
+asof correctness inner hash >=	(200,0,96323,17541532057646324056)	1
+asof correctness inner full_sorting_merge <	(202,0,101294,8315136236381033116)	1
+asof correctness left hash >	(202,2,96323,9540092504461853554)	1
+asof correctness left full_sorting_merge <=	(202,0,101294,8315136236381033116)	1
+asof float key	1
+asof float key rows	l_neg	r_neg9
+asof float key rows	l_pos	r_neg9
+asof float key in	1
+asof float key in rows	l_nan	r_nan_payload
+asof float key in correctness	1

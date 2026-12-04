@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionsComparison.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
@@ -321,10 +322,11 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
 
     const auto & op = join->getJoinOperator();
     /// The copied atom is a function of the key alone, so it takes whole key groups: it cannot
-    /// change which row `Any` picks, nor whether `Semi` finds a match. `any_join_distinct_right_table_keys`
-    /// rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
+    /// change which row `Any` picks, whether `Semi` finds a match, nor which row `Asof` finds closest.
+    /// `any_join_distinct_right_table_keys` rewrites `ANY` into `Semi` / `RightAny`, so those shapes arrive here as well
     if (op.strictness != JoinStrictness::All && op.strictness != JoinStrictness::Any
-        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny)
+        && op.strictness != JoinStrictness::Semi && op.strictness != JoinStrictness::RightAny
+        && op.strictness != JoinStrictness::Asof)
         return 0;
     if (op.kind == JoinKind::Full || op.kind == JoinKind::Paste)
         return 0;
@@ -342,6 +344,10 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
     const auto & right_header = *parent_node->children[1]->step->getOutputHeader();
     for (const auto & [lhs, rhs] : equi_pairs)
     {
+        /// `IN` tells float keys apart bitwise, while a merge join treats every NaN as one key
+        const auto & key_type = lhs.getColumn().type;
+        if (op.strictness == JoinStrictness::Asof && (hasTypeThatCanContainFloat(key_type) || hasRuntimeTypedType(key_type)))
+            continue;
         if (right_header.has(rhs.getColumn().name))
             l_to_r[lhs.getColumnName()] = rhs.getColumn();
         if (left_header.has(lhs.getColumn().name))
