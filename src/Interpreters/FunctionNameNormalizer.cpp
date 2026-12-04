@@ -95,26 +95,32 @@ void FunctionNameNormalizer::visitImpl(IAST * ast, bool for_comparison)
             node_func->name = canonical_name;
     }
 
+    /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
+    const auto * ttl_elem = ast->as<ASTTTLElement>();
     for (auto & child : ast->children)
-        visitImpl(child.get(), for_comparison);
-
-    if (auto * ttl_elem = ast->as<ASTTTLElement>())
     {
-        for (const auto & a : ttl_elem->group_by_key)
-            visitImpl(a.get(), for_comparison);
-        for (const auto & a : ttl_elem->group_by_assignments)
-            visitImpl(a.get(), for_comparison);
+        if (ttl_elem && child == ttl_elem->recompression_codec)
+            continue;
+        /// The `parameters` of an `APPLY` transformer are deliberately left as written on the
+        /// comparison path. Unlike the function name and the lambda, their spelling leaks into the
+        /// physical projection columns verbatim: `APPLY quantile(ABS(-0.9))` produces
+        /// `quantile(ABS(-0.9))(b)`, and `APPLY quantile(abs(-0.9))` produces
+        /// `quantile(abs(-0.9))(b)`. Treating the two as the same definition would admit parts
+        /// whose projection columns the other side does not know, and forced projection reads of
+        /// them would return wrong results.
+        if (for_comparison)
+            if (const auto * apply = ast->as<ASTColumnsApplyTransformer>(); apply && child == apply->parameters)
+                continue;
+        visitImpl(child.get(), for_comparison);
     }
 
-    /// An `APPLY` transformer carries its function in the non-child `func_name` string, and its
-    /// `parameters` and `lambda` are not in `children` either, so the walk above does not reach
-    /// them. Stored table definitions are compared as ASTs, so `APPLY SUM` and `APPLY sum` (or a
-    /// lambda spelled `x -> SuM(x)`) must compare as the same definition: the physical
-    /// projection columns are named after the canonical function name in both forms (`sum(b)`).
-    /// This only runs on the comparison path (see `visitForComparison`): the persisted
-    /// definition keeps the transformer as written, because older replicas compare the
-    /// serialized `projections` field byte-for-byte and the canonical form of an older version
-    /// is the definition as written.
+    /// An `APPLY` transformer carries its function in the non-child `func_name` string, so the walk
+    /// above does not reach it. Stored table definitions are compared as ASTs, so `APPLY SUM` and
+    /// `APPLY sum` must compare as the same definition: the physical projection columns are named
+    /// after the canonical function name in both forms (`sum(b)`). This only runs on the comparison
+    /// path (see `visitForComparison`): the persisted definition keeps the function name as written,
+    /// because older replicas compare the serialized `projections` field byte-for-byte and the
+    /// canonical form of an older version is the definition as written.
     if (!for_comparison)
         return;
 
@@ -145,14 +151,6 @@ void FunctionNameNormalizer::visitImpl(IAST * ast, bool for_comparison)
             if (canonicalNameCanReparseShape(canonical_name, *expansion))
                 apply_transformer->func_name = canonical_name;
         }
-
-        /// The `parameters` are deliberately left as written. Unlike the function name and the
-        /// lambda, their spelling leaks into the physical projection columns verbatim:
-        /// `APPLY quantile(ABS(-0.9))` produces `quantile(ABS(-0.9))(b)`, and
-        /// `APPLY quantile(abs(-0.9))` produces `quantile(abs(-0.9))(b)`. Treating the two as the
-        /// same definition would admit parts whose projection columns the other side does not
-        /// know, and forced projection reads of them would return wrong results.
-        visitImpl(apply_transformer->lambda.get(), for_comparison);
     }
 }
 
