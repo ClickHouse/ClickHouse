@@ -202,6 +202,9 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
         return addBlockToExternalJoin(block, num_rows, context);
     }
 
+    /// The switch below can send the first block to the external join, so the inner join may never see a block.
+    hash_join->markBuildStarted();
+
     takePartInHalving();
 
     /// The hash table buffer grows in power-of-two steps. Doubling from X to 2X allocates the new

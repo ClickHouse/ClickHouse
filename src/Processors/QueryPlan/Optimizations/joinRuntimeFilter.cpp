@@ -18,6 +18,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -258,20 +259,22 @@ static std::optional<UInt64> getBuildSideDistinctKeys(const JoinStepLogical & jo
         || !optimization_settings.collect_hash_table_stats_during_joins)
         return std::nullopt;
 
-    const UInt64 cache_key = join_step.getRightHashTableCacheKey();
-    if (!cache_key)
-        return std::nullopt;
+    /// A size that a runtime filter built in this join tree reduced first, as the join is usually reduced the same way.
+    for (const UInt64 cache_key : {join_step.getQueryRightHashTableCacheKey(), join_step.getRightHashTableCacheKey()})
+    {
+        if (!cache_key)
+            continue;
 
-    const StatsCollectingParams params{
-        cache_key,
-        /*enable_=*/true,
-        optimization_settings.max_entries_for_hash_table_stats,
-        optimization_settings.max_size_to_preallocate_for_joins};
+        const StatsCollectingParams params{
+            cache_key,
+            /*enable_=*/true,
+            optimization_settings.max_entries_for_hash_table_stats,
+            optimization_settings.max_size_to_preallocate_for_joins};
 
-    auto hint = getHashTablesStatistics<HashJoinEntry>().getSizeHint(params);
-    if (!hint || hint->ht_size == 0)
-        return std::nullopt;
-    return hint->ht_size;
+        if (auto hint = getHashTablesStatistics<HashJoinEntry>().getSizeHint(params); hint && hint->ht_size != 0)
+            return hint->ht_size;
+    }
+    return std::nullopt;
 }
 
 /// Number of key columns of the join hash table, whose distinct count `getBuildSideDistinctKeys` returns.
@@ -786,10 +789,13 @@ bool appliesJoinRuntimeFilterBuiltOutside(const QueryPlan::Node & subtree)
         const auto * node = nodes_to_visit.back();
         nodes_to_visit.pop_back();
         collectStepApplications(*node->step, applied);
-        /// Filter push-down moves a filter into a `Merge` read and removes its `FilterStep`.
+        /// Filter push-down moves a filter into a `Merge` read or into the plan of a local replica and removes its `FilterStep`.
         if (const auto * merge = typeid_cast<const ReadFromMerge *>(node->step.get()))
             for (const auto & filter : merge->getPushedDownFilters())
                 collectRuntimeFilterApplications(filter.actions, applied);
+        if (const auto * local_replica = typeid_cast<const ReadFromLocalParallelReplicaStep *>(node->step.get()))
+            if (const auto * plan = local_replica->getQueryPlan(); plan && plan->isInitialized())
+                nodes_to_visit.push_back(plan->getRootNode());
         if (const auto * build_step = typeid_cast<const BuildRuntimeFilterStep *>(node->step.get()))
             built.insert(build_step->getFilterKey());
         nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());

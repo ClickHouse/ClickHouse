@@ -2802,8 +2802,15 @@ void JoinStepLogical::buildPhysicalJoin(
 
     UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
     UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
-    const bool build_input_filtered_from_outside
-        = hash_table_key_hash && QueryPlanOptimizations::appliesJoinRuntimeFilterBuiltOutside(*node.children.back());
+    UInt64 query_hash_table_key_hash
+        = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getQueryRightHashTableCacheKey() : 0;
+    /// A build that a runtime filter built outside its input reduces keeps its sizes under the key of this join tree, any other
+    /// build under the plain key, and drops what this join tree's reduced builds of the input recorded.
+    if (hash_table_key_hash && QueryPlanOptimizations::appliesJoinRuntimeFilterBuiltOutside(*node.children.back()))
+    {
+        hash_table_key_hash = query_hash_table_key_hash;
+        query_hash_table_key_hash = 0;
+    }
 
     if (!join_step->join_algorithm_params)
     {
@@ -2838,6 +2845,7 @@ void JoinStepLogical::buildPhysicalJoin(
 
         join_step->join_algorithm_params->inputs_sorted_by_join_key = join_step->inputs_sorted_by_key;
 
+        std::optional<HashJoinEntry> hint;
         if (hash_table_key_hash)
         {
             StatsCollectingParams params{
@@ -2845,18 +2853,16 @@ void JoinStepLogical::buildPhysicalJoin(
                 /*enable=*/ optimization_settings.collect_hash_table_stats_during_joins,
                 optimization_settings.max_entries_for_hash_table_stats,
                 optimization_settings.max_size_to_preallocate_for_joins};
-            auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
-            if (auto hint = hash_table_stats.getSizeHint(params))
-            {
-                /// Without a size for this input, a cached size that join reordering took is a reduced one.
-                if (auto rows = hint->rowsForInput(build_input_filtered_from_outside))
-                    join_step->join_algorithm_params->rhs_size_estimation = *rows;
-                else if (join_step->right_relation.source == RowEstimateSource::HashTableCache)
-                    join_step->join_algorithm_params->rhs_size_estimation.reset();
-            }
+            hint = getHashTablesStatistics<HashJoinEntry>().getSizeHint(params);
         }
+        if (hint)
+            join_step->join_algorithm_params->rhs_size_estimation = hint->source_rows;
+        /// Without a size under the key of this build, a cached size that join reordering took is one of another build.
+        else if (join_step->right_relation.source == RowEstimateSource::HashTableCache)
+            join_step->join_algorithm_params->rhs_size_estimation.reset();
+
+        join_step->join_algorithm_params->query_hash_table_key_hash = query_hash_table_key_hash;
     }
-    join_step->join_algorithm_params->build_input_filtered_from_outside = build_input_filtered_from_outside;
 
     LogicalJoinInfo logical_join_info{
         .readable_relation_name = join_step->getReadableRelationName(),
@@ -3372,6 +3378,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->imprecise_estimate = imprecise_estimate;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
+    result_step->query_right_hash_table_cache_key = query_right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;
     result_step->left_relation = left_relation;
     result_step->right_relation = right_relation;

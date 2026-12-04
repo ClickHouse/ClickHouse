@@ -1204,7 +1204,11 @@ static std::shared_ptr<IJoin> tryCreateJoin(
             params.collect_hash_table_stats_during_joins,
             params.max_entries_for_hash_table_stats,
             params.max_size_to_preallocate_for_joins},
-        .build_input_filtered_from_outside = params.build_input_filtered_from_outside};
+        .query_build = {
+            params.query_hash_table_key_hash,
+            params.collect_hash_table_stats_during_joins,
+            params.max_entries_for_hash_table_stats,
+            params.max_size_to_preallocate_for_joins}};
 
     /// Only enable hash table payload row-major transformation if the join produces more rows than row_store_ratio * build_size.
     /// Prefer the number of hash table matches observed on a previous run over the optimizer's output estimate.

@@ -16,17 +16,20 @@
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMerge.h>
 #include <Storages/StorageValues.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -712,6 +715,79 @@ calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_m
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
     calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching);
     return cache_keys;
+}
+
+/// The raw hash of the tree with what it leaves out and what decides the runtime filters: the kind, strictness, locality and
+/// conditions of each join, and every filter with the values of its constants.
+static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
+{
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
+    calculateHashTableCacheKeys(root, cache_keys, raw_hashes);
+    const auto raw = raw_hashes.find(&root);
+    if (raw == raw_hashes.end() || !raw->second)
+        return 0;
+
+    SipHash hash;
+    hash.update(raw->second);
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(node->step.get()))
+        {
+            const auto & join_operator = join->getJoinOperator();
+            hash.update(static_cast<UInt8>(join_operator.kind));
+            hash.update(static_cast<UInt8>(join_operator.strictness));
+            hash.update(static_cast<UInt8>(join_operator.locality));
+            hash.update(static_cast<UInt8>(join_operator.set_operation));
+            hash.update(join_operator.expression.size());
+            for (const auto & condition : join_operator.expression)
+                condition.getNode()->updateHash(hash);
+            hash.update(join_operator.residual_filter.size());
+            for (const auto & condition : join_operator.residual_filter)
+                condition.getNode()->updateHash(hash);
+        }
+        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+        {
+            hash.update(filter->getFilterColumnName());
+            filter->getExpression().updateHash(hash);
+        }
+        else if (const auto * merge = typeid_cast<const ReadFromMerge *>(node->step.get()))
+        {
+            for (const auto & pushed_down_filter : merge->getPushedDownFilters())
+            {
+                hash.update(pushed_down_filter.column_name);
+                pushed_down_filter.actions.updateHash(hash);
+            }
+        }
+        else if (const auto * local_replica = typeid_cast<const ReadFromLocalParallelReplicaStep *>(node->step.get()))
+        {
+            if (const auto * plan = local_replica->getQueryPlan(); plan && plan->isInitialized())
+                hash.update(calculateJoinTreeQueryKeyImpl(*plan->getRootNode()));
+        }
+        for (auto child = node->children.rbegin(); child != node->children.rend(); ++child)
+            stack.push_back(*child);
+    }
+    return hash.get64();
+}
+
+UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree)
+{
+    try
+    {
+        return calculateJoinTreeQueryKeyImpl(join_tree);
+    }
+    catch (...)
+    {
+        /// Like the aggregation keys below: a step that cannot be hashed costs the key, never the query.
+        LOG_TRACE(
+            getLogger("QueryPlanOptimizations"),
+            "Skipping the join tree key of hash table sizes: {}",
+            getCurrentExceptionMessage(/*with_stacktrace=*/false));
+        return 0;
+    }
 }
 
 /// A capped step keeps fewer groups, and so does every aggregation above it: all caps in the subtree are part of the key.

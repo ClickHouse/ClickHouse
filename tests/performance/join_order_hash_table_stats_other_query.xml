@@ -1,0 +1,25 @@
+<!-- The first subquery joins `jo_other_tiny`, whose runtime filter reduces the build of `jo_other_dim` to 100 rows. The
+     second is another query over `jo_other_dim` in which no runtime filter reduces it, so it must not plan with that
+     reduced size and build all of `jo_other_dim`; and the reduced build must not reserve its hash table for all of it. -->
+<test>
+    <create_query>CREATE TABLE jo_other_fact (k UInt64, a UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE jo_other_dim (k UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE jo_other_tiny (k UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO jo_other_fact SELECT number, number % 10 FROM numbers(20000000)</fill_query>
+    <fill_query>INSERT INTO jo_other_dim SELECT number * 2, 100 FROM numbers(5000000)</fill_query>
+    <fill_query>INSERT INTO jo_other_tiny SELECT number * 1000 FROM numbers(100)</fill_query>
+
+    <query>
+        SELECT
+            (SELECT count() FROM jo_other_fact AS fact JOIN jo_other_dim AS dim ON fact.k = dim.k
+                JOIN jo_other_tiny AS tiny ON fact.k = tiny.k WHERE fact.a != dim.b),
+            (SELECT count() FROM jo_other_fact AS fact JOIN jo_other_dim AS dim ON fact.k = dim.k
+                WHERE fact.a != dim.b AND fact.a = 3)
+        FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS jo_other_fact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jo_other_dim</drop_query>
+    <drop_query>DROP TABLE IF EXISTS jo_other_tiny</drop_query>
+</test>

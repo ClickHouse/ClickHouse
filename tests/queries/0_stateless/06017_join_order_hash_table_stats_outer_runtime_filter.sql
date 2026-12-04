@@ -1,7 +1,8 @@
 -- Random settings limits: materialize_statistics_on_insert=(1, 1)
--- `b` is the build side of `a JOIN b`, and the runtime filter of the join with `c` reduces its 250 rows. After a run
--- with runtime filters, a plan without them must not take that reduced count as the size of `b`; a plan with them
--- still reads it, but a plan in which no runtime filter reduces `b` does not choose the layout of its hash table by it.
+-- `b` is the build side of `a JOIN b`, and the runtime filter of the join with `c` reduces its 250 rows. That reduced
+-- size is kept for this query only: a plan without runtime filters and another query do not read it, and a plan of this
+-- query in which no runtime filter reduces `b` does not choose the layout of its hash table by it. A build of this query
+-- that no runtime filter reduces drops it, and a reduced build does not reserve its hash table by an unreduced size.
 
 SET enable_parallel_replicas = 0;
 SET explain_query_plan_default = 'legacy';
@@ -19,6 +20,7 @@ DROP TABLE IF EXISTS t_rf_a;
 DROP TABLE IF EXISTS t_rf_b;
 DROP TABLE IF EXISTS t_rf_c;
 DROP TABLE IF EXISTS t_rf_m;
+DROP TABLE IF EXISTS t_rf_bd;
 
 CREATE TABLE t_rf_a (k1 UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE t_rf_b (k1 UInt64, k2 UInt64, v UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
@@ -43,6 +45,12 @@ SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
 
+SELECT 'another query, in which no runtime filter reduces b: no size of b';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 LEFT JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
 -- Through `LEFT JOIN c` no runtime filter reduces `b`. Each join builds on one thread with one `FillingRightJoinSide`,
 -- so more than 2 means that `b` builds on several, as its 250 rows need with this threshold.
 SELECT 'with runtime filters, b not reduced in this plan: its layout not chosen by the reduced size';
@@ -51,6 +59,40 @@ SELECT countIf(explain LIKE '%FillingRightJoinSide%') > 2
 FROM (EXPLAIN PIPELINE
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 LEFT JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
     SETTINGS hash_join_layout = 'auto', parallel_hash_join_threshold = 220, max_threads = 4);
+
+-- With this probe limit no runtime filter is added, so nothing reduces `b`, and the plan reads the size of this query.
+SELECT 'this query, b not reduced in this plan: its layout not chosen by the reduced size';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%FillingRightJoinSide%') > 2
+FROM (EXPLAIN PIPELINE
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS join_runtime_filter_min_probe_rows = 1000000000, hash_join_layout = 'auto', parallel_hash_join_threshold = 220,
+        max_threads = 4);
+
+SELECT count() FROM (EXPLAIN PLAN
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS join_runtime_filter_min_probe_rows = 1000000000) FORMAT Null;
+SELECT count() FROM (EXPLAIN ESTIMATE
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS join_runtime_filter_min_probe_rows = 1000000000) FORMAT Null;
+
+SELECT 'after plans that did not run: still the reduced size of b';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
+-- This run builds all of `b` and drops the reduced size, then a run in which the runtime filter reduces `b` again.
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS join_runtime_filter_min_probe_rows = 1000000000 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250
+SETTINGS hash_join_layout = 'parallel', max_threads = 4, log_comment = '06017_q1_after_full' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'a reduced build of b after a build of all of b: its hash table not reserved for all of b';
+SELECT count() > 0, argMax(ProfileEvents['HashJoinPreallocatedElementsInHashTables'], event_time_microseconds) < 100
+FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06017_q1_after_full' AND type = 'QueryFinish';
 
 SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 0;
@@ -97,6 +139,47 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_m AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
     SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
 
+-- A different constant in a filter that push-down moves into the `Merge` read makes another query.
+SELECT 'b read through Merge, another filter on b: no reduced size of b';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_m AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 499 AND b.k1 >= 250
+    SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+
+-- `bd` has one key, so its hash table has one entry whether the runtime filter of the join with `c` passes 125 of its
+-- 500 rows or no runtime filter reduces it. `w = 1999 - v`, so the statistics overestimate the filter on `bd`.
+CREATE TABLE t_rf_bd (k1 UInt64, k2 UInt64, v UInt64, w UInt64) ENGINE = MergeTree ORDER BY k1
+SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_rf_bd SELECT 300, number % 20, number, 1999 - number FROM numbers(2000);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500
+SETTINGS join_runtime_filter_min_probe_rows = 1000000000 FORMAT Null;
+
+SELECT 'after a build of all of bd with as many keys: the size of all of bd';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%bd[cache~500]%') > 0, countIf(explain LIKE '%bd[cache~%' AND explain NOT LIKE '%bd[cache~500]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+    WHERE bd.v < 1000 AND bd.w < 1500);
+
+-- `auto` builds with a hash join that switches to a merge join above `max_bytes_in_join`; `hash` keeps this query's sizes.
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500 FORMAT Null;
+SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+WHERE bd.v < 1000 AND bd.w < 1500
+SETTINGS join_runtime_filter_min_probe_rows = 1000000000, join_algorithm = 'auto,hash', max_bytes_in_join = 1 FORMAT Null;
+
+SELECT 'after a build of all of bd that switched to a merge join: the size of all of bd';
+SELECT countIf(explain LIKE '%bd[cache~500]%') > 0, countIf(explain LIKE '%bd[cache~%' AND explain NOT LIKE '%bd[cache~500]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_bd AS bd ON a.k1 = bd.k1 JOIN t_rf_c AS c ON bd.k2 = c.k2
+    WHERE bd.v < 1000 AND bd.w < 1500);
+
+DROP TABLE t_rf_bd;
 DROP TABLE t_rf_m;
 DROP TABLE t_rf_a;
 DROP TABLE t_rf_b;
