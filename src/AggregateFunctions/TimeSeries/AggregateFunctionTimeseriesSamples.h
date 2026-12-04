@@ -373,7 +373,9 @@ private:
                 sortSamples(buf.data() + start_pos, buf.data() + buf.size());
                 inplaceMergeWithTempBuffer(buf.begin(), buf.begin() + start_pos, buf.end(), merge_buffer, lessByTimestamp);
             }
-            deduplicateSorted(buf);
+            /// A tail folded into the prefix entirely leaves nothing to deduplicate.
+            if (buf.size() != start_pos)
+                deduplicateSorted(buf);
             return;
         }
         sortTail(buf.data() + start_pos, buf.size() - start_pos, merge_buffer);
@@ -484,10 +486,61 @@ private:
         }
         bounds.push_back(buf.size());
 
+        /// Samples that repeat timestamps of the prefix are folded into it rather than merged and deduplicated.
+        buf.resize(foldRunsIntoPrefix(buf.data(), bounds));
+        if (buf.size() == unsorted_begin)
+            return true;
+
         Buffer tmp;
         mergeRuns(buf.data(), bounds.data(), bounds.size() - 1, tmp);
         gallopMerge(buf.data(), buf.data() + unsorted_begin, buf.data() + buf.size(), tmp);
         return true;
+    }
+
+    /// Folds the samples of the tail runs `[bounds[i], bounds[i + 1])` that repeat a timestamp of the sorted prefix `[0, bounds[0])` into it, moves the
+    /// other samples together and drops the emptied runs; returns the new end. Only a run that starts with such a timestamp (a series sent again) is folded.
+    static size_t foldRunsIntoPrefix(Sample * data, absl::InlinedVector<size_t, 16> & bounds)
+    {
+        Sample * const prefix_end = data + bounds[0];
+        size_t out = bounds[0];
+        size_t kept_runs = 0;
+        for (size_t run = 0; run + 1 < bounds.size(); ++run)
+        {
+            const size_t begin = bounds[run];
+            const size_t end = bounds[run + 1];
+            const size_t run_out = out;
+            const TimestampType first_timestamp = data[begin].first;
+            Sample * match = prefix_end;
+            if (data != prefix_end && data->first <= first_timestamp && first_timestamp <= prefix_end[-1].first)
+                match = std::lower_bound(data, prefix_end, data[begin], lessByTimestamp);
+            if (match == prefix_end || match->first != first_timestamp)
+            {
+                if (out != begin)
+                    std::copy(data + begin, data + end, data + out);
+                out += end - begin;
+            }
+            else
+            {
+                for (size_t i = begin; i < end; ++i)
+                {
+                    const Sample sample = data[i];
+                    if (match != prefix_end && match->first < sample.first)
+                        match = gallop(match, prefix_end, [&](const Sample & prefix_sample) { return prefix_sample.first < sample.first; });
+                    if (match != prefix_end && match->first == sample.first)
+                    {
+                        match->second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(match->second, sample.second);
+                        ++match;
+                    }
+                    else
+                        data[out++] = sample;
+                }
+            }
+            if (out != run_out)
+                bounds[kept_runs++] = run_out;
+        }
+        bounds.resize(kept_runs);
+        bounds.push_back(out);
+        return out;
     }
 
     /// Merges the `count` adjacent sorted runs starting at `bounds[0..count)`, the last one ending at `bounds[count]`.
