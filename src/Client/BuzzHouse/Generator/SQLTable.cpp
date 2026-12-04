@@ -1663,10 +1663,7 @@ bool StatementGenerator::generateEngineDetails(
                   tt->setName(te);
                   /// For the sharding key
                   b.subengine = tt->engine;
-                  if (b.isBufferEngine() || b.isDistributedEngine())
-                  {
-                      b.target_table = tt->getBaseName(false);
-                  }
+                  b.target_table = tt->getBaseName(false);
               }},
              {dist_view,
               [&]
@@ -1675,10 +1672,7 @@ bool StatementGenerator::generateEngineDetails(
 
                   v.setName(te);
                   b.subengine = v.engine;
-                  if (b.isBufferEngine() || b.isDistributedEngine())
-                  {
-                      b.target_table = v.getBaseName(false);
-                  }
+                  b.target_table = v.getBaseName(false);
               }},
              {dist_dictionary,
               [&]
