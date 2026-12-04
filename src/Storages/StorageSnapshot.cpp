@@ -259,6 +259,9 @@ static bool isSameSubstream(const ISerialization::Substream & lhs, const ISerial
         && lhs.object_path_name == rhs.object_path_name && lhs.bucket == rhs.bucket;
 }
 
+/// A rewrite descends into the column it started from, so that column's substream path must be a proper
+/// prefix of the rewritten subcolumn's: inside ``Tuple(`j.m` Map(..), j JSON(m Map(..)))`` the element and
+/// the JSON path both answer to `c.j.m` and only the paths differ. A non-subcolumn sits at the root.
 bool subcolumnDescendsFromColumn(
     const StorageSnapshotPtr & storage_snapshot,
     const String & source_column_name,

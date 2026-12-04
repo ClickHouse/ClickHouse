@@ -223,19 +223,17 @@ public:
     /// Can be used only if canRemoveUnusedColumns returns true, for a step with children.
     [[nodiscard]] virtual UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/) const;
 
-    /// column name -> names of its subcolumns: the columns <column>.<subcolumn> may take the place of the column
-    /// a column that is not in the map stays whole
+    /// column -> subcolumns that may replace it as <column>.<subcolumn>, a column not listed stays whole
     using ColumnsToSubcolumns = MapWithMemoryTracking<String, NameOrderedSet>;
 
-    /// what the step accepts of each child, one entry per child, when the step above accepts `needed` of its output
+    /// per child: what this step can take as subcolumns, if the step above takes needed from it
     [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const
     {
         return VectorWithMemoryTracking<ColumnsToSubcolumns>(input_headers.size());
     }
 
-    /// `replaced` is what each child did replace in its output, of what the step accepted
-    /// returns what the step did replace in its own output, of `needed`
-    /// by default, what its child replaced: the output header is the input header
+    /// replaced is what each child really replaced, returns what this step replaced in its own output
+    /// by default passes on the only child's answer, for steps that keep the header as is
     virtual ColumnsToSubcolumns
     replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & replaced);
 
@@ -266,8 +264,7 @@ protected:
     static bool alignInputsWithPrunedChild(
         ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
 
-    /// getNeededSubcolumns and replaceColumnsWithSubcolumns of a step with one expression
-    /// an input is needed as subcolumns when only getSubcolumn and outputs needed so read it
+    /// the two methods above for a step with one dag, an input goes as subcolumns if only getSubcolumn reads it
     static ColumnsToSubcolumns
     getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed);
     static ColumnsToSubcolumns

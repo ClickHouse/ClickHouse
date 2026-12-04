@@ -7805,22 +7805,22 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
         if (query_info.row_level_filter && is_input_of(query_info.row_level_filter->actions, column))
             return false;
 
-        /// where the reader converts or changes the column, a direct read of its subcolumn may differ
+        /// a pending mutation or a type change can make a direct subcolumn read differ
         if (!canReadColumnsAhead({column}, getParts()))
             return false;
 
         const auto & type = output_header->getByName(column).type;
         return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
         {
-            /// the name has to be this subcolumn of this column: another column or another element may answer to it
-            /// a filter of the read may read the subcolumn already, and not return it
+            /// the name must really be this column's subcolumn, a sibling column can answer to it too
+            /// and prewhere may already read it without returning it
             const auto subcolumn_name = Nested::concatenateName(column, subcolumn);
             return tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, type->getSubcolumnType(subcolumn))
                 && (!std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name));
         });
     };
 
-    /// a column is read once: the read may return the subcolumn already, or another needed column may have it
+    /// read each name once, two columns can ask for the same subcolumn
     NameSet read(all_column_names.begin(), all_column_names.end());
     ColumnsToSubcolumns replaced;
     Names column_names;

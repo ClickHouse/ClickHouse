@@ -149,8 +149,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
 
-    /// an output with the name of the subcolumn has to be the input with the name of the subcolumn:
-    /// the child takes a column of that name for the subcolumn when it replaces the column
+    /// an output already named like the subcolumn must be that subcolumn, the child will treat it as one
     const auto is_subcolumn_or_absent = [&](const ActionsDAG::Node & output, const String & subcolumn)
     {
         const auto name = Nested::concatenateName(output.result_name, subcolumn);
@@ -193,8 +192,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
         if (node->type == ActionsDAG::ActionType::INPUT && !needed_whole.contains(node))
             result.emplace(node->result_name, names);
 
-    /// the names must tell the columns apart, and a column with the name of the subcolumn must stay where it is:
-    /// read by the expression if the column is, passing by it if the column does
+    /// names must be unique, and a column already named like the subcolumn must be read or pass by together with ours
     const auto count = [&](const String & name) { return std::ranges::count(input_header, name, &ColumnWithTypeAndName::name); };
     std::erase_if(result, [&](const auto & column)
     {
@@ -209,7 +207,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
         });
     });
 
-    /// a column that is taken for the subcolumn of another one stays whole
+    /// a column reused as another one's subcolumn stays whole
     for (const auto & [name, names] : ColumnsToSubcolumns(result))
         for (const auto & subcolumn : names)
             result.erase(Nested::concatenateName(name, subcolumn));
@@ -223,7 +221,7 @@ IQueryPlanStep::readSubcolumnsOfInputs(ActionsDAG & dag, const ColumnsToSubcolum
     if (replaced.empty())
         return {};
 
-    /// a column that passes by the expression is replaced in its output as it is in its input
+    /// columns that pass by come out replaced the same way
     auto result = replaced;
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
@@ -265,7 +263,7 @@ IQueryPlanStep::readSubcolumnsOfInputs(ActionsDAG & dag, const ColumnsToSubcolum
             continue;
         }
 
-        /// getSubcolumnsNeededOfInputs asked for the input, so the output is one of the needed
+        /// we asked for this input ourselves, so the output is in needed
         const auto & subcolumns = result.emplace(output->result_name, needed.at(output->result_name)).first->second;
         for (const auto & subcolumn : subcolumns)
         {

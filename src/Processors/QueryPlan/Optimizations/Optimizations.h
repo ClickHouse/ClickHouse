@@ -250,8 +250,7 @@ enum class RemoveUnusedColumnsMode : uint8_t
 /// Returns the number of layers below `root` that changed, counting `root` as the first, or 0 when nothing did.
 size_t removeUnusedColumns(QueryPlan::Node & root, RemoveUnusedColumnsMode mode);
 
-/// Reads the subcolumns of a column in place of the column where the plan uses nothing else of it,
-/// such as `t.a` of a subquery that returns `t`. Returns whether anything changed.
+/// reads t.a instead of t when the plan only uses t.a of a subquery's t, returns true if the plan changed
 bool removeUnusedSubcolumns(QueryPlan::Node & root);
 
 /// The local mode as a local optimization. Not in `getOptimizations`: it runs only after the global mode, which
