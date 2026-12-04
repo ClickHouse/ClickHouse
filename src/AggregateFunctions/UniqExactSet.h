@@ -2,16 +2,12 @@
 
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/HashTable/HashSet.h>
-#include <Common/PODArray.h>
 #include <Common/ThreadPool.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <base/getL2CacheSize.h>
-
-#include <array>
 #include <atomic>
 #include <memory>
 #include <utility>
@@ -55,14 +51,6 @@ class UniqExactSet
 public:
     using value_type = typename SingleLevelSet::value_type;
 
-    /// Estimates buffer bytes per distinct value at the maximum load of a single-level set. This
-    /// excludes fixed state storage and the spare capacity immediately after a buffer grows.
-    static size_t getEstimatedBytesPerValue()
-    {
-        const typename SingleLevelSet::grower_type grower;
-        return sizeof(typename SingleLevelSet::cell_type) * grower.bufSize() / grower.maxFill();
-    }
-
     template <typename Arg, SetLevelHint hint>
     auto ALWAYS_INLINE insert(Arg && arg)
     {
@@ -89,181 +77,62 @@ public:
         }
     }
 
-    /// Batch-inserts a run of keys.
-    ///
-    /// Once the set spills out of L2 the inserts become cache-miss bound and mutually independent, so
-    /// while inserting the current key we software-prefetch the destination cell of a look-ahead key,
-    template <SetLevelHint hint>
-    void ALWAYS_INLINE insertMany(const value_type * values, size_t n)
+    /// In merge, if one of the lhs and rhs is twolevelset and the other is singlelevelset, then the singlelevelset will need to convertToTwoLevel().
+    /// It's not in parallel and will cost extra large time if the thread_num is large.
+    /// This method will convert all the SingleLevelSet to TwoLevelSet in parallel if the hashsets are not all singlelevel or not all twolevel.
+    static void parallelizeMergePrepare(const VectorWithMemoryTracking<UniqExactSet *> & data_vec, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
     {
-        if constexpr (hint == SetLevelHint::twoLevel)
+        UInt64 single_level_set_num = 0;
+        UInt64 all_single_hash_size = 0;
+
+        for (auto ele : data_vec)
         {
-            insertManyIntoSet(asTwoLevel(), values, n, /*prefetch=*/ true);
+            if (ele->isSingleLevel())
+                single_level_set_num ++;
         }
-        else if constexpr (hint == SetLevelHint::singleLevel)
+
+        if (single_level_set_num == data_vec.size())
         {
-            auto & set = asSingleLevel();
-            insertManyIntoSet(set, values, n, set.getBufferSizeInBytes() > getL2CacheSize());
+            for (auto ele : data_vec)
+                all_single_hash_size += ele->size();
         }
-        else
+
+        /// If all the hashtables are mixed by singleLevel and twoLevel, or all singleLevel (larger than 6000 for average value), they could be converted into
+        /// twoLevel hashtables in parallel and then merge together. please refer to the following PR for more details.
+        /// https://github.com/ClickHouse/ClickHouse/pull/50748
+        /// https://github.com/ClickHouse/ClickHouse/pull/52973
+        if ((single_level_set_num > 0 && single_level_set_num < data_vec.size()) || ((all_single_hash_size/data_vec.size()) > 6000))
         {
-            if (isTwoLevel())
+            try
             {
-                insertManyIntoSet(asTwoLevel(), values, n, /*prefetch=*/ true);
-            }
-            else
-            {
-                auto & set = asSingleLevel();
-                insertManyIntoSet(set, values, n, set.getBufferSizeInBytes() > getL2CacheSize());
-
-                if (worthConvertingToTwoLevel(set.size()))
-                    convertToTwoLevel();
-            }
-        }
-    }
-
-    /// Prepares `places` for a parallel merge into the first one. If the sets have mixed levels or more than 6000 values on average
-    /// (#50748, #52973) and the merged set will be two-level, the destination is converted on the pool; the sources stay as they are.
-    /// A lone set with more than 6000 values is converted too: it can be a state kept for later merges.
-    template <typename Places, typename Accessor>
-    static void parallelizeMergePrepare(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
-    {
-        if (places.empty())
-            return;
-
-        auto * first = accessor(places[0]);
-        if (!first->isSingleLevel())
-            return;
-
-        if (places.size() == 1)
-        {
-            if (first->size() > 6000 && !is_cancelled.load(std::memory_order_seq_cst))
-                first->convertToTwoLevel();
-            return;
-        }
-
-        size_t single_level_set_num = 0;
-        size_t total_size = 0;
-        for (size_t i = 0; i < places.size(); ++i)
-        {
-            const auto * set = accessor(places[i]);
-            if (set->isSingleLevel())
-                ++single_level_set_num;
-            total_size += set->size();
-        }
-
-        const bool mixed_levels = single_level_set_num < places.size();
-        if ((mixed_levels || total_size / places.size() > 6000) && worthConvertingToTwoLevel(total_size))
-            parallelizeMergeMultiScattered(std::array{first}, [](UniqExactSet * set) { return set; }, thread_pool, is_cancelled);
-    }
-
-    /// Batch merge multiple UniqExactSet into the first one in parallel.
-    /// Each thread processes one bucket at a time across all hash tables,
-    /// reducing thread pool overhead from O(N) to O(1) compared to pairwise merge.
-    /// Accepts a container of places and an accessor that returns `UniqExactSet *` for each element.
-    template <typename Places, typename Accessor>
-    static void parallelizeMergeMulti(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
-    {
-        if (places.size() <= 1)
-            return;
-
-        auto * first = accessor(places[0]);
-
-        /// An empty destination adopts a large source by pointer in `merge`, without copying it.
-        if (places.size() == 2 && first->size() == 0)
-        {
-            first->merge(*accessor(places[1]), &thread_pool, &is_cancelled);
-            return;
-        }
-
-        /// If not all are two-level, fall back to pairwise merge with thread pool.
-        bool all_two_level = true;
-        for (size_t i = 0; i < places.size(); ++i)
-        {
-            if (!accessor(places[i])->isTwoLevel())
-            {
-                all_two_level = false;
-                break;
-            }
-        }
-
-        if (!all_two_level)
-        {
-            size_t total_size = 0;
-            for (size_t i = 0; i < places.size(); ++i)
-                total_size += accessor(places[i])->size();
-
-            /// The scattered merge costs an extra pass over the keys of the single-level sets, which only pays off
-            /// if other threads of the pool help. When the pool is already busy (e.g. many groups of similar size
-            /// are merged concurrently, each one by its own thread), merge serially instead, unless the destination is two-level
-            /// (e.g. converted by `parallelizeMergePrepare`).
-            /// `active` counts the running and the queued jobs; the check is racy, but it is only a heuristic.
-            if (worthConvertingToTwoLevel(total_size) && (first->isTwoLevel() || thread_pool.active() < thread_pool.getMaxThreads()))
-            {
-                parallelizeMergeMultiScattered(places, accessor, thread_pool, is_cancelled);
-                return;
-            }
-
-            for (size_t j = 1; j < places.size(); ++j)
-            {
-                if (is_cancelled.load(std::memory_order_seq_cst))
-                    return;
-                first->merge(*accessor(places[j]), &thread_pool, &is_cancelled);
-            }
-            return;
-        }
-
-        /// All sets are two-level, perform parallel bucket-wise merge.
-        auto & first_two_level = first->asTwoLevelChecked();
-        constexpr size_t NUM_BUCKETS = TwoLevelSet::NUM_BUCKETS;
-
-        /// Pre-fetch all two-level set pointers to avoid concurrent access to getTwoLevelSet().
-        VectorWithMemoryTracking<TwoLevelSet *> two_level_ptrs;
-        two_level_ptrs.reserve(places.size());
-        for (size_t i = 0; i < places.size(); ++i)
-            two_level_ptrs.emplace_back(&accessor(places[i])->asTwoLevelChecked());
-
-        ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_MERGER);
-        try
-        {
-            auto next_bucket_to_merge = std::make_shared<std::atomic_uint32_t>(0);
-
-            auto thread_func = [&two_level_ptrs, &first_two_level, next_bucket_to_merge, &is_cancelled]()
-            {
-                while (true)
+                auto data_vec_atomic_index = std::make_shared<std::atomic_uint32_t>(0);
+                auto thread_func = [data_vec, data_vec_atomic_index, &is_cancelled, thread_group = getCurrentThreadGroup()]()
                 {
-                    if (is_cancelled.load(std::memory_order_seq_cst))
-                        return;
+                    ThreadGroupSwitcher switcher(thread_group, ThreadName::UNIQ_EXACT_CONVERT);
 
-                    const auto bucket = next_bucket_to_merge->fetch_add(1);
-                    if (bucket >= NUM_BUCKETS)
-                        return;
-
-                    for (size_t j = 1; j < two_level_ptrs.size(); ++j)
+                    while (true)
                     {
                         if (is_cancelled.load(std::memory_order_seq_cst))
                             return;
 
-                        first_two_level.impls[bucket].merge(two_level_ptrs[j]->impls[bucket]);
+                        const auto i = data_vec_atomic_index->fetch_add(1);
+                        if (i >= data_vec.size())
+                            return;
+                        if (data_vec[i]->isSingleLevel())
+                            data_vec[i]->convertToTwoLevel();
                     }
-                }
-            };
+                };
+                for (size_t i = 0; i < std::min<size_t>(thread_pool.getMaxThreads(), single_level_set_num); ++i)
+                    thread_pool.scheduleOrThrowOnError(thread_func);
 
-            /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
-            const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool.getMaxThreads(), NUM_BUCKETS);
-            runner.reserve(max_threads_to_enqueue);
-            for (size_t i = 1; i < max_threads_to_enqueue
-                 && next_bucket_to_merge->load(std::memory_order_relaxed) < NUM_BUCKETS; ++i)
-                runner.enqueueAndKeepTrack(thread_func, Priority{});
-
-            thread_func();
+                thread_pool.wait();
+            }
+            catch (...)
+            {
+                thread_pool.wait();
+                throw;
+            }
         }
-        catch (...)
-        {
-            is_cancelled.store(true);
-            throw;
-        }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
     }
 
     auto merge(const UniqExactSet & other, ThreadPool * thread_pool = nullptr, std::atomic<bool> * is_cancelled = nullptr)
@@ -321,10 +190,7 @@ public:
                         }
                     };
 
-                    const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS);
-                    runner.reserve(max_threads_to_enqueue);
-                    for (size_t i = 0; i < max_threads_to_enqueue
-                         && next_bucket_to_merge->load(std::memory_order_relaxed) < rhs.NUM_BUCKETS; ++i)
+                    for (size_t i = 0; i < std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS); ++i)
                         runner.enqueueAndKeepTrack(thread_func, Priority{});
                 }
                 catch (...)
@@ -377,14 +243,14 @@ public:
             asTwoLevel().writeAsSingleLevel(out);
     }
 
-    [[nodiscard]] size_t size() const { return isSingleLevel() ? asSingleLevel().size() : asTwoLevel().size(); }
+    size_t size() const { return isSingleLevel() ? asSingleLevel().size() : asTwoLevel().size(); }
 
     /// Hand out the two-level pointee for reading or merging. It is `const` and may run concurrently for the same
     /// source (ROLLUP/CUBE/GROUPING SETS merge one state into several destinations at once), so it must not mutate the
     /// buckets. Marking the pointee shared before it escapes lets `doDeepCopyIfNeeded` fork before any later in-place
     /// mutation, keeping the shared instance read-only. A freshly built pointee is solely owned by the caller, so it
     /// stays unshared and mutable in place.
-    [[nodiscard]] std::shared_ptr<SharedTwoLevelSet> getTwoLevelSet() const
+    std::shared_ptr<SharedTwoLevelSet> getTwoLevelSet() const
     {
         if (two_level_set)
         {
@@ -396,23 +262,6 @@ public:
 
     static bool worthConvertingToTwoLevel(size_t size) { return size > 100'000; }
 
-    /// Whether merging `other` into this set is heavy enough to be worth handing over to a thread pool
-    /// (via `parallelizeMergeMulti`) instead of merging serially in place.
-    /// A two-level set is always past the threshold: it converted at `worthConvertingToTwoLevel` size.
-    /// Both `size()` calls are O(1) here since they are only reached when the set is single-level.
-    [[nodiscard]] bool worthMergingInParallel(const UniqExactSet & other) const
-    {
-        /// An empty destination adopts a two-level source by pointer in `merge` (or fills from a small
-        /// single-level one), which is cheaper than any parallel merge.
-        if (isSingleLevel() && size() == 0)
-            return false;
-        /// An empty source (e.g. `uniqExactIf` where the predicate never matched, or all-`NULL` input under the
-        /// `Nullable` adapter) makes `merge` a no-op; deferring it would only add the overhead of a parallel merge.
-        if (other.isSingleLevel() && other.size() == 0)
-            return false;
-        return isTwoLevel() || other.isTwoLevel() || worthConvertingToTwoLevel(size() + other.size());
-    }
-
     void convertToTwoLevel()
     {
         /// Already two-level: rebuilding from the cleared single-level set would drop the data.
@@ -422,200 +271,12 @@ public:
         single_level_set.clear();
     }
 
-    [[nodiscard]] bool isSingleLevel() const { return !two_level_set; }
-    [[nodiscard]] bool isTwoLevel() const { return !!two_level_set; }
+    bool isSingleLevel() const { return !two_level_set; }
+    bool isTwoLevel() const { return !!two_level_set; }
 
 private:
-    static constexpr size_t insert_prefetch_look_ahead = 16;
-
-    /// The keys of a single-level set grouped by the bucket of the two-level set they belong to:
-    /// the keys of bucket `b` are `keys[offsets[b]] .. keys[offsets[b + 1] - 1]`.
-    static_assert(TwoLevelSet::NUM_BUCKETS <= 256, "Bucket indices are stored as UInt8");
-
-    struct ScatteredSet
-    {
-        PODArray<value_type> keys;
-        std::array<size_t, TwoLevelSet::NUM_BUCKETS + 1> offsets{};
-    };
-
-    static void scatterByBucket(const SingleLevelSet & src, const TwoLevelSet & dst, ScatteredSet & res)
-    {
-        constexpr size_t NUM_BUCKETS = TwoLevelSet::NUM_BUCKETS;
-        const size_t size = src.size();
-
-        PODArray<value_type> keys(size);
-        PODArray<UInt8> buckets(size);
-        std::array<size_t, NUM_BUCKETS> counts{};
-
-        size_t i = 0;
-        for (auto it = src.begin(); it != src.end(); ++it, ++i)
-        {
-            const auto & key = it->getValue();
-            const auto bucket = TwoLevelSet::getBucketFromHash(dst.hash(key));
-            keys[i] = key;
-            buckets[i] = static_cast<UInt8>(bucket);
-            ++counts[bucket];
-        }
-        chassert(i == size);
-
-        for (size_t b = 0; b < NUM_BUCKETS; ++b)
-            res.offsets[b + 1] = res.offsets[b] + counts[b];
-
-        std::array<size_t, NUM_BUCKETS> positions{};
-        std::copy_n(res.offsets.begin(), NUM_BUCKETS, positions.begin());
-
-        res.keys.resize(size);
-        for (i = 0; i < size; ++i)
-            res.keys[positions[buckets[i]]++] = keys[i];
-    }
-
-    /// Merge the sets of `places` into the first one in parallel, when some of them are single-level.
-    /// Converting a single-level set to two-level allocates `NUM_BUCKETS` hash tables of the initial size,
-    /// which costs far more than the set itself when it is small (e.g. per-thread partial states of one
-    /// of many groups), so the single-level sets are not converted. Instead, their keys are grouped by
-    /// bucket into flat arrays in parallel, and then each bucket of the destination absorbs its share of
-    /// every source, with the buckets processed in parallel.
-    template <typename Places, typename Accessor>
-    static void parallelizeMergeMultiScattered(const Places & places, Accessor && accessor, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled)
-    {
-        constexpr size_t NUM_BUCKETS = TwoLevelSet::NUM_BUCKETS;
-        auto * first = accessor(places[0]);
-
-        /// The single-level sets to scatter. If the destination is single-level, it becomes an empty
-        /// two-level set, and its former content is scattered as one more source.
-        VectorWithMemoryTracking<const SingleLevelSet *> single_level_sources;
-        VectorWithMemoryTracking<std::shared_ptr<SharedTwoLevelSet>> two_level_sources;
-        single_level_sources.reserve(places.size());
-        two_level_sources.reserve(places.size());
-
-        if (first->isSingleLevel())
-        {
-            first->two_level_set = std::make_shared<SharedTwoLevelSet>();
-            single_level_sources.push_back(&first->single_level_set);
-        }
-
-        for (size_t i = 1; i < places.size(); ++i)
-        {
-            const auto * src = accessor(places[i]);
-            if (src->isSingleLevel())
-            {
-                if (src->size() != 0)
-                    single_level_sources.push_back(&src->asSingleLevel());
-            }
-            else
-            {
-                /// `getTwoLevelSet` marks the pointee shared, so nobody mutates it in place while we read it.
-                two_level_sources.push_back(src->getTwoLevelSet());
-            }
-        }
-
-        auto & dst = first->asTwoLevelChecked();
-        VectorWithMemoryTracking<ScatteredSet> scattered(single_level_sources.size());
-
-        {
-            ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_CONVERT);
-            try
-            {
-                auto next_source = std::make_shared<std::atomic_size_t>(0);
-                auto thread_func = [&single_level_sources, &scattered, &dst, next_source, &is_cancelled]()
-                {
-                    while (true)
-                    {
-                        if (is_cancelled.load(std::memory_order_seq_cst))
-                            return;
-
-                        const size_t i = next_source->fetch_add(1);
-                        if (i >= single_level_sources.size())
-                            return;
-
-                        scatterByBucket(*single_level_sources[i], dst, scattered[i]);
-                    }
-                };
-
-                /// The calling thread takes part in the work too: when the pool is busy (e.g. with the merges
-                /// of other groups), it does not wait idle for the jobs to be picked up. So one job less is enqueued.
-                const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), single_level_sources.size());
-                runner.reserve(num_jobs);
-                for (size_t i = 1; i < num_jobs && next_source->load(std::memory_order_relaxed) < single_level_sources.size(); ++i)
-                    runner.enqueueAndKeepTrack(thread_func, Priority{});
-
-                thread_func();
-            }
-            catch (...)
-            {
-                is_cancelled.store(true);
-                throw;
-            }
-            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
-        }
-
-        /// The former content of a single-level destination now lives in `scattered`.
-        first->single_level_set.clear();
-
-        if (is_cancelled.load(std::memory_order_seq_cst))
-            return;
-
-        ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::UNIQ_EXACT_MERGER);
-        try
-        {
-            auto next_bucket = std::make_shared<std::atomic_uint32_t>(0);
-            auto thread_func = [&two_level_sources, &scattered, &dst, next_bucket, &is_cancelled]()
-            {
-                while (true)
-                {
-                    if (is_cancelled.load(std::memory_order_seq_cst))
-                        return;
-
-                    const auto bucket = next_bucket->fetch_add(1);
-                    if (bucket >= NUM_BUCKETS)
-                        return;
-
-                    auto & dst_bucket = dst.impls[bucket];
-                    for (const auto & src : two_level_sources)
-                        dst_bucket.merge(src->set.impls[bucket]);
-
-                    for (const auto & src : scattered)
-                        for (size_t i = src.offsets[bucket]; i < src.offsets[bucket + 1]; ++i)
-                            dst_bucket.insert(src.keys[i]);
-                }
-            };
-
-            /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
-            const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), NUM_BUCKETS);
-            runner.reserve(num_jobs);
-            for (size_t i = 1; i < num_jobs && next_bucket->load(std::memory_order_relaxed) < NUM_BUCKETS; ++i)
-                runner.enqueueAndKeepTrack(thread_func, Priority{});
-
-            thread_func();
-        }
-        catch (...)
-        {
-            is_cancelled.store(true);
-            throw;
-        }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
-    }
-
-    template <typename Set>
-    static void ALWAYS_INLINE insertManyIntoSet(Set & set, const value_type * values, size_t n, bool prefetch)
-    {
-        size_t i = 0;
-
-        if (prefetch)
-        {
-            for (; i + insert_prefetch_look_ahead < n; ++i)
-            {
-                set.prefetch(values[i + insert_prefetch_look_ahead]);
-                set.insert(values[i]);
-            }
-        }
-
-        for (; i < n; ++i)
-            set.insert(values[i]);
-    }
-
     SingleLevelSet & asSingleLevel() { return single_level_set; }
-    [[nodiscard]] const SingleLevelSet & asSingleLevel() const { return single_level_set; }
+    const SingleLevelSet & asSingleLevel() const { return single_level_set; }
 
     TwoLevelSet & asTwoLevelChecked()
     {
@@ -624,7 +285,7 @@ private:
     }
 
     TwoLevelSet & asTwoLevel() { return two_level_set->set; }
-    [[nodiscard]] const TwoLevelSet & asTwoLevel() const { return two_level_set->set; }
+    const TwoLevelSet & asTwoLevel() const { return two_level_set->set; }
 
     /// Fork a private copy before mutating a pointee that may be shared (adopted by another `UniqExactSet` via the fast
     /// path in `merge`, or handed out for reading). Forks on the pointee's `is_shared` flag, not `shared_ptr::use_count()`,
