@@ -445,6 +445,9 @@ struct Reader
         /// zero when the dictionary is decoded later on the throttled data-read path instead.
         PruningMemoryReservation dictionary_reservation;
         size_t dictionary_reserved_bytes = 0;
+        /// The compressed dictionary page of `decode_dictionary_early`, charged to `Reader::early_dictionary_page_bytes`
+        /// when the `Dictionary` stage of the row group starts, and released by `clearColumnChunk`.
+        size_t early_dictionary_page_reserved_bytes = 0;
         /// All values of `dictionary` as a column of `decoded_type`; built by `getDictionaryValues`.
         ColumnPtr dictionary_values;
 
@@ -710,11 +713,13 @@ struct Reader
     /// parallel, see `SharedResourcesExt::getMemoryFractionPerReader`. Set by `ReadManager` before
     /// `prefilterAndInitRowGroups`.
     double memory_fraction_per_reader = 1.;
-    /// The budget of the dictionaries of a row group decoded early, see `ColumnChunk::decode_dictionary_early`.
+    /// The budget of the dictionaries decoded early, see `ColumnChunk::decode_dictionary_early`.
     size_t max_early_dictionary_bytes = 0;
     /// The decoded dictionaries of the columns of `decode_dictionary_early` that are held, of all row groups together,
     /// bounded by `max_early_dictionary_bytes`: several row groups may be in the `Dictionary` stage at the same time.
     std::atomic<size_t> early_dictionary_decoded_bytes {0};
+    /// The same for the compressed dictionary pages of these columns, which are held until the column chunk is cleared.
+    std::atomic<size_t> early_dictionary_page_bytes {0};
 
     /// These methods are listed in the order in which they're used, matching ReadStage order.
 

@@ -376,6 +376,23 @@ void ReadManager::finishRowGroupStage(size_t row_group_idx, ReadStage stage, Mem
                         && !column.use_dictionary_filter && !column.decode_dictionary_early;
                     if (!column.decode_dictionary_for_top_k)
                         column.top_k_dictionary_page_prefetch.reset(&diff);
+                    /// The dictionary pages decoded early were admitted by `Reader::initColumnsCache` against the budget of
+                    /// a row group, but several row groups may be in this stage at the same time, and the pages are held
+                    /// until the column chunk is cleared. So they are also charged to the budget shared by all row groups of
+                    /// the reader; a page that does not fit is not read early, as if it had not been admitted.
+                    if (column.decode_dictionary_early && column.early_dictionary_page_reserved_bytes == 0)
+                    {
+                        const auto & meta = column.meta->meta_data;
+                        const size_t page_bytes = size_t(meta.data_page_offset - meta.dictionary_page_offset);
+                        const size_t before = reader.early_dictionary_page_bytes.fetch_add(page_bytes, std::memory_order_relaxed);
+                        if (page_bytes > reader.max_early_dictionary_bytes || before > reader.max_early_dictionary_bytes - page_bytes)
+                        {
+                            reader.early_dictionary_page_bytes.fetch_sub(page_bytes, std::memory_order_relaxed);
+                            column.decode_dictionary_early = false;
+                        }
+                        else
+                            column.early_dictionary_page_reserved_bytes = page_bytes;
+                    }
                     if (column.use_dictionary_filter || column.decode_dictionary_early || column.decode_dictionary_for_top_k)
                         add_tasks.push_back(Task {
                             .stage = ReadStage::Dictionary,
@@ -1481,6 +1498,10 @@ void ReadManager::clearColumnChunk(ColumnChunk & column, MemoryUsageDiff & diff)
     column.dictionary_values.reset();
     column.dictionary_reservation.release(column.dictionary_reserved_bytes);
     column.dictionary_reserved_bytes = 0;
+    /// Same order for the compressed page of a dictionary decoded early.
+    column.dictionary_page_prefetch.reset(&diff);
+    reader.early_dictionary_page_bytes.fetch_sub(column.early_dictionary_page_reserved_bytes, std::memory_order_relaxed);
+    column.early_dictionary_page_reserved_bytes = 0;
     for (auto & page : column.data_pages)
         page.prefetch.reset(&diff);
     column.bloom_filter_header_prefetch.reset(&diff);
