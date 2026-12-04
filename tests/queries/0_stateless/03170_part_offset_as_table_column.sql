@@ -56,14 +56,14 @@ SELECT k, x, _part_offset FROM t_added_patch ORDER BY k;
 SELECT k, x FROM t_added_patch WHERE k >= 2 ORDER BY k;
 SYSTEM START MERGES t_added_patch;
 OPTIMIZE TABLE t_added_patch FINAL;
-SELECT k, x, _part_offset FROM t_added_patch ORDER BY k;
+SELECT k, x, _part_offset FROM t_added_patch ORDER BY k SETTINGS apply_patch_parts = 0;
 
 -- Lazy FINAL does not read the rows again by the values of such a column.
 CREATE TABLE t_added_final (k Nullable(UInt64), a UInt32) ENGINE = ReplacingMergeTree ORDER BY k
 SETTINGS allow_nullable_key = 1, index_granularity = 3;
 SYSTEM STOP MERGES t_added_final;
 INSERT INTO t_added_final SELECT number, number FROM numbers(100);
-INSERT INTO t_added_final SELECT number, number + 1000 FROM numbers(50, 50);
 ALTER TABLE t_added_final ADD COLUMN _part_offset UInt64 DEFAULT 0;
+INSERT INTO t_added_final (k, a) SELECT number, number + 1000 FROM numbers(50, 50);
 SELECT groupArray(a) FROM (SELECT a FROM t_added_final FINAL WHERE a IN (7, 60, 1060) ORDER BY a)
 SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0;
