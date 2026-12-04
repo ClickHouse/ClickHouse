@@ -52,6 +52,7 @@ ClickHouse 访问实体包括：
 * 即使数据库和表不存在，你也可以授予相应权限。
 * 如果某个表被删除，与该表对应的所有特权都不会被撤销。这意味着，即使你之后又创建了一个同名的新表，这些特权仍然有效。要撤销与已删除表对应的特权，你需要执行例如 `REVOKE ALL PRIVILEGES ON db.table FROM ALL` 的查询。
 * 特权没有有效期设置。
+* 访问权限的变更 (例如已撤销的特权，以及新增或修改的行策略) 不会作用于已存储在[查询缓存](/zh/concepts/features/performance/caches/query-cache#changes-of-access-rights)中的查询结果。即使运行某个查询所需的特权已被撤销，在相应的缓存条目过期或被移除之前，用户仍可能获取该查询已缓存的结果。
 
 ### 用户账户 {#user-account-management}
 

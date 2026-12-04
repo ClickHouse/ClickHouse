@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T18:26:40.405Z",
+          "updatedAt": "2026-12-04T18:49:01.349Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "es": {
-          "updatedAt": "2026-12-04T18:26:39.663Z",
+          "updatedAt": "2026-12-04T18:49:00.784Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "zh": {
-          "updatedAt": "2026-12-04T18:26:40.206Z",
+          "updatedAt": "2026-12-04T18:49:01.192Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T18:26:40.004Z",
+          "updatedAt": "2026-12-04T18:49:01.036Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "ja": {
-          "updatedAt": "2026-12-04T18:26:39.780Z",
+          "updatedAt": "2026-12-04T18:49:00.879Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "ru": {
-          "updatedAt": "2026-12-04T18:26:40.105Z",
+          "updatedAt": "2026-12-04T18:49:01.113Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "ar": {
-          "updatedAt": "2026-12-04T18:26:40.305Z",
+          "updatedAt": "2026-12-04T18:49:01.270Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         },
         "ko": {
-          "updatedAt": "2026-12-04T18:26:39.899Z",
+          "updatedAt": "2026-12-04T18:49:00.957Z",
           "fileName": "docs.json",
           "postProcessHash": "b6fb3c986ec179abce2a1cd6415600d8e37af1e20de4d156978985b3b28ba2f3"
         }
@@ -31985,47 +31985,47 @@
     },
     {
       "fileId": "a50a3fac37fb25ec9704dcc790883e0b3a1808e284fecc30eb2cb955cb9dfaf3",
-      "versionId": "89eef8eeae80ff1c761c27e5ab8ae007ed27086638945bca559554c854efb4a9",
+      "versionId": "7e5b26004d3e33b4a12499bdde4dbf9c6a1f4feace893d645f4d1c678fdd48d5",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-01T18:29:10.260Z",
+          "updatedAt": "2026-12-04T18:49:03.370Z",
           "fileName": "pt-BR/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "7bee8a38c3393d72481b860277e7d1d68d3fd601f191134767d9cff2f1b03deb"
-        },
-        "es": {
-          "updatedAt": "2026-12-01T18:29:10.278Z",
-          "fileName": "es/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "9955653954fca6d2c66447164d4583925b5e3e5fbbd202a42ae8185d27d50ccf"
+          "postProcessHash": "8b5bb93aecd27384a7f7ff43a169cf43778acd85383c0bee353634a33fc86b8d"
         },
         "ja": {
-          "updatedAt": "2026-12-01T18:29:10.281Z",
+          "updatedAt": "2026-12-04T18:49:03.373Z",
           "fileName": "ja/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "c2a1da89b2c9fb9805b27d3e55a10920982025a141ccd6d07af41b8268719c33"
-        },
-        "ko": {
-          "updatedAt": "2026-12-01T18:29:10.284Z",
-          "fileName": "ko/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "2e2960fa678ab27f188c5fe297896e71b1e600ba6b2fd3843746d5021201f4f6"
+          "postProcessHash": "b0a56b9f3da41a3f74a44f8f26d583c4d1aa6083a27744653a006385d4173e0b"
         },
         "ar": {
-          "updatedAt": "2026-12-01T18:29:10.298Z",
+          "updatedAt": "2026-12-04T18:49:03.374Z",
           "fileName": "ar/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "dd09b1b4daadd91790fdffe79dd84fa88020e41cc327e734f7429279724e053e"
-        },
-        "fr": {
-          "updatedAt": "2026-12-01T18:29:10.299Z",
-          "fileName": "fr/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "63f514328816a3d6cd88d2ab85d45e67beab494afeba97841a7e0b2bc293e917"
+          "postProcessHash": "01a612a4f5f78bdefd2924bf64c8be044045bbbdb826b8d0a53ba670e05c5a9a"
         },
         "zh": {
-          "updatedAt": "2026-12-01T18:29:10.300Z",
+          "updatedAt": "2026-12-04T18:49:03.374Z",
           "fileName": "zh/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "0363943bb0fac7ff527fcf5b5c6479ea5ede159fe7d7d40f26ffde9867b38a7d"
+          "postProcessHash": "fd94d0e6ef030db74b0c8d7b75fa9971d212a34cb91350f803142446bfc3c7e5"
         },
         "ru": {
-          "updatedAt": "2026-12-01T18:29:10.310Z",
+          "updatedAt": "2026-12-04T18:49:03.375Z",
           "fileName": "ru/concepts/features/security/access-rights.mdx",
-          "postProcessHash": "e986e836d2a94bb0f4ae69ed861868e8aca44dd0e43ab10acec8f7a2982e493f"
+          "postProcessHash": "93e0e662d25bb6b18e483b21aa2b3b6573e9b9d4f0c8e5185d77f53dc09593bd"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T18:49:03.375Z",
+          "fileName": "es/concepts/features/security/access-rights.mdx",
+          "postProcessHash": "2f9457e56d09db776ebd72ab9cccf59e8c449ae829ef76fd3394dfd03d866e03"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T18:49:03.376Z",
+          "fileName": "fr/concepts/features/security/access-rights.mdx",
+          "postProcessHash": "4bcc590ef7b4a31cd48f083e2f9c1f0bad3a35ebcac13dc2e6b951f77420db68"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T18:49:03.376Z",
+          "fileName": "ko/concepts/features/security/access-rights.mdx",
+          "postProcessHash": "50504e6bf6990252007b21bd53f24113c5990c6877381d746824bbc4bedac7bc"
         }
       },
       "fileName": "concepts/features/security/access-rights.mdx"
@@ -72826,47 +72826,47 @@
     },
     {
       "fileId": "318c223e4ebaa07418c1168d9465fe68c2c3df4f5a62cdae9cda2096ebfa1a8b",
-      "versionId": "9e67a4c95f245614b591fd630d688c98e9ffaf6306bc834a2eb7a9f47c1f685d",
+      "versionId": "6c5f938c20881997ba081ea18514ddc7100d02cd12bd4f55c5631eca786bb8fa",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-09T08:37:56.311Z",
-          "fileName": "es/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "419e8dae4232adab227462c6806aae609c4744326aa7b85deb029fa654def50c"
-        },
-        "ja": {
-          "updatedAt": "2026-10-09T08:37:56.312Z",
-          "fileName": "ja/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "ab1e71c31a131f94f7a6aca7f3bb3a37b605f3bc0efd0a7d6e305a81697d80ba"
-        },
-        "ko": {
-          "updatedAt": "2026-10-09T08:37:56.313Z",
-          "fileName": "ko/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "aa3caeb29d1793cfacab8c2588d5efa08e03846d9a885f63e3f88cdce4c811cc"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-10-09T08:37:56.313Z",
-          "fileName": "pt-BR/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "32bf5b0e09cb89b8b90c4d5551c30b96603f03f0df8672bcc7d1eeb56477cb68"
-        },
-        "ru": {
-          "updatedAt": "2026-10-09T08:37:56.314Z",
-          "fileName": "ru/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "20e7f49686a8103a3e60988bfd071127069f35d279f765d8cb27147f19288c7f"
-        },
         "zh": {
-          "updatedAt": "2026-10-09T08:37:56.315Z",
+          "updatedAt": "2026-12-04T18:49:03.377Z",
           "fileName": "zh/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "3843b3a512e94e190fc2198f83ae0b86d2112efc3a5a87d9ca7214b4dbcfe85b"
-        },
-        "ar": {
-          "updatedAt": "2026-10-09T08:37:56.316Z",
-          "fileName": "ar/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "0fb2afc8a54c70ea5d0aa7affc3a8096df28f8c9715e9d497837bd7c76814ca1"
+          "postProcessHash": "db430bf29df5be9772641f9b9fb86ef73d9a6a4996adf627b37a7dbd6972b782"
         },
         "fr": {
-          "updatedAt": "2026-10-09T08:37:56.317Z",
+          "updatedAt": "2026-12-04T18:49:03.377Z",
           "fileName": "fr/concepts/features/performance/caches/query-cache.mdx",
-          "postProcessHash": "a9a413d230d4af925f9f3b0873f016d7e12ef426ed02ae8a0dc50d8aff35d28e"
+          "postProcessHash": "3c0b552465b3469243f0e24353c1330576fcec3af0d8498fd53b29e5b674f51e"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T18:49:03.378Z",
+          "fileName": "es/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "83effc3f578a4d2a22a9c76066de0c4970af56f19709b72e43f9941dcefd7b98"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T18:49:03.378Z",
+          "fileName": "ko/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "56c86480bbef51e8ab44acda07119225b9942ce8b53fc2b887f2bed11e16b7b6"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T18:49:03.379Z",
+          "fileName": "ar/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "a0b4ffdea7aaee4829ae280939ec141547f0aa33b6432d8d7e548a86a94e91e6"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T18:49:03.379Z",
+          "fileName": "ja/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "3d058c72c461f8e3188f0586f02842c58ef62cc0d98e86c011a7c084687821bc"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T18:49:03.379Z",
+          "fileName": "pt-BR/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "ce15f0d5348117bb79a063ea8f256ad0583b234ca5d35bf31b1451206f5e31f7"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T18:49:03.380Z",
+          "fileName": "ru/concepts/features/performance/caches/query-cache.mdx",
+          "postProcessHash": "176b73a64875d384421463f32eda71634a5af2f1f5b0fb1b9db2c7b3b104deaf"
         }
       },
       "fileName": "concepts/features/performance/caches/query-cache.mdx"

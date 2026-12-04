@@ -52,6 +52,7 @@ Se você começou a usar o ClickHouse agora, considere o seguinte cenário:
 * Você pode conceder permissões para bancos de dados e tabelas mesmo que eles não existam.
 * Se uma tabela for excluída, os privilégios correspondentes a ela não são revogados. Isso significa que, mesmo que você crie uma nova tabela com o mesmo nome mais tarde, todos os privilégios continuarão válidos. Para revogar os privilégios correspondentes à tabela excluída, você precisa executar, por exemplo, a consulta `REVOKE ALL PRIVILEGES ON db.table FROM ALL`.
 * Não há configurações de validade para privilégios.
+* Alterações nos direitos de acesso, como privilégios revogados e row policies novas ou alteradas, não se aplicam aos resultados da consulta já armazenados no [cache de consultas](/pt-BR/concepts/features/performance/caches/query-cache#changes-of-access-rights). Um usuário pode receber o resultado armazenado em cache de uma consulta mesmo depois que os privilégios necessários para executá-la tiverem sido revogados, até que a entrada do cache expire ou seja removida.
 
 ### Conta de usuário {#user-account-management}
 
