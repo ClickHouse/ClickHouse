@@ -24,7 +24,9 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsUInt64 input_format_max_block_wait_ms;
     extern const SettingsUInt64 max_insert_delayed_streams_for_parallel_write;
+    extern const SettingsBool wait_for_part_commit_in_dependent_materialized_views;
 }
 
 namespace ErrorCodes
@@ -212,7 +214,22 @@ void SimpleReplicatedMergeTreeSink::consume(Chunk & chunk)
     delayed_chunk = std::make_unique<DelayedChunk>();
     delayed_chunk->partitions = std::move(partitions);
 
+    /// A streaming `INSERT` forms a block from the rows that have arrived by a timeout, and the next block can come much later:
+    /// the parts are committed at once, so the rows are visible while the query is waiting for more rows.
+    if (settings[Setting::input_format_max_block_wait_ms] != 0)
+        finishDelayedChunk();
+
+    /// The block is passed to the dependent materialized views when this method returns, and a view can read this table.
+    if (synchronously_commit_part_for_dependent_views)
+        finishDelayedChunk();
+
     ++num_blocks_processed;
+}
+
+void SimpleReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependent_views)
+{
+    synchronously_commit_part_for_dependent_views
+        = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
 void SimpleReplicatedMergeTreeSink::finalizePartitions(std::vector<Partition> & partitions)

@@ -41,6 +41,7 @@ public:
     void consume(Chunk & chunk) override;
     void onStart() override;
     void onFinish() override;
+    void setHasDependentMaterializedViews(bool has_dependent_views) override;
 
 private:
     struct Partition
@@ -72,6 +73,9 @@ private:
     /// The result of the "too many parts" check, evaluated at the construction of the sink and thrown when the sink starts.
     std::exception_ptr too_many_parts_exception;
     UInt64 num_blocks_processed = 0;
+    /// The parts of a block are added to the table before the block is passed to the dependent materialized views,
+    /// see the `wait_for_part_commit_in_dependent_materialized_views` setting.
+    bool synchronously_commit_part_for_dependent_views = false;
 
     /// The previous chunk is committed while the next chunk is being written.
     std::unique_ptr<DelayedChunk> delayed_chunk;
