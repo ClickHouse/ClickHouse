@@ -49,7 +49,6 @@ namespace Setting
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
-    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
 }
 
 namespace QueryPlanSerializationSetting
@@ -196,16 +195,22 @@ bool DistinctStep::tryScatterStreams(QueryPipelineBuilder & pipeline) const
 
 void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
+    if (skip_deduplication)
+    {
+        if (settings.set_size_limits.max_rows)
+            pipeline.addTransform(std::make_shared<DistinctLimitsCheckingTransform>(
+                pipeline.getSharedHeader(), settings.set_size_limits, pipeline.getNumStreams(), /*input_is_distinct_=*/ true));
+        return;
+    }
+
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_distinct,
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");
     const auto & query_status = build_settings.process_list_element;
-    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk
-        && (query_status->getMemoryReservation()
-            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
+    const bool scheduler_spilling = query_status && build_settings.temp_data_on_disk && query_status->getMemoryReservation();
     /// Constant keys produce at most one row and need no external storage.
-    const bool external = !pre_distinct && (external_threshold || scheduler_spilling)
+    const bool external = !pre_distinct && !external_distinct_disabled && (external_threshold || scheduler_spilling)
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
 
     if (!pre_distinct && !skip_stream_merging)
@@ -227,6 +232,10 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// The planner selects sorted final deduplication only for globally ordered, single-stream input.
     chassert(!global_limits || distinct_sort_desc.empty());
     const SizeLimits local_limits = global_limits ? SizeLimits{} : settings.set_size_limits;
+    /// After a spill, the row limit is held against estimated distinct keys; a 'throw' limit >= the `LIMIT` is never exceeded.
+    const auto & limits = settings.set_size_limits;
+    const bool estimate_rows = external && limits.max_rows
+        && (limits.overflow_mode == OverflowMode::BREAK ? !global_limits : (!limit_hint || limit_hint > limits.max_rows));
 
     /// When the stream is sorted by a prefix of the distinct columns, deduplicate by ranges of equal prefix
     /// values, hashing only the remaining columns within a range (and with no remaining columns, keeping
@@ -261,6 +270,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
             settings.temporary_files_buffer_size,
             settings.temporary_files_codec);
 
+        const auto estimated_keys = estimate_rows ? std::make_shared<std::atomic<UInt64>>(0) : nullptr;
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
@@ -278,7 +288,9 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     settings.max_block_size,
                     settings.prefer_external_sort_block_bytes,
                     preserve_input_order,
-                    shared_set_bytes);
+                    shared_set_bytes,
+                    settings.set_size_limits,
+                    estimated_keys);
             });
     }
     else
@@ -339,6 +351,8 @@ void DistinctStep::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Skip stream merging: 1\n";
     if (preserve_input_order)
         format_settings.out << prefix << "Preserve input order: 1\n";
+    if (skip_deduplication)
+        format_settings.out << prefix << "Skip deduplication: 1\n";
 }
 
 void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -352,6 +366,8 @@ void DistinctStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Skip stream merging", true);
     if (preserve_input_order)
         map.add("Preserve input order", true);
+    if (skip_deduplication)
+        map.add("Skip deduplication", true);
 }
 
 void DistinctStep::updateOutputHeader()
@@ -376,6 +392,12 @@ void DistinctStep::serialize(Serialization & ctx) const
     /// A shipped plan fragment may not contain the LIMIT the hint comes from, so it cannot be derived there again.
     if (ctx.step_version >= 2 && !ctx.for_cache_key)
         writeVarUInt(limit_hint, ctx.out);
+
+    if (ctx.step_version >= 3 && !ctx.for_cache_key)
+    {
+        writeBinary(skip_deduplication, ctx.out);
+        writeBinary(deduplicates_except_join, ctx.out);
+    }
 }
 
 QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_distinct_)
@@ -397,10 +419,22 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
     if (ctx.step_version >= 2)
         readVarUInt(limit_hint, ctx.in);
 
+    bool skip_deduplication = false;
+    bool deduplicates_except_join = false;
+    if (ctx.step_version >= 3)
+    {
+        readBinary(skip_deduplication, ctx.in);
+        readBinary(deduplicates_except_join, ctx.in);
+    }
+
     auto step = std::make_unique<DistinctStep>(
         ctx.input_headers.front(), Settings(ctx.settings), limit_hint, column_names, pre_distinct_);
     if (preserve_input_order)
         step->preserveInputOrder();
+    if (skip_deduplication)
+        step->skipDeduplication();
+    if (deduplicates_except_join)
+        step->markDeduplicatesExceptJoin();
     return step;
 }
 
@@ -426,7 +460,8 @@ void registerDistinctStep(QueryPlanStepRegistry & registry)
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT}};
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT},
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
     registry.registerStep("Distinct", DistinctStep::deserializeNormal, versions);
     registry.registerStep("PreDistinct", DistinctStep::deserializePre, versions);
 }

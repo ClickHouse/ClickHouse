@@ -33,6 +33,7 @@ public:
         const StorageID & table_id,
         const StorageInMemoryMetadata & metadata,
         bool attach,
+        bool fresh_definition,
         std::string_view primary_key_,
         const std::string & root_path_,
         UInt64 keys_limit_,
@@ -70,7 +71,6 @@ public:
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
 
-    bool supportsParallelInsert() const override { return true; }
     bool supportsDelete() const override { return true; }
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;

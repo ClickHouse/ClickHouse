@@ -29,6 +29,16 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields);
 
 ColumnMapperPtr createColumnMapper(Poco::JSON::Object::Ptr schema_object);
 
+/// nullopt unless `key` holds an integer that fits Int32.
+std::optional<Int32> tryGetInt32Value(const Poco::JSON::Object::Ptr & object, const std::string & key);
+
+/// The `field-id` of each field of a partition spec. A spec without any gets 1000, 1001, ..., the ids Iceberg assigns to it.
+std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Array::Ptr & spec_fields);
+
+/// The `initial-default` of the schema field `field` as a value of its ClickHouse type `type`, or nullopt if the field
+/// has none. Throws ICEBERG_SPECIFICATION_VIOLATION if the default is malformed.
+std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & field, const DataTypePtr & type);
+
 /**
  * Iceberg supports the following data types (see https://iceberg.apache.org/spec/#schemas-and-data-types):
  * - Primitive types:
@@ -110,6 +120,12 @@ public:
         Poco::JSON::Object::Ptr schema_ptr,
         SchemaSource source = SchemaSource::Metadata,
         bool tolerate_conflicting_manifest_schemas = false);
+    /// Registers a manifest file schema without `schema-id` and returns the id it is registered under: 0 if metadata.json binds 0
+    /// to the same fields, else a negative id derived from the fields.
+    Int32 addIcebergTableSchemaWithoutId(Poco::JSON::Object::Ptr schema_ptr);
+    /// Whether the id was made by `addIcebergTableSchemaWithoutId` for a schema that is not a schema of metadata.json.
+    /// Such an id exists only inside ClickHouse and must not be written to a file. The ids of the specification are not negative.
+    static bool isSchemaIdWithoutExternalIdentity(Int32 id) { return id < 0; }
     std::shared_ptr<NamesAndTypesList> getClickHouseTableSchemaById(Int32 id);
     std::shared_ptr<const ActionsDAG> getSchemaTransformationDagByIds(Int32 old_id, Int32 new_id);
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
@@ -131,7 +147,8 @@ public:
     /// or the legacy `schema` when there is no `schemas`.
     static void checkTableSchemas(const Poco::JSON::Object & metadata);
 
-    static ColumnNameToFieldId traverseSchema(Poco::JSON::Array::Ptr schema);
+    /// With `struct_paths`, also the paths of `ColumnMapper::getIcebergStructPath`.
+    static ColumnNameToFieldId traverseSchema(Poco::JSON::Array::Ptr schema, ColumnMapper::StructPaths * struct_paths = nullptr);
 
     /// The largest field id in `schema`, nested ids included.
     static Int64 getMaxFieldId(Poco::JSON::Array::Ptr schema);
@@ -140,18 +157,73 @@ public:
     static bool allowPrimitiveTypeConversion(const String & old_type, const String & new_type);
 
     /// Paths whose Iceberg logical type is `string` (not `binary`); both read as DataTypeString.
-    static std::unordered_set<String> collectIcebergStringPaths(Poco::JSON::Array::Ptr schema);
+    static ColumnMapper::Paths collectIcebergStringPaths(Poco::JSON::Array::Ptr schema);
 
     /// Paths whose Iceberg field is `optional` (required=false). A complex container is never
     /// Nullable in the ClickHouse type, so a writer emitting Iceberg `required` must consult this.
-    static std::unordered_set<String> collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema);
+    static ColumnMapper::Paths collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema);
 
     /// Field ids (including nested ones) whose Iceberg type is `time`.
-    static std::unordered_set<Int64> collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema);
+    static ColumnMapper::FieldIds collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema);
+
+    /// Canonical Iceberg type names of the primitive fields (including nested ones), by field id.
+    static std::unordered_map<Int64, String> collectIcebergPrimitiveTypesById(Poco::JSON::Array::Ptr schema);
+
+    /// The effective `initial-default` of the fields (including nested ones) that have one, by the paths of `traverseSchema`.
+    static ColumnMapper::IcebergInitialDefaults collectIcebergInitialDefaults(Poco::JSON::Array::Ptr schema);
 
     void registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id);
     Int32 getSchemaIdForSnapshot(Int64 snapshot_id) const;
     std::optional<Int32> tryGetSchemaIdForSnapshot(Int64 snapshot_id) const;
+    /// The data files of which snapshots were written with the legacy `schema` of a table without `schemas`.
+    /// A writer that keeps only the legacy `schema` replaces it when the schema changes, so the metadata has no earlier
+    /// version of it, and a manifest without `schema` and `schema-id` in its header does not tell the schema of its data
+    /// files either. Columns of a data file can be matched by name, so the names of the fields must not have changed
+    /// since the file was written. The metadata can tell that in two ways.
+    /// It cannot tell a rename that was committed together with a snapshot from the snapshot alone. So the legacy `schema`
+    /// is used only for Parquet and ORC files (see `ManifestFileIterator::processRow`), which are matched by field ids
+    /// when they have them. A file without field ids is then read by the names of the table's schema, which is how the
+    /// Iceberg reference reader reads such an ORC file when the table has no name mapping: a field that the file has under
+    /// another name is read as a column that the file does not have (NULL, or the default value of a required field).
+    /// The statistics and the partition values of the manifest are kept by field ids, so such a file is not skipped by
+    /// them (see `ProcessedManifestFileEntry::matched_by_unconfirmed_names`).
+    /// Only a format version 1 table can have the legacy `schema` alone, and compaction and mutations, which rewrite data
+    /// files, work on later versions, so they never read a data file with the schema that this scope gives.
+    struct LegacySchemaScope
+    {
+        Int32 schema_id = 0;
+        /// `schema.name-mapping.default` names every field as the schema does. A rename adds the new name to the mapping
+        /// or leaves it with the old one, so the names are the ones the mapping was made with, for the files of any snapshot.
+        bool of_any_snapshot = false;
+        /// Without a mapping: the snapshots that the metadata lists, if it records no change after the first of them other
+        /// than snapshots. The schema is then the one their data files were written with.
+        std::unordered_set<Int64> snapshot_ids;
+        /// `schema.name-mapping.default` names fields differently from the schema, so data files without field ids have to
+        /// be read through the mapping, which is not supported (https://github.com/ClickHouse/ClickHouse/issues/130019).
+        bool needs_name_mapping = false;
+
+        [[nodiscard]] bool covers(Int64 snapshot_id) const { return of_any_snapshot || snapshot_ids.contains(snapshot_id); }
+
+        /// A name mapping that names every field as the schema does tells that a data file without field ids has the
+        /// fields under the names of the schema: matching it by those names is matching it through the mapping, as the
+        /// Iceberg reference reader does. Without a mapping only the record of the commits tells it, which cannot tell
+        /// a rename that was committed together with a snapshot.
+        [[nodiscard]] bool namesAreConfirmedByMapping() const { return of_any_snapshot; }
+    };
+    using LegacySchemaScopePtr = std::shared_ptr<const LegacySchemaScope>;
+
+    /// The scope that a metadata.json gives to its legacy `schema`; nullptr if it has `schemas` or no `schema`.
+    /// A read takes it from the metadata.json it reads, so that every manifest of the read is read by the same rule.
+    static LegacySchemaScopePtr makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object);
+    /// The scope of the metadata.json registered last, nullptr once a registered one has `schemas`:
+    /// for the operations that work on the latest metadata.
+    LegacySchemaScopePtr getLegacySchemaScope() const;
+
+    /// Registers what metadata.json binds: the last column id, the schemas, the schema of every snapshot and the partition specs.
+    void registerMetadata(const Poco::JSON::Object::Ptr & metadata_object);
+    /// The `fields` of the partition spec with this id, nullptr if it is not registered.
+    /// Throws if two metadata versions bind the id to different specs.
+    Poco::JSON::Array::Ptr tryGetPartitionSpecFields(Int32 spec_id) const;
 
     ColumnMapperPtr getColumnMapperById(Int32 id) const;
 
@@ -163,6 +235,10 @@ private:
     mutable std::map<std::pair<Int32, std::string>, Int32> clickhouse_ids_by_source_names TSA_GUARDED_BY(mutex);
     std::optional<Int32> current_schema_id TSA_GUARDED_BY(mutex) = 0;
     std::unordered_map<Int64, Int32> schema_id_by_snapshot TSA_GUARDED_BY(mutex);
+    LegacySchemaScopePtr legacy_schema_scope TSA_GUARDED_BY(mutex);
+    bool has_metadata_with_schemas TSA_GUARDED_BY(mutex) = false;
+    std::unordered_map<Int32, Poco::JSON::Array::Ptr> partition_spec_fields_by_ids TSA_GUARDED_BY(mutex);
+    std::unordered_set<Int32> conflicting_partition_spec_ids TSA_GUARDED_BY(mutex);
     /// Schema-ids whose registered copy came from a manifest file header and has not been confirmed
     /// by an identical metadata.json copy yet. Such a copy is replaced when metadata.json binds the
     /// schema-id to a different schema, and two manifest headers disagreeing on such a schema-id is
