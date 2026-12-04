@@ -3460,7 +3460,7 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 {
     const auto settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
     return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column)
-        && !info.defaultsDependOnTheirBlock(getContext());
+        && !info.defaultsHaveStatefulFunctions(getContext());
 }
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const

@@ -151,7 +151,7 @@ bool ReadFromObjectStorageStep::canSkipDataByFilterOn(const ColumnWithTypeAndNam
         return false;
     return formatSkipsDataByStatistics(configuration->format, format_settings ? *format_settings : getFormatSettings(getContext()))
         && info.canSkipDataByStatisticsOf(column)
-        && !info.defaultsDependOnTheirBlock(getContext());
+        && !info.defaultsHaveStatefulFunctions(getContext());
 }
 
 void ReadFromObjectStorageStep::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)

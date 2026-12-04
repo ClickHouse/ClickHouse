@@ -98,6 +98,20 @@ WITH
      WHERE s.k = 77 SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof stateful default', with_pass = without_pass;
 
+-- A default over a column the query does not read is never computed by a query that succeeds, so the copy is made
+INSERT INTO FUNCTION file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64, v UInt64')
+SELECT number, number + 2, number + 1 FROM numbers(100) SETTINGS output_format_parquet_row_group_size = 10;
+SELECT 'default over unread column', countIf(explain LIKE '%ilter column:%k = 77%') FROM (EXPLAIN PLAN actions = 1
+    SELECT count() FROM src_asof AS s
+    ASOF JOIN file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64 DEFAULT v + 1, v UInt64') AS t ON s.k = t.k AND s.ts >= t.z
+    WHERE s.k = 77);
+SELECT 'default over unread column asof', count(), sum(t.z) FROM src_asof AS s
+    ASOF JOIN file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64 DEFAULT v + 1, v UInt64') AS t ON s.k = t.k AND s.ts >= t.z
+    WHERE s.k = 77;
+SELECT 'default over unread column inner', count(), sum(t.z) FROM src_asof AS s
+    INNER JOIN file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64 DEFAULT v + 1, v UInt64') AS t ON s.k = t.k
+    WHERE s.k = 77;
+
 -- Hive partition columns come from the path
 INSERT INTO FUNCTION file(currentDatabase() || '_05497_hive/key=9/data.parquet', Parquet, 'v Int64') SELECT number FROM numbers(10);
 SELECT 'hive', countIf(explain LIKE '%ilter column:%k = 9%' OR explain LIKE '%ilter column:%key = 9%') FROM (EXPLAIN PLAN actions = 1

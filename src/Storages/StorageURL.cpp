@@ -2176,7 +2176,7 @@ bool ReadFromURL::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) co
 {
     const auto settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
     return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column)
-        && !info.defaultsDependOnTheirBlock(getContext());
+        && !info.defaultsHaveStatefulFunctions(getContext());
 }
 
 void ReadFromURL::applyFilters(ActionDAGNodes added_filter_nodes)
