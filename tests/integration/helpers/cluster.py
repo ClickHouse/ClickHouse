@@ -240,6 +240,30 @@ DEFAULT_THREAD_FUZZER_SETTINGS = {
 
 DOCKER_BASE_TAG = os.environ.get("DOCKER_BASE_TAG", "latest")
 
+# The settings that `adjustSettingsForMakeDistributedPlan` turns off, set to 1, 2 or `true` (also as an XML element),
+# `serialize_query_plan` turned off, or `make_distributed_plan` set by the test itself: a test that sets one needs a
+# local plan. The same scan as `tests/clickhouse-test` does for stateless tests.
+LOCAL_PLAN_SETTINGS_RE = re.compile(
+    rb"(enable_parallel_replicas|allow_experimental_parallel_reading_from_replicas|automatic_parallel_replicas_mode"
+    rb"|correlated_subqueries_use_in_memory_buffer|compile_expressions|query_plan_direct_read_from_text_index"
+    rb"|use_concurrency_control)['\"\s=:>]*([12]\b|true\b|\$)"
+    rb"|serialize_query_plan['\"\s=:>]*(0\b|false\b)|make_distributed_plan",
+    re.IGNORECASE,
+)
+
+
+@cache
+def dir_needs_local_plan(test_dir):
+    for path in glob.glob(p.join(test_dir, "**", "*"), recursive=True):
+        # `_instances*` holds the generated configs, randomized settings among them.
+        if "/_instances" in path or not path.endswith((".py", ".xml", ".sql", ".yaml")) or not os.path.isfile(path):
+            continue
+        with open(path, "rb") as f:
+            if LOCAL_PLAN_SETTINGS_RE.search(f.read()):
+                return True
+    return False
+
+
 # ASan, MSan and TSan reports start with a `=====` banner; UBSan and CFI diagnostics reports have none.
 SANITIZER_SIGNS = ("==================", ": runtime error: ")
 # For `zgrep` (basic regex alternation).
@@ -7454,13 +7478,15 @@ class ClickHouseInstance:
                     "0_common_min_cpu_busy_time.xml", self.config_d_dir
                 )
 
-        use_distributed_plan = (
-            os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") is not None
-        )
+        # The job always sets it, to "0" outside the distributed plan job.
+        use_distributed_plan = os.environ.get("CLICKHOUSE_USE_DISTRIBUTED_PLAN") == "1"
 
         # If specific version was used there can be no such setting,
-        # so do this only if it was explicitly requested.
-        if self.tag != "latest":
+        # so do this only if it was explicitly requested. The job pins the current image by `DOCKER_BASE_TAG`.
+        if self.tag != DOCKER_BASE_TAG:
+            use_distributed_plan = False
+        # `make_distributed_plan` would turn off what the test exercises.
+        if use_distributed_plan and dir_needs_local_plan(self.cluster.base_dir):
             use_distributed_plan = False
         # Prefer specified in the test option:
         if self.use_distributed_plan is not None:
@@ -7481,6 +7507,9 @@ class ClickHouseInstance:
 
         if use_distributed_plan:
             write_embedded_config("0_common_enable_distributed_plan.xml", users_d_dir)
+            # The instance is its own worker. After `0_common_instance_config.xml`, which removes `remote_servers`,
+            # and before the configs of a test, which can configure other workers.
+            write_embedded_config("1_distributed_plan_workers.xml", self.config_d_dir)
 
         if len(self.custom_dictionaries_paths):
             write_embedded_config("0_common_enable_dictionaries.xml", self.config_d_dir)

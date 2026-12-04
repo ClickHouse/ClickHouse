@@ -26,6 +26,8 @@ SET max_rows_to_group_by = 0;
 SET enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     distributed_plan_default_shuffle_join_bucket_count = 3, distributed_plan_default_reader_bucket_count = 3,
     explain_query_plan_default = 'legacy';
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 -- A single stream, so the row order of a local child read is deterministic.
 SET max_threads = 1;
 

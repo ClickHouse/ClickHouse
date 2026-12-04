@@ -7,6 +7,8 @@
 SET enable_parallel_replicas = 0;
 SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_max_rows_to_broadcast = 0;
 SET max_rows_to_group_by = 0;
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 
 DROP TABLE IF EXISTS t_forced_projection;
 CREATE TABLE t_forced_projection (k UInt32, v UInt64, PROJECTION p_agg (SELECT k, sum(v) GROUP BY k))
