@@ -247,6 +247,39 @@ static Int32 parseMetadataVersion(const String & version_str, const String & fil
     return version;
 }
 
+/// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
+static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
+{
+    String version_str;
+    /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
+    /// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs
+    /// write when committing a new metadata file).
+    if (file_name.starts_with('v'))
+    {
+        auto end_pos = file_name.find_first_of(".-");
+        if (end_pos == String::npos || end_pos <= 1)
+            return {};
+        version_str = String(file_name.begin() + 1, file_name.begin() + end_pos);
+    }
+    /// <V>-<random-uuid>.metadata.json
+    else
+    {
+        auto dash_pos = file_name.find_first_of('-');
+        if (dash_pos == String::npos || dash_pos == 0)
+            return {};
+        version_str = String(file_name.begin(), file_name.begin() + dash_pos);
+    }
+
+    if (!std::all_of(version_str.begin(), version_str.end(), isdigit))
+        return {};
+    Int32 version = 0;
+    const char * end = version_str.data() + version_str.size();
+    auto [ptr, ec] = std::from_chars(version_str.data(), end, version);
+    if (ec != std::errc{} || ptr != end)
+        return {};
+    return version;
+}
+
 MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
 {
     String file_name = std::filesystem::path(path).filename();
@@ -257,40 +290,9 @@ MetadataFileWithInfo getMetadataFileAndVersion(const std::string & path)
             "Temporary metadata file '{}' should not be used for reading. It is created during commit operation and should be ignored",
             path);
     }
-    String version_str;
-    /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
-    /// `apache/iceberg-rest-fixture` and other iceberg-java REST catalogs
-    /// write when committing a new metadata file).
-    if (file_name.starts_with('v'))
-    {
-        auto end_pos = file_name.find_first_of(".-");
-        if (end_pos == String::npos || end_pos <= 1)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin() + 1, file_name.begin() + end_pos);
-    }
-    /// <V>-<random-uuid>.metadata.json
-    else
-    {
-        auto dash_pos = file_name.find_first_of('-');
-        if (dash_pos == String::npos || dash_pos == 0)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Bad metadata file name: '{}'. Expected `vN.metadata.json` or `vN-<uuid>.metadata.json` or `N-<uuid>.metadata.json` where N is a version number",
-                file_name);
-        version_str = String(file_name.begin(), file_name.begin() + dash_pos);
-    }
-
-    if (!std::all_of(version_str.begin(), version_str.end(), isdigit))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Expected `vN.metadata.json`, `vN-<uuid>.metadata.json`, or `N-<uuid>.metadata.json` where N is a version number",
-            file_name);
 
     return MetadataFileWithInfo{
-        .version = parseMetadataVersion(version_str, file_name),
+        .version = tryGetMetadataFileVersion(file_name).value_or(-1),
         .path = path,
         .compression_method = getCompressionMethodFromMetadataFile(path)};
 }
@@ -1240,22 +1242,6 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
         metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
 }
 
-/// Iceberg stores a decimal as its unscaled value in two's-complement big-endian form, in the
-/// minimum number of bytes that can hold every value of the declared precision. One bit of that
-/// space is taken by the sign, hence `8 * bytes - 1`.
-static size_t icebergDecimalRequiredBytes(UInt32 precision)
-{
-    UInt256 max_value = 1;
-    for (UInt32 i = 0; i < precision; ++i)
-        max_value *= 10;
-    max_value -= 1;
-
-    size_t bytes = 1;
-    while (bytes < sizeof(UInt256) && (max_value >> (8 * bytes - 1)) != 0)
-        ++bytes;
-    return bytes;
-}
-
 /// Returns type and required
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter)
 {
@@ -1457,7 +1443,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
 
             Poco::JSON::Object::Ptr decimal_type = new Poco::JSON::Object;
             decimal_type->set("type", "fixed");
-            decimal_type->set("size", icebergDecimalRequiredBytes(precision));
+            decimal_type->set("size", getDecimalMinimalByteSize(precision));
             /// `fixed` is a named Avro type, so the name must be unique within the manifest schema:
             /// two partition fields of the same decimal shape must not both define `decimal_P_S`.
             decimal_type->set("name", fmt::format("decimal_{}_{}_{}", precision, scale, field_id));
@@ -2023,6 +2009,7 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
  * has one of 2 formats:
  *   1) v<V>.metadata.json, where V - metadata version.
  *   2) <V>-<random-uuid>.metadata.json, where V - metadata version
+ *   Any other name has no version: it is skipped when ranking by version.
 
 On S3 and Azure, with `iceberg_list_only_v_prefixed_metadata_files`, a read with no pointer setting takes the files named `v...` as the only candidates whenever any exist.
 
@@ -2184,6 +2171,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
         std::vector<ShortMetadataFileInfo> metadata_files_with_versions;
         metadata_files_with_versions.reserve(metadata_files.size());
         size_t temporary_candidates = 0;
+        String unversioned_metadata_file;
+        bool has_versioned_candidate = false;
         for (const auto & path : metadata_files)
         {
             String filename = std::filesystem::path(path).filename();
@@ -2194,6 +2183,25 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             }
             if (own_scheme_is_version_numbered && isVersionNumberedCommitScheme(filename) != *own_scheme_is_version_numbered)
                 continue;
+            if (!tryGetMetadataFileVersion(filename))
+            {
+                if (ignore_metadata_pointer_overrides)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Iceberg table with path {} has metadata file '{}', whose name has no version number, so it "
+                        "cannot be ordered against the other metadata files. Refusing, because this operation deletes "
+                        "or rewrites metadata. Remove or rename it",
+                        table_path,
+                        path);
+                if (selection_way == MostRecentMetadataFileSelectionWay::BY_METADATA_FILE_VERSION)
+                {
+                    LOG_DEBUG(log, "Skipping metadata file {}, its name has no version number", path);
+                    unversioned_metadata_file = path;
+                    continue;
+                }
+            }
+            else
+                has_versioned_candidate = true;
             auto [version, metadata_file_path, compression_method, _] = getMetadataFileAndVersion(path);
 
             if (need_all_metadata_files_parsing)
@@ -2231,6 +2239,16 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                 metadata_files_with_versions.emplace_back(version, 0, metadata_file_path);
             }
         }
+
+        if (!has_versioned_candidate && !unversioned_metadata_file.empty())
+            throw Exception(
+                ErrorCodes::FILE_DOESNT_EXIST,
+                "Iceberg table with path {} has no metadata file named `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` "
+                "or `<N>-<uuid>.metadata.json`, so the latest one cannot be found by its version number. Read one of the "
+                "other metadata files, such as '{}', with `iceberg_metadata_file_path`, or select the latest by "
+                "`iceberg_recent_metadata_file_by_last_updated_ms_field`",
+                table_path,
+                unversioned_metadata_file);
 
         if (metadata_files_with_versions.empty())
         {
@@ -2598,6 +2616,37 @@ Poco::JSON::Array::Ptr getDefaultSortOrderFields(const Poco::JSON::Object::Ptr &
             return sort_order->getArray(f_fields);
     }
     return nullptr;
+}
+
+/// ClickHouse orders floats and UUIDs differently from Iceberg, truncates `binary` by characters, not bytes, and
+/// truncates `int` in 64 bits, where Iceberg wraps around in 32.
+static bool isOrderedAsInIceberg(const String & transform, const String & type)
+{
+    if (transform == "icebergBucket" || transform == "icebergYear" || transform == "icebergMonth" || transform == "icebergDay"
+        || transform == "icebergHour")
+        return true;
+    if (transform != "identity" && transform != "icebergTruncate")
+        return false;
+    if (type == Iceberg::f_binary || type == Iceberg::f_int)
+        return transform == "identity";
+    return type == Iceberg::f_boolean || type == Iceberg::f_long || type == Iceberg::f_bigint
+        || type == Iceberg::f_date || type == Iceberg::f_time || type.starts_with("timestamp") || type == Iceberg::f_string
+        || type.starts_with("decimal(") || type.starts_with("fixed[");
+}
+
+bool isDefaultSortOrderOrderedAsInIceberg(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+{
+    const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(Iceberg::f_fields));
+    auto sort_fields = Iceberg::getDefaultSortOrderFields(metadata_object);
+    for (UInt32 i = 0; i < sort_fields->size(); ++i)
+    {
+        auto field = sort_fields->getObject(i);
+        auto transform = Iceberg::parseTransformAndArgument(field->getValue<String>(Iceberg::f_transform));
+        auto type = types.find(field->getValue<Int64>(Iceberg::f_source_id));
+        if (!transform || type == types.end() || !isOrderedAsInIceberg(transform->transform_name, type->second))
+            return false;
+    }
+    return true;
 }
 
 KeyDescription getSortingKeyDescriptionFromMetadata(Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description)
