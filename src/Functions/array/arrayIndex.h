@@ -377,7 +377,7 @@ private:
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
             /// Generic variant is using IColumn::compare function that only allows to compare columns of identical types.
-            if (typeid(data) != typeid(target))
+            if (!typeidEquals(typeid(data), typeid(target)))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Columns {} and {} cannot be compared", data.getName(), target.getName());
         }
 
@@ -1639,10 +1639,8 @@ private:
         else
             needle.column = needle.column->replicate(col_array->getOffsets());
 
-        ColumnPtr found = is_512_bit
-            ? DecimalComparison<Decimal512, Decimal512, EqualsOp>::apply(elements, needle, /* check_overflow */ true)
-            : DecimalComparison<Decimal256, Decimal256, EqualsOp>::apply(elements, needle, /* check_overflow */ true);
-        found = found->convertToFullColumnIfConst();
+        ColumnPtr found = compareDecimalColumns(decimal_comparison_kernels<EqualsOp>, elements, needle, /* check_overflow */ true)
+                              ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
         if (const_needle_null_map)

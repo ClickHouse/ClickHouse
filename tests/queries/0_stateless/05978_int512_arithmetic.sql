@@ -137,7 +137,7 @@ WITH toInt512('12345678901234567890123456789012345678901234567890123456789012345
 SELECT round(x, -100), floor(x, -100), ceil(x, -100), round(x, -3), roundBankers(toInt512(25), -1), round(toUInt512(15), -1);
 -- The scale of any integer type, constant or not.
 SELECT round(toInt512(12345), toInt8(-2)), round(toUInt512(12345), materialize(toUInt64(0))), floor(toInt512(-12345), materialize(toInt16(-3))), ceil(toInt512(12345), toInt32(-2)), trunc(toUInt512(12345), toUInt8(1));
-SELECT round(toInt512(1), toUInt64(18446744073709551615)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT round(toInt512(1), toUInt64(18446744073709551615)); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
 SELECT '-- arrays';
 SELECT [toInt512(1), 2] AS a, toTypeName(a), arraySum(a) AS s, toTypeName(s), arrayMax(a), arrayMin(a), arrayDifference(a) AS d, toTypeName(d), arrayCumSum(a) AS c, toTypeName(c);

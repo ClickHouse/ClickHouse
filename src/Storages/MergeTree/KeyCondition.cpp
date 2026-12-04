@@ -72,8 +72,10 @@
 
 #include <absl/container/inlined_vector.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
+#include <Common/Geometry/BoxPredicates.h>
+#include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <boost/smart_ptr/make_shared_object.hpp>
 
 
@@ -5086,9 +5088,9 @@ std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterminist
 
 struct KeyCondition::RPNElement::Polygon
 {
-    using PointT = boost::geometry::model::d2::point_xy<Float64>;
-    using RingT = boost::geometry::model::ring<PointT>;
-    using BoxT = boost::geometry::model::box<PointT>;
+    using PointT = Geo::Point;
+    using RingT = Geo::Ring;
+    using BoxT = Geo::Box;
 
     /// Outer ring of the polygon. We do not store holes; index analysis only
     /// uses the outer boundary
@@ -5132,8 +5134,8 @@ KeyCondition::RPNElement::RPNElement(Function function_, std::vector<size_t> key
 static bool holesAreValidForShell(
     const RPNBuilderFunctionTreeNode & func, size_t num_args, const KeyCondition::RPNElement::Polygon::RingT & shell)
 {
-    boost::geometry::model::polygon<KeyCondition::RPNElement::Polygon::PointT> polygon;
-    polygon.outer().assign(shell.begin(), shell.end());
+    Geo::Polygon polygon;
+    polygon.outer.assign(shell.begin(), shell.end());
 
     for (size_t i = 2; i < num_args; ++i)
     {
@@ -5142,7 +5144,7 @@ static bool holesAreValidForShell(
         if (!func.getArgumentAt(i).tryGetConstant(hole_value, hole_type) || !WhichDataType(hole_type).isArray())
             return false;
 
-        auto & hole = polygon.inners().emplace_back();
+        auto & hole = polygon.inners.emplace_back();
         for (const auto & elem : hole_value.safeGet<Array>())
         {
             if (elem.getType() != Field::Types::Tuple)
@@ -5158,8 +5160,8 @@ static bool holesAreValidForShell(
         }
     }
 
-    boost::geometry::correct(polygon);
-    return boost::geometry::is_valid(polygon);
+    Geo::correct<Geo::Cartesian>(polygon);
+    return Geo::isValid(Geo::GeometryParts(polygon), Geo::RingOrder::Clockwise);
 }
 
 
@@ -5798,11 +5800,11 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         element.polygon->ring.emplace_back(x, y);
     }
 
-    boost::geometry::correct(element.polygon->ring);
+    Geo::correct<Geo::Cartesian>(element.polygon->ring);
 
     /// `correct` does not make a ring valid, and `intersects` at evaluation time only agrees with
     /// the algorithm the function evaluates for a ring that is. Prune only from a valid one.
-    if (!boost::geometry::is_valid(element.polygon->ring))
+    if (!Geo::isValid(Geo::GeometryParts(element.polygon->ring), Geo::RingOrder::Clockwise))
         return;
 
     /// Holes are not stored, so the evaluation tests the shell alone. That over-approximates the
@@ -5813,7 +5815,7 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
 
     /// Store bounding box of the polygon so that we can quickly reject blocks/parts and avoid
     /// costly `intersects` checks
-    boost::geometry::envelope(element.polygon->ring, element.polygon->bbox);
+    element.polygon->bbox = Geo::envelope(Geo::PointsView(element.polygon->ring));
 
     group.atoms.emplace_back(std::move(element));
 }
@@ -8727,29 +8729,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Indices box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Indices box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return true;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (
@@ -9237,29 +9239,29 @@ BoolMask KeyCondition::checkInHyperrectangle(
             }
 
             using Point = KeyCondition::RPNElement::Polygon::PointT;
-            using Box   = boost::geometry::model::box<Point>;
+            using Box   = Geo::Box;
 
             Box index_box(Point(x_min, y_min), Point(x_max, y_max));
 
             // Very cheap bbox vs bbox check
             const auto & poly_bbox = element.polygon->bbox;
-            const auto & poly_min = poly_bbox.min_corner();
-            const auto & poly_max = poly_bbox.max_corner();
-            const auto & index_min = index_box.min_corner();
-            const auto & index_max = index_box.max_corner();
+            const auto & poly_min = poly_bbox.min_corner;
+            const auto & poly_max = poly_bbox.max_corner;
+            const auto & index_min = index_box.min_corner;
+            const auto & index_max = index_box.max_corner;
 
             bool disjoint
-                = index_max.x() < poly_min.x() || index_min.x() > poly_max.x() || index_max.y() < poly_min.y() || index_min.y() > poly_max.y();
+                = index_max.x < poly_min.x || index_min.x > poly_max.x || index_max.y < poly_min.y || index_min.y > poly_max.y;
 
             if (disjoint)
             {
-                // Index box does not overlap with polygon bbox. So we can skip expensive `boost::geometry::intersects` call
+                // Index box does not overlap with polygon bbox. So we can skip the expensive `intersects` call
                 rpn_stack.emplace_back(false, true);
                 return;
             }
 
             /// Because the polygon may have a hole so the "can_be_false" should always be true.
-            bool intersects = boost::geometry::intersects(index_box, element.polygon->ring);
+            bool intersects = Geo::intersects(index_box, element.polygon->ring);
             rpn_stack.emplace_back(intersects, true);
         }
         else if (element.function == RPNElement::FUNCTION_IS_NULL
@@ -9646,7 +9648,7 @@ String KeyCondition::RPNElement::toString(const std::vector<String> & key_names)
             {
                 if (i != 0)
                     buf << ", ";
-                buf << "(" << ring[i].x() << ", " << ring[i].y() << ")";
+                buf << "(" << ring[i].x << ", " << ring[i].y << ")";
             }
             buf << "]";
             buf << ")";
