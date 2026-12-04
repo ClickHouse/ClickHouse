@@ -560,6 +560,56 @@ def test_keeper_drop_keeps_config_cluster_with_same_name(cluster):
         node_config.query("SYSTEM RELOAD CONFIG")
 
 
+def test_keeper_skipped_cluster_loaded_after_config_cluster_removed(cluster):
+    """A SQL cluster skipped on a node because its configuration has a cluster with the same name
+    is loaded from the shared metadata once that configured cluster is removed."""
+    install_metadata_storage(
+        cluster,
+        "cluster_metadata_keeper.xml",
+        keeper_metadata_path=KEEPER_METADATA_PATHS["cluster_metadata_keeper.xml"],
+    )
+
+    node_sql = cluster.instances["clickhouse1"]
+    node_config = cluster.instances["clickhouse2"]
+    name = "collision_cluster_removed"
+    config_path = "/etc/clickhouse-server/config.d/collision_cluster_removed.xml"
+
+    node_config.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"cat > {config_path} <<'EOF'\n"
+            f"<clickhouse><remote_servers><{name}><shard><replica><host>clickhouse2</host><port>9000</port></replica></shard></{name}></remote_servers></clickhouse>\n"
+            "EOF",
+        ]
+    )
+    node_config.query("SYSTEM RELOAD CONFIG")
+
+    sources_query = f"SELECT DISTINCT source FROM system.clusters WHERE cluster = '{name}'"
+    try:
+        assert node_config.query(sources_query).strip() == "CONFIG"
+
+        node_sql.query(f"CREATE CLUSTER {name} (SHARD (REPLICA (host = 'clickhouse1', port = 9000)))")
+        node_config.wait_for_log_line(f"Not loading SQL cluster `{name}`")
+        assert node_config.query(sources_query).strip() == "CONFIG"
+
+        node_config.exec_in_container(["bash", "-c", f"rm -f {config_path}"])
+        node_config.query("SYSTEM RELOAD CONFIG")
+
+        # The background sync of the metadata retries skipped names every `update_timeout_ms` (5 s by default).
+        assert_eq_with_retry(node_config, sources_query, "SQL", retry_count=60)
+        assert_eq_with_retry(
+            node_config,
+            f"SELECT host_name FROM system.clusters WHERE cluster = '{name}'",
+            "clickhouse1",
+        )
+    finally:
+        node_sql.query(f"DROP CLUSTER IF EXISTS {name}")
+        node_config.exec_in_container(["bash", "-c", f"rm -f {config_path}"])
+        node_config.query("SYSTEM RELOAD CONFIG")
+        assert_eq_with_retry(node_config, sources_query, "")
+
+
 def test_create_query_secrets_require_grant(cluster):
     """`system.clusters.create_query` reveals the cluster `secret` and passwords only with every condition met:
     the server setting (enabled in this fixture), the session setting and the `displaySecretsInShowAndSelect` grant."""

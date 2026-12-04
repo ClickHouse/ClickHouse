@@ -640,6 +640,7 @@ void SQLClusterFactory::reloadFromStorage()
     materialized.reserve(clusters.size());
     std::unordered_set<String> new_stored_cluster_names;
     new_stored_cluster_names.reserve(clusters.size());
+    std::unordered_set<String> new_skipped_cluster_names;
 
     for (const auto & [cluster_name, create_query] : clusters)
     {
@@ -649,11 +650,13 @@ void SQLClusterFactory::reloadFromStorage()
         {
             LOG_ERROR(log, "Not loading SQL cluster `{}`: a cluster with the same name already exists (source: {})",
                 cluster_name, Cluster::formatSourceIdForSystemTable(existing->getSourceId()));
+            new_skipped_cluster_names.insert(cluster_name);
             continue;
         }
         if (isReplicatedDatabaseClusterName(cluster_name))
         {
             LOG_ERROR(log, "Not loading SQL cluster `{}`: a `Replicated` database owns the name", cluster_name);
+            new_skipped_cluster_names.insert(cluster_name);
             continue;
         }
 
@@ -693,6 +696,7 @@ void SQLClusterFactory::reloadFromStorage()
         {
             LOG_ERROR(log, "Not loading SQL cluster `{}`: a `Replicated` database owns the name", cluster_name);
             new_stored_cluster_names.erase(cluster_name);
+            new_skipped_cluster_names.insert(cluster_name);
             context->removeSQLCluster(cluster_name);
             continue;
         }
@@ -702,15 +706,41 @@ void SQLClusterFactory::reloadFromStorage()
 
         LOG_ERROR(log, "Not loading SQL cluster `{}`: a cluster with the same name already exists", cluster_name);
         new_stored_cluster_names.erase(cluster_name);
+        new_skipped_cluster_names.insert(cluster_name);
         /// A leftover SQL cluster in the static map must not keep shadowing a discovered name.
         context->removeSQLCluster(cluster_name);
     }
 
     stored_cluster_names = std::move(new_stored_cluster_names);
+    skipped_cluster_names = std::move(new_skipped_cluster_names);
 
     /// Advance the loaded version only now that the new snapshot has been fully read and applied,
     /// so a reload that throws above does not skip the failed version on the next `waitUpdate`.
     metadata_storage->commitReload();
+}
+
+bool SQLClusterFactory::hasSkippedClusterWithFreeName() const
+{
+    auto context = Context::getGlobalContextInstance()->getGlobalContext();
+    for (const auto & cluster_name : skipped_cluster_names)
+    {
+        if (auto existing = context->tryGetCluster(cluster_name); existing && existing->getSourceId() != Cluster::SourceId::SQL)
+            continue;
+        if (isReplicatedDatabaseClusterName(cluster_name))
+            continue;
+        return true;
+    }
+    return false;
+}
+
+void SQLClusterFactory::reloadSkippedClusters()
+{
+    std::lock_guard lock(mutex);
+    if (!loaded || !metadata_storage || !hasSkippedClusterWithFreeName())
+        return;
+
+    LOG_INFO(log, "Reloading SQL clusters: a cluster of another source that had the same name as a stored SQL cluster is gone");
+    reloadFromStorage();
 }
 
 void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
@@ -844,12 +874,14 @@ void SQLClusterFactory::dropFromSQL(const ASTDropSQLClusterQuery & query)
     auto context = Context::getGlobalContextInstance()->getGlobalContext();
     context->removeSQLCluster(query.cluster_name);
     stored_cluster_names.erase(query.cluster_name);
+    skipped_cluster_names.erase(query.cluster_name);
 
     LOG_INFO(log, "Dropped SQL cluster `{}`", query.cluster_name);
 }
 
 void SQLClusterFactory::removeStaleLocalCluster(const String & cluster_name)
 {
+    skipped_cluster_names.erase(cluster_name);
     if (!stored_cluster_names.erase(cluster_name))
         return;
 
@@ -871,6 +903,12 @@ void SQLClusterFactory::updateFunc()
                 std::lock_guard lock(mutex);
                 if (metadata_storage)
                     reloadFromStorage();
+            }
+            else
+            {
+                /// No metadata change, but a cluster of another source (cluster discovery, a `Replicated` database,
+                /// the server configuration) that made the reload skip a stored SQL cluster may be gone by now.
+                reloadSkippedClusters();
             }
         }
         catch (const Coordination::Exception & e)
