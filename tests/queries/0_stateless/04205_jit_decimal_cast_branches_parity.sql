@@ -31,7 +31,7 @@
 --     - factors that exceed 64 bits, fit in 128 bits  (`Decimal128` `to_scale >= 20`)
 --     - factors that exceed 128 bits                  (`Decimal256` `to_scale >= 39`)
 --   * `Decimal` -> `Decimal`, same scale, widen integer storage
---   * `Decimal` -> `Decimal`, larger scale            (`multiIf` only)
+--   * `Decimal` -> `Decimal`, larger scale            (`multiIf` here, `if` in `06016_if_arrays_of_different_types_and_decimal_scales`)
 --   * Identity (`from_type == to_type`)
 --   * `Nullable` wrappers                             (`Nullable -> Nullable`, `T -> Nullable`)
 --
@@ -46,9 +46,7 @@
 --     defined result once compiled.
 --
 --   * `Decimal` -> `Decimal` with a smaller scale: the common type of the
---     branches has the largest scale, so no branch is narrowed. `if` rejects
---     `Decimal` branches with different scales (`NOT_IMPLEMENTED`), so only
---     `multiIf` reaches the larger-scale arm.
+--     branches has the largest scale, so no branch is narrowed.
 --
 --   * `Decimal` -> integer (narrowing): unreachable through `if` typing because
 --     the supertype always picks the wider type (Decimal). Same situation as
@@ -169,8 +167,8 @@ SELECT 'dec38_to_dec76_same_scale:no_jit',  toString(if(materialize(toBool(1)), 
 -- Branch: Nullable wrappers.
 -- The reachable arms through `if`/`multiIf` are:
 --   * `T -> Nullable(T)` (the supertype lifts non-Nullable side to Nullable)
---   * `Nullable(T) -> Nullable(T')` where `T'` has the same or (`multiIf` only)
---     a larger scale, or one side is integer (the `Decimal <- Int` arm).
+--   * `Nullable(T) -> Nullable(T')` where `T'` has the same or a larger scale,
+--     or one side is integer (the `Decimal <- Int` arm).
 -- The pure `Nullable -> non-Nullable` arm is unreachable from `if` typing.
 -- ============================================================================
 -- Nullable Decimal vs non-Nullable Int -> Nullable Decimal supertype.
