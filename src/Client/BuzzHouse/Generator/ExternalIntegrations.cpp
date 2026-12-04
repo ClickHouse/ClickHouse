@@ -909,8 +909,6 @@ void RedisIntegration::setTableEngineDetails(RandomGenerator & rg, const SQLTabl
 #if defined USE_MONGODB && USE_MONGODB
 std::unique_ptr<MongoDBIntegration> MongoDBIntegration::testAndAddMongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc)
 {
-    static mongocxx::instance instance{}; /// initialized once, before any client usage
-
     String connection_str = "mongodb://";
 
     if (!scc.user.empty())
@@ -921,39 +919,22 @@ std::unique_ptr<MongoDBIntegration> MongoDBIntegration::testAndAddMongoDBIntegra
 
     try
     {
-        bool db_exists = false;
-        mongocxx::client client(mongocxx::uri(std::move(connection_str)));
-        auto databases = client.list_database_names();
+        auto client = std::make_unique<DB::MongoDB::Client>(std::make_shared<DB::MongoDB::URI>(connection_str));
+        const auto databases = client->listDatabaseNames();
 
-        for (const auto & db : databases)
+        if (std::find(databases.begin(), databases.end(), scc.database) != databases.end())
         {
-            if (db == scc.database)
-            {
-                db_exists = true;
-                break;
-            }
+            client->dropDatabase(scc.database);
         }
 
-        if (db_exists)
-        {
-            client[scc.database].drop();
-        }
-
-        auto db = client[scc.database];
-        auto collection = db["example"];
         /// Create a dummy document to force database creation
-        auto doc = bsoncxx::builder::stream::document{} << "created" << bsoncxx::types::b_date(std::chrono::system_clock::now())
-                                                        << bsoncxx::builder::stream::finalize;
-        collection.insert_one(doc.view());
-        collection.drop();
+        const String collection = "example";
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        client->insertMany(scc.database, collection, {DB::BSON::DocumentBuilder().addDateTime("created", now).build()});
+        client->dropCollection(scc.database, collection);
 
         LOG_INFO(fcc.log, "Connected to MongoDB");
-        return std::make_unique<MongoDBIntegration>(fcc, scc, client, db);
-    }
-    catch (const mongocxx::exception & e)
-    {
-        LOG_ERROR(fcc.log, "MongoDB connection error: {}", e.what());
-        return nullptr;
+        return std::make_unique<MongoDBIntegration>(fcc, scc, std::move(client));
     }
     catch (const std::exception & e)
     {
@@ -971,9 +952,6 @@ void MongoDBIntegration::setTableEngineDetails(RandomGenerator &, const SQLTable
     te->add_params()->set_svalue(sc.password);
 }
 
-template <typename T>
-constexpr bool is_document = std::is_same_v<T, bsoncxx::v_noabi::builder::stream::document>;
-
 /// Types handled by `documentAppendBottomType`
 static bool isMongoBottomType(SQLType * tp)
 {
@@ -984,22 +962,9 @@ static bool isMongoBottomType(SQLType * tp)
         || dynamic_cast<TimeType *>(tp);
 }
 
-template <typename T>
-void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const String & cname, T & output, SQLType * tp)
+template <typename T, typename... Name>
+void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, T & output, SQLType * tp, Name &&... name)
 {
-    /// A document value goes under the `cname` key, an array value goes bare
-    const auto emit = [&](const auto & val)
-    {
-        if constexpr (is_document<T>)
-        {
-            output << cname << val;
-        }
-        else
-        {
-            output << val;
-        }
-    };
-
     if (auto * itp = dynamic_cast<IntType *>(tp))
     {
         switch (itp->size)
@@ -1007,21 +972,21 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const St
             case 8:
             case 16:
             case 32:
-                emit(rg.nextRandomInt32());
+                output.addInt32(name..., rg.nextRandomInt32());
                 break;
             case 64:
-                emit(rg.nextRandomInt64());
+                output.addInt64(name..., rg.nextRandomInt64());
                 break;
             case 128: {
                 const ::UInt64 upper = static_cast<::UInt64>(rg.nextRandomInt64());
-                emit(wide::to_string(::Int128{rg.nextRandomUInt64(), upper}));
+                output.addString(name..., wide::to_string(::Int128{rg.nextRandomUInt64(), upper}));
             }
             break;
             default: {
                 const ::UInt64 l3 = static_cast<::UInt64>(rg.nextRandomInt64());
                 const ::UInt64 l2 = rg.nextRandomUInt64();
                 const ::UInt64 l1 = rg.nextRandomUInt64();
-                emit(wide::to_string(::Int256{rg.nextRandomUInt64(), l1, l2, l3}));
+                output.addString(name..., wide::to_string(::Int256{rg.nextRandomUInt64(), l1, l2, l3}));
             }
         }
     }
@@ -1050,20 +1015,22 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const St
 
             buf = appendDecimal(rg, false, left, right);
         }
-        emit(buf);
+        output.addString(name..., buf);
     }
     else if (dynamic_cast<DateType *>(tp))
     {
-        emit(bsoncxx::types::b_date(
-            {std::chrono::milliseconds(rg.nextBool() ? static_cast<uint64_t>(rg.nextRandomUInt32()) : rg.nextRandomUInt64())}));
+        /// Milliseconds since the epoch
+        output.addDateTime(
+            name..., static_cast<int64_t>(rg.nextBool() ? static_cast<uint64_t>(rg.nextRandomUInt32()) : rg.nextRandomUInt64()));
     }
     else if (auto * ttp = dynamic_cast<TimeType *>(tp))
     {
-        emit(ttp->extended ? rg.nextTime64("", false, rg.nextBool()) : rg.nextTime("", false));
+        output.addString(name..., ttp->extended ? rg.nextTime64("", false, rg.nextBool()) : rg.nextTime("", false));
     }
     else if (auto * dttp = dynamic_cast<DateTimeType *>(tp))
     {
-        emit(dttp->extended ? rg.nextDateTime64("", false, dttp->precision.value_or(0)) : rg.nextDateTime("", false, rg.nextBool()));
+        output.addString(
+            name..., dttp->extended ? rg.nextDateTime64("", false, dttp->precision.value_or(0)) : rg.nextDateTime("", false, rg.nextBool()));
     }
     else if (auto * detp = dynamic_cast<DecimalType *>(tp))
     {
@@ -1071,14 +1038,14 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const St
         const uint32_t left = detp->precision.value_or(10) - right;
         String buf = appendDecimal(rg, false, left, right);
 
-        /// `b_decimal128` throws on more than 34 significant digits, and `appendDecimal` may add one
+        /// `Decimal128::parse` throws on more than 34 significant digits, and `appendDecimal` may add one
         if (left + right < 34 && rg.nextBool())
         {
-            emit(bsoncxx::types::b_decimal128(buf.c_str()));
+            output.addDecimal128(name..., DB::BSON::Decimal128::parse(buf));
         }
         else
         {
-            emit(buf);
+            output.addString(name..., buf);
         }
     }
     else if (auto * stp = dynamic_cast<StringType *>(tp))
@@ -1091,45 +1058,44 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const St
             {
                 binary_data.emplace_back(static_cast<char>(rg.nextRandomInt8()));
             }
-            emit(bsoncxx::types::b_binary{
-                bsoncxx::binary_sub_type::k_binary, limit, reinterpret_cast<const std::uint8_t *>(binary_data.data())});
+            output.addBinary(name..., std::string_view(binary_data.data(), binary_data.size()));
             binary_data.clear();
         }
         else
         {
-            emit(rg.nextString("", true, limit));
+            output.addString(name..., rg.nextString("", true, limit));
         }
     }
     else if (dynamic_cast<const BoolType *>(tp))
     {
-        emit(rg.nextBool());
+        output.addBool(name..., rg.nextBool());
     }
     else if (auto * etp = dynamic_cast<EnumType *>(tp))
     {
-        emit(rg.pickRandomly(etp->values).val);
+        output.addString(name..., rg.pickRandomly(etp->values).val);
     }
     else if (dynamic_cast<UUIDType *>(tp))
     {
-        emit(rg.nextUUID());
+        output.addString(name..., rg.nextUUID());
     }
     else if (dynamic_cast<IPv4Type *>(tp))
     {
-        emit(rg.nextIPv4());
+        output.addString(name..., rg.nextIPv4());
     }
     else if (dynamic_cast<IPv6Type *>(tp))
     {
-        emit(rg.nextIPv6());
+        output.addString(name..., rg.nextIPv6());
     }
     else if (dynamic_cast<JSONType *>(tp))
     {
         std::uniform_int_distribution<int> dopt(1, 10);
         std::uniform_int_distribution<int> wopt(1, 10);
 
-        emit(strBuildJSON(rg, dopt(rg.generator), wopt(rg.generator), this->fc.fuzz_floating_points));
+        output.addString(name..., strBuildJSON(rg, dopt(rg.generator), wopt(rg.generator), this->fc.fuzz_floating_points));
     }
     else if (auto * gtp = dynamic_cast<GeoType *>(tp))
     {
-        emit(strAppendGeoValue(rg, gtp->geotype));
+        output.addString(name..., strAppendGeoValue(rg, gtp->geotype));
     }
     else
     {
@@ -1137,13 +1103,12 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, const St
     }
 }
 
-void MongoDBIntegration::documentAppendArray(
-    RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, ArrayType * at)
+void MongoDBIntegration::documentAppendArray(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, ArrayType * at)
 {
     std::uniform_int_distribution<uint64_t> nested_rows_dist(fc.min_nested_rows, fc.max_nested_rows);
     const uint64_t limit = nested_rows_dist(rg.generator);
     /// Array
-    auto array = document << cname << bsoncxx::builder::stream::open_array;
+    DB::BSON::ArrayBuilder array;
     SQLType * tp = at->subtype.get();
 
     for (uint64_t i = 0; i < limit; i++)
@@ -1153,22 +1118,22 @@ void MongoDBIntegration::documentAppendArray(
         if (nopt < 31)
         {
             /// Null Value
-            array << bsoncxx::types::b_null{};
+            array.addNull();
         }
         else if (nopt < 41)
         {
             /// Oid Value
-            array << bsoncxx::oid{};
+            array.addObjectId(DB::BSON::ObjectId::generate());
         }
         else if (nopt < 46)
         {
             /// Max-Key Value
-            array << bsoncxx::types::b_maxkey{};
+            array.addMaxKey();
         }
         else if (nopt < 51)
         {
             /// Min-Key Value
-            array << bsoncxx::types::b_minkey{};
+            array.addMinKey();
         }
         else if (dynamic_cast<LowCardinality *>(tp) || dynamic_cast<Nullable *>(tp) || isMongoBottomType(tp))
         {
@@ -1184,62 +1149,61 @@ void MongoDBIntegration::documentAppendArray(
             }
             if (isMongoBottomType(btp))
             {
-                documentAppendBottomType<decltype(array)>(rg, "", array, btp);
+                documentAppendBottomType(rg, array, btp);
             }
             else
             {
                 /// Workaround for unknown types such as `Nullable(QBit)`, insert null
-                array << bsoncxx::types::b_null{};
+                array.addNull();
             }
         }
         else if (dynamic_cast<ArrayType *>(tp))
         {
-            array << bsoncxx::builder::stream::open_array << 1 << bsoncxx::builder::stream::close_array;
+            array.addArray(DB::BSON::ArrayBuilder().addInt32(1).build());
         }
         else if (auto * vtp = dynamic_cast<VariantType *>(tp))
         {
             if (vtp->subtypes.empty())
             {
                 /// Null Value
-                array << bsoncxx::types::b_null{};
+                array.addNull();
             }
             else
             {
-                array << 1;
+                array.addInt32(1);
             }
         }
     }
-    array << bsoncxx::builder::stream::close_array;
+    document.addArray(cname, array.build());
 }
 
-void MongoDBIntegration::documentAppendAnyValue(
-    RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, SQLType * tp)
+void MongoDBIntegration::documentAppendAnyValue(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, SQLType * tp)
 {
     const uint32_t nopt = rg.nextLargeNumber();
 
     if (nopt < 31)
     {
         /// Null Value
-        document << cname << bsoncxx::types::b_null{};
+        document.addNull(cname);
     }
     else if (nopt < 41)
     {
         /// Oid Value
-        document << cname << bsoncxx::oid{};
+        document.addObjectId(cname, DB::BSON::ObjectId::generate());
     }
     else if (nopt < 46)
     {
         /// Max-Key Value
-        document << cname << bsoncxx::types::b_maxkey{};
+        document.addMaxKey(cname);
     }
     else if (nopt < 51)
     {
         /// Min-Key Value
-        document << cname << bsoncxx::types::b_minkey{};
+        document.addMinKey(cname);
     }
     else if (isMongoBottomType(tp))
     {
-        documentAppendBottomType<bsoncxx::v_noabi::builder::stream::document>(rg, cname, document, tp);
+        documentAppendBottomType(rg, document, tp, cname);
     }
     else if (auto * lc = dynamic_cast<LowCardinality *>(tp))
     {
@@ -1258,7 +1222,7 @@ void MongoDBIntegration::documentAppendAnyValue(
         if (vtp->subtypes.empty())
         {
             /// Null Value
-            document << cname << bsoncxx::types::b_null{};
+            document.addNull(cname);
         }
         else
         {
@@ -1268,7 +1232,7 @@ void MongoDBIntegration::documentAppendAnyValue(
     else
     {
         /// Workaround for unknown types, insert null
-        document << cname << bsoncxx::types::b_null{};
+        document.addNull(cname);
     }
 }
 
@@ -1281,11 +1245,10 @@ bool MongoDBIntegration::performTableIntegration(
         const bool miss_cols = rg.nextBool();
         const uint32_t ndocuments = rg.nextMediumNumber();
         const String & tname = t.getBaseName();
-        mongocxx::collection coll = database[tname];
 
         for (uint32_t j = 0; j < ndocuments; j++)
         {
-            bsoncxx::builder::stream::document document{};
+            DB::BSON::DocumentBuilder document;
 
             if (permute && rg.nextSmallNumber() < 4)
             {
@@ -1299,16 +1262,16 @@ bool MongoDBIntegration::performTableIntegration(
                     documentAppendAnyValue(rg, entry.columnPathRef(""), document, entry.getBottomType());
                 }
             }
-            documents.emplace_back(document << bsoncxx::builder::stream::finalize);
+            documents.emplace_back(document.build());
         }
         /// Collection name
         out_file << tname << std::endl;
         for (const auto & doc : documents)
         {
             /// Write each JSON document on a new line
-            out_file << bsoncxx::to_json(doc.view()) << std::endl;
+            out_file << doc.toJSON() << std::endl;
         }
-        coll.insert_many(documents);
+        client->insertMany(sc.database, tname, documents);
         documents.clear();
     }
     catch (const std::exception & e)

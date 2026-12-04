@@ -15,6 +15,7 @@ namespace ErrorCodes
 extern const int NOT_IMPLEMENTED;
 extern const int ARGUMENT_OUT_OF_BOUND;
 extern const int FAULT_INJECTED;
+extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -311,6 +312,26 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addBatchSinglePlace(from, to, place, &values, arena, -1);
     if (num_defaults > 0)
         addManyDefaults(place, &values, num_defaults, arena);
+}
+
+void IAggregateFunction::createPlacesInLookupTable8(
+    const UInt8 * key,
+    size_t rows,
+    AggregateDataPtr * map,
+    const std::function<void(AggregateDataPtr &)> & init)
+{
+    for (size_t i = 0; i < rows; ++i)
+    {
+        AggregateDataPtr & place = map[key[i]];
+        if (!place)
+        {
+            init(place);
+
+            /// The callers look for the states again after this function, so it must not leave a missing one.
+            if (!place)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The states of aggregate functions have not been created for a key");
+        }
+    }
 }
 
 void IAggregateFunction::predictValues(
