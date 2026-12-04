@@ -1,5 +1,6 @@
 #pragma once
 #include <Functions/FunctionsStringSearch.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <algorithm>
 #include <string>
@@ -438,8 +439,14 @@ struct PositionImpl
 
         size_t haystack_size = Impl::countChars(haystack.data(), haystack.data() + haystack.size());
 
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            /// Every row searches the whole constant haystack.
+            budget.charge(haystack.size());
+
             size_t needle_size = needle_offsets[i] - prev_needle_offset;
 
             auto start = start_pos != nullptr ? std::max(start_pos->getUInt(i), UInt64(1)) : UInt64(1);
