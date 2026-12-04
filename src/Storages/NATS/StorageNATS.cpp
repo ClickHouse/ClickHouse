@@ -128,7 +128,7 @@ namespace
 /// `BAD_ARGUMENTS` for an address it cannot parse safely.
 /// An address for an error message: the credentials are hidden with everything before them, since the
 /// address may have no scheme or one that is not valid.
-static String addressForErrorMessage(const String & address)
+String addressForErrorMessage(const String & address)
 {
     if (const auto at_sign = address.rfind('@'); at_sign != String::npos)
         return String(HIDDEN_SECRET) + address.substr(at_sign);

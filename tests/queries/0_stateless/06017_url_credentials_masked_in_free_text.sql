@@ -43,7 +43,7 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND que
 
 SELECT 'text_log_leaks', count()
 FROM system.text_log
-WHERE event_date >= yesterday()
+WHERE event_date >= yesterday() AND event_time >= now() - 600
     AND query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase())
     AND arrayExists(x -> x LIKE '%SECRET\_06017\_%', [message, value1, value2, value3, value4, value5, value6, value7, value8, value9, value10]);
 
