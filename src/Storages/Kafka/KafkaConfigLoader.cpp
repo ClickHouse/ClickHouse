@@ -1678,7 +1678,15 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     group.auto_offset_reset = parseOffsetResetPolicy(properties.getString("auto.offset.reset", "largest"));
 
     setMilliseconds(group.fetch_max_wait, properties, "fetch.wait.max.ms");
-    group.fetch_min_bytes = static_cast<Int32>(properties.getInt("fetch.min.bytes", group.fetch_min_bytes));
+    /// The range that librdkafka required for a consumer. With zero a broker answers a fetch at once also when
+    /// it has nothing to return, and the consumer asks again without a pause.
+    const Int64 fetch_min_bytes = properties.getInt("fetch.min.bytes", group.fetch_min_bytes);
+    if (fetch_min_bytes < 1 || fetch_min_bytes > 100'000'000)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Kafka property `fetch.min.bytes` of a consumer must be between 1 and 100000000, got {}",
+            fetch_min_bytes);
+    group.fetch_min_bytes = static_cast<Int32>(fetch_min_bytes);
     group.max_partition_fetch_bytes = static_cast<Int32>(properties.getInt("fetch.message.max.bytes", group.max_partition_fetch_bytes));
 
     /// The size of a fetch and the limit of a response depend on other properties, with the rules of librdkafka.

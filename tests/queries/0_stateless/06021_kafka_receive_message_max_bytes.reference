@@ -11,3 +11,5 @@ consumers with the error about the limit: 1
 `receive.message.max.bytes` (1000000) must be at least 2097664: `fetch.max.bytes` (2097152)
 --- A fetch below a message of the maximum size ---
 `fetch.max.bytes` (1024) must not be less than `message.max.bytes` (1000000)
+--- A fetch that does not wait for the data ---
+`fetch.min.bytes` of a consumer must be between 1 and 100000000, got 0

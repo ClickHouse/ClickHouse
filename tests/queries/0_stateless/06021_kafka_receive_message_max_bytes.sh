@@ -10,7 +10,8 @@
 #   and the size for one partition (`fetch.message.max.bytes`) does not count;
 # - a fetch that is not set is at least a message of the maximum size (`message.max.bytes`)
 #   and at most the queue of a consumer (`queued.max.messages.kbytes`);
-# - a fetch that is set and is below a message of the maximum size is refused.
+# - a fetch that is set and is below a message of the maximum size is refused;
+# - the least size of a response to a fetch (`fetch.min.bytes`) is not zero: a broker would not wait for the data.
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
 
@@ -38,6 +39,7 @@ cleanup()
         DROP TABLE IF EXISTS ${name}_large_message_kafka;
         DROP TABLE IF EXISTS ${name}_small_queue_kafka;
         DROP TABLE IF EXISTS ${name}_small_fetch_kafka;
+        DROP TABLE IF EXISTS ${name}_no_wait_kafka;
         DROP TABLE IF EXISTS ${name}_low_dst;
         DROP TABLE IF EXISTS ${name}_high_dst;
         DROP NAMED COLLECTION IF EXISTS ${name}_low;
@@ -46,6 +48,7 @@ cleanup()
         DROP NAMED COLLECTION IF EXISTS ${name}_large_message;
         DROP NAMED COLLECTION IF EXISTS ${name}_small_queue;
         DROP NAMED COLLECTION IF EXISTS ${name}_small_fetch;
+        DROP NAMED COLLECTION IF EXISTS ${name}_no_wait;
     " 2>/dev/null
     timeout 10 rpk topic delete "$KAFKA_TOPIC" --brokers "$KAFKA_BROKER" > /dev/null 2>&1
 
@@ -194,3 +197,7 @@ refused small_queue "\`kafka.queued_max_messages_kbytes\` = '2048', \`kafka.rece
 echo "--- A fetch below a message of the maximum size ---"
 refused small_fetch "\`kafka.fetch_max_bytes\` = '1024'" \
     "\`fetch.max.bytes\` (1024) must not be less than \`message.max.bytes\` (1000000)"
+
+echo "--- A fetch that does not wait for the data ---"
+refused no_wait "\`kafka.fetch_min_bytes\` = '0'" \
+    "\`fetch.min.bytes\` of a consumer must be between 1 and 100000000, got 0"
