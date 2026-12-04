@@ -79,6 +79,13 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             last_query_prewhere_reader_index = i;
         }
     }
+
+    if (!range_readers.empty())
+    {
+        const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
+        collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
+            && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere.has_value();
+    }
 }
 
 size_t MergeTreeReadersChain::numReadRowsInCurrentGranule() const
@@ -531,11 +538,14 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
     {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
-        const size_t mark = *prewhere_pending_mark;
-        if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
-            ++prewhere_dropped_marks.back().end;
-        else
-            prewhere_dropped_marks.emplace_back(mark, mark + 1);
+        if (collect_prewhere_dropped_marks)
+        {
+            const size_t mark = *prewhere_pending_mark;
+            if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
+                ++prewhere_dropped_marks.back().end;
+            else
+                prewhere_dropped_marks.emplace_back(mark, mark + 1);
+        }
     }
 
     prewhere_pending_mark.reset();

@@ -756,18 +756,34 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     return std::make_shared<IndexReadRangesRefiner>(index_build_context, metadata_snapshot);
 }
 
-/// Hash of `node` as a condition on the columns of the storage, without the aliases it reads them through.
-static std::optional<UInt64> getStorageConditionHash(const ActionsDAG::Node * node)
+/// Whether `lhs` and `rhs` are the same condition on the same storage columns, looking through aliases. Functions must
+/// be the same object: a function built elsewhere with the same name may have captured other settings.
+static bool isSameCondition(const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)
 {
-    auto dag = ActionsDAG::cloneSubDAG({node}, /*remove_aliases=*/ true);
-    for (const auto & dag_node : dag.getNodes())
-        if (dag_node.type == ActionsDAG::ActionType::ARRAY_JOIN || dag_node.type == ActionsDAG::ActionType::PLACEHOLDER)
-            return {};
+    while (lhs->type == ActionsDAG::ActionType::ALIAS)
+        lhs = lhs->children.front();
+    while (rhs->type == ActionsDAG::ActionType::ALIAS)
+        rhs = rhs->children.front();
 
-    auto condition = ActionsDAG::buildFilterActionsDAG(dag.getOutputs(), {});
-    if (!condition || condition->getOutputs().size() != 1)
-        return {};
-    return condition->getOutputs().front()->getHash();
+    if (lhs->type != rhs->type || !lhs->result_type->equals(*rhs->result_type))
+        return false;
+
+    switch (lhs->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            return lhs->result_name == rhs->result_name;
+        case ActionsDAG::ActionType::COLUMN:
+            return lhs->getHash() == rhs->getHash();
+        case ActionsDAG::ActionType::FUNCTION:
+            if (!lhs->function_base || lhs->function_base != rhs->function_base || lhs->children.size() != rhs->children.size())
+                return false;
+            for (size_t i = 0; i < lhs->children.size(); ++i)
+                if (!isSameCondition(lhs->children[i], rhs->children[i]))
+                    return false;
+            return true;
+        default:
+            return false;
+    }
 }
 
 /// A join runtime filter makes the PREWHERE it is in non-deterministic, so the reader records nothing under that
@@ -788,10 +804,7 @@ static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRunt
     if (!prewhere_node || VirtualColumnUtils::isDeterministic(prewhere_node))
         return {};
 
-    UnorderedSetWithMemoryTracking<UInt64> where_conjuncts;
-    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(filter_actions_dag->getOutputs().front()))
-        if (auto hash = getStorageConditionHash(atom))
-            where_conjuncts.insert(*hash);
+    const auto where_conjuncts = ActionsDAG::extractConjunctionAtoms(filter_actions_dag->getOutputs().front());
 
     bool has_runtime_filter = false;
     bool has_query_conjunct = false;
@@ -802,8 +815,8 @@ static std::optional<std::pair<UInt64, String>> getQueryConditionCacheKeyForRunt
             has_runtime_filter = true;
             continue;
         }
-        auto hash = VirtualColumnUtils::isDeterministic(atom) ? getStorageConditionHash(atom) : std::nullopt;
-        if (!hash || !where_conjuncts.contains(*hash))
+        if (!VirtualColumnUtils::isDeterministic(atom)
+            || !std::ranges::any_of(where_conjuncts, [&](const auto * where_atom) { return isSameCondition(atom, where_atom); }))
             return {};
         has_query_conjunct = true;
     }

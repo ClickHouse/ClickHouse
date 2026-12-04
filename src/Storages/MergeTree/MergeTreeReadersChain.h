@@ -157,6 +157,8 @@ private:
     bool prewhere_pending_read = false;
     bool prewhere_pending_survived = false;
     bool prewhere_pending_contaminated = false;
+    /// Only a read that records them in the query condition cache collects `prewhere_dropped_marks`.
+    bool collect_prewhere_dropped_marks = false;
     MarkRanges prewhere_dropped_marks;
 
     bool is_initialized = false;
