@@ -145,7 +145,7 @@ private:
     /// The metadata section has the statistics of every column of every stripe, so it can be much larger than
     /// the footer. As in the reference implementation, it is read only when the statistics are used, and the
     /// statistics of a stripe are parsed only when it is read. The data is kept here: compressed, if it was read
-    /// together with the footer, and decompressed after `loadMetadata`.
+    /// together with the footer, and decompressed after `loadMetadata`, until `getMetadata` parses it.
     std::string metadata_data;
     /// The offset and the size of the statistics of each stripe in the decompressed `metadata_data`.
     std::optional<VectorWithMemoryTracking<std::pair<size_t, size_t>>> stripe_statistics_ranges;

@@ -157,11 +157,22 @@ const Proto::Metadata & Reader::getMetadata()
     loadMetadata();
     Proto::Metadata result;
     result.parse(metadata_data, footer.stripes.size(), footer.types.size());
-    return metadata.emplace(std::move(result));
+    metadata.emplace(std::move(result));
+    /// The parsed statistics replace the raw bytes.
+    std::string().swap(metadata_data);
+    stripe_statistics_ranges.reset();
+    return *metadata;
 }
 
 VectorWithMemoryTracking<Proto::ColumnStatistics> Reader::getStripeStatistics(size_t stripe_index)
 {
+    if (metadata)
+    {
+        if (metadata->stripe_stats.size() != footer.stripes.size())
+            return {};
+        return metadata->stripe_stats.at(stripe_index).col_stats;
+    }
+
     loadMetadata();
     if (stripe_statistics_ranges->size() != footer.stripes.size())
         return {};
