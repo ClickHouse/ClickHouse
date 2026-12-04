@@ -1378,9 +1378,9 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 used_flags->reinit<kind_, strictness_, mapsKindOf<Maps>()>(stream, stored_block.block_no, stored_block.blockRows());
         });
 
-    const auto keep_null_map = [&](ColumnPtr map)
+    if (!flag_per_row && save_nullmap && is_inserted)
     {
-        auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(map));
+        auto & h = build_stream.nullmaps.emplace_back(&stored_block, null_map_holder);
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
         if (spill_budget && !isStoredNullMap(stored_block, h.column.get()))
         {
@@ -1388,13 +1388,15 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
             spill_budget->acquireUnchecked(h.budget_bytes);
         }
         res.referenced = true;
-    };
+    }
 
-    if (!flag_per_row && save_nullmap && is_inserted)
-        keep_null_map(null_map_holder);
-
+    /// A round reserves this map in `spill_budget`, see `planRound`.
     if (!flag_per_row && not_joined_map && has_right_not_joined)
-        keep_null_map(std::move(not_joined_map));
+    {
+        auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(not_joined_map));
+        data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
+        res.referenced = true;
+    }
 
     /// Per-row used flags are keyed by the stored block, so they keep it alive - except on a set map, which is
     /// never `flagged` (see `MapGetter`), so there are no such flags to begin with.

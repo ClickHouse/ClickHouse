@@ -700,7 +700,8 @@ public:
         const StoredBlock * columns{};
         ColumnPtr column;
         size_t selector_rows = 0;
-        /// What the holder counts in `spill_budget`: nothing for the null map of a stored column, which its block counts.
+        /// What the holder counts in `spill_budget`: nothing for the null map of a stored column, which its block counts, or for
+        /// the map of the rows that the `ON` condition filters out, which a round reserves.
         size_t budget_bytes = 0;
 
         NullMapHolder() = default;

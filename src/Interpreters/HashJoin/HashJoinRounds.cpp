@@ -1273,13 +1273,14 @@ void HashJoin::insertRoundShare(Round & round, size_t stream)
                 round.stop.store(true, std::memory_order_relaxed);
                 return;
             }
-            /// The arena grows during the inserts, and `accountInsertedMapBytes` adds it to `spill_budget`.
-            const bool exhausted = round.checked && spill_budget->exhausted();
             /// Freed or shrunk right after its own insert, as an insert on arrival would do. Its list loses it after the inserts,
             /// because other workers insert blocks of the same list.
             const size_t block_bytes = waiting.block->allocatedBytes();
             const size_t prepared_bytes = waiting.bytes;
             waiting.clearMetadata(*this);
+            /// The arena grows during the inserts, and `accountInsertedMapBytes` adds it to `spill_budget`. Read after the metadata
+            /// is released: the null map that the insert kept is counted in both until then.
+            const bool exhausted = round.checked && spill_budget->exhausted();
             if (inserted.referenced || waiting.partly_inserted)
             {
                 round.block_states[i] = Round::BlockState::Kept;
