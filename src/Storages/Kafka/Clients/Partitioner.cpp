@@ -3,6 +3,7 @@
 #include <Storages/Kafka/Clients/Error.h>
 
 #include <Common/thread_local_rng.h>
+#include <base/defines.h>
 
 #include <array>
 #include <cstring>
@@ -11,7 +12,8 @@
 namespace DB::Kafka
 {
 
-UInt32 murmur2(std::string_view data)
+/// The multiplications of a hash wrap around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 murmur2(std::string_view data)
 {
     /// Transcribed from rd_murmur2 in contrib/librdkafka/src/rdmurmur2.c,
     /// itself MurmurHashNeutral2 by Austin Appleby. Bit-compatible with the
@@ -96,7 +98,8 @@ UInt32 crc32(std::string_view data)
     return crc ^ 0xFFFFFFFFU;
 }
 
-UInt32 fnv1a(std::string_view data)
+/// The multiplications of a hash, and the negation at the end, wrap around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 fnv1a(std::string_view data)
 {
     UInt32 hash = 0x811C9DC5U;
     for (const char c : data)
