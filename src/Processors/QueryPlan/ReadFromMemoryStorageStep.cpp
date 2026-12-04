@@ -46,7 +46,6 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -55,6 +54,7 @@
 #include <unordered_set>
 
 #include <fmt/ranges.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
@@ -190,15 +190,15 @@ struct MemorySourceDefaults
     mutable std::mutex mutex;
     /// Built on the first block that lacks a requested column with a default.
     mutable ContextPtr context TSA_GUARDED_BY(mutex);
-    mutable std::optional<std::vector<StoredInput>> stored_inputs TSA_GUARDED_BY(mutex);
+    mutable std::optional<VectorWithMemoryTracking<StoredInput>> stored_inputs TSA_GUARDED_BY(mutex);
     /// Keyed by the column list and the names of the header columns the actions are built for. Shared by all sources of
     /// the step, so that a stateless default (e.g. `now()`) is analyzed once and has one value per header.
-    mutable std::map<std::pair<MemorySourceColumnListId, Names>, Evaluation> evaluations TSA_GUARDED_BY(mutex);
+    mutable MapWithMemoryTracking<std::pair<MemorySourceColumnListId, Names>, Evaluation> evaluations TSA_GUARDED_BY(mutex);
 
     void initialize() const TSA_REQUIRES(mutex);
 
     /// Resolves the functions of the default of `column_name`, which throws for a function the context does not allow.
-    DefaultDependencies analyzeDefault(const String & column_name, const ContextPtr & default_context) const;
+    [[nodiscard]] DefaultDependencies analyzeDefault(const String & column_name, const ContextPtr & default_context) const;
 };
 
 void MemorySourceDefaults::initialize() const
@@ -210,7 +210,7 @@ void MemorySourceDefaults::initialize() const
     /// A default was checked against the settings of the query that defined it, which the reader may not have.
     enableAllExperimentalSettings(default_context);
 
-    std::vector<StoredInput> inputs;
+    VectorWithMemoryTracking<StoredInput> inputs;
     const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
     NameSet stored_input_names;
     for (const auto & column : storage_snapshot->metadata->getColumns())
@@ -598,7 +598,7 @@ private:
     }
 
     /// Whether `src` lacks one of `columns` that has a default, so that reading it evaluates the default.
-    bool lacksColumnWithDefault(const Block & src, const NamesAndTypesList & columns) const
+    [[nodiscard]] bool lacksColumnWithDefault(const Block & src, const NamesAndTypesList & columns) const
     {
         return defaults && std::ranges::any_of(columns, [&](const NameAndTypePair & column)
         {
@@ -640,7 +640,7 @@ private:
     {
         Columns result = readStoredColumns(src, columns, mask, num_rows, read_bytes);
 
-        std::vector<bool> was_read(result.size());
+        VectorWithMemoryTracking<bool> was_read(result.size());
         for (size_t i = 0; i < result.size(); ++i)
             was_read[i] = result[i] != nullptr;
 
@@ -677,7 +677,7 @@ private:
         Block block;
         NamesAndTypesList required;
         NameSet required_names;
-        std::vector<bool> is_missing(result.size());
+        VectorWithMemoryTracking<bool> is_missing(result.size());
         auto it = columns.begin();
         for (size_t i = 0; i < result.size(); ++i, ++it)
         {
@@ -1096,7 +1096,7 @@ private:
     MemorySourceDefaultsPtr defaults;
     /// Built when first needed, by each source for itself, so that reading a block does not lock `defaults`.
     ContextPtr defaults_context;
-    std::unordered_map<String, MemorySourceDefaults::DefaultDependencies> analyzed_defaults;
+    UnorderedMapWithMemoryTracking<String, MemorySourceDefaults::DefaultDependencies> analyzed_defaults;
 };
 
 /// The rows of one block of the snapshot to read in the lazy branch of lazy materialization.

@@ -108,7 +108,7 @@ private:
 
     /// What the sources need to evaluate the default expressions of the requested columns that old blocks lack,
     /// or nullptr when no requested column has a default expression.
-    MemorySourceDefaultsPtr makeSourceDefaults(const NamesAndTypesList & physical_columns) const;
+    [[nodiscard]] MemorySourceDefaultsPtr makeSourceDefaults(const NamesAndTypesList & physical_columns) const;
 
     Pipe makePipe();
 };
