@@ -5,6 +5,14 @@
 #include <IO/WriteHelpers.h>
 #include <IO/writeValidUTF8.h>
 
+#include "config.h"
+
+#if USE_SIMDUTF
+#    include <simdutf.h>
+#endif
+
+#include <algorithm>
+
 namespace DB
 {
 
@@ -29,16 +37,77 @@ struct ToValidUTF8Impl
         res_data.resize(data.size());
         res_offsets.resize(input_rows_count);
 
-        size_t prev_offset = 0;
         WriteBufferFromVector<ColumnString::Chars> write_buffer(res_data);
-        for (size_t i = 0; i < input_rows_count; ++i)
+
+        auto repair_rows = [&](size_t begin_row, size_t end_row)
         {
-            const char * haystack_data = reinterpret_cast<const char *>(&data[prev_offset]);
-            const size_t haystack_size = offsets[i] - prev_offset;
-            writeValidUTF8(haystack_data, haystack_data + haystack_size, write_buffer);
-            res_offsets[i] = write_buffer.count();
-            prev_offset = offsets[i];
+            size_t prev_offset = offsets[begin_row - 1];
+            for (size_t i = begin_row; i < end_row; ++i)
+            {
+                const char * haystack_data = reinterpret_cast<const char *>(&data[prev_offset]);
+                const size_t haystack_size = offsets[i] - prev_offset;
+                writeValidUTF8(haystack_data, haystack_data + haystack_size, write_buffer);
+                res_offsets[i] = write_buffer.count();
+                prev_offset = offsets[i];
+            }
+        };
+
+#if USE_SIMDUTF
+        /// Rows whose bytes are valid UTF-8 together are valid each if none of them starts inside a character, with a
+        /// continuation byte. So a block of short rows is validated with one call, and the rows before the first invalid
+        /// one are copied as they are.
+        static constexpr size_t block_rows = 64;
+        /// writeValidUTF8 validates a row of this size or more with one simdutf call.
+        static constexpr size_t long_row_bytes = 128;
+        for (size_t row = 0; row < input_rows_count;)
+        {
+            const size_t end_row = std::min(row + block_rows, input_rows_count);
+            const size_t begin_offset = offsets[row - 1];
+            const size_t block_size = offsets[end_row - 1] - begin_offset;
+            if (block_size >= (end_row - row) * long_row_bytes)
+            {
+                repair_rows(row, end_row);
+                row = end_row;
+                continue;
+            }
+
+            const char * block = reinterpret_cast<const char *>(&data[begin_offset]);
+            const auto validation = simdutf::validate_utf8_with_errors(block, block_size);
+
+            size_t valid_end = offsets[end_row - 1];
+            size_t valid_end_row = end_row;
+            if (validation.error != simdutf::SUCCESS)
+            {
+                valid_end = begin_offset + validation.count;
+                valid_end_row = std::upper_bound(offsets.begin() + row, offsets.begin() + end_row, valid_end) - offsets.begin();
+            }
+
+            /// An empty row starts nowhere: the byte at its offset belongs to another row or to the padding of `data`.
+            const size_t check_end_row = std::min(valid_end_row + 1, end_row);
+            for (size_t i = row + 1; i < check_end_row; ++i)
+            {
+                const size_t start = offsets[i - 1];
+                if (offsets[i] != start && start < valid_end && (data[start] & 0xC0) == 0x80)
+                {
+                    valid_end_row = row;
+                    break;
+                }
+            }
+
+            if (valid_end_row > row)
+            {
+                const size_t res_begin_offset = write_buffer.count();
+                write_buffer.write(block, offsets[valid_end_row - 1] - begin_offset);
+                for (size_t i = row; i < valid_end_row; ++i)
+                    res_offsets[i] = res_begin_offset + (offsets[i] - begin_offset);
+            }
+
+            repair_rows(valid_end_row, end_row);
+            row = end_row;
         }
+#else
+        repair_rows(0, input_rows_count);
+#endif
         write_buffer.finalize();
     }
 
