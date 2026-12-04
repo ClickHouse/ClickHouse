@@ -12,6 +12,8 @@
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 
+#include <algorithm>
+
 namespace ProfileEvents
 {
     extern const Event KafkaRowsWritten;
@@ -76,7 +78,10 @@ KafkaProducer::Options KafkaProducer::makeOptions(
     /// The engine does not look at the acknowledgements: a message that is not delivered is an exception.
     /// Collected, they would stay in memory until the end of the `INSERT`, one for every batch.
     res.producer.collect_acks = false;
-    res.poll_timeout = poll_timeout;
+    /// The time of one wait for the brokers, between two looks at whether the query is cancelled. With no
+    /// time at all (`stream_poll_timeout_ms = 0`) the wait for an acknowledgement would be a loop without
+    /// a pause, which takes a core of the CPU until the broker answers.
+    res.poll_timeout = std::max(poll_timeout, std::chrono::milliseconds{1});
     res.batch_num_messages = configuration.batch_num_messages;
     res.linger = configuration.linger;
     return res;
