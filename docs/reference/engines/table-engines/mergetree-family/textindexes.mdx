@@ -1586,12 +1586,13 @@ FROM [...]
 WHERE hasToken(column_with_text_index, 'token')
 -- or: hasAllTokens(column_with_text_index, ['token', ...])
 -- or: hasAnyTokens(column_with_text_index, ['token', ...])
+-- or: hasPhrase(column_with_text_index, 'phrase'), if the index has `support_phrase_search = 1`
 ```
 
 is answered from the text index, without reading the matching rows.
-ClickHouse takes the count from the posting-list cardinalities in the index, skipping the virtual column that marks matching rows and the aggregation over it. A single token needs only its dictionary cardinality, so no posting list is read; multi-token predicates read the postings just to union (`hasAnyTokens`) or intersect (`hasAllTokens`) them. As a text index covers the whole part, the count is exact and stays fast even on very large parts.
+ClickHouse takes the count from the posting-list cardinalities in the index, skipping the virtual column that marks matching rows and the aggregation over it. A single token needs only its dictionary cardinality, so no posting list is read; multi-token predicates read the postings just to union (`hasAnyTokens`) or intersect (`hasAllTokens`) them, and a phrase is matched from the positions of its tokens. As a text index covers the whole part, the count is exact and stays fast even on very large parts.
 
-The optimization applies to a bare `count()` filtered by a single `hasToken`, `hasAnyTokens`, or `hasAllTokens` predicate (or an `Array`/`Map` equivalent). Predicates combined with `AND`/`OR`/`NOT`, an extra filter (e.g. `... AND id > 10`), a hint-mode predicate like `m['key'] = 'value'`, selecting anything besides the count, or phrase or `LIKE`/pattern search makes the query read rows instead. Parts without a materialized index are still counted correctly by reading their rows.
+The optimization applies to a bare `count()` filtered by a single `hasToken`, `hasAnyTokens`, `hasAllTokens`, or `hasPhrase` predicate (or an `Array`/`Map` equivalent). Predicates combined with `AND`/`OR`/`NOT`, an extra filter (e.g. `... AND id > 10`), a hint-mode predicate like `m['key'] = 'value'`, selecting anything besides the count, a phrase search on an index without `support_phrase_search = 1`, or `LIKE`/pattern search makes the query read rows instead. Parts without a materialized index are still counted correctly by reading their rows.
 
 To confirm the optimization is engaged, check for `ReadFromTextIndexCount` in the query plan:
 

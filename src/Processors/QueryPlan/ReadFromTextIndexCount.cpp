@@ -20,6 +20,8 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListCursor.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
+#include <Storages/MergeTree/TextIndexCache.h>
+#include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 
 #include <algorithm>
@@ -152,6 +154,84 @@ UInt64 countWithCursors(
     return count;
 }
 
+/// Counts the rows of a part holding the phrase by adding up its per-chunk results, which the reader caches too.
+/// Like the reader, it matches nothing in a part without positions.
+template <typename CheckCancelledCallback>
+UInt64 countPhraseInPart(
+    const MergeTreeIndexGranuleText & granule,
+    const MergeTreeIndexFormat & index_format,
+    const IMergeTreeDataPartInfoForReader & part_info,
+    const ReadFromTextIndexCount::ResolvedQuery & resolved,
+    const MergeTreeReaderSettings & reader_settings,
+    const CheckCancelledCallback & check_cancelled)
+{
+    const auto & index = *resolved.index.index;
+    const auto & search_query = *resolved.query;
+    const auto & analyzer = granule.getAnalyzer();
+    const auto & query_builder = analyzer.getQueryBuilder(search_query);
+
+    auto positions_stream = makeTextIndexPositionsStream(index, index_format, part_info, reader_settings);
+    if (!positions_stream || query_builder.is_failed)
+        return 0;
+
+    auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
+    if (!phrase)
+        return 0;
+
+    /// Every row holding the only token matches.
+    if (phrase->term_to_unique.size() == 1)
+        return phrase->unique_infos.front()->cardinality;
+
+    const auto substreams = index.getSubstreams();
+    TextIndexPostingsStreams postings_streams;
+    auto postings_serialization = PostingsSerialization(
+        PostingListCodecFactory::createPostingListCodec(granule.getPostingsCodecType()),
+        granule.getSerializationVersion());
+
+    const TextIndexPhraseSources sources
+    {
+        .granule = granule,
+        .postings_streams = postings_streams,
+        .make_postings_stream = [&](const TokenPostingsInfo & token_info)
+        {
+            /// use_page_cache_lookahead: the cursor can skip segments forward.
+            return makeTextIndexInputStream(
+                part_info,
+                index.getFileName(),
+                substreams[2],
+                reader_settings,
+                estimatePostingListBufferSize(token_info),
+                /*use_page_cache_lookahead=*/ false);
+        },
+        .postings_serialization = postings_serialization,
+        .postings_cache = resolved.condition->postingsCache().get(),
+        .positions_stream = *positions_stream,
+    };
+
+    std::shared_ptr<TextIndexPhraseStream> stream;
+    auto get_stream = [&]() -> TextIndexPhraseStream &
+    {
+        if (!stream)
+            stream = TextIndexPhraseStream::create(search_query, sources);
+        return *stream;
+    };
+
+    /// A row outside the overlap of the tokens' rows cannot hold the phrase.
+    chassert(query_builder.rows_range);
+    const auto & rows_range = *query_builder.rows_range;
+    constexpr size_t chunk_rows = TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+
+    UInt64 count = 0;
+    for (size_t chunk_begin = rows_range.begin - rows_range.begin % chunk_rows; chunk_begin <= rows_range.end; chunk_begin += chunk_rows)
+    {
+        check_cancelled();
+        count += getTextIndexPhraseChunk(
+            *resolved.condition->postingsCache(), granule.getIndexIdForCaches(), search_query, chunk_begin, get_stream)->size();
+    }
+
+    return count;
+}
+
 /// Counts matching rows in one part from the text-index posting metadata, without reading rows.
 /// `check_cancelled` is polled between posting blocks and tokens so a large part stays interruptible.
 template <typename CheckCancelledCallback>
@@ -174,8 +254,11 @@ UInt64 computeCountForPart(
             "Text index {} is not materialized in part {}. It must have been checked at plan time",
             index.index->index.name, data_part->name);
 
+    /// A phrase repeating one token, e.g. 'go go', is not a single-token count.
+    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
+
     /// A single-token count is answered directly from the dictionary cardinality, so posting list is never read.
-    const bool single_token = resolved.query->getTokens().size() == 1;
+    const bool single_token = !is_phrase && resolved.query->getTokens().size() == 1;
 
     LoadedMergeTreeDataPartInfoForReader part_info(data_part, std::make_shared<AlterConversions>());
 
@@ -186,7 +269,8 @@ UInt64 computeCountForPart(
         .part_info = part_info,
         .index = *index.index,
         .readable_ranges = nullptr,
-        .text_index_read_postings = !single_token,
+        /// The phrase search reads the postings of its tokens itself.
+        .text_index_read_postings = !single_token && !is_phrase,
         .index_read_task = nullptr,
         .reader_settings = reader_settings,
     };
@@ -209,6 +293,9 @@ UInt64 computeCountForPart(
 
     if (!granule)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index->index.name);
+
+    if (is_phrase)
+        return countPhraseInPart(*granule, index_format, part_info, resolved, reader_settings, check_cancelled);
 
     const auto & analyzer = granule->getAnalyzer();
     const auto & tokens = resolved.query->getTokens();
