@@ -345,6 +345,10 @@ private:
         bool must_fetch = false;
         /// The last attempt has failed for that reason. The part will be fetched: it is not an error for a query that waits for the part.
         bool last_failure_is_mismatch = false;
+        /// The last attempt has not started a task: the replica has nothing to do for the part right now (`last_exception` is the reason).
+        /// For example, the replica does not merge the parts by itself, and another replica has not merged them yet.
+        /// It is not an error for a query that waits for the part either.
+        bool is_postponed = false;
 
         /// The kind of the last task that was selected for the part. If there are no free threads for the tasks of some kind,
         /// the parts that need such tasks are skipped, so they do not block the tasks of the other kind.
@@ -768,7 +772,8 @@ private:
     /// Requires `state_mutex`.
     bool isMutationDoneOnReplica(Int64 version) const;
 
-    /// Wait for the part of the common set to appear on this replica.
+    /// Wait for the part of the common set to appear on this replica. It throws if an attempt to obtain the part has failed,
+    /// and it continues to wait if the replica has nothing to do for the part right now (see `MissingPart::is_postponed`).
     void waitForPart(const String & part_name, ContextPtr query_context);
     /// Wait for the parts of the common set, or for the parts that have replaced them, to appear on all replicas.
     void waitForPartsOnReplicas(const Strings & part_names, bool only_active, ContextPtr query_context);

@@ -245,6 +245,7 @@ void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::Zoo
                     missing_part.num_tries = 0;
                     missing_part.postpone_until_ms = 0;
                     missing_part.last_exception.clear();
+                    missing_part.is_postponed = false;
                 }
             }
         }

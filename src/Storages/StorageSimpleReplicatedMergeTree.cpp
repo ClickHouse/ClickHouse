@@ -2361,6 +2361,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
         UInt64 delay_ms = std::min(MAX_POSTPONE_MS, MIN_POSTPONE_MS << std::min<size_t>(part_state.num_tries, 16));
         part_state.postpone_until_ms = nowMilliseconds() + std::max(delay_ms, min_delay_ms);
         part_state.last_exception = reason;
+        part_state.is_postponed = true;
     };
 
     /// The replicas of the table, they are requested when they are needed.
@@ -2705,12 +2706,14 @@ void StorageSimpleReplicatedMergeTree::finishPartTask(const String & target_part
                     part_state.num_tries = 0;
                     part_state.postpone_until_ms = 0;
                     part_state.last_exception.clear();
+                    part_state.is_postponed = false;
                 }
             }
             else
             {
                 ++part_state.num_tries;
                 part_state.last_exception = exception_message;
+                part_state.is_postponed = false;
                 part_state.postpone_until_ms = nowMilliseconds() + std::min(MAX_POSTPONE_MS, MIN_POSTPONE_MS << std::min<size_t>(part_state.num_tries - 1, 16));
                 part_state.must_fetch |= must_fetch;
                 part_state.last_failure_is_mismatch = must_fetch;

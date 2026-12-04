@@ -578,7 +578,7 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
                 return;
         }
         else if (!it->second.is_processing && it->second.num_tries > 0 && !it->second.last_exception.empty()
-            && !it->second.last_failure_is_mismatch)
+            && !it->second.last_failure_is_mismatch && !it->second.is_postponed)
         {
             throw Exception(ErrorCodes::UNFINISHED,
                 "Part {} is not produced yet, the last attempt has failed: {}. It will be tried again in background",
@@ -586,8 +586,16 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
         }
 
         if (watch.elapsedMilliseconds() >= timeout_ms)
+        {
+            /// If the replica has nothing to do for the part (for example, it waits for another replica to produce it), tell why.
+            String reason;
+            if (it != missing_parts.end() && it->second.is_postponed)
+                reason = fmt::format(" ({})", it->second.last_exception);
+
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-                "Timeout exceeded while waiting for the part {} to be produced by the replica. It will be produced in background", part_name);
+                "Timeout exceeded while waiting for the part {} to be produced by the replica{}. It will be produced in background",
+                part_name, reason);
+        }
 
         state_changed.wait_for(lock, std::chrono::milliseconds(200));
     }
