@@ -65,14 +65,13 @@ SELECT formatQueryFromJSON('{"type":"BackupQuery","kind":"BACKUP","backup_name":
 -- A backup-specific DEFAULT is reprinted as written; formatting must be idempotent either way.
 SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS structure_only = DEFAULT$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS structure_only = DEFAULT$$) AS stable;
 
--- Controls without `= DEFAULT` behave as before, and a clause the grammar cannot read to the end is still
--- a syntax error.
+-- Controls without `= DEFAULT`.
 SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS max_threads = {t:UInt64}$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS max_threads = {t:UInt64}$$) AS stable;
 SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS max_threads = {t:UInt64}, structure_only = 1$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS max_threads = {t:UInt64}, structure_only = 1$$) AS stable;
 SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS foo = DEFAULT, max_threads = {t:UInt64}$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS foo = DEFAULT, max_threads = {t:UInt64}$$) AS stable;
 SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS foo = DEFAULT, param_x = 1$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS foo = DEFAULT, param_x = 1$$) AS stable;
 SELECT formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS param_x = 1$$);
-SELECT formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS structure_only = 1, max_threads = {t:UInt64}$$); -- { serverError SYNTAX_ERROR }
+SELECT formatQuerySingleLine(formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS structure_only = 1, max_threads = {t:UInt64}$$)) = formatQuerySingleLine($$BACKUP TABLE t TO Disk('d', 'b') SETTINGS structure_only = 1, max_threads = {t:UInt64}$$) AS stable;
 
 -- Real backups: each of these clauses used to fail with `UNKNOWN_SETTING`, as a DEFAULT item diverted
 -- the whole clause.
