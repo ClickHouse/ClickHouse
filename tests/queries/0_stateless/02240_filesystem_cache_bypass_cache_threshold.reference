@@ -7,7 +7,6 @@ CREATE TABLE test (key UInt32, value String)
 Engine=MergeTree()
 ORDER BY key
 SETTINGS min_bytes_for_wide_part = 10485760,
-         min_bytes_for_full_part_storage = 0,
          compress_marks=false,
          compress_primary_key=false,
          serialization_info_version='basic',
