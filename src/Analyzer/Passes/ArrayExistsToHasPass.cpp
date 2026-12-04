@@ -70,7 +70,8 @@ bool tupleHasNullElement(const Field & field)
     if (field.getType() != Field::Types::Tuple)
         return false;
 
-    return std::ranges::any_of(field.safeGet<Tuple>(), [](const Field & element) { return element.isNull() || tupleHasNullElement(element); });
+    const auto & tuple = field.safeGet<Tuple>();
+    return std::ranges::any_of(tuple, [](const Field & element) { return element.isNull() || tupleHasNullElement(element); });
 }
 
 class RewriteArrayExistsToHasVisitor : public InDepthQueryTreeVisitorWithContext<RewriteArrayExistsToHasVisitor>
