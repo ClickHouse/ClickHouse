@@ -956,7 +956,8 @@ ClickHouseDictionarySourceEndpoint getClickHouseDictionarySourceEndpoint(
         endpoint.secure = named_collection->getOrDefault("secure", false);
         default_port = endpoint.secure ? global_context->getTCPPortSecure().value_or(0) : global_context->getTCPPort();
         endpoint.host = named_collection->getAnyOrDefault<String>({"host", "hostname"}, "localhost");
-        endpoint.port = static_cast<UInt16>(named_collection->getOrDefault<UInt64>("port", default_port));
+        /// `::UInt64`: this file imports the `Poco` namespace, and `Poco::UInt64` is another type on some platforms.
+        endpoint.port = static_cast<UInt16>(named_collection->getOrDefault<::UInt64>("port", default_port));
         endpoint.has_credentials = named_collection->hasAny({"user", "username", "password"});
     }
     else
