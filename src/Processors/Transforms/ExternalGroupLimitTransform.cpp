@@ -4,6 +4,8 @@
 #include <type_traits>
 #include <utility>
 
+#include <Columns/replaceNegativeZeros.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
@@ -15,6 +17,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/PODArray.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -67,11 +70,16 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
     size_t preferred_block_bytes_,
     bool preserve_input_order_,
     DistinctSetMemoryTracker::SharedCounter shared_filter_bytes_,
+    const SizeLimits & key_limits_,
+    DistinctSetMemoryTracker::SharedCounter estimated_keys_,
     SortDescription input_sort_description_)
     : IProcessor({header_}, {header_})
     , params(params_)
     , filter_memory(shared_filter_bytes_)
+    , estimated_keys(estimated_keys_)
     , state(std::in_place_type<Hashing>, *header_, params_, *this)
+    , key_limits(key_limits_)
+    , key_counter(estimated_keys_ ? std::make_unique<AdaptiveDistinctKeyCounter>(key_limits_.max_rows) : nullptr)
     , max_bytes_before_external(max_bytes_before_external_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
@@ -85,6 +93,8 @@ ExternalGroupLimitTransform<Traits>::ExternalGroupLimitTransform(
 {
     chassert(params.group_limit_end > 0);
     chassert(!shared_filter_bytes_ || !params.size_limits.hasLimits());
+    chassert(!estimated_keys_ || key_limits.max_rows);
+    chassert(!estimated_keys_ || (params.group_offset == 0 && params.group_limit_end == 1));
 }
 
 template <typename Traits>
@@ -316,6 +326,14 @@ IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareInput()
 template <typename Traits>
 IProcessor::Status ExternalGroupLimitTransform<Traits>::prepareCollectingInput(CollectingInput & collecting)
 {
+    if (key_limit_reached)
+    {
+        inputs.front().close();
+        auto remaining = std::move(collecting);
+        state.template emplace<PreparingTail>(std::move(remaining));
+        return Status::Ready;
+    }
+
     auto status = prepareInput();
     if (status == Status::Finished)
     {
@@ -634,9 +652,12 @@ void ExternalGroupLimitTransform<Traits>::consumeHashing(Hashing & hashing)
     consumed_rows += processed_rows;
     filter_memory.report(output_chunk, outputs.front().getHeader(), hashing.getRetainedFilterBytes());
     addResultRows(output_chunk.getNumRows());
+    if (key_counter)
+        checkEstimatedKeys(hashing.filter.getTotalRowCount());
 
     /// A hint or a size limit in the 'break' overflow mode retains this final result chunk.
-    if ((params.limit_hint && result_rows >= params.limit_hint) || Traits::isLimitReached(hashing.filter))
+    if ((params.limit_hint && result_rows >= params.limit_hint) || Traits::isLimitReached(hashing.filter)
+        || key_limit_reached)
     {
         state.template emplace<Finishing>();
         return;
@@ -727,6 +748,8 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
             break;
 
         auto chunk = spill_layout->prepareSeenChunk(std::move(seen));
+        if (key_counter)
+            countKeys(chunk, *spill_layout->getSeenRunHeader());
         /// The final merge orders the runs by the complete run description. Binary-distinct keys can compare
         /// equal while carrying different seen counts, so those counts must also participate in sorting.
         /// Constant counts, such as the 1 of `DISTINCT`, cannot order rows with equal keys: sorting and merging
@@ -860,6 +883,11 @@ void ExternalGroupLimitTransform<Traits>::collectInput(CollectingInput & collect
     const UInt64 first_arrival_number = consumed_rows;
     consumed_rows += chunk.getNumRows();
     auto prepared = spill_layout->prepareInputChunk(std::move(chunk), first_arrival_number);
+    if (key_counter)
+    {
+        countKeys(prepared, *spill_layout->getInputRunHeader());
+        checkEstimatedKeys(key_counter->getCount());
+    }
     const size_t rows = prepared.getNumRows();
     const size_t bytes = prepared.allocatedBytes();
 
@@ -1114,6 +1142,34 @@ void ExternalGroupLimitTransform<Traits>::consumeMerged(Merging & merging)
     if (!params.size_limits.check(result_rows, /*bytes=*/ 0, Traits::operator_name, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED)
         || (params.limit_hint && result_rows >= params.limit_hint))
         state.template emplace<Finishing>();
+}
+
+template <typename Traits>
+void ExternalGroupLimitTransform<Traits>::countKeys(const Chunk & chunk, const Block & header)
+{
+    /// Keys that the in-memory filter finds equal hash equally, from the filter or from the input.
+    const size_t rows = chunk.getNumRows();
+    PaddedPODArray<UInt32> hashes;
+    hashes.assign(rows, WEAK_HASH32_INITIAL_VALUE);
+    for (const auto & key : spill_layout->getKeySortDescription())
+        replaceNegativeZeros(chunk.getColumns()[header.getPositionByName(key.column_name)])
+            ->computeHashInto(0, rows, hashes.data(), /*initial=*/ false);
+    for (const UInt32 hash : hashes)
+        key_counter->add(hash);
+}
+
+template <typename Traits>
+void ExternalGroupLimitTransform<Traits>::checkEstimatedKeys(UInt64 own_keys)
+{
+    const UInt64 keys = estimated_keys.update(own_keys);
+    const UInt64 limit = key_limits.max_rows;
+    const UInt64 margin = key_counter->getErrorMargin();
+    /// Like `SizeLimits::check`: 'break' stops once the limit is reached, 'throw' only once it is exceeded.
+    const bool crossed = key_limits.overflow_mode == OverflowMode::BREAK
+        ? keys >= limit && keys - limit >= margin
+        : keys > limit && keys - limit > margin;
+    if (crossed)
+        key_limit_reached = !key_limits.check(keys, /*bytes=*/ 0, Traits::operator_name, ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 template <typename Traits>

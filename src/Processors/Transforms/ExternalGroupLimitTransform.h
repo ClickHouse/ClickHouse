@@ -19,6 +19,7 @@
 namespace DB
 {
 
+class AdaptiveDistinctKeyCounter;
 class BufferingFromFileSource;
 class BufferingToFileSink;
 class GroupLimitSortedTransform;
@@ -86,9 +87,12 @@ public:
     /// `max_bytes_before_external_` is the spill threshold of query memory; zero leaves spilling to the
     /// memory scheduler's requests. A non-null `shared_filter_bytes_` reports memory snapshots to
     /// `DistinctLimitsCheckingTransform`, which enforces the limits across all streams of a parallel
-    /// `DISTINCT`. In that mode, `params_.size_limits` must be unlimited. A non-empty
-    /// `input_sort_description_` is the order of the input rows. With `preserve_input_order_`, a spill sorts
-    /// its rows back by it when they carry its columns, and by arrival numbers otherwise.
+    /// `DISTINCT`. In that mode, `params_.size_limits` must be unlimited. A non-null `estimated_keys_` sums
+    /// the distinct keys of the transforms sharing it, which hold disjoint keys (exact while hashing,
+    /// estimated after a spill), and holds the row limit of `key_limits_` against that sum. Only `DISTINCT`
+    /// passes it: its window `[0, 1)` keeps one result row per key. A non-empty `input_sort_description_` is
+    /// the order of the input rows. With `preserve_input_order_`, a spill sorts its rows back by it when they
+    /// carry its columns, and by arrival numbers otherwise.
     ExternalGroupLimitTransform(
         SharedHeader header_,
         const GroupLimitParams & params_,
@@ -99,6 +103,8 @@ public:
         size_t preferred_block_bytes_,
         bool preserve_input_order_,
         DistinctSetMemoryTracker::SharedCounter shared_filter_bytes_ = nullptr,
+        const SizeLimits & key_limits_ = {},
+        DistinctSetMemoryTracker::SharedCounter estimated_keys_ = nullptr,
         SortDescription input_sort_description_ = {});
 
     ~ExternalGroupLimitTransform() override;
@@ -291,6 +297,8 @@ private:
     void consumeMerged(Merging & merging);
     /// Counts result rows toward the hint, the size limits, and `rows_before_limit_at_least`.
     void addResultRows(size_t rows);
+    void countKeys(const Chunk & chunk, const Block & header);
+    void checkEstimatedKeys(UInt64 own_keys);
 
     PreparedRun prepareRun(
         SharedHeader header, Chunks chunks, size_t bytes, const SortDescription & description, MergeSorter::Mode mode);
@@ -314,7 +322,11 @@ private:
     const GroupLimitParams params;
     /// Outlives the state that owns the filter and its seen-group extractor.
     DistinctSetMemoryTracker filter_memory;
+    DistinctSetMemoryTracker estimated_keys;
     State state;
+    const SizeLimits key_limits;
+    std::unique_ptr<AdaptiveDistinctKeyCounter> key_counter;
+    bool key_limit_reached = false;
     const size_t max_bytes_before_external;
     TemporaryDataOnDiskScopePtr tmp_data;
     const size_t min_free_disk_space;

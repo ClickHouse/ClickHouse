@@ -108,6 +108,14 @@ void ASTCreateMaskingPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSet
 }
 
 
+bool ASTCreateMaskingPolicyQuery::hasSecretParts() const
+{
+    return (update_assignments && update_assignments->hasSecretParts())
+        || (where_condition && where_condition->hasSecretParts())
+        || childrenHaveSecretParts();
+}
+
+
 void ASTCreateMaskingPolicyQuery::replaceCurrentUserTag(const String & current_user_name) const
 {
     if (roles)

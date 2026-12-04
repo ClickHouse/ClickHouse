@@ -175,12 +175,17 @@ public:
         const std::optional<String> & seal_gate = std::nullopt,
         Processors * collected_processors = nullptr);
 
+    /// Join the shards of two pipelines, port by port, each by its own join.
+    /// With `wait_for_all_shards` the left side of every shard is read only after the right side of all
+    /// the shards is built, as in a join which is not sharded: it is needed for the runtime filters of
+    /// the join, which are complete only then.
     static std::unique_ptr<QueryPipelineBuilder> joinPipelinesByShards(
         std::unique_ptr<QueryPipelineBuilder> left,
         std::unique_ptr<QueryPipelineBuilder> right,
         JoinPtr join,
         SharedHeader & output_header,
         size_t max_block_size,
+        bool wait_for_all_shards,
         IQueryPlanStep * join_step,
         Processors * collected_processors = nullptr);
 
