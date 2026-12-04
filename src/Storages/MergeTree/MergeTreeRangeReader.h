@@ -585,7 +585,7 @@ private:
     std::optional<size_t> block_offset_position;
     std::optional<size_t> part_granule_offset_position;
     std::optional<size_t> distance_position;
-    std::optional<size_t> table_part_offset_position;
+    bool table_has_part_offset_column = false;
     bool need_part_offsets_for_patches = false;
     Block result_sample_block;  /// Block with columns that are returned by this step.
 

@@ -64,11 +64,8 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
     }
 
     /// Patch parts in Merge mode locate the rows they update by `_part_offset`.
-    if (std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
-    {
-        for (auto & range_reader : range_readers)
-            range_reader.setNeedPartOffsetsForPatches();
-    }
+    if (!range_readers.empty() && std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
+        range_readers.front().setNeedPartOffsetsForPatches();
 
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or

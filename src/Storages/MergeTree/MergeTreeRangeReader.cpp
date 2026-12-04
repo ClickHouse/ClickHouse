@@ -1056,8 +1056,7 @@ MergeTreeRangeReader::MergeTreeRangeReader(
     part_granule_offset_position = find_virtual_column_position("_part_granule_offset");
     distance_position = find_virtual_column_position("_distance");
 
-    if (storage_columns.has("_part_offset"))
-        table_part_offset_position = read_sample_block.findPositionByName("_part_offset");
+    table_has_part_offset_column = storage_columns.has("_part_offset");
 
     if (prewhere_info)
     {
@@ -1418,7 +1417,7 @@ void MergeTreeRangeReader::fillVirtualColumns(Columns & columns, ReadResult & re
     if (block_offset_position)
         add_part_offset_column(*block_offset_position);
 
-    if (need_part_offsets_for_patches && table_part_offset_position)
+    if (need_part_offsets_for_patches && table_has_part_offset_column)
     {
         if (!part_offset_column)
             part_offset_column = createPartOffsetColumn(result);

@@ -67,3 +67,13 @@ ALTER TABLE t_added_final ADD COLUMN _part_offset UInt64 DEFAULT 0;
 INSERT INTO t_added_final (k, a) SELECT number, number + 1000 FROM numbers(50, 50);
 SELECT groupArray(a) FROM (SELECT a FROM t_added_final FINAL WHERE a IN (7, 60, 1060) ORDER BY a)
 SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0;
+
+-- Applying such a patch does not evaluate the column's default when the query does not read the column.
+CREATE TABLE t_added_patch_default (k UInt32, x UInt32, z UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1';
+SYSTEM STOP MERGES t_added_patch_default;
+INSERT INTO t_added_patch_default VALUES (1, 100, 10), (2, 200, 20), (3, 300, 25);
+UPDATE t_added_patch_default SET x = 999 WHERE k = 2;
+ALTER TABLE t_added_patch_default ADD COLUMN _part_offset UInt64 DEFAULT intDiv(100, z);
+SELECT k, x FROM t_added_patch_default ORDER BY k;
+SELECT k, x, _part_offset FROM t_added_patch_default PREWHERE k >= 2 ORDER BY k;
