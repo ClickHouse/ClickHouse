@@ -18,12 +18,13 @@ class ReadBudget
 public:
     explicit ReadBudget(SizeLimits limits_);
 
+    [[nodiscard]] bool canAccount(UInt64 rows, UInt64 bytes) const;
     [[nodiscard]] bool tryAccount(UInt64 rows, UInt64 bytes);
 
 private:
     const SizeLimits limits;
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     UInt64 accounted_rows TSA_GUARDED_BY(mutex) = 0;
     UInt64 accounted_bytes TSA_GUARDED_BY(mutex) = 0;
 };

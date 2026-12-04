@@ -31,6 +31,14 @@ SizeLimits getReadLimits(const SelectQueryInfo & query_info)
     return result;
 }
 
+bool fitsLimits(const SizeLimits & limits, UInt64 accounted_rows, UInt64 accounted_bytes, UInt64 rows, UInt64 bytes)
+{
+    const bool is_first_part = accounted_rows == 0 && accounted_bytes == 0;
+    const bool fits_rows = limits.max_rows == 0 || accounted_rows + rows <= limits.max_rows;
+    const bool fits_bytes = limits.max_bytes == 0 || accounted_bytes + bytes <= limits.max_bytes;
+    return is_first_part || (fits_rows && fits_bytes);
+}
+
 }
 
 ReadBudget::ReadBudget(SizeLimits limits_)
@@ -38,15 +46,17 @@ ReadBudget::ReadBudget(SizeLimits limits_)
 {
 }
 
+bool ReadBudget::canAccount(UInt64 rows, UInt64 bytes) const
+{
+    std::lock_guard lock(mutex);
+    return fitsLimits(limits, accounted_rows, accounted_bytes, rows, bytes);
+}
+
 bool ReadBudget::tryAccount(UInt64 rows, UInt64 bytes)
 {
     std::lock_guard lock(mutex);
 
-    const bool is_first_part = accounted_rows == 0 && accounted_bytes == 0;
-    const bool fits_rows = limits.max_rows == 0 || accounted_rows + rows <= limits.max_rows;
-    const bool fits_bytes = limits.max_bytes == 0 || accounted_bytes + bytes <= limits.max_bytes;
-
-    const bool is_accounted = is_first_part || (fits_rows && fits_bytes);
+    const bool is_accounted = fitsLimits(limits, accounted_rows, accounted_bytes, rows, bytes);
     if (is_accounted)
     {
         accounted_rows += rows;
