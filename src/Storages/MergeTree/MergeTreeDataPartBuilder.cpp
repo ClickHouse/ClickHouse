@@ -55,7 +55,7 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
     using PartType = MergeTreeDataPartType;
 
     /// Route every allocation produced while constructing the part (the `IMergeTreeDataPart`
-    /// object itself, its initializer-list members `Poco::LRUCache<String, ColumnSize>`,
+    /// object itself, its initializer-list members the subcolumn sizes cache,
     /// `ColumnSize`/`IndexSize` maps, `MinMaxIndex`, `VersionMetadataOnDisk`,
     /// `index_granularity_info`, and also `MergeTreePartInfo::fromPartName` and
     /// `data.getSettings()` clones below) into the dedicated MergeTree arena. These all share
