@@ -19,6 +19,15 @@ FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(Contex
     return default_date_time_overflow_behavior;
 }
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `PlusImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+static NO_INLINE llvm::Value * compilePlus(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
+{
+    return left->getType()->isIntegerTy() ? b.CreateAdd(left, right) : b.CreateFAdd(left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct PlusImpl
 {
@@ -67,9 +76,9 @@ struct PlusImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        return left->getType()->isIntegerTy() ? b.CreateAdd(left, right) : b.CreateFAdd(left, right);
+        return compilePlus(b, left, right, is_signed);
     }
 #endif
 };

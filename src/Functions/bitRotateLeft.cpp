@@ -17,6 +17,17 @@ namespace ErrorCodes
 namespace
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `BitRotateLeftImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+NO_INLINE llvm::Value * compileBitRotateLeft(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
+{
+    if (!left->getType()->isIntegerTy())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitRotateLeftImpl expected an integral type");
+    return b.CreateIntrinsic(llvm::Intrinsic::fshl, {left->getType()}, {left, left, right});
+}
+#endif
+
 template <typename A, typename B>
 struct BitRotateLeftImpl
 {
@@ -62,11 +73,9 @@ struct BitRotateLeftImpl
     /// compiled and then silently returned a value.
     static constexpr bool compilable = !is_big_int_v<A> && !is_big_int_v<B>;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (!left->getType()->isIntegerTy())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitRotateLeftImpl expected an integral type");
-        return b.CreateIntrinsic(llvm::Intrinsic::fshl, {left->getType()}, {left, left, right});
+        return compileBitRotateLeft(b, left, right, is_signed);
     }
 #endif
 };

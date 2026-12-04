@@ -5,6 +5,15 @@
 namespace DB
 {
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `MinusImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+static NO_INLINE llvm::Value * compileMinus(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
+{
+    return left->getType()->isIntegerTy() ? b.CreateSub(left, right) : b.CreateFSub(left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct MinusImpl
 {
@@ -44,9 +53,9 @@ struct MinusImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        return left->getType()->isIntegerTy() ? b.CreateSub(left, right) : b.CreateFSub(left, right);
+        return compileMinus(b, left, right, is_signed);
     }
 #endif
 };

@@ -744,6 +744,23 @@ ColumnPtr executeDecimalKernels(
     UInt32 result_scale, const void * scale_a, const void * scale_b,
     bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
 
+#if USE_EMBEDDED_COMPILER
+/// The function of an operation that emits its code for two values of the type of the result, such as `PlusImpl::compile`.
+using CompileBinaryOperation = llvm::Value * (*)(llvm::IRBuilder<> &, llvm::Value *, llvm::Value *, bool);
+
+/** The code that `FunctionBinaryArithmetic::compileImpl` emits: both arguments are converted to the type of the result,
+  * and the function of the operation is called for them.
+  *
+  * It is here and not in `compileImpl`, where it would be inside a lambda that is instantiated for every pair of types
+  * of the arguments of every operation. These instances have the same machine code, but the linker does not fold them:
+  * a function that has to destroy something when an exception is thrown through it is not a subject of
+  * the folding of identical code.
+  */
+llvm::Value * compileBinaryOperation(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type,
+    CompileBinaryOperation compile_operation, bool is_signed);
+#endif
+
 /**
  * Binary operations with Decimals (either Decimal OP Decimal or Decimal Op Float) need to scale the args correctly.
  *  - + (plus), - (minus), * (multiply), least and greatest operations scale one of the args (which scale factor is not 1).
@@ -3991,7 +4008,11 @@ template <typename LeftColumnType, typename A, typename B>
 
         auto denull_left_type = removeNullable(arguments[0].type);
         auto denull_right_type = removeNullable(arguments[1].type);
-        llvm::Value * result = nullptr;
+
+        /// The lambda is instantiated for every pair of types, so it only finds what depends on the types.
+        /// The code is emitted in `compileBinaryOperation`.
+        impl_::CompileBinaryOperation compile_operation = nullptr;
+        bool is_signed = false;
 
         castBothTypes(
             denull_left_type.get(),
@@ -4010,17 +4031,18 @@ template <typename LeftColumnType, typename A, typename B>
                         !std::is_same_v<ResultDataType, InvalidType> && !IsDataTypeDecimal<ResultDataType>
                         && !IsDataTypeDecimal<LeftDataType> && !IsDataTypeDecimal<RightDataType> && OpSpec::compilable)
                     {
-                        auto & b = static_cast<llvm::IRBuilder<> &>(builder);
-                        auto * lval = nativeCast(b, arguments[0], result_type);
-                        auto * rval = nativeCast(b, arguments[1], result_type);
-                        result = OpSpec::compile(b, lval, rval, is_signed_v<typename ResultDataType::FieldType>);
+                        compile_operation = &OpSpec::compile;
+                        is_signed = is_signed_v<typename ResultDataType::FieldType>;
                         return true;
                     }
                 }
                 return false;
             });
 
-        return result;
+        if (!compile_operation)
+            return nullptr;
+
+        return impl_::compileBinaryOperation(builder, arguments, result_type, compile_operation, is_signed);
     }
 #endif
 
