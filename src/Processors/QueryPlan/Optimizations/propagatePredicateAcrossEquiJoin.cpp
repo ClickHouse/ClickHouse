@@ -318,14 +318,14 @@ size_t tryPropagateToSide(
     return 1;
 }
 
-/// `filterPushDown` cannot move a condition on a right key below an `ASOF` join, so it stays above the join. Every row of an
-/// INNER `ASOF` join has equal keys on both sides, so a copy of a key atom to either side only drops rows this filter drops
+/// Every row of an INNER `ASOF` join has equal keys on both sides, so a copy of a key atom to either side only drops rows
+/// this filter drops
 size_t tryPropagateFromFilterAboveAsofJoin(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
 {
     const auto * filter = typeid_cast<const FilterStep *>(filter_node->step.get());
     if (!filter || filter_node->children.size() != 1)
         return 0;
-    /// As in `tryPushDownFilter`: the filter's other conjuncts then see fewer rows, which a stateful function would notice
+    /// The filter's other conjuncts then see fewer rows, which a stateful function would notice
     if (filter->getExpression().hasStatefulFunctions())
         return 0;
     auto * join_node = filter_node->children.front();
