@@ -405,7 +405,7 @@ def test_shuffle_hash_join(started_cluster, exchange_kind):
               MergingAggregated (merge)
                 GatherExchange
                   Aggregating (partial)
-                    Expression ((Before GROUP BY + ))
+                    Expression ((Before GROUP BY + WHERE))
                       JoinLogical
                         ShuffleExchange (by hash([__table1.id]))
                           Expression ((WHERE + Change column names to column identifiers))
