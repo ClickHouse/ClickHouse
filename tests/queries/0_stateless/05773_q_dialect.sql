@@ -1,6 +1,9 @@
 -- Tests of the `q` dialect: the language of kdb+, compiled into ClickHouse queries.
 
 SET max_threads = 1;
+-- The rows of a table are in the order of its key here, as the results show the order of the rows of q.
+SET force_primary_key_reverse_order = 0;
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS trades;
 DROP TABLE IF EXISTS quotes;

@@ -20,7 +20,7 @@ $CLICKHOUSE_CLIENT -q "
 function q()
 {
     local result
-    result=$($CLICKHOUSE_CLIENT --user "${user}" --enable_q_dialect 1 --dialect q -q "$1" 2>&1)
+    result=$($CLICKHOUSE_CLIENT --user "${user}" --enable_q_dialect 1 --dialect q --force_primary_key_reverse_order 0 --enable_parallel_replicas 0 -q "$1" 2>&1)
     # Only the error code of an exception is printed.
     echo "${result}" | grep -o -m1 -E 'ACCESS_DENIED|UNKNOWN_IDENTIFIER' || echo "${result}"
 }
