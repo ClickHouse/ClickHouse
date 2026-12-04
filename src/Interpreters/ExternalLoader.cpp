@@ -447,12 +447,7 @@ public:
         if (!new_configs)
             return;
 
-        /// The following check prevents a race when two threads are trying to update configuration
-        /// at almost the same time:
-        /// 1) first thread reads a configuration (for example as a part of periodic updates)
-        /// 2) second thread sets a new configuration (for example after executing CREATE DICTIONARY)
-        /// 3) first thread sets the configuration it read in 1) and thus discards the changes made in 2).
-        /// So we use `counter` here to ensure we exchange the current configuration only for a newer one.
+        /// Never replace the configuration with an older one. Reads and applies are serialized by `config_mutex`, so this is only a guard.
         if (configs && (configs->counter >= new_configs->counter))
             return;
 
@@ -1353,6 +1348,9 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
+    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Nothing that runs inside it may call setConfiguration() again (`read_configs`, a repository callback,
+    /// a synchronous load started by the apply, a destructor run by the apply): the thread would deadlock on itself.
     std::mutex config_mutex;
     mutable std::mutex mutex;
     std::condition_variable event;

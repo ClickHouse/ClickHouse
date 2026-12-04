@@ -182,7 +182,7 @@ void XGBoostModel::addTrainingData(const Block & batch)
     ingested_rows += batch.rows();
 }
 
-void XGBoostModel::finalizeTraining()
+void XGBoostModel::finalizeTraining(bool check_cancellation)
 {
     if (ingested_rows == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No training data was provided");
@@ -213,8 +213,9 @@ void XGBoostModel::finalizeTraining()
     for (int i = 0; i < num_iterations; ++i)
     {
         /// Resolved every round: the load follows the query that started it only while that query runs.
-        if (const auto check_cancellation = makeCancellationCheck("XGBoost training"))
-            check_cancellation();
+        if (check_cancellation)
+            if (const auto check = makeCancellationCheck("XGBoost training"))
+                check();
         throwOnError(XGBoosterUpdateOneIter(booster, i, dmatrix), "XGBoosterUpdateOneIter");
     }
 

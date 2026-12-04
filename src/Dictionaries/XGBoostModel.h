@@ -43,7 +43,8 @@ public:
     void addTrainingData(const Block & batch);
 
     /// Build/train the model. After this the model is ready to predict.
-    void finalizeTraining();
+    /// With `check_cancellation`, every boosting round checks the query the executing thread belongs to.
+    void finalizeTraining(bool check_cancellation);
 
     /// Predict on a batch of feature rows. Returns a Float64 column of predictions with one element per
     /// row of `batch`.
