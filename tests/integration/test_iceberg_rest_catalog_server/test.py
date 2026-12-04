@@ -2331,6 +2331,9 @@ def test_commit_schema_evolution(started_cluster):
     # Data files store `name` at the top level, so it cannot move into a new struct.
     struct_with_name = {"id": 4, "name": "s", "required": False, "type": {"type": "struct", "fields": [name_column]}}
     assert_schema_rejected(schema_of(id_column, struct_with_name))
+    # Readers use `initial-default` for existing rows, so a default changes values of `name` in rows already written.
+    assert_schema_rejected(schema_of(id_column, name_column | {"initial-default": "x"}))
+    assert_schema_rejected(schema_of(id_column, name_column | {"write-default": "x"}))
 
     # Add list column `tags`. Its elements have field id 5.
     tags_type = {"type": "list", "element-id": 5, "element-required": False, "element": "string"}

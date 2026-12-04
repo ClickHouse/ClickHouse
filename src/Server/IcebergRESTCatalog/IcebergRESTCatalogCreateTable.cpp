@@ -71,6 +71,15 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
             validateString(*field_object, f_name);
             validateBoolean(*field_object, f_required);
 
+            /// Readers use `initial-default` for data files written before column. Format version 2 has no column defaults.
+            /// TODO: with format version 3, allow defaults and keep `initial-default` of an existing column.
+            for (const auto & key : {f_initial_default, f_write_default})
+                if (!field_object->isNull(key))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Field '{}' has '{}', which requires format-version 3, but only format-version 2 is supported",
+                        field_object->getValue<String>(f_name), key);
+
             /// Validate nested fields.
             collectAndValidateNestedFields(getValue(*field_object, f_type), ids);
         }
