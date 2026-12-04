@@ -67,144 +67,8 @@ int hexDigit(char c)
     return -1;
 }
 
-constexpr Float64 MIN_NORMAL = std::numeric_limits<Float64>::min();
 /// The exponent of the least significant bit of subnormal numbers.
 constexpr Int64 MIN_EXPONENT = -1074;
-
-/// Whether the decimal number in `token` (an optional sign, digits with an optional point, an optional exponent)
-/// is equal to `value` exactly. `value` is a subnormal number: `k * 2^-1074`, where `k < 2^52`.
-bool isEqualToSubnormal(std::string_view token, Float64 value)
-{
-    const char * p = token.data();
-    const char * token_end = p + token.size();
-    if (*p == '+' || *p == '-')
-        ++p;
-
-    const char * mantissa_begin = p;
-    /// The position of the last nonzero digit of the mantissa relative to the decimal point:
-    /// 0 for the units, 1 for the tens, -1 for the tenths.
-    Int64 last_digit_power = 0;
-    Int64 integer_digits_after_last = 0;
-    Int64 fraction_digits = 0;
-    bool in_fraction = false;
-    for (; p != token_end && *p != 'e' && *p != 'E'; ++p)
-    {
-        if (*p == '.')
-        {
-            in_fraction = true;
-            last_digit_power = integer_digits_after_last;
-        }
-        else if (in_fraction)
-        {
-            ++fraction_digits;
-            if (*p != '0')
-                last_digit_power = -fraction_digits;
-        }
-        else if (*p != '0')
-            integer_digits_after_last = 0;
-        else
-            ++integer_digits_after_last;
-    }
-    if (!in_fraction)
-        last_digit_power = integer_digits_after_last;
-    const char * mantissa_end = p;
-
-    if (p != token_end)
-    {
-        ++p;
-        bool negative_exponent = *p == '-';
-        if (negative_exponent || *p == '+')
-            ++p;
-        /// An exponent that does not fit is out of the range of interest anyway.
-        Int64 exponent = 0;
-        for (; p != token_end; ++p)
-            if (exponent < 1'000'000'000'000LL)
-                exponent = exponent * 10 + (*p - '0');
-        last_digit_power += negative_exponent ? -exponent : exponent;
-    }
-
-    /// `k * 2^-1074` is an odd number multiplied by `2^-j`, where `1023 <= j <= 1074`.
-    /// Its decimal representation has exactly `j` digits after the point.
-    if (last_digit_power < MIN_EXPONENT || last_digit_power > -1023)
-        return false;
-
-    /// `value = k * 5^1074 * 10^-1074`. Calculate the decimal digits of `k * 5^1074` and compare them with the token.
-    /// The number is kept in base 10^9, the least significant limb first. It has at most 767 digits.
-    constexpr UInt64 BASE = 1'000'000'000;
-    constexpr size_t MAX_LIMBS = 88;
-    UInt32 limbs[MAX_LIMBS];
-    size_t size = 0;
-    for (UInt64 k = std::bit_cast<UInt64>(value) & ((1ULL << 52) - 1); k; k /= BASE)
-        limbs[size++] = static_cast<UInt32>(k % BASE);
-
-    auto multiply = [&](UInt64 factor)
-    {
-        UInt64 carry = 0;
-        for (size_t i = 0; i < size; ++i)
-        {
-            UInt64 product = limbs[i] * factor + carry;
-            limbs[i] = static_cast<UInt32>(product % BASE);
-            carry = product / BASE;
-        }
-        for (; carry; carry /= BASE)
-            limbs[size++] = static_cast<UInt32>(carry % BASE);
-    };
-
-    /// 1074 = 13 * 82 + 8.
-    for (size_t i = 0; i < 82; ++i)
-        multiply(1'220'703'125); /// 5^13
-    multiply(390'625); /// 5^8
-
-    char digits[MAX_LIMBS * 9];
-    size_t digits_size = 0;
-    for (size_t i = size; i > 0; --i)
-    {
-        UInt32 limb = limbs[i - 1];
-        for (size_t j = 9; j > 0; --j)
-        {
-            digits[digits_size + j - 1] = static_cast<char>('0' + limb % 10);
-            limb /= 10;
-        }
-        digits_size += 9;
-    }
-
-    size_t digits_begin = 0;
-    while (digits[digits_begin] == '0')
-        ++digits_begin;
-    Int64 trailing_zeros = 0;
-    while (digits[digits_size - 1] == '0')
-    {
-        --digits_size;
-        ++trailing_zeros;
-    }
-
-    if (last_digit_power != MIN_EXPONENT + trailing_zeros)
-        return false;
-
-    /// Compare the digits between the first and the last nonzero ones.
-    size_t i = digits_begin;
-    size_t pending_zeros = 0;
-    bool started = false;
-    for (p = mantissa_begin; p != mantissa_end; ++p)
-    {
-        if (*p == '.')
-            continue;
-        if (*p == '0')
-        {
-            if (started)
-                ++pending_zeros;
-            continue;
-        }
-        started = true;
-        for (; pending_zeros; --pending_zeros, ++i)
-            if (i == digits_size || digits[i] != '0')
-                return false;
-        if (i == digits_size || digits[i] != *p)
-            return false;
-        ++i;
-    }
-    return i == digits_size;
-}
 
 /// A hexadecimal floating-point number: `digits` are after the prefix `0x`. Returns false if it is not accepted.
 ///
@@ -634,34 +498,23 @@ private:
                 number_end = parsed_end;
             in_range = error == std::errc();
         }
-        if (in_range
-            && (number_end == end || isOneOf(*number_end, SPACES | PUNCTUATION))
-            && (std::fabs(value) >= MIN_NORMAL || value == 0)) [[likely]]
+        if (in_range && (number_end == end || isOneOf(*number_end, SPACES | PUNCTUATION))) [[likely]]
         {
             pos = number_end;
             return value;
         }
 
-        return readOtherNumber(number_end, in_range, value);
+        return readOtherNumber(number_end);
     }
 
-    /// The token is not a decimal number until `number_end`, or the number is out of range (`in_range` is false),
-    /// or the number is subnormal.
-    Float64 readOtherNumber(const char * number_end, bool in_range, Float64 value)
+    /// The token is not a decimal number until `number_end`, or the number is out of range.
+    Float64 readOtherNumber(const char * number_end)
     {
         const char * token_end = findTokenEnd(pos);
         std::string_view token(pos, token_end - pos);
 
-        bool accepted = false;
-        if (number_end == token_end)
-        {
-            /// Subnormal numbers are accepted only if no bits are lost.
-            accepted = in_range && isEqualToSubnormal(token, value);
-        }
-        else
-            accepted = parseSpecialNumber(token, value);
-
-        if (!accepted)
+        Float64 value = 0;
+        if (number_end == token_end || !parseSpecialNumber(token, value))
             throwError("bad lexical cast: source type value could not be interpreted as target", ErrorPlace::Token);
 
         pos = token_end;
