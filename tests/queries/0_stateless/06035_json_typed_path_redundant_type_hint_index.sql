@@ -10,6 +10,9 @@ SET use_skip_indexes_on_data_read = 0;
 DROP TABLE IF EXISTS events;
 DROP TABLE IF EXISTS t_keys;
 DROP TABLE IF EXISTS t_overlap;
+DROP TABLE IF EXISTS t_hinted_text;
+DROP TABLE IF EXISTS t_hinted_keys;
+DROP TABLE IF EXISTS t_hinted_partition;
 
 CREATE TABLE events
 (
@@ -71,6 +74,58 @@ SELECT 'Minmax index';
 SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_keys WHERE j.s.:`String` = 'v3') WHERE explain LIKE '%Name:%' OR explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
 SELECT j.a.:`UInt32`, j.s.:`String` FROM t_keys WHERE j.a.:`UInt32` = 3 AND j.s.:`String` = 'v3';
 
+-- A key or an index defined with the hint reads the subcolumn by the name with the hint: a query with the hint keeps it.
+-- A query without the hint does not match such a key or index.
+CREATE TABLE t_hinted_text
+(
+    Id String,
+    documents JSON(key Array(JSON(id String))),
+    INDEX idx documents.key.:`Array(JSON)`.id TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree ORDER BY Id
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_hinted_text SELECT toString(number), concat('{"key":[{"id":"e-', toString(number), '"}]}') FROM numbers(10);
+
+SELECT 'Text index defined with the hint';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT Id FROM t_hinted_text WHERE hasAny(documents.key.:`Array(JSON)`.id, ['abc'])) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT Id FROM t_hinted_text WHERE hasAny(documents.key[].id, ['abc'])) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT Id FROM t_hinted_text WHERE hasAny(documents.key.id, ['abc'])) WHERE explain LIKE '%Name:%' OR explain LIKE '%Granules:%';
+SELECT Id FROM t_hinted_text WHERE hasAny(documents.key.:`Array(JSON)`.id, ['e-3', 'e-7']) ORDER BY Id;
+
+CREATE TABLE t_hinted_keys
+(
+    j JSON(a UInt32, s String),
+    INDEX mm j.s.:`String` TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY j.a.:`UInt32`
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_hinted_keys SELECT concat('{"a":', toString(number), ',"s":"v', toString(number), '"}') FROM numbers(10);
+
+SELECT 'Primary key defined with the hint';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_keys WHERE j.a.:`UInt32` = 3) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_keys WHERE j.a = 3) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+
+SELECT 'Minmax index defined with the hint';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_keys WHERE j.s.:`String` = 'v3') WHERE explain LIKE '%Name:%' OR explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_keys WHERE j.s = 'v3') WHERE explain LIKE '%Name:%' OR explain LIKE '%Condition:%' OR explain LIKE '%Granules:%';
+SELECT j.a.:`UInt32`, j.s.:`String` FROM t_hinted_keys WHERE j.a.:`UInt32` = 3 AND j.s.:`String` = 'v3';
+
+CREATE TABLE t_hinted_partition (j JSON(a UInt32))
+ENGINE = MergeTree PARTITION BY j.a.:`UInt32` % 2 ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+
+INSERT INTO t_hinted_partition SELECT concat('{"a":', toString(number), '}') FROM numbers(10);
+
+SELECT 'Partition key defined with the hint';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partition WHERE j.a.:`UInt32` % 2 = 1) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Parts:%';
+SELECT trim(explain) FROM (EXPLAIN indexes = 1 SELECT j.a FROM t_hinted_partition WHERE j.a % 2 = 1) WHERE explain LIKE '%Condition:%' OR explain LIKE '%Parts:%';
+SELECT j.a.:`UInt32` AS a FROM t_hinted_partition WHERE j.a.:`UInt32` % 2 = 1 ORDER BY a;
+
 DROP TABLE events;
 DROP TABLE t_keys;
 DROP TABLE t_overlap;
+DROP TABLE t_hinted_text;
+DROP TABLE t_hinted_keys;
+DROP TABLE t_hinted_partition;

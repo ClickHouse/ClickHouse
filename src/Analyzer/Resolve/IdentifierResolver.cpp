@@ -193,14 +193,31 @@ static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr express
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
 }
 
+static bool isReadByKeysOrIndices(const StorageInMemoryMetadata & metadata, const String & column_name)
+{
+    auto reads = [&](const Names & required_columns) { return std::ranges::find(required_columns, column_name) != required_columns.end(); };
+    return reads(metadata.getColumnsRequiredForPartitionKey()) || reads(metadata.getColumnsRequiredForSortingKey())
+        || reads(metadata.getColumnsRequiredForPrimaryKey())
+        || std::ranges::any_of(metadata.getSecondaryIndices(), [&](const IndexDescription & index) { return reads(index.expression->getRequiredColumns()); });
+}
+
 /// A subcolumn read from the storage. Its name drops the redundant `JSON` type hints (see
-/// `DataTypeObject::removeRedundantTypeHints`), so that it matches the index and key expressions over it.
+/// `DataTypeObject::removeRedundantTypeHints`), so that it matches the index and key expressions over it,
+/// unless a key or a skip index of the table reads the subcolumn by the name as written.
 static ColumnNodePtr createStorageSubcolumnNode(const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info, const String & identifier_full_name)
 {
     const auto & column_node = subcolumn_info.column_node;
+    auto column_source = column_node->getColumnSource();
     auto subcolumn_name = DataTypeObject::removeRedundantTypeHints(*column_node->getResultType(), subcolumn_info.subcolumn_name);
-    auto column_name = subcolumn_name == subcolumn_info.subcolumn_name ? identifier_full_name : column_node->getColumnName() + "." + subcolumn_name;
-    return std::make_shared<ColumnNode>(NameAndTypePair{std::move(column_name), subcolumn_info.subcolumn_type}, column_node->getColumnSource());
+    auto column_name = identifier_full_name;
+    if (subcolumn_name != subcolumn_info.subcolumn_name)
+    {
+        const auto * table_node = column_source->as<TableNode>();
+        const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : column_source->as<TableFunctionNode &>().getStorageSnapshot();
+        if (!isReadByKeysOrIndices(*storage_snapshot->metadata, identifier_full_name))
+            column_name = column_node->getColumnName() + "." + subcolumn_name;
+    }
+    return std::make_shared<ColumnNode>(NameAndTypePair{std::move(column_name), subcolumn_info.subcolumn_type}, std::move(column_source));
 }
 
 /** Wrap expression node in tuple element function calls for nested paths.

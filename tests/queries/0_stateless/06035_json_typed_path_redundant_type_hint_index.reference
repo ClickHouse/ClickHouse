@@ -37,3 +37,41 @@ Name: mm
 Condition: (j.s in [\'v3\', \'v3\'])
 Granules: 1/10
 3	v3
+Text index defined with the hint
+Granules: 1/1
+Name: idx
+Granules: 0/1
+Granules: 1/1
+Name: idx
+Granules: 0/1
+Granules: 1/1
+3
+7
+Primary key defined with the hint
+Condition: (j.a.:`UInt32` in [3, 3])
+Granules: 2/10
+Condition: true
+Granules: 10/10
+Minmax index defined with the hint
+Condition: true
+Granules: 10/10
+Name: mm
+Condition: (j.s.:`String` in [\'v3\', \'v3\'])
+Granules: 1/10
+Condition: true
+Granules: 10/10
+3	v3
+Partition key defined with the hint
+Condition: true
+Parts: 2/2
+Condition: (moduloLegacy(j.a.:`UInt32`, 2) in [1, 1])
+Parts: 1/2
+Condition: true
+Parts: 2/2
+Condition: true
+Parts: 2/2
+1
+3
+5
+7
+9
