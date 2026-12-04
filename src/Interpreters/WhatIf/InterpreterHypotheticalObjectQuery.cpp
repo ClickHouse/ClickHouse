@@ -209,6 +209,25 @@ BlockIO createHypotheticalIndex(
     return {};
 }
 
+/// runs before the table lookup, so that an error cannot show a table, its engine or its columns to a user who cannot see them
+void checkAccessBeforeTableLookup(const ASTHypotheticalObjectQuery & query, const ContextPtr & context)
+{
+    const auto database = context->resolveDatabase(query.getDatabase());
+
+    /// the privilege of the real `ADD PROJECTION`, also for a drop
+    if (query.object_kind == ASTHypotheticalObjectQuery::Projection)
+    {
+        context->checkAccess(AccessType::ALTER_ADD_PROJECTION, database, query.getTable());
+        return;
+    }
+
+    /// an index needs `SELECT` on its columns, which is checked when the index is built
+    context->checkAccess(AccessType::SHOW_TABLES, database, query.getTable());
+    /// the checks of a new index validate the whole table, so their errors can name any column
+    if (query.kind == ASTHypotheticalObjectQuery::Create)
+        context->checkAccess(AccessType::SHOW_COLUMNS, database, query.getTable());
+}
+
 }
 
 BlockIO InterpreterHypotheticalObjectQuery::execute()
@@ -228,22 +247,7 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
         return {};
     }
 
-    /// same privilege as the real ADD PROJECTION, before the table is resolved so nothing about it leaks;
-    /// dropping needs it too, otherwise the drop alone would answer what the caller may not ask
-    if (is_projection)
-        context->checkAccess(
-            AccessType::ALTER_ADD_PROJECTION, context->resolveDatabase(query.getDatabase()), query.getTable());
-    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
-    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
-    /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
-    else
-    {
-        context->checkAccess(
-            AccessType::SHOW_TABLES, context->resolveDatabase(query.getDatabase()), query.getTable());
-        /// the `ADD INDEX` checks validate the whole table, so their errors can name any column
-        if (query.kind == ASTHypotheticalObjectQuery::Create)
-            context->checkAccess(AccessType::SHOW_COLUMNS, context->resolveDatabase(query.getDatabase()), query.getTable());
-    }
+    checkAccessBeforeTableLookup(query, context);
 
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
