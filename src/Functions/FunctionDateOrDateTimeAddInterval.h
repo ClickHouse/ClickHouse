@@ -891,17 +891,47 @@ private:
         }
     }
 
+    [[noreturn]] [[gnu::cold]] static NO_INLINE void throwNumericOverflow()
+    {
+        throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
+    }
+
     template <typename Value>
     static Int64 checkOverflow(Value val)
     {
         if constexpr (is_floating_point<Value>)
             if (isNaN(val))
-                throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
+                throwNumericOverflow();
 
         Int64 result = 0;
         if (accurate::convertNumeric<Value, Int64, false>(val, result))
             return result;
-        throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
+        throwNumericOverflow();
+    }
+
+    /// Calls `f(i, delta)` for each row `i`, with the delta converted by `checkOverflow`. `UInt64` deltas are checked after
+    /// the loop, and until then `f` gets them wrapped around, as from an `Int64` column. So the errors of `f` must not
+    /// depend on the values, or they could be reported instead of an invalid delta of a previous row.
+    template <typename DeltaColumnType, typename F>
+    ALWAYS_INLINE static void forEachDelta(const DeltaColumnType & delta, size_t input_rows_count, F && f)
+    {
+        const auto & data = delta.getData();
+        if constexpr (std::is_same_v<DeltaColumnType, ColumnUInt64>)
+        {
+            UInt64 all_bits = 0;
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                all_bits |= data[i];
+                f(i, static_cast<Int64>(data[i]));
+            }
+            if (all_bits > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                throwNumericOverflow();
+        }
+        else
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+                f(i, checkOverflow(data[i]));
+        }
     }
 
     template <typename FromDataType,
@@ -919,6 +949,7 @@ private:
 
             vec_to.resize(input_rows_count);
 
+            /// Not `forEachDelta`, because parsing the strings can throw.
             for (size_t i = 0 ; i < input_rows_count; ++i)
             {
                 std::string_view from = col_from.getDataAt(i);
@@ -935,14 +966,19 @@ private:
 
             if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
             {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(vec_from[i], checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
+                forEachDelta(delta, input_rows_count, [&](size_t i, Int64 delta_value) ALWAYS_INLINE
+                {
+                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(
+                        transform.executeForTime(vec_from[i], delta_value, time_zone, utc_time_zone, scale));
+                });
             }
             else
             {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(executeTransform<FromDataType>(
-                        vec_from[i], checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
+                forEachDelta(delta, input_rows_count, [&](size_t i, Int64 delta_value) ALWAYS_INLINE
+                {
+                    vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(
+                        executeTransform<FromDataType>(vec_from[i], delta_value, time_zone, utc_time_zone, scale));
+                });
             }
         }
     }
@@ -962,14 +998,19 @@ private:
 
         if constexpr (std::is_same_v<FromDataType, DataTypeTime>)
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
-                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(transform.executeForTime(from, checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
+            forEachDelta(delta, input_rows_count, [&](size_t i, Int64 delta_value) ALWAYS_INLINE
+            {
+                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(
+                    transform.executeForTime(from, delta_value, time_zone, utc_time_zone, scale));
+            });
         }
         else
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
-                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(executeTransform<FromDataType>(
-                    from, checkOverflow(delta.getData()[i]), time_zone, utc_time_zone, scale));
+            forEachDelta(delta, input_rows_count, [&](size_t i, Int64 delta_value) ALWAYS_INLINE
+            {
+                vec_to[i] = static_cast<typename ToColumnType::Container::value_type>(
+                    executeTransform<FromDataType>(from, delta_value, time_zone, utc_time_zone, scale));
+            });
         }
     }
 };
