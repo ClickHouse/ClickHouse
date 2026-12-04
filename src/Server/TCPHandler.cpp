@@ -176,7 +176,6 @@ namespace ProfileEvents
 namespace DB::ErrorCodes
 {
     extern const int ABORTED;
-    extern const int ACCESS_DENIED;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
@@ -676,22 +675,14 @@ void TCPHandler::runImpl()
 
             if (query_state->stage == QueryProcessingStage::QueryPlan)
             {
-                /// A plan from another server of the cluster, which has proven that it knows the cluster secret, is always
-                /// accepted. A plan fragment of parallel replicas is accepted only from such a server; any other plan
-                /// comes from a client and is accepted only with `process_query_plan_packet`.
-                if (!is_interserver_authenticated)
-                {
-                    if (query_state->query_context->getClientInfo().collaborate_with_initiator)
-                        throw Exception(ErrorCodes::ACCESS_DENIED,
-                            "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`. "
-                            "Configure a `secret` for the cluster in `cluster_for_parallel_replicas`.");
-
-                    if (!session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Reading of QueryPlan packet from a client is disabled. "
-                            "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
-                            "or disable serialize_query_plan setting.");
-                }
+                /// A plan from another server of a cluster, which has proven that it knows the cluster secret, is always
+                /// accepted. A plan from a client is accepted only with `process_query_plan_packet`.
+                if (!is_interserver_authenticated
+                    && !session->globalContext()->getServerSettings()[ServerSetting::process_query_plan_packet])
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Reading of QueryPlan packet from a client is disabled. "
+                        "Enable process_query_plan_packet in server config, configure a `secret` for the cluster "
+                        "or disable serialize_query_plan setting.");
 
                 query_state->query_context->setQueryPlanDeserializationCallback([&query_state]()
                 {

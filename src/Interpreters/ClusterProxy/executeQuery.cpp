@@ -140,7 +140,6 @@ namespace ErrorCodes
     extern const int UNEXPECTED_CLUSTER;
     extern const int INCONSISTENT_CLUSTER_DEFINITION;
     extern const int NOT_IMPLEMENTED;
-    extern const int ACCESS_DENIED;
 }
 
 namespace FailPoints
@@ -1233,9 +1232,7 @@ void executeQueryWithParallelReplicas(
         removeDelayedMaterializingCTEsStepFor(*local_plan, collectMaterializedCTEsFromQueryTree(query_tree));
 
         std::shared_ptr<const QueryPlan> remote_query_plan;
-        /// A replica accepts a plan fragment only from a server of a cluster with a `secret`, see `TCPHandler`.
-        /// Without one, it gets the query, as when the plan cannot be built.
-        if (new_context->getSettingsRef()[Setting::serialize_query_plan] && !cluster->getSecret().empty())
+        if (new_context->getSettingsRef()[Setting::serialize_query_plan])
         {
             remote_query_plan = createRemotePlanForParallelReplicas(query_tree, *header, new_context, processed_stage);
             /// A null plan means the coordinated read could not be marked in it; fall back to sending the
@@ -1351,12 +1348,6 @@ QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr c
     auto [connection_pools, max_replicas_to_use] = prepareConnectionPoolsForParallelReplicas(logger, new_context, cluster);
     if (connection_pools.size() == 1)
         return nullptr;
-
-    /// A replica accepts a plan fragment only from a server of a cluster with a `secret`, see `TCPHandler`.
-    if (cluster->getSecret().empty())
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Plan-based parallel replicas send plan fragments, which a replica accepts only from a server of a cluster with "
-            "a `secret`, but cluster '{}' in `cluster_for_parallel_replicas` has none", cluster->getName());
 
     auto coordinator = std::make_shared<ParallelReplicasReadingCoordinator>(max_replicas_to_use);
 
