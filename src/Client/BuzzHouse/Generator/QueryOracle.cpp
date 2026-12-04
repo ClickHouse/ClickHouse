@@ -1583,9 +1583,23 @@ void QueryOracle::generateConcurrentWriteQueries(
         && !t.hasEngine(TableEngineValues::AggregatingMergeTree, true) && !t.hasEngine(TableEngineValues::GraphiteMergeTree, true)
         && !(t.hasEngine(TableEngineValues::ReplacingMergeTree, true)
              && std::ranges::any_of(t.cols, [](const auto & entry) { return entry.second.special == ColumnSpecial::IS_DELETED; }));
-    /// A materialized view writes to its table whenever its source gets rows, or on every refresh, also during the write
-    compare_concurrent_write &= std::ranges::none_of(
-        gen.views, [&t](const auto & entry) { return entry.second.target_table == t.getBaseName(false); });
+    /// Other writers to the table, also during the write: a materialized view whenever its source gets rows or on every
+    /// refresh, and a `Buffer` or `Distributed` table, directly or through such a view, whenever it flushes or sends
+    const String tname = t.getBaseName(false);
+    std::unordered_set<String> writers;
+    for (const auto & [_, v] : gen.views)
+    {
+        if (v.target_table == tname)
+        {
+            writers.insert(v.getBaseName(false));
+        }
+    }
+    const auto writes_to_table = [&](const auto & entry)
+    {
+        return entry.second.target_table.has_value()
+            && (entry.second.target_table.value() == tname || writers.contains(entry.second.target_table.value()));
+    };
+    compare_concurrent_write &= writers.empty() && std::ranges::none_of(gen.tables, writes_to_table);
 
     const auto err = std::filesystem::remove(qcfile);
     UNUSED(err);

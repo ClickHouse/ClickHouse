@@ -241,6 +241,9 @@ public:
     uint32_t replica_counter = 0;
     uint32_t shard_counter = 0;
     std::shared_ptr<SQLDatabase> db = nullptr;
+    /// By name, the table this one writes to on its own: the `TO` table of a materialized view, or the target of a
+    /// `Buffer` or `Distributed` table, which flush or send their rows in the background
+    std::optional<String> target_table;
     std::optional<String> file_comp;
     std::optional<String> partition_strategy;
     std::optional<String> partition_columns_in_data_file;
@@ -468,8 +471,6 @@ public:
     bool is_materialized = false;
     bool is_refreshable = false;
     bool has_with_cols = false;
-    /// The table a materialized view writes to with `TO`, by name
-    std::optional<String> target_table;
     uint32_t staged_ncols = 0;
     std::unordered_set<String> cols;
 
