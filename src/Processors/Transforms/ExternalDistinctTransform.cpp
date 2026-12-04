@@ -4,6 +4,8 @@
 #include <type_traits>
 #include <utility>
 
+#include <Columns/replaceNegativeZeros.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Merges/DistinctSortedTransform.h>
@@ -15,6 +17,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/PODArray.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -73,13 +76,18 @@ ExternalDistinctTransform::ExternalDistinctTransform(
     size_t max_block_size_rows_,
     size_t preferred_block_bytes_,
     bool preserve_input_order_,
-    DistinctSetMemoryTracker::SharedCounter shared_set_bytes_)
+    DistinctSetMemoryTracker::SharedCounter shared_set_bytes_,
+    const SizeLimits & key_limits_,
+    DistinctSetMemoryTracker::SharedCounter estimated_keys_)
     : IProcessor({header_}, {header_})
     , set_memory(shared_set_bytes_)
+    , estimated_keys(estimated_keys_)
     , state(std::in_place_type<Hashing>, *header_, columns_, set_size_limits_)
     , key_columns_positions(std::get<Hashing>(state).set.getKeyColumnsPositions())
     , limit_hint(limit_hint_)
     , set_size_limits(set_size_limits_)
+    , key_limits(key_limits_)
+    , key_counter(estimated_keys_ ? std::make_unique<AdaptiveDistinctKeyCounter>(key_limits_.max_rows) : nullptr)
     , max_bytes_before_external_distinct(max_bytes_before_external_distinct_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
@@ -88,6 +96,7 @@ ExternalDistinctTransform::ExternalDistinctTransform(
     , preserve_input_order(preserve_input_order_)
 {
     chassert(!shared_set_bytes_ || !set_size_limits.hasLimits());
+    chassert(!estimated_keys_ || key_limits.max_rows);
 }
 
 ExternalDistinctTransform::~ExternalDistinctTransform() = default;
@@ -301,6 +310,14 @@ IProcessor::Status ExternalDistinctTransform::prepareInput()
 
 IProcessor::Status ExternalDistinctTransform::prepareCollectingInput(CollectingInput & collecting)
 {
+    if (key_limit_reached)
+    {
+        inputs.front().close();
+        auto remaining = std::move(collecting);
+        state.emplace<PreparingTail>(std::move(remaining));
+        return Status::Ready;
+    }
+
     auto status = prepareInput();
     if (status == Status::Finished)
     {
@@ -610,9 +627,11 @@ void ExternalDistinctTransform::consumeHashing(Hashing & hashing)
     consumed_rows += processed_rows;
     set_memory.report(output_chunk, outputs.front().getHeader(), hashing.getRetainedSetBytes());
     result_rows += output_chunk.getNumRows();
+    if (key_counter)
+        checkEstimatedKeys(hashing.set.getTotalRowCount());
 
     /// A hint or a size limit in the 'break' overflow mode retains this final result chunk.
-    if ((limit_hint && result_rows >= limit_hint) || hashing.set.isLimitReached())
+    if ((limit_hint && result_rows >= limit_hint) || hashing.set.isLimitReached() || key_limit_reached)
     {
         state.emplace<Finishing>();
         return;
@@ -696,6 +715,8 @@ void ExternalDistinctTransform::extractSuppressionRun(ExtractingSuppression & ex
             break;
 
         auto chunk = spill_layout->prepareSuppressionChunk(std::move(key_columns));
+        if (key_counter)
+            countKeys(chunk, *spill_layout->getSuppressionRunHeader());
         Block block = spill_layout->getSuppressionRunHeader()->cloneWithColumns(chunk.detachColumns());
         /// Stable sorting preserves binary representatives of sort-equivalent keys.
         sortBlock(block, spill_layout->getKeySortDescription(), /*limit=*/ 0, IColumn::PermutationSortStability::Stable);
@@ -814,6 +835,11 @@ void ExternalDistinctTransform::collectInput(CollectingInput & collecting)
     const UInt64 first_arrival_number = consumed_rows;
     consumed_rows += chunk.getNumRows();
     auto prepared = spill_layout->prepareInputChunk(std::move(chunk), first_arrival_number);
+    if (key_counter)
+    {
+        countKeys(prepared, *spill_layout->getInputRunHeader());
+        checkEstimatedKeys(key_counter->getCount());
+    }
     const size_t rows = prepared.getNumRows();
     const size_t bytes = prepared.allocatedBytes();
 
@@ -1061,6 +1087,32 @@ void ExternalDistinctTransform::consumeMerged(Merging & merging)
     if (!set_size_limits.check(result_rows, /*bytes=*/ 0, "DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED)
         || (limit_hint && result_rows >= limit_hint))
         state.emplace<Finishing>();
+}
+
+void ExternalDistinctTransform::countKeys(const Chunk & chunk, const Block & header)
+{
+    /// Keys that the in-memory set finds equal hash equally, whether they come from the set or from the input.
+    const size_t rows = chunk.getNumRows();
+    PaddedPODArray<UInt32> hashes;
+    hashes.assign(rows, WEAK_HASH32_INITIAL_VALUE);
+    for (const auto & key : spill_layout->getKeySortDescription())
+        replaceNegativeZeros(chunk.getColumns()[header.getPositionByName(key.column_name)])
+            ->computeHashInto(0, rows, hashes.data(), /*initial=*/ false);
+    for (const UInt32 hash : hashes)
+        key_counter->add(hash);
+}
+
+void ExternalDistinctTransform::checkEstimatedKeys(UInt64 own_keys)
+{
+    const UInt64 keys = estimated_keys.update(own_keys);
+    const UInt64 limit = key_limits.max_rows;
+    const UInt64 margin = key_counter->getErrorMargin();
+    /// Like `SizeLimits::check`: 'break' stops once the limit is reached, 'throw' only once it is exceeded.
+    const bool crossed = key_limits.overflow_mode == OverflowMode::BREAK
+        ? keys >= limit && keys - limit >= margin
+        : keys > limit && keys - limit > margin;
+    if (crossed)
+        key_limit_reached = !key_limits.check(keys, /*bytes=*/ 0, "DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 ExternalDistinctTransform::PreparedMerge ExternalDistinctTransform::prepareMerge()
