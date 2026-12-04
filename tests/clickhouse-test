@@ -954,6 +954,14 @@ def kill_process_group(pgid, fatal_log, diagnostics=True):
                 '\n'.join(f"{p[0]} {p[3]}" for p in pgrep(pgid=pgid)),
             )
 
+        if diagnostics:  # TEMP-DIAG
+          try:
+            for p in pgrep(pgid=pgid, command="ython"):
+                  pid = int(p[0])
+                  print(f"TEMP-DIAG files of {pid}:", subprocess.run(f"lsof -p {pid} | head -40; d=$(lsof -a -p {pid} -d cwd -Fn | sed -n 's/^n//p'); echo cwd=$d; ls -la --full-time \"$d\" | grep -E 'port|test_'; date; uptime", shell=True, capture_output=True, text=True, timeout=60, check=False).stdout)
+          except Exception as e:
+            print(f"TEMP-DIAG failed: {e}")
+
         if CAPTURE_CLIENT_STACKTRACE and diagnostics:
             # Let's try to dump stacktrace in client (useful to catch issues there)
             os.killpg(pgid, signal.SIGTSTP)

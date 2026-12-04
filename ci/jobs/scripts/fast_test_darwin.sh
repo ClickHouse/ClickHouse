@@ -57,9 +57,6 @@ fi
 
 print_host_state start
 
-# SIP blocks disabling `bluetoothd`, whose restart loop makes `WirelessRadioManagerd` grow to 1-1.5 cores; it ignores SIGTERM.
-sudo killall -9 WirelessRadioManagerd
-
 for i in $(seq 2 "$LAST_LOOPBACK_ALIAS"); do
     ifconfig lo0 | grep -qF "127.0.0.$i " || sudo ifconfig lo0 alias 127.0.0.$i up || exit 1
 done
