@@ -6,7 +6,12 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
+#include <base/scope_guard.h>
+#include <Common/FailPoint.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
+#include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
 #include <base/unit.h>
@@ -26,6 +31,11 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+extern const char spilling_hash_join_halving_does_not_fit[];
 }
 
 namespace
@@ -65,6 +75,7 @@ SpillingHashJoin::SpillingHashJoin(
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
+    hash_join->setSpillThreshold(max_bytes_before_external_join);
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
 }
 
@@ -191,6 +202,8 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
         return addBlockToExternalJoin(block, num_rows, context);
     }
 
+    takePartInHalving();
+
     /// The hash table buffer grows in power-of-two steps. Doubling from X to 2X allocates the new
     /// buffer while the old one is still alive, transiently using 3X memory. We must trigger the
     /// switch BEFORE the inner `addBlockToJoin` runs (and possibly doubles the buffer); a check
@@ -198,7 +211,9 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
     /// allocator exception. Threshold is half of `max_bytes_before_external_join` so that after
     /// the switch the live buffer (already at half) plus the conversion peak still fit under the
     /// configured cap.
-    if (hash_join->getTotalByteCount() * 2 >= max_bytes_before_external_join)
+    const auto reaches_threshold
+        = [this](size_t bytes) { return JoinGrowthBudget::reachesSpillThreshold(bytes, max_bytes_before_external_join); };
+    if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, getMaxBuildThreads()))
         switchToExternalJoin(context);
 
     /// Re-check: we may have just switched.
@@ -267,6 +282,101 @@ size_t SpillingHashJoin::spill(size_t at_least_bytes)
     /// The MergeJoin fallback spills by construction, so a pinned join has nothing more to
     /// release here (`grace_join` stays null).
     return grace_join ? grace_join->spill(at_least_bytes) : 0;
+}
+
+namespace
+{
+
+/// Halving allocates the new bucket buffers before it frees the old ones, so near the memory limit it fails where a spill would not.
+bool fitsInMemory(size_t bytes)
+{
+    fiu_do_on(FailPoints::spilling_hash_join_halving_does_not_fit, { return false; });
+    const auto available_memory = getAvailableMemoryForSpilling();
+    return !available_memory || *available_memory > bytes;
+}
+
+}
+
+bool SpillingHashJoin::stayInMemoryByHalving(absl::FunctionRef<bool(size_t)> reaches_threshold, size_t num_threads)
+{
+    {
+        std::unique_lock halving_lock(halving_mutex);
+        if (halving_open)
+        {
+            halving_lock.unlock();
+            takePartInHalving();
+            return state.load(std::memory_order_acquire) == State::COLLECTING && !reaches_threshold(hash_join->getTotalByteCount());
+        }
+        halving_open = true;
+        halving_next_bucket = 0;
+    }
+    SCOPE_EXIT({
+        std::lock_guard halving_lock(halving_mutex);
+        halving_open = false;
+        halving_cv.notify_all();
+    });
+
+    std::unique_lock lock(switch_mutex);
+    if (state.load(std::memory_order_relaxed) != State::COLLECTING)
+        return false;
+
+    const size_t total_bytes = hash_join->getTotalByteCount();
+    /// Another thread may have halved the hash tables meanwhile.
+    if (!reaches_threshold(total_bytes))
+        return true;
+
+    const auto halving = hash_join->estimateHalvingHashTables();
+    if (!halving.freed_bytes || reaches_threshold(total_bytes - halving.freed_bytes) || !fitsInMemory(num_threads * halving.peak_bytes))
+        return false;
+
+    Stopwatch watch;
+    {
+        std::lock_guard halving_lock(halving_mutex);
+        halving_started = true;
+    }
+    halving_cv.notify_all();
+    {
+        /// Inserts resume once `lock` is released, so the other threads must be done with their buckets before that.
+        SCOPE_EXIT({ waitForHalvingHelpers(); });
+        hash_join->halveHashTables(halving_next_bucket);
+    }
+    LOG_DEBUG(
+        log,
+        "Halved the hash tables in the Robin Hood mode, which freed {}, in {} ms",
+        ReadableSize(total_bytes - hash_join->getTotalByteCount()),
+        watch.elapsedMilliseconds());
+    return true;
+}
+
+void SpillingHashJoin::takePartInHalving()
+{
+    if (!halving_open.load(std::memory_order_acquire))
+        return;
+
+    std::unique_lock halving_lock(halving_mutex);
+    halving_cv.wait(halving_lock, [this] { return !halving_open || halving_started; });
+    if (halving_open && halving_started)
+    {
+        ++halving_helpers;
+        halving_lock.unlock();
+        {
+            SCOPE_EXIT({
+                std::lock_guard helpers_lock(halving_mutex);
+                --halving_helpers;
+                halving_cv.notify_all();
+            });
+            hash_join->halveHashTables(halving_next_bucket);
+        }
+        halving_lock.lock();
+    }
+    halving_cv.wait(halving_lock, [this] { return !halving_open; });
+}
+
+void SpillingHashJoin::waitForHalvingHelpers()
+{
+    std::unique_lock halving_lock(halving_mutex);
+    halving_started = false;
+    halving_cv.wait(halving_lock, [this] { return halving_helpers == 0; });
 }
 
 void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill_immediately)
@@ -385,9 +495,10 @@ void SpillingHashJoin::onBuildPhaseFinish()
         /// Safety net for the terminal block: the proactive pre-insert check in `addBlockToJoin`
         /// fires only on subsequent calls. If the very last block pushed total bytes past
         /// `max_bytes_before_external_join` without a follow-up insert to trigger the switch,
-        /// promote it to `GraceHashJoin` here so the configured cap is honored.
-        const size_t total_bytes = hash_join->getTotalByteCount();
-        if (total_bytes >= max_bytes_before_external_join)
+        /// halve the hash tables here if that is enough, or switch to the external join, so the configured cap is honored.
+        /// The last build thread runs this, so it halves alone.
+        const auto reaches_threshold = [this](size_t bytes) { return bytes >= max_bytes_before_external_join; };
+        if (reaches_threshold(hash_join->getTotalByteCount()) && !stayInMemoryByHalving(reaches_threshold, /*num_threads=*/1))
         {
             switchToExternalJoin(JoinBuildContext::serial());
         }
@@ -396,7 +507,7 @@ void SpillingHashJoin::onBuildPhaseFinish()
             LOG_DEBUG(
                 log,
                 "All blocks fit in memory ({} bytes, {} rows), promoting HashJoin",
-                total_bytes,
+                hash_join->getTotalByteCount(),
                 hash_join->getTotalRowCount());
             chosen_join = hash_join;
             state.store(State::IN_MEMORY_JOIN, std::memory_order_release);
