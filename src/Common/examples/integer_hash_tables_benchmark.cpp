@@ -67,7 +67,7 @@ static void NO_INLINE testForType(size_t method, size_t rows_size)
     }
     else if (method == 4)
     {
-        test<Key, std::unordered_map<Key, UInt64>>(data.data(), data.size(), "std::unordered_map"); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `std::unordered_map` itself is the benchmarked implementation
+        test<Key, std::unordered_map<Key, UInt64>>(data.data(), data.size(), "std::unordered_map");
     }
     else
     {

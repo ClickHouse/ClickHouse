@@ -378,8 +378,8 @@ struct Hierarchy
 {
     std::string name;
     Build build;
-    std::vector<int64_t> leaves; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `benchmark::internal::Benchmark::ArgsProduct`
-    std::vector<int64_t> shared_query = {0}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- passed to `benchmark::internal::Benchmark::ArgsProduct`
+    std::vector<int64_t> leaves;
+    std::vector<int64_t> shared_query = {0};
 };
 
 [[maybe_unused]] const bool registered = []

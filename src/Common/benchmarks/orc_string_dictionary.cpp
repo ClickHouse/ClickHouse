@@ -22,10 +22,10 @@ public:
     size_t insert(const char * str, size_t len);
 
     // reorder input index buffer from insertion order to dictionary order
-    void reorder(std::vector<int64_t> & idxBuffer) const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    void reorder(std::vector<int64_t> & idxBuffer) const;
 
     // get dict entries in insertion order
-    void getEntriesInInsertionOrder(std::vector<const DictEntry *> &) const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    void getEntriesInInsertionOrder(std::vector<const DictEntry *> &) const;
 
     [[nodiscard]] size_t size() const;
 
@@ -35,7 +35,7 @@ public:
     void clear();
 
     // store indexes of insertion order in the dictionary for not-null rows
-    std::vector<int64_t> idxInDictBuffer; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    std::vector<int64_t> idxInDictBuffer;
 
 private:
     struct LessThan
@@ -51,8 +51,8 @@ private:
         }
     };
 
-    std::map<DictEntry, size_t, LessThan> dict; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
-    std::vector<std::vector<char>> data; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    std::map<DictEntry, size_t, LessThan> dict;
+    std::vector<std::vector<char>> data;
     uint64_t totalLength;
 };
 
@@ -63,7 +63,7 @@ size_t OldSortedStringDictionary::insert(const char * str, size_t len)
     if (ret.second)
     {
         // make a copy to internal storage
-        data.push_back(std::vector<char>(len)); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+        data.push_back(std::vector<char>(len));
         memcpy(data.back().data(), str, len);
         // update dictionary entry to link pointer to internal storage
         DictEntry * entry = const_cast<DictEntry *>(&(ret.first->first));
@@ -83,10 +83,10 @@ size_t OldSortedStringDictionary::insert(const char * str, size_t len)
    * the indexes from insertion order to dictionary value order for final
    * output.
    */
-void OldSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+void OldSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
 {
     // iterate the dictionary to get mapping from insertion order to value order
-    std::vector<size_t> mapping(dict.size()); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    std::vector<size_t> mapping(dict.size());
     size_t dictIdx = 0;
     for (const auto & item : dict)
         mapping[item.second] = dictIdx++;
@@ -97,7 +97,7 @@ void OldSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const 
 }
 
 // get dict entries in insertion order
-void OldSortedStringDictionary::getEntriesInInsertionOrder(std::vector<const DictEntry *> & entries) const // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+void OldSortedStringDictionary::getEntriesInInsertionOrder(std::vector<const DictEntry *> & entries) const
 {
     entries.resize(dict.size());
     for (const auto & item : dict)
@@ -150,10 +150,10 @@ public:
     size_t insert(const char * str, size_t len);
 
     // reorder input index buffer from insertion order to dictionary order
-    void reorder(std::vector<int64_t> & idxBuffer) const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    void reorder(std::vector<int64_t> & idxBuffer) const;
 
     // get dict entries in insertion order
-    void getEntriesInInsertionOrder(std::vector<const DictEntry *> &) const; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    void getEntriesInInsertionOrder(std::vector<const DictEntry *> &) const;
 
     // return count of entries
     size_t size() const;
@@ -164,7 +164,7 @@ public:
     void clear();
 
     // store indexes of insertion order in the dictionary for not-null rows
-    std::vector<int64_t> idxInDictBuffer; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    std::vector<int64_t> idxInDictBuffer;
 
 private:
     struct LessThan
@@ -182,8 +182,8 @@ private:
         }
     };
 
-    mutable std::vector<DictEntryWithIndex> flatDict_; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
-    std::unordered_map<std::string, size_t> keyToIndex; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    mutable std::vector<DictEntryWithIndex> flatDict_;
+    std::unordered_map<std::string, size_t> keyToIndex;
     uint64_t totalLength_;
 };
 
@@ -210,10 +210,10 @@ size_t NewSortedStringDictionary::insert(const char * str, size_t len)
    * the indexes from insertion order to dictionary value order for final
    * output.
    */
-void NewSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+void NewSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
 {
     // iterate the dictionary to get mapping from insertion order to value order
-    std::vector<size_t> mapping(flatDict_.size()); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+    std::vector<size_t> mapping(flatDict_.size());
     size_t dictIdx = 0;
     for (const auto & item : flatDict_)
         mapping[item.index] = dictIdx++;
@@ -224,7 +224,7 @@ void NewSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const 
 }
 
 // get dict entries in insertion order
-void NewSortedStringDictionary::getEntriesInInsertionOrder(std::vector<const DictEntry *> & entries) const // STYLE_CHECK_ALLOW_STD_CONTAINERS -- reproduces `orc::SortedStringDictionary` with its `std::` containers to benchmark it
+void NewSortedStringDictionary::getEntriesInInsertionOrder(std::vector<const DictEntry *> & entries) const
 {
     std::sort(
         flatDict_.begin(),
@@ -258,20 +258,20 @@ void NewSortedStringDictionary::clear()
 }
 
 template <size_t cardinality>
-static std::vector<std::string> mockStrings() // STYLE_CHECK_ALLOW_STD_CONTAINERS -- this benchmark links only `common`, which has no `AllocatorWithMemoryTracking`
+static std::vector<std::string> mockStrings()
 {
     static_assert(cardinality > 0);
     std::mt19937_64 random_engine(std::random_device{}());
     std::uniform_int_distribution<size_t> random_index(0, cardinality - 1);
 
-    std::vector<std::string> res(1000000); // STYLE_CHECK_ALLOW_STD_CONTAINERS -- this benchmark links only `common`, which has no `AllocatorWithMemoryTracking`
+    std::vector<std::string> res(1000000);
     for (auto & s : res)
         s = "test string dictionary " + std::to_string(random_index(random_engine));
     return res;
 }
 
 template <typename DictionaryImpl>
-static NO_INLINE std::unique_ptr<DictionaryImpl> createAndWriteStringDictionary(const std::vector<std::string> & strs) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- this benchmark links only `common`, which has no `AllocatorWithMemoryTracking`
+static NO_INLINE std::unique_ptr<DictionaryImpl> createAndWriteStringDictionary(const std::vector<std::string> & strs)
 {
     auto dict = std::make_unique<DictionaryImpl>();
     for (const auto & str : strs)
