@@ -112,6 +112,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 iceberg_insert_commit_retry_initial_backoff_ms;
     extern const SettingsUInt64 iceberg_insert_commit_retry_max_backoff_ms;
+    extern const SettingsBool use_iceberg_metadata_files_cache;
 }
 
 namespace DataLakeStorageSetting
@@ -326,16 +327,20 @@ void IcebergWriteSession::readLatestMetadata()
     /// table never committed. The same holds for a table created with `iceberg_metadata_file_path` (e.g. for time-travel
     /// reads): a commit advances past the newest committed version, not past the specified one, otherwise the retries
     /// would keep regenerating the same target version and fail.
+    const auto effective_cache = context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+        ? persistent_table_components.metadata_cache : nullptr;
+
     auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_id.getTableName(),
         persistent_table_components.table_path,
         *data_lake_settings,
-        persistent_table_components.metadata_cache,
+        effective_cache,
         context,
         log.get(),
         persistent_table_components.table_uuid,
+        persistent_table_components.table_identity,
         persistent_table_components.metadata_compression_method,
         /* ignore_metadata_pointer_overrides */ true);
     base_catalog_metadata_location = std::move(catalog_metadata_location);
@@ -346,11 +351,12 @@ void IcebergWriteSession::readLatestMetadata()
     metadata = deepCopy(getMetadataJSONObject(
         metadata_path,
         object_storage,
-        persistent_table_components.metadata_cache,
+        effective_cache,
         context,
         log,
         compression_method,
-        persistent_table_components.table_uuid));
+        persistent_table_components.table_uuid,
+        persistent_table_components.table_identity));
     metadata_compression_method = compression_method;
 
     if (is_retry)
@@ -1118,9 +1124,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     context,
                     log.get(),
                     persistent_table_components.table_uuid,
+                    persistent_table_components.table_identity,
                     persistent_table_components.metadata_compression_method,
                     /* ignore_metadata_pointer_overrides */ true);
-                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+                /// The metadata written by the attempt that just committed is read uncached: the
+                /// cache may still hold the pre-commit entry under the same key.
+                return getMetadataJSONObject(
+                    latest.path, object_storage, nullptr, context, log, latest.compression_method,
+                    /* table_uuid */ std::nullopt, persistent_table_components.table_identity);
             };
 
             if (!commitMetadataFile(
