@@ -5,6 +5,7 @@
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/SettingsChanges.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Interpreters/ActionsDAG.h>
@@ -32,6 +33,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsMap additional_table_filters;
+}
 
 namespace ErrorCodes
 {
@@ -253,6 +259,21 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
         sql_security.definer = configuration.definer;
 
         auto query_context = sql_security.getSQLSecurityOverriddenContext(context);
+
+        /// For a view, the changed settings of the incoming context are the ones of its invoker, who must not add
+        /// filters to the body of the view, so `getSQLSecurityOverriddenContext` drops `additional_table_filters`.
+        /// Here they are the settings of the dictionary, and its filters are a part of its definition, like
+        /// the `WHERE` of its source: put them back. A definer who is not allowed to change the setting makes
+        /// the query fail: clamping the filters away would load the rows that the dictionary excludes.
+        const auto & filters_of_dictionary = context->getSettingsRef()[Setting::additional_table_filters];
+        if (filters_of_dictionary.changed)
+        {
+            const SettingChange filters{"additional_table_filters", filters_of_dictionary.value};
+            if (configuration.sql_security_type == SQLSecurityType::DEFINER)
+                query_context->checkSettingsConstraints(filters, SettingSource::QUERY);
+            query_context->applySettingChange(filters);
+        }
+
         query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
         query_context->setInitiatorVersionIfUnset();
         /// The source query is stored in the dictionary definition: its table names are read as written.
@@ -545,6 +566,8 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 | `SQL SECURITY NONE` | Without a user, with no privilege checks. Requires the `ALLOW SQL SECURITY NONE` privilege. |
 
 `SQL SECURITY INVOKER` is not supported: the data of a dictionary is loaded once and is shared by all its readers. Use `CREATE OR REPLACE DICTIONARY` to change the clause.
+
+The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exception is `additional_table_filters`: if the definer is not allowed to change this setting, the dictionary fails to load instead of loading the rows that its filters exclude.
 
 If the clause is omitted, the result depends on the [`dictionaries_without_credentials_use_sql_security`](/reference/settings/server-settings/settings/access-control#access_control_improvements) setting in the `access_control_improvements` section of the server configuration:
 
