@@ -60,7 +60,29 @@ $CLICKHOUSE_CLIENT --distributed_foreground_insert 1 -q "INSERT INTO source VALU
 shard_keys shard_0
 shard_keys shard_1
 
+echo '-- the map changes during a parallel INSERT SELECT, both rows of key 8 use the old map'
 $CLICKHOUSE_CLIENT -m -q "
+    CREATE TABLE shard_0.source_data (key UInt64) ENGINE = MergeTree ORDER BY key;
+    CREATE TABLE shard_1.source_data (key UInt64) ENGINE = MergeTree ORDER BY key;
+    CREATE TABLE source_dist (key UInt64) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', source_data);
+    INSERT INTO shard_0.source_data VALUES (8);
+    INSERT INTO shard_1.source_data VALUES (8);
+"
+$CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FAILPOINT"
+# One shard at a time, so a shard that inserted by itself would load the map after the change.
+$CLICKHOUSE_CLIENT --distributed_foreground_insert 1 --parallel_distributed_insert_select 1 --prefer_localhost_replica 0 \
+    --max_threads 1 --async_socket_for_remote 0 --async_query_sending_for_remote 0 \
+    -q "INSERT INTO dist SELECT key FROM source_dist" &
+timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
+$CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (name, path, value) VALUES ('bucket_map', '$MAP_PARENT', 'format version: 1\nbuckets: 4\n0 1 1\n2 3 2\n')"
+wait_for_map_version 2
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FAILPOINT"
+wait
+shard_keys shard_0
+shard_keys shard_1
+
+$CLICKHOUSE_CLIENT -m -q "
+    DROP TABLE source_dist;
     DROP TABLE view_1;
     DROP TABLE view_2;
     DROP TABLE source;
