@@ -373,13 +373,16 @@ struct ReplaceRegexpImpl
         }
     };
 
+    /// Parts of the result up to this size are copied by `processStringJIT` with `memcpySmallAllowReadWriteOverflow15`.
+    static constexpr size_t max_small_copy_size = 128;
+
     /// `processString` for a JIT-compiled matcher (see `CompileRegexp.h`). Mirrors the loop above,
     /// but uses the native matcher to find matches and capture pointers for `\N` substitutions.
     /// `capture_starts`/`capture_ends` are scratch arrays of at least `matcher.num_captures` elements.
     ///
     /// The loop over the matches is limited by the frontend of the CPU (on x86-64 it executes about 5.7 instructions per
     /// cycle, calling the matcher for every match), so it has few branches: the result is reserved once per match and every
-    /// part of it is copied with `memcpySmallAllowReadWriteOverflow15` instead of a call to `memcpy`.
+    /// part of it is copied with `memcpySmallAllowReadWriteOverflow15` instead of a call to `memcpy`, unless it is long.
     static void processStringJIT(
         const char * haystack_data,
         size_t haystack_length,
@@ -436,7 +439,12 @@ struct ReplaceRegexpImpl
                         replacement_size = participated ? e - s : 0;
                     }
 
-                    memcpySmallAllowReadWriteOverflow15(out, replacement, replacement_size);
+                    /// The loop of `memcpySmallAllowReadWriteOverflow15` is slower than `memcpy` for long parts, such as a long
+                    /// captured group. The branch is well predicted, as the size of a part is usually similar between matches.
+                    if (replacement_size <= max_small_copy_size) [[likely]]
+                        memcpySmallAllowReadWriteOverflow15(out, replacement, replacement_size);
+                    else
+                        memcpy(out, replacement, replacement_size);
                     out += replacement_size;
                     units_since_charge += 1 + replacement_size / CancellationBudget::bytes_per_unit;
                     if (units_since_charge >= CancellationBudget::units_per_instruction_charge)
