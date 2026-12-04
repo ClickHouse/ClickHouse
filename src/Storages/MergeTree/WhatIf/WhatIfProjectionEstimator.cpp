@@ -1126,28 +1126,28 @@ void setVerdict(
     size_t chosen_in,
     size_t weighed,
     std::string_view relaxing_setting,
-    UInt64 baseline_marks,
     const Scenarios & built)
 {
     const UInt64 projection_marks = *outcome.marks;
+    const UInt64 parent_marks = outcome.parent_marks;
     const UInt64 marks_low = result.estimated_marks_low;
     const UInt64 marks_high = result.estimated_marks_high;
     auto marks_text = [](UInt64 marks) { return fmt::format("{} mark{}", marks, marks == 1 ? "" : "s"); };
     const bool aggregated = built.scenarios[0]->projection.type == ProjectionDescription::Type::Aggregate;
     /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
     auto beats_base = [&](UInt64 marks)
-    { return marks < baseline_marks || (marks == baseline_marks && (outcome.serves_order || aggregated)); };
+    { return marks < parent_marks || (marks == parent_marks && (outcome.serves_order || aggregated)); };
     if (chosen_in == weighed && outcome.forced)
     {
         String cost;
         if (outcome.nothing_to_serve)
             cost = "the query has no filter or ORDER BY for the projection to help with";
-        else if (projection_marks > baseline_marks)
-            cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), baseline_marks);
-        else if (projection_marks == baseline_marks && !outcome.serves_order && !aggregated)
+        else if (projection_marks > parent_marks)
+            cost = fmt::format("the projection reads {} instead of {} from the base table", marks_text(projection_marks), parent_marks);
+        else if (projection_marks == parent_marks && !outcome.serves_order && !aggregated)
             cost = fmt::format("the projection reads the same {} as the base table and serves no ORDER BY", marks_text(projection_marks));
         else
-            cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), baseline_marks);
+            cost = fmt::format("the projection reads {} against {} from the base table", marks_text(projection_marks), parent_marks);
         result.verdict = "chosen (forced)";
         result.verdict_reason = fmt::format("`{} = 1` overrides the cost; {}", relaxing_setting, cost);
     }
@@ -1158,7 +1158,7 @@ void setVerdict(
             "{} against {} from the base table, but the rows are not known to have the same width on {} of the {} parts read, "
             "so the granule layout depends on the blocks the writer was fed and the mark count is a model, not a measurement",
             marks_text(projection_marks),
-            baseline_marks,
+            parent_marks,
             built.uneven_width_parts,
             built.scanned_parts);
     }
@@ -1170,7 +1170,7 @@ void setVerdict(
             "does not record (the order of the rows that built order-dependent aggregate states, the memory that a merge builds "
             "aggregate states in, or the bytes of the merged parts), so the mark count is a model, not a measurement",
             marks_text(projection_marks),
-            baseline_marks,
+            parent_marks,
             built.merge_history_parts,
             built.scanned_parts);
     }
@@ -1181,14 +1181,14 @@ void setVerdict(
             "{} against {} from the base table, and a part does not record the layout that a merge or `MATERIALIZE PROJECTION` "
             "would leave, so the comparison comes out both ways over `marks_span`",
             marks_text(projection_marks),
-            baseline_marks);
+            parent_marks);
     }
     else
     {
         result.verdict = chosen_in != 0 ? "chosen" : "not chosen";
-        if (projection_marks != baseline_marks)
+        if (projection_marks != parent_marks)
             result.verdict_reason
-                = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), baseline_marks);
+                = fmt::format("{} would be read instead of {} from the base table", marks_text(projection_marks), parent_marks);
         else if (aggregated)
             result.verdict_reason = fmt::format("the same {} would be read, of aggregated rows", marks_text(projection_marks));
         else
@@ -1197,7 +1197,7 @@ void setVerdict(
                 marks_text(projection_marks),
                 outcome.serves_order ? "serves the ORDER BY" : "serves no ORDER BY");
         /// another projection beats this one
-        if (chosen_in == 0 && projection_marks < baseline_marks)
+        if (chosen_in == 0 && projection_marks < parent_marks)
             result.verdict_reason = outcome.reason;
     }
 }
@@ -1209,7 +1209,6 @@ bool tryEstimateProjection(
     std::string_view relaxing_setting,
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
-    UInt64 baseline_marks,
     UInt64 projection_scan_budget_rows,
     const WeighHypotheticalProjection & weigh)
 {
@@ -1295,7 +1294,8 @@ bool tryEstimateProjection(
     result.estimated_rows = outcome.rows;
     result.estimated_marks_low = marks_low;
     result.estimated_marks_high = marks_high;
-    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, baseline_marks, built);
+    result.parent_marks = outcome.parent_marks;
+    setVerdict(result, outcome, chosen_in, weighed, relaxing_setting, built);
     result.estimate_source = WhatIfCandidateResult::Empirical;
     result.empirical_status = WhatIfCandidateResult::Ok;
     return true;
@@ -1493,7 +1493,7 @@ WhatIfCandidateResult evaluateProjection(
         /// an exact count can remove parts from the base read, but the optimizer weighs an aggregate projection on all of them
         const auto & parts_to_scan = aggregate ? probe->outcome.parent_read : baseline_parts;
         if (tryEstimateProjection(
-                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan, analysis.selected_marks,
+                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
                 settings.projection_scan_budget_rows, weigh))
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;

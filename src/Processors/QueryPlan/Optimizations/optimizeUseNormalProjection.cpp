@@ -882,6 +882,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         }
     }
 
+    if (hypothetical)
+        hypothetical->outcome.parent_marks = parent_reading_marks;
+
     bool best_sort_order_helps = projection_sort_order_useful(best_candidate->projection);
 
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.

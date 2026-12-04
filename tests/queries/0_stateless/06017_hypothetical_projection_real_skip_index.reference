@@ -1,7 +1,7 @@
 -- few marks of the projection: the optimizer does not apply the skip index of the table
 status: applicable
 verdict: chosen
-reason: 101 marks would be read instead of 1 from the base table
+reason: 101 marks would be read instead of 2000 from the base table
 -- many marks of the projection: the optimizer applies the skip index of the table
 status: applicable
 verdict: not chosen

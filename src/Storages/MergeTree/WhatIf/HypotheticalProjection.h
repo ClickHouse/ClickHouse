@@ -26,6 +26,8 @@ struct HypotheticalProjection
         /// empty until the optimizer analyzes the projection
         std::optional<UInt64> marks;
         UInt64 rows = 0;
+        /// the marks of the base table that the optimizer compared `marks` with
+        UInt64 parent_marks = 0;
         bool chosen = false;
         /// the optimizer weighed the projection for this query
         bool weighed = false;
