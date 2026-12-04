@@ -77,6 +77,23 @@
         SETTINGS join_algorithm = 'hash'
     </query>
 
+    <!-- ASOF JOIN: a condition on the right equality key prunes both tables -->
+    <query>
+        SELECT count(), sum(q.bid)
+        FROM prop_perf_trades AS t
+        ASOF JOIN prop_perf_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+        WHERE q.sym = 'SYM7'
+        SETTINGS join_algorithm = 'hash'
+    </query>
+
+    <query>
+        SELECT count(), sum(q.bid)
+        FROM prop_perf_trades AS t
+        ASOF JOIN prop_perf_quotes AS q ON t.sym = q.sym AND t.ts >= q.ts
+        WHERE q.sym = 'SYM7'
+        SETTINGS join_algorithm = 'full_sorting_merge'
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS prop_perf_orders</drop_query>
     <drop_query>DROP TABLE IF EXISTS prop_perf_lineitem</drop_query>
     <drop_query>DROP TABLE IF EXISTS prop_perf_quotes</drop_query>

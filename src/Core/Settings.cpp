@@ -8436,6 +8436,9 @@ default expression, whose row groups the read can skip by min/max statistics. A 
 nested join or below `DISTINCT`, or a comparison between two key columns, is left alone: it could
 not drive pruning on the other side, so copying it would only add work.
 
+For an INNER `ASOF` join, such a conjunct on a key of the right table in the filter directly above
+the join, where filter push-down leaves it, is copied to both sides.
+
 Only takes effect if `query_plan_enable_optimizations` is 1.
 )", 0, \
         {"26.12", true, true, "Also copies filter conjuncts across `ASOF` joins."}, \
