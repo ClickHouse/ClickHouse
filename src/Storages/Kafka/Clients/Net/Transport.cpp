@@ -90,7 +90,8 @@ bool waitAnyReadable(const std::vector<Transport *> & transports, const Deadline
             fds.push_back({wakeup->getFd(), POLLIN, 0});
 
         const auto slice = deadline.remainingClamped(poll_slice);
-        const int rc = ::poll(fds.data(), fds.size(), static_cast<int>(slice.count()));
+        /// The count is the number of the brokers that are waited for, plus one. `nfds_t` is 32-bit on macOS.
+        const int rc = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(slice.count()));
         if (rc < 0 && errno != EINTR)
             throw Exception(ErrorKind::Connection, "poll() failed: {}", errnoToString());
         if (rc > 0 && wakeup && (fds.back().revents & POLLIN) != 0)
