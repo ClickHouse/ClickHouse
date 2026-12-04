@@ -78,7 +78,9 @@ struct NearestPoints
     void consider(const Vec3 & pa, size_t va, const Vec3 & pb, size_t vb)
     {
         const Float64 c2 = squaredChord(pa, pb);
-        if (c2 < squared_chord)
+        /// The first pair is the nearest so far, and a pair is compared with the best one by the angles:
+        /// the chords of the pairs of nearly opposite points are equal.
+        if (squared_chord == infinity ? c2 < infinity : isNearerPair(pa, pb, c2, point_a, point_b, squared_chord))
         {
             squared_chord = c2;
             point_a = pa;

@@ -183,6 +183,23 @@ inline Float64 squaredChord(const Vec3 & a, const Vec3 & b)
     return squaredNorm(a - b);
 }
 
+/// The chord tells less and less about the angle as two points come to the opposite sides of the sphere: the chord
+/// of nearly opposite points is 2 whatever the angle is, and its rounded square is the same for all the points within
+/// 0.2 m of the opposite one on the Earth. The sum of two such points tells them apart: it is the chord between one
+/// of them and the point opposite to the other one. Pairs with a squared chord above this (an angle of more
+/// than 165.5 degrees) are compared by their sums.
+constexpr Float64 far_squared_chord = 3.9375;
+
+/// Whether the points `a` and `b` are nearer to each other than the points `c` and `d` are, given the squared chords
+/// of the two pairs: the comparison of the angles, as exact for the opposite points as it is for the close ones.
+inline bool isNearerPair(
+    const Vec3 & a, const Vec3 & b, Float64 squared_chord_ab, const Vec3 & c, const Vec3 & d, Float64 squared_chord_cd)
+{
+    if (squared_chord_ab <= far_squared_chord || squared_chord_cd <= far_squared_chord) [[likely]]
+        return squared_chord_ab < squared_chord_cd;
+    return squaredNorm(a + b) > squaredNorm(c + d);
+}
+
 /// The angle between two vectors, in [0, pi]. It is accurate for small angles and for the ones that are close to pi.
 inline Float64 angleBetween(const Vec3 & a, const Vec3 & b)
 {
@@ -385,7 +402,8 @@ inline void nearestOnEdge(const Vec3 & p, const Edge & edge, Vec3 & point, size_
         }
     }
 
-    if (squaredChord(p, edge.a) <= squaredChord(p, edge.b))
+    /// The first end, unless the second one is nearer.
+    if (!isNearerPair(p, edge.b, squaredChord(p, edge.b), p, edge.a, squaredChord(p, edge.a)))
     {
         point = edge.a;
         vertex = edge.index_a;

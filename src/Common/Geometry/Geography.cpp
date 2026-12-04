@@ -391,7 +391,10 @@ std::optional<Float64> lineLocatePointOn(Surface surface, const GeometryView & g
         size_t vertex = npos;
         nearestOnEdge(p, Edge(previous, i, current, i + 1), nearest, vertex);
         const Float64 squared_chord = squaredChord(p, nearest);
-        if (squared_chord < best_squared_chord)
+        /// By the angles: the chords from a point to the points that are nearly opposite to it are equal.
+        if (std::isinf(best_squared_chord)
+                ? squared_chord < best_squared_chord
+                : isNearerPair(p, nearest, squared_chord, p, best_point, best_squared_chord))
         {
             best_squared_chord = squared_chord;
             best_segment = i;
