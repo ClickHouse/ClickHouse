@@ -495,6 +495,13 @@ for ty in Float32 Float64 Int64 UInt64 Int128 UInt128 Int256 UInt256 "Decimal(38
     CMP+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
     CMP+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
 done
+# Nor an IP address, and a `UUID` only when there are 32 of them; an `Enum` reads the name that is its text.
+ID=""
+for ty in UUID "LowCardinality(Nullable(UUID))" IPv4 "Nullable(IPv6)" \
+    "Enum8(\\'100000000000000000000000000000001\\' = 1, \\'-57896044618658097711785492504343953926634992332820282019728792003956564819968\\' = 2, \\'x\\' = 3)"; do
+    ID+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
+    ID+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
+done
 # The digits of such an integer are no date and no time.
 DT=""
 for ty in DateTime "DateTime64(3)" "Nullable(DateTime64(9))" Date Date32 Time "Time64(3)"; do
@@ -529,6 +536,40 @@ SELECT 'date_time_input_format = best_effort', count() * 14, 0 $DT FROM tbig ARR
 SETTINGS date_time_input_format = 'best_effort', date_time_overflow_behavior = 'throw';
 SELECT 'date_time_input_format = best_effort_us', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p
 SETTINGS date_time_input_format = 'best_effort_us', date_time_overflow_behavior = 'saturate';
+SELECT 'as UUID, IP address and Enum: calls, UUIDs, Enum names, mismatches', count() * 10, countIf(JSONExtract(j, p, 'UUID') != toUUIDOrZero('')),
+    countIf(JSONExtract(j, p, 'Enum8(\'x\' = 1, \'100000000000000000000000000000001\' = 3)') = 3), 0 $ID FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p;
+EOF
+
+# A stored date, time, `UUID`, IP address or `Enum` read as its own type is its value as its text reads, also in another time zone:
+# the date times around changes of the UTC offset (a repeated hour reads as its first occurrence), before 1970 and at the ends of
+# the range. Per setting: calls, mismatches.
+S="a DateTime, b DateTime('America/New_York'), c DateTime('Australia/Lord_Howe'), d DateTime64(3), e DateTime64(3, 'America/New_York'), f Date,
+    g Date32, h Time, i Time64(3), k DateTime64(9, 'UTC'), u UUID, q IPv4, r IPv6, n Enum8('a' = 1, '12' = 2)"
+S_QUOTED=${S//\'/\\\'}
+CMP=""
+for x in "a DateTime" "b DateTime(\\'UTC\\')" "c DateTime(\\'America/New_York\\')" "a Nullable(DateTime(\\'Australia/Lord_Howe\\'))" "b DateTime" \
+    "c Dynamic" "d DateTime64(3)" "e DateTime64(3, \\'UTC\\')" "e Nullable(DateTime64(3, \\'America/New_York\\'))" "f Date" "g Date32" \
+    "h Time" "i Time64(3)" "k DateTime64(9, \\'America/New_York\\')" "k DateTime64(9, \\'Asia/Tokyo\\')" "k Nullable(DateTime64(9))" \
+    "u UUID" "u LowCardinality(UUID)" "q IPv4" "r IPv6" "n Enum8(\\'a\\' = 1, \\'12\\' = 2)" "n String" "n Int64"; do
+    CMP+=" + countIf(toString(JSONExtract(j, '${x%% *}', '${x#* }')) != toString(JSONExtract(o, '${x%% *}', '${x#* }')))"
+    CMP+=" + countIf(toString(JSONExtract(js, '${x%% *}', '${x#* }')) != toString(JSONExtract(os, '${x%% *}', '${x#* }')))"
+done
+$CLICKHOUSE_CLIENT <<EOF
+SELECT '-- stored values as their own type';
+CREATE TABLE tst_0 (v Int64) ENGINE = Memory;
+INSERT INTO tst_0 SELECT arrayJoin(range(t - 3600, t + 3660, 60))
+FROM (SELECT arrayJoin([1583650800, 1604210400, 1586012400, 1601739000, -5767200, -21488400]) AS t);
+INSERT INTO tst_0 VALUES (0), (1), (59), (60), (4294967235), (4294967295);
+CREATE TABLE tst (j JSON($S), js JSON(max_dynamic_paths = 0), o String, os String) ENGINE = Memory;
+INSERT INTO tst SELECT j, j, j::String, j::JSON(max_dynamic_paths = 0)::String FROM (SELECT CAST(tuple(toDateTime(greatest(v, 0)), toDateTime(greatest(v, 0)),
+    toDateTime(greatest(v, 0)), fromUnixTimestamp64Milli(v * 1000 - v % 3 * 500), fromUnixTimestamp64Milli(v * 1000 + 999),
+    toDate(intDiv(greatest(v, 0), 86400) % 65536), toDate32(intDiv(v, 3600)), toTime(v % 3600000), toTime64(v * 1000 % 3600000000 - 1, 3),
+    fromUnixTimestamp64Nano(multiIf(v = 4294967295, 9223372036854775807, v = 4294967235, -2208988800000000000, v * 1000000000 + 123456789), 'UTC'),
+    reinterpretAsUUID(reinterpretAsFixedString(sipHash128(v))), toIPv4(toUInt32(sipHash64(v))), toIPv6(IPv6NumToString(reinterpretAsFixedString(sipHash128(v, 1)))),
+    1 + v % 2), 'Tuple($S_QUOTED)')::JSON($S) AS j FROM tst_0);
+SELECT 'basic, saturate', count() * 46, 0 $CMP FROM tst SETTINGS date_time_input_format = 'basic', date_time_overflow_behavior = 'saturate';
+SELECT 'best_effort, throw', count() * 46, 0 $CMP FROM tst SETTINGS date_time_input_format = 'best_effort', date_time_overflow_behavior = 'throw';
+SELECT 'best_effort_us, ignore', count() * 46, 0 $CMP FROM tst SETTINGS date_time_input_format = 'best_effort_us', date_time_overflow_behavior = 'ignore';
 EOF
 
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).
