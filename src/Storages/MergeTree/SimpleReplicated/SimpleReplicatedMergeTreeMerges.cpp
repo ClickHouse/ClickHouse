@@ -570,31 +570,55 @@ void StorageSimpleReplicatedMergeTree::waitForPart(const String & part_name, Con
         if (getActiveContainingPart(info))
             return;
 
-        auto it = missing_parts.find(part_name);
-        if (it == missing_parts.end())
+        /// Another replica can produce the part and replace it with a part that contains it (by a merge or a mutation)
+        /// before this replica obtains it. Then this replica has neither of them, and it has to obtain the latter.
+        const String common_part_name = getContainingCommonPart(info);
+
+        /// The data of the part was removed from the table.
+        if (!common_part_name.empty() && isDropMarker(MergeTreePartInfo::fromPartName(common_part_name, format_version)))
+            return;
+
+        String reason;
+        if (common_part_name.empty())
         {
-            /// The part was removed from the common set of parts.
-            if (!hasCommonPart(info, part_name))
+            /// The state in memory can be behind the state in Keeper: a task removes a part from the common set in memory
+            /// when it finds out that the node of the part does not exist, and the part that has replaced it becomes known
+            /// only after the next synchronization, see `selectPartTask`. So whether the data was removed is checked in Keeper.
+            lock.unlock();
+
+            if (isPartRemovedFromCommonSet(getZooKeeper(), info))
                 return;
+
+            {
+                std::lock_guard changes_lock(changes_in_keeper->mutex);
+                changes_in_keeper->parts_in_partitions.insert(info.getPartitionId());
+            }
+            sync_task->schedule();
+
+            lock.lock();
         }
-        else if (!it->second.is_processing && it->second.num_tries > 0 && !it->second.last_exception.empty()
-            && !it->second.last_failure_is_mismatch && !it->second.is_postponed)
+        else if (auto it = missing_parts.find(common_part_name); it != missing_parts.end())
         {
-            throw Exception(ErrorCodes::UNFINISHED,
-                "Part {} is not produced yet, the last attempt has failed: {}. It will be tried again in background",
-                part_name, it->second.last_exception);
+            const auto & part_state = it->second;
+
+            if (!part_state.is_processing && part_state.num_tries > 0 && !part_state.last_exception.empty()
+                && !part_state.last_failure_is_mismatch && !part_state.is_postponed)
+            {
+                throw Exception(ErrorCodes::UNFINISHED,
+                    "Part {} is not produced yet, the last attempt has failed: {}. It will be tried again in background",
+                    common_part_name, part_state.last_exception);
+            }
+
+            /// If the replica has nothing to do for the part (for example, it waits for another replica to produce it), tell why.
+            if (part_state.is_postponed)
+                reason = fmt::format(" ({})", part_state.last_exception);
         }
 
         if (watch.elapsedMilliseconds() >= timeout_ms)
         {
-            /// If the replica has nothing to do for the part (for example, it waits for another replica to produce it), tell why.
-            String reason;
-            if (it != missing_parts.end() && it->second.is_postponed)
-                reason = fmt::format(" ({})", it->second.last_exception);
-
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
                 "Timeout exceeded while waiting for the part {} to be produced by the replica{}. It will be produced in background",
-                part_name, reason);
+                common_part_name.empty() ? part_name : common_part_name, reason);
         }
 
         state_changed.wait_for(lock, std::chrono::milliseconds(200));

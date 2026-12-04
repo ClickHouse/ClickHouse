@@ -777,7 +777,9 @@ private:
     /// Requires `state_mutex`.
     bool isMutationDoneOnReplica(Int64 version) const;
 
-    /// Wait for the part of the common set to appear on this replica. It throws if an attempt to obtain the part has failed,
+    /// Wait for the part of the common set, or for the part that has replaced it, to appear on this replica:
+    /// another replica can merge or mutate the part further before this replica obtains it.
+    /// It returns if the data of the part was removed from the table. It throws if an attempt to obtain the part has failed,
     /// and it continues to wait if the replica has nothing to do for the part right now (see `MissingPart::is_postponed`).
     void waitForPart(const String & part_name, ContextPtr query_context);
     /// Wait for the parts of the common set, or for the parts that have replaced them, to appear on all replicas.
