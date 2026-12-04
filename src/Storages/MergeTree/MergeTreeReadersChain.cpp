@@ -9,6 +9,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -60,6 +61,13 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             last_reader_evaluating_defaults = i - 1;
             break;
         }
+    }
+
+    /// Patch parts in Merge mode locate the rows they update by `_part_offset`.
+    if (std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
+    {
+        for (auto & range_reader : range_readers)
+            range_reader.setNeedPartOffsetsForPatches();
     }
 
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
@@ -579,6 +587,18 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Final filter is missing or has mistaching size, read_result: {}", result.dumpInfo());
 
         MergeTreeRangeReader::filterColumns(read_columns, result.final_filter);
+    }
+
+    if (result.part_offsets_for_patches)
+    {
+        Columns part_offsets{std::move(result.part_offsets_for_patches)};
+        result.part_offsets_for_patches = nullptr;
+
+        if (part_offsets.front()->size() != result.num_rows)
+            MergeTreeRangeReader::filterColumns(part_offsets, result.final_filter);
+
+        if (!result.columns_for_patches.has("_part_offset"))
+            result.columns_for_patches.insert({std::move(part_offsets.front()), std::make_shared<DataTypeUInt64>(), "_part_offset"});
     }
 
     auto patch_max_version = getMaxPatchVersionForStep(range_reader);

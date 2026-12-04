@@ -454,6 +454,9 @@ public:
         /// Contains virtual columns from original block required for applying patch parts.
         Block columns_for_patches;
 
+        /// Row offsets of the rows read by this step, for applying patch parts when a column of the table hides `_part_offset`.
+        ColumnPtr part_offsets_for_patches;
+
         /// Contains columns with data versions for each column updated by patch parts.
         Block patch_versions_block;
 
@@ -556,6 +559,8 @@ public:
     static void filterColumns(Columns & columns, const FilterWithCachedCount & filter);
     static void filterBlock(Block & block, const FilterWithCachedCount & filter);
 
+    void setNeedPartOffsetsForPatches() { need_part_offsets_for_patches = true; }
+
 private:
     void fillVirtualColumns(Columns & columns, ReadResult & result);
     ColumnPtr createPartOffsetColumn(ReadResult & result);
@@ -580,6 +585,9 @@ private:
     std::optional<size_t> block_offset_position;
     std::optional<size_t> part_granule_offset_position;
     std::optional<size_t> distance_position;
+    /// Position of a column of the table named `_part_offset`.
+    std::optional<size_t> table_part_offset_position;
+    bool need_part_offsets_for_patches = false;
     Block result_sample_block;  /// Block with columns that are returned by this step.
 
     FilterWithCachedCount part_offsets_filter_for_vector_search;

@@ -12,6 +12,7 @@ namespace DB
 void applyPatchesToBlockLegacy(
     Block & result_block,
     Block & versions_block,
+    const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version);
 
