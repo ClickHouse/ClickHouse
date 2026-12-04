@@ -13,9 +13,12 @@
 #   write its configuration.
 # - When the provider cannot list its models, `? model <name>` takes the name as it is.
 # - The `openai` provider speaks Chat Completions to a custom base URL, and the Responses API when
-#   `ai.api` says so. Over the Responses API, the result of a tool call goes back with the items
-#   that the provider sent along with the call (its reasoning), and another model, which did not
-#   make these items, gets the call and its result without them.
+#   `ai.api` says so. Over the Responses API a request says that it is not to be stored, while a
+#   Chat Completions request to a custom base URL says nothing about it. Over the Responses API,
+#   the result of a tool call goes back with the items that the provider sent along with the call
+#   (its reasoning), and every message of the model goes back with the phase that the provider
+#   gave it (a preamble before the calls, or the answer), in the next questions as well. Another
+#   model, which did not make these items, gets the conversation without them.
 # - `? logout` forgets the saved provider also when another session has removed its file already.
 # - A model is not saved into a provider that another session has saved since, and it does not
 #   bring back a file that another session has removed.
@@ -62,6 +65,11 @@ ANSWER = "MOCK-ANSWER-OF-"
 
 # The question that the mock answers with a tool call, over the Responses API.
 TOOL_QUESTION = "which databases are there"
+
+# What the mock says before the call: a message that it marks as a preamble, and one that it does
+# not mark.
+PREAMBLE = "MOCK-PREAMBLE."
+UNMARKED = "MOCK-UNMARKED."
 
 # What the client prints before it uses a credential that it found in the environment.
 CONFIRMATION = "Do you want to continue? [Y/n]"
@@ -154,6 +162,8 @@ def seen(marker, text):
 def describe_item(item):
     """An item of the input of the Responses API: its type, and what identifies it."""
     kind = item.get("type", "message")
+    if kind == "message" and item.get("role") == "assistant":
+        return f"message(assistant, {item.get('phase', 'no phase')}): {item.get('content')}"
     if kind == "message":
         return f"message({item.get('role')})"
     if kind == "function_call":
@@ -233,7 +243,15 @@ class Handler(BaseHTTPRequestHandler):
         described = [describe_item(item) for item in items]
         if all(item.startswith("message(") for item in described):
             described = None
-        requests.append({"method": "POST", "path": self.path, "model": model, "items": described})
+        requests.append(
+            {
+                "method": "POST",
+                "path": self.path,
+                "model": model,
+                "items": described,
+                "store": json.dumps(request["store"]) if "store" in request else "not said",
+            }
+        )
 
         # The question is the last item until the result of the tool call follows it.
         call_tool = bool(items) and items[-1].get("role") == "user" and TOOL_QUESTION in json.dumps(items[-1])
@@ -273,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
         elif self.path.endswith("/responses") and call_tool:
-            # A reasoning model: the call comes after the reasoning that led to it.
+            # A reasoning model: the call comes after the reasoning that led to it, and after
+            # what the model says before it calls.
             self.reply(
                 200,
                 {
@@ -284,6 +303,21 @@ class Handler(BaseHTTPRequestHandler):
                     "model": model,
                     "output": [
                         {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "mock-reasoning"},
+                        {
+                            "type": "message",
+                            "id": "msg_1",
+                            "status": "completed",
+                            "role": "assistant",
+                            "phase": "commentary",
+                            "content": [{"type": "output_text", "text": PREAMBLE, "annotations": []}],
+                        },
+                        {
+                            "type": "message",
+                            "id": "msg_2",
+                            "status": "completed",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": UNMARKED, "annotations": []}],
+                        },
                         {
                             "type": "function_call",
                             "id": "fc_1",
@@ -311,6 +345,7 @@ class Handler(BaseHTTPRequestHandler):
                             "id": "msg_1",
                             "status": "completed",
                             "role": "assistant",
+                            "phase": "final_answer",
                             "content": [{"type": "output_text", "text": answer, "annotations": []}],
                         }
                     ],
@@ -504,10 +539,11 @@ class Session:
         settings = " ".join(f"{k}={v}" for k, v in re.findall(r"<(\w+)>([^<]*)</\1>", text))
         return f"mode {mode:o}: {settings}"
 
-    def show_requests(self):
+    def show_requests(self, store=False):
         for request in requests:
             model = f" model={request['model']}" if request["model"] is not None else ""
-            show(f"  request: {request['method']} {request['path']}{model}")
+            stored = f" store={request['store']}" if store and "store" in request else ""
+            show(f"  request: {request['method']} {request['path']}{model}{stored}")
             for item in request.get("items") or []:
                 show(f"    input: {item}")
         requests.clear()
@@ -784,7 +820,7 @@ def api_of_openai(base, url):
     )
     try:
         show_answer(session.ask())
-        session.show_requests()
+        session.show_requests(store=True)
     finally:
         session.close()
 
@@ -801,7 +837,7 @@ def api_of_openai(base, url):
     )
     try:
         show_answer(session.ask())
-        session.show_requests()
+        session.show_requests(store=True)
     finally:
         session.close()
 
@@ -819,14 +855,21 @@ def tool_call_over_the_responses_api(base, url):
         },
     )
     try:
-        # The result of the call goes back with the reasoning of the call, each item in its place.
+        # The result of the call goes back with the reasoning of the call and with what the model
+        # said before the call, each item in its place and each message with its own phase.
         session.send("? " + TOOL_QUESTION)
         text = session.expect(ANSWER_LINE)
         show(f"  tool called: {'yes' if 'list_databases' in text else 'no'}")
+        show(f"  preamble shown: {'yes' if PREAMBLE in text and UNMARKED in text else 'no'}")
         show_answer(text)
         session.show_requests()
 
-        # Another model did not make the reasoning: it gets the call and its result without it.
+        # The next question carries all of it again, and the answer with its phase.
+        show_answer(session.ask())
+        session.show_requests()
+
+        # Another model did not make the reasoning and the phases: it gets the conversation
+        # without them.
         session.send("? model luna-1")
         session.expect(SAVED, NOT_SAVED)
         show_answer(session.ask())

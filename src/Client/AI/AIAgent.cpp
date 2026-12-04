@@ -288,7 +288,7 @@ void AIAgent::runTurn()
             else
             {
                 display.showAssistantText(step.text, /*final=*/ true);
-                messages.push_back(ai::Message::assistant(truncateOversizedAssistantText(step.text)));
+                messages.push_back(makeAssistantMessage(step));
             }
             return;
         }
@@ -439,18 +439,21 @@ ai::Message AIAgent::makeAssistantMessage(const AIAgentStep & step)
         return ai::Message::assistant_with_tools(truncateOversizedAssistantText(step.text), call_parts);
     }
 
-    /// The turn has parts that only the provider understands, and they refer to the calls: a
-    /// `reasoning` item of the OpenAI Responses API comes before the call it led to. So the parts
-    /// stay in the order of the provider. The text of the step is kept once, where it begins.
+    /// The turn has parts that only the provider understands, and they refer to the parts next
+    /// to them: with the OpenAI Responses API a `reasoning` item comes before the call it led to,
+    /// and the phase of a message (a preamble before the calls, or the answer) comes before its
+    /// text. So the parts stay in the order of the provider, every text where it is - the texts
+    /// of a step are not put together, or the text of one message would get the phase of another.
+    /// They share the cap of a step.
     ai::MessageContent content;
     content.reserve(step.provider_turn.size());
-    bool has_text = false;
+    size_t text_bytes_left = max_assistant_step_bytes;
     for (const auto & part : step.provider_turn)
     {
-        if (std::holds_alternative<ai::TextContentPart>(part))
+        if (const auto * text = std::get_if<ai::TextContentPart>(&part))
         {
-            if (!std::exchange(has_text, true) && !step.text.empty())
-                content.emplace_back(ai::TextContentPart(truncateOversizedAssistantText(step.text)));
+            content.emplace_back(ai::TextContentPart(truncateOversizedAssistantText(text->text, text_bytes_left)));
+            text_bytes_left -= std::min(text_bytes_left, text->text.size());
         }
         else if (const auto * call = std::get_if<ai::ToolCallContentPart>(&part))
             content.emplace_back(ai::ToolCallContentPart(call->id, call->tool_name, truncateOversizedToolCallArguments(call->arguments)));
@@ -471,16 +474,16 @@ void AIAgent::setModel(const String & model)
         std::erase_if(message.content, isProviderPart);
 }
 
-String AIAgent::truncateOversizedAssistantText(String text)
+String AIAgent::truncateOversizedAssistantText(String text, size_t max_bytes)
 {
     static constexpr std::string_view TEXT_CUT_NOTICE
         = "\n\n[This text was cut here: {} of its {} bytes did not fit the conversation.]";
 
-    if (text.size() <= max_assistant_step_bytes)
+    if (text.size() <= max_bytes)
         return text;
 
     const size_t original_size = text.size();
-    truncateToUTF8Boundary(text, max_assistant_step_bytes);
+    truncateToUTF8Boundary(text, max_bytes);
     text += fmt::format(TEXT_CUT_NOTICE, original_size - text.size(), original_size);
     return text;
 }

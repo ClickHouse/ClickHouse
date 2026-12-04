@@ -134,10 +134,12 @@ private:
     /// call that does not match the schema of the tool), so it is as unbounded as a result.
     static String truncateOversizedToolError(String message);
     /// Cut the text of one assistant step and the string arguments of its tool calls down to
-    /// `max_assistant_step_bytes` each, with a notice of what was left out.
-    static String truncateOversizedAssistantText(String text);
+    /// `max_assistant_step_bytes` each, with a notice of what was left out. `max_bytes` is what
+    /// is left of the cap for a text, when the step has several.
+    static String truncateOversizedAssistantText(String text, size_t max_bytes = max_assistant_step_bytes);
     static ai::JsonValue truncateOversizedToolCallArguments(ai::JsonValue arguments);
-    /// The message that the conversation keeps for a step of the model that calls tools.
+    /// The message that the conversation keeps for a step of the model: its text and its tool
+    /// calls, and what only the provider understands of it (`AIAgentStep::provider_turn`).
     static ai::Message makeAssistantMessage(const AIAgentStep & step);
     ai::ToolResult executeToolCall(const ai::ToolCall & call);
 };

@@ -630,6 +630,13 @@ TEST(AIClientFactory, OpenAIAPI)
     config.api = "chat_completions";
     EXPECT_FALSE(AIClientFactory::usesResponsesAPI(config, ""));
 
+    /// OpenAI itself is asked not to store a request, whatever the API. A service at another
+    /// address is not told what it may not know, and no other provider has such a parameter.
+    EXPECT_TRUE(AIClientFactory::asksNotToStore("openai", ""));
+    EXPECT_TRUE(AIClientFactory::asksNotToStore("openai", AIClientFactory::normalizeBaseURL("https://api.openai.com/v1")));
+    EXPECT_FALSE(AIClientFactory::asksNotToStore("openai", "http://127.0.0.1:11434"));
+    EXPECT_FALSE(AIClientFactory::asksNotToStore("anthropic", ""));
+
     auto load = [](std::initializer_list<std::pair<std::string, std::string>> settings)
     {
         Poco::AutoPtr<Poco::Util::XMLConfiguration> configuration = new Poco::Util::XMLConfiguration();

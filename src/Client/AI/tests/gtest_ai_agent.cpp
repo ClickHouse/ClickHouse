@@ -493,6 +493,58 @@ TEST(AIAgent, ProviderPartsOfAStepAreSentBackInTheirPlaces)
     EXPECT_EQ(partKinds(after[2]), "r");
 }
 
+TEST(AIAgent, TextsOfAStepStayWithTheProviderPartsBeforeThem)
+{
+    /// The OpenAI Responses API gives a message of the model a phase - a preamble before the
+    /// calls, or the answer - and wants the message back with it. The phase is a part of the
+    /// provider right before the text of the message. So the texts of a step are not put
+    /// together, and the answer of a turn keeps its parts like a step with calls does.
+    const auto phase = [](const String & name)
+    {
+        return ai::ProviderContentPart("openai.responses", ai::JsonValue{{"type", "message"}, {"phase", name}});
+    };
+    const auto texts = [](const ai::Message & message)
+    {
+        std::vector<String> result;
+        for (const auto & part : message.content)
+            if (const auto * text = std::get_if<ai::TextContentPart>(&part))
+                result.push_back(text->text);
+        return result;
+    };
+
+    /// The texts of a step share its cap: the first one takes three quarters of it.
+    const String preamble(24 * 1024, 'p');
+    const String aside(24 * 1024, 'a');
+
+    AIAgentStep step = toolCallStep("list_databases");
+    step.text = preamble + aside;
+    step.provider_turn.emplace_back(phase("commentary"));
+    step.provider_turn.emplace_back(ai::TextContentPart(preamble));
+    step.provider_turn.emplace_back(ai::TextContentPart(aside));
+    step.provider_turn.emplace_back(ai::ToolCallContentPart("call_1", "list_databases", ai::JsonValue::object()));
+
+    AIAgentStep answer = textStep("done");
+    answer.provider_turn.emplace_back(phase("final_answer"));
+    answer.provider_turn.emplace_back(ai::TextContentPart(answer.text));
+
+    AgentWithMock harness({step, answer, textStep("again")});
+    harness.agent->chat("which databases are there?");
+    harness.agent->chat("and now?");
+
+    ASSERT_EQ(harness.transport->conversations.size(), 3u);
+    const auto & messages = harness.transport->conversations.back();
+    ASSERT_EQ(messages.size(), 5u);
+
+    EXPECT_EQ(partKinds(messages[1]), "pttc");
+    const auto step_texts = texts(messages[1]);
+    ASSERT_EQ(step_texts.size(), 2u);
+    EXPECT_EQ(step_texts[0], preamble);
+    EXPECT_TRUE(step_texts[1].starts_with(String(8 * 1024, 'a') + "\n\n[This text was cut here"));
+
+    EXPECT_EQ(partKinds(messages[3]), "pt");
+    EXPECT_EQ(messages[3].get_text(), "done");
+}
+
 TEST(AIAgent, ProviderPartsCountInTheByteBudgetAndAreGivenUpAsAWhole)
 {
     /// The parts of the provider are a part of the prompt, and a reasoning item can be large. A

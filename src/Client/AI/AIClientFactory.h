@@ -56,6 +56,15 @@ public:
     /// `AIConfiguration::api`.
     static bool usesResponsesAPI(const AIConfiguration & config, const std::string & base_url);
 
+    /// Whether the requests of the client of `provider` (the name the SDK gives it) to `base_url`
+    /// (normalized; empty by default) are made to say that the provider is not to store them
+    /// (`store: false` of OpenAI). The agent sends the whole conversation with every request, so
+    /// it needs nothing kept. A request of the Responses API says so on its own, wherever it
+    /// goes. A request of Chat Completions says it only when made to, and it is made to for
+    /// OpenAI itself only: a compatible service at another address may refuse a parameter that it
+    /// does not know.
+    static bool asksNotToStore(const std::string & provider, const std::string & base_url);
+
     struct CommandResult
     {
         int exit_code = 0;

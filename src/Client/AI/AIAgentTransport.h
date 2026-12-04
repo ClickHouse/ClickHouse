@@ -33,9 +33,12 @@ struct AIAgentStep
     ai::Usage usage;
 
     /// The turn of the model as the client of its provider returned it, when it has parts that
-    /// only the provider understands: the `reasoning` items of the OpenAI Responses API, which
-    /// the API wants back, in their places, with the results of the tool calls they led to.
-    /// Empty when the turn has no such parts: `text` and `tool_calls` say all of it then.
+    /// only the provider understands. With the OpenAI Responses API these are the `reasoning`
+    /// items, which the API wants back, in their places, with the results of the tool calls they
+    /// led to, and the phase of a message (a preamble before the calls, or the answer), which
+    /// comes right before the text of the message and goes back with it. The texts of the turn
+    /// make up `text`. Empty when the turn has no such parts: `text` and `tool_calls` say all of
+    /// it then.
     ai::MessageContent provider_turn;
 
     [[nodiscard]] bool ok() const { return error.empty(); }

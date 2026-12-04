@@ -142,6 +142,11 @@ bool AIClientFactory::usesResponsesAPI(const AIConfiguration & config, const std
     return isOpenAIItself(base_url);
 }
 
+bool AIClientFactory::asksNotToStore(const std::string & provider, const std::string & base_url)
+{
+    return provider == "openai" && isOpenAIItself(base_url);
+}
+
 AIClientFactory::CommandResult AIClientFactory::runCommand(const std::string & command)
 {
     /// If the command is given up before it ends - reading its output has failed - it is

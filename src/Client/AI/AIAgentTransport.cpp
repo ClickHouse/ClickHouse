@@ -1,6 +1,7 @@
 #include <Client/AI/AIAgentTransport.h>
 
 #include <Client/AI/AIAgentDisplay.h>
+#include <Client/AI/AIClientFactory.h>
 
 #include <Client/AI/AITextTruncation.h>
 
@@ -177,6 +178,9 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     options.messages = messages;
     options.max_tokens = static_cast<int>(config.max_tokens);
     options.temperature = config.temperature;
+    /// The whole conversation goes with every request, so the provider has nothing to keep.
+    if (AIClientFactory::asksNotToStore(client.provider_name(), base_url))
+        options.store = false;
 
     /// The agent runs the tool loop itself (one model call per step), so the tools are passed
     /// as schemas only: the SDK sends their definitions to the provider but does not execute them.
