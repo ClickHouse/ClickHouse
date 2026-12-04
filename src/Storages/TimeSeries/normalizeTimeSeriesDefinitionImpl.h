@@ -34,7 +34,7 @@ struct NormalizeTimeSeriesDefinitionParams
     /// Required for a new table with that clause.
     boost::intrusive_ptr<const ASTCreateQuery> as_create_query;
 
-    /// Called with each inner columns and inner engine definition copied from `as_create_query`.
+    /// Called with each inner columns and inner engine definition and each expression setting copied from `as_create_query`.
     std::function<void(const IAST &)> check_copied_definition;
 
     /// The columns of every external target table of the query, by the kind of the target
