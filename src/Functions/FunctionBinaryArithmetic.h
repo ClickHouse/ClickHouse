@@ -736,6 +736,85 @@ ColumnPtr executeDecimalKernels(
     UInt32 result_scale, const void * scale_a, const void * scale_b,
     bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
 
+/** The part of an operation with a `Decimal` result that depends on the data types of the arguments:
+  * the type of the result and the scales of the arguments.
+  *
+  * It does not depend on the operation, only on whether it is a multiplication or a division. So it is
+  * a function outside of `FunctionBinaryArithmetic`, one for all the operations that scale their arguments
+  * in the same way, instead of a copy of this code in every operation for every pair of the data types.
+  * The loops of the operation are in `kernels` and `mixed_loops`: see `executeDecimalKernels`.
+  */
+template <bool is_multiply, bool is_division, typename LeftDataType, typename RightDataType, typename ResultDataType>
+NO_INLINE ColumnPtr executeDecimalPair(
+    const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
+    const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
+    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap)
+{
+    using T0 = typename LeftDataType::FieldType;
+    using T1 = typename RightDataType::FieldType;
+    using ResultType = typename ResultDataType::FieldType;
+
+    const ResultDataType type = decimalResultType<is_multiply, is_division>(left, right);
+
+    const ResultType scale_a = [&]
+    {
+        if constexpr (IsDataTypeDecimal<RightDataType> && is_division)
+            return right.getScaleMultiplier(); // the division impl uses only the scale_a
+        else
+        {
+            if constexpr (is_multiply)
+                // the decimal impl uses scales, but if the result is decimal, both of the arguments are decimal,
+                // so they would multiply correctly, so we need to scale the result to the neutral element (1).
+                // The explicit type is needed as the int (in contrast with float) can't be implicitly converted
+                // to decimal.
+                return ResultType{1};
+            else
+                return type.scaleFactorFor(left, false);
+        }
+    }();
+
+    const ResultType scale_b = [&]
+    {
+            if constexpr (is_multiply)
+                return ResultType{1};
+            else
+                return type.scaleFactorFor(right, is_division);
+    }();
+
+    return executeDecimalKernels(
+        kernels, mixed_loops,
+        *arguments[0].column, TypeToTypeIndex<T0>, *arguments[1].column, TypeToTypeIndex<T1>,
+        type.getScale(), &scale_a.value, &scale_b.value,
+        check_overflow, check_right_vector, right_nullmap);
+}
+
+/** `intDiv` and `intDivOrZero` with a `Decimal` argument are calculated as an operation with a `Decimal` result,
+  * and the result is converted to the integer data type. `name` is the name of the function.
+  */
+template <bool is_multiply, bool is_division, typename LeftDataType, typename RightDataType, typename DecimalResultDataType, typename ResultDataType>
+NO_INLINE ColumnPtr executeDecimalPairToInteger(
+    const DecimalKernels & kernels, const DecimalMixedLoops * mixed_loops,
+    const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
+    bool check_overflow, bool check_right_vector, const NullMap * right_nullmap, const char * name)
+{
+    DataTypePtr type_res;
+    if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
+    {
+        DecimalResultDataType result_type = decimalResultType<is_multiply, is_division>(left, right);
+        type_res = std::make_shared<DecimalResultDataType>(result_type.getPrecision(), result_type.getScale());
+    }
+    else if constexpr (IsDataTypeDecimal<LeftDataType>)
+        type_res = std::make_shared<LeftDataType>(left.getPrecision(), left.getScale());
+    else
+        type_res = std::make_shared<RightDataType>(right.getPrecision(), right.getScale());
+
+    auto res = executeDecimalPair<is_multiply, is_division, LeftDataType, RightDataType, DecimalResultDataType>(
+        kernels, mixed_loops, arguments, left, right, check_overflow, check_right_vector, right_nullmap);
+
+    auto col = ColumnWithTypeAndName(res, type_res, name);
+    return castColumn(col, std::make_shared<ResultDataType>());
+}
+
 /**
  * Binary operations with Decimals (either Decimal OP Decimal or Decimal Op Float) need to scale the args correctly.
  *  - + (plus), - (minus), * (multiply), least and greatest operations scale one of the args (which scale factor is not 1).
@@ -2381,40 +2460,14 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         return loops;
     }
 
-    template <class LeftDataType, class RightDataType, class ResultDataType>
+    /// The result is a `Decimal` of `ResultDataType`. If `IntegerResultDataType` is given, it is converted to it.
+    template <class LeftDataType, class RightDataType, class ResultDataType, class IntegerResultDataType = void>
     ColumnPtr executeNumericWithDecimal(
         const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right, const NullMap * right_nullmap) const
     {
         using T0 = typename LeftDataType::FieldType;
         using T1 = typename RightDataType::FieldType;
         using ResultType = typename ResultDataType::FieldType;
-
-        const ResultDataType type = decimalResultType<is_multiply, is_division>(left, right);
-
-        const ResultType scale_a = [&]
-        {
-            if constexpr (IsDataTypeDecimal<RightDataType> && is_division)
-                return right.getScaleMultiplier(); // the division impl uses only the scale_a
-            else
-            {
-                if constexpr (is_multiply)
-                    // the decimal impl uses scales, but if the result is decimal, both of the arguments are decimal,
-                    // so they would multiply correctly, so we need to scale the result to the neutral element (1).
-                    // The explicit type is needed as the int (in contrast with float) can't be implicitly converted
-                    // to decimal.
-                    return ResultType{1};
-                else
-                    return type.scaleFactorFor(left, false);
-            }
-        }();
-
-        const ResultType scale_b = [&]
-        {
-                if constexpr (is_multiply)
-                    return ResultType{1};
-                else
-                    return type.scaleFactorFor(right, is_division);
-        }();
 
         /// Only a division scales its arguments differently depending on which of them are decimals,
         /// and it does not check the conversion of a decimal divisor (see `DecimalBinaryOperation`).
@@ -2436,11 +2489,18 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
         if constexpr (has_mixed_loops)
             mixed_loops = &getDecimalMixedLoops<ResultType, left_is_decimal, right_is_decimal, NativeLeft, NativeRight>();
 
-        return executeDecimalKernels(
-            getDecimalKernels<ResultType, left_is_decimal, right_is_decimal>(), mixed_loops,
-            *arguments[0].column, TypeToTypeIndex<T0>, *arguments[1].column, TypeToTypeIndex<T1>,
-            type.getScale(), &scale_a.value, &scale_b.value,
-            check_decimal_overflow, /* check_right_vector = */ !right_is_decimal, right_nullmap);
+        /// Only the loops are specific to the operation: the rest is the same for all the operations that scale
+        /// their arguments in the same way, see `executeDecimalPair`.
+        const DecimalKernels & kernels = getDecimalKernels<ResultType, left_is_decimal, right_is_decimal>();
+
+        if constexpr (std::is_void_v<IntegerResultDataType>)
+            return executeDecimalPair<is_multiply, is_division, LeftDataType, RightDataType, ResultDataType>(
+                kernels, mixed_loops, arguments, left, right,
+                check_decimal_overflow, /* check_right_vector = */ !right_is_decimal, right_nullmap);
+        else
+            return executeDecimalPairToInteger<is_multiply, is_division, LeftDataType, RightDataType, ResultDataType, IntegerResultDataType>(
+                kernels, mixed_loops, arguments, left, right,
+                check_decimal_overflow, /* check_right_vector = */ !right_is_decimal, right_nullmap, name);
     }
 
 public:
@@ -3312,7 +3372,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
     template <typename T0, typename T1, typename ResultType>
-    static const NumericKernels & getNumericKernels()
+    static constexpr const NumericKernels & getNumericKernels()
     {
         using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
 
@@ -3330,8 +3390,35 @@ template <typename LeftColumnType, typename A, typename B>
         return kernels;
     }
 
+    /** How the operation is calculated for a pair of the data types of the arguments.
+      * It is known at compile time, and for most of the pairs it is only "run these loops over the columns",
+      * so such a pair does not need a function of its own: see `PairAction`.
+      */
+    struct NumericPairPlan
+    {
+        enum class Kind : UInt8
+        {
+            Unsupported,
+            /// The loops over the columns of the arguments as they are.
+            Kernels,
+            /// Both arguments are converted to `Float64` before the loops (a `Decimal` with a floating point number).
+            KernelsOverFloat64,
+            /// Both arguments are converted to the type of the arguments of the loops,
+            /// and the result is converted to the `result` type if the loops return another one.
+            KernelsOverCommonType,
+            /// The result is a `Decimal`.
+            Decimal,
+            /// The result is calculated as a `Decimal` and converted to the integer type of the result.
+            DecimalToInteger,
+        };
+
+        Kind kind = Kind::Unsupported;
+        const NumericKernels * kernels = nullptr;
+        TypeIndex result = TypeIndex::Nothing;
+    };
+
     template <typename CommonDataType, typename ResultDataType>
-    ColumnPtr executeNumericViaCommonType(const ColumnsWithTypeAndName & arguments, const NullMap * right_nullmap, NullMap * result_nullmap) const
+    static constexpr NumericPairPlan getNumericPairPlanViaCommonType()
     {
         using CommonType = typename CommonDataType::FieldType;
 
@@ -3342,31 +3429,31 @@ template <typename LeftColumnType, typename A, typename B>
         using CommonResultDataType = typename BinaryOperationTraits<Op, CommonDataType, CommonDataType>::ResultDataType;
 
         if constexpr (std::is_same_v<CommonResultDataType, InvalidType>)
-            return nullptr;
+            return {};
         else
-            return executeNumericKernelsViaCommonType(
-                getNumericKernels<CommonType, CommonType, typename CommonResultDataType::FieldType>(),
-                TypeToTypeIndex<typename ResultDataType::FieldType>,
-                arguments, right_nullmap, result_nullmap);
+            return
+            {
+                .kind = NumericPairPlan::Kind::KernelsOverCommonType,
+                .kernels = &getNumericKernels<CommonType, CommonType, typename CommonResultDataType::FieldType>(),
+                .result = TypeToTypeIndex<typename ResultDataType::FieldType>,
+            };
     }
 
-    template <typename A, typename B>
-    ColumnPtr executeNumeric(const ColumnsWithTypeAndName & arguments, const A & left, const B & right, const NullMap * right_nullmap, NullMap * result_nullmap = nullptr) const
+    template <typename LeftDataType, typename RightDataType>
+    static constexpr NumericPairPlan getNumericPairPlan()
     {
-        using LeftDataType = std::decay_t<decltype(left)>;
-        using RightDataType = std::decay_t<decltype(right)>;
         using ResultDataType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType;
         using DecimalResultType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::DecimalResultDataType;
 
         if constexpr (std::is_same_v<ResultDataType, InvalidType>)
         {
-            return nullptr;
+            return {};
         }
         else if constexpr ((std::is_same_v<LeftDataType, DataTypeBFloat16> || std::is_same_v<RightDataType, DataTypeBFloat16>)
             && (sizeof(typename LeftDataType::FieldType) > 8 || sizeof(typename RightDataType::FieldType) > 8))
         {
             /// Big integers and BFloat16 are not supported together.
-            return nullptr;
+            return {};
         }
         else // we can't avoid the else because otherwise the compiler may assume the ResultDataType may be Invalid
              // and that would produce the compile error.
@@ -3437,30 +3524,15 @@ template <typename LeftColumnType, typename A, typename B>
 
             if constexpr (IsDataTypeDecimal<ResultDataType>)
             {
-                return executeNumericWithDecimal<LeftDataType, RightDataType, ResultDataType>(arguments, left, right, right_nullmap);
+                return {.kind = NumericPairPlan::Kind::Decimal};
             }
             /// Here we check if we have `intDiv` or `intDivOrZero` and at least one of the arguments is decimal, because in this case originally we had result as decimal, so we need to convert result into integer after calculations
             else if constexpr (!decimal_with_float && (is_int_div || is_int_div_or_zero) && (IsDataTypeDecimal<LeftDataType> || IsDataTypeDecimal<RightDataType>))
             {
                 if constexpr (!std::is_same_v<DecimalResultType, InvalidType>)
-                {
-                    DataTypePtr type_res;
-                    if constexpr (IsDataTypeDecimal<LeftDataType> && IsDataTypeDecimal<RightDataType>)
-                    {
-                        DecimalResultType result_type = decimalResultType<is_multiply, is_division>(left, right);
-                        type_res = std::make_shared<DecimalResultType>(result_type.getPrecision(), result_type.getScale());
-                    }
-                    else if constexpr (IsDataTypeDecimal<LeftDataType>)
-                        type_res = std::make_shared<LeftDataType>(left.getPrecision(), left.getScale());
-                    else
-                        type_res = std::make_shared<RightDataType>(right.getPrecision(), right.getScale());
-
-                    auto res = executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType>(arguments, left, right, right_nullmap);
-
-                    auto col = ColumnWithTypeAndName(res, type_res, name);
-                    return castColumn(col, std::make_shared<ResultDataType>());
-                }
-                return nullptr;
+                    return {.kind = NumericPairPlan::Kind::DecimalToInteger};
+                else
+                    return {};
             }
             else if constexpr (is_wide_mixed_number_pair
                 && (op_computes_in_result_type || op_is_prunable_int_div || op_is_prunable_modulo || op_is_prunable_positive_modulo))
@@ -3474,7 +3546,7 @@ template <typename LeftColumnType, typename A, typename B>
                 /// the same-type kernel.
                 if constexpr (op_computes_in_result_type)
                 {
-                    return executeNumericViaCommonType<ResultDataType, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<ResultDataType, ResultDataType>();
                 }
                 else if constexpr (op_is_prunable_int_div)
                 {
@@ -3483,12 +3555,12 @@ template <typename LeftColumnType, typename A, typename B>
                     /// type otherwise.
                     using WiderType = std::conditional_t<(sizeof(T0) >= sizeof(T1)), T0, T1>;
                     using CommonType = std::conditional_t<is_signed_v<T0> || is_signed_v<T1>, make_signed_t<WiderType>, WiderType>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
                 }
                 else if constexpr (op_is_prunable_positive_modulo)
                 {
                     /// See `op_is_prunable_positive_modulo`: the divisor is strictly narrower.
-                    return executeNumericViaCommonType<DataTypeNumber<T0>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<DataTypeNumber<T0>, ResultDataType>();
                 }
                 else if constexpr (IsOperation<Op>::modulo_legacy)
                 {
@@ -3500,13 +3572,13 @@ template <typename LeftColumnType, typename A, typename B>
                     /// (non-legacy) rule below: legacy must keep the historical, sometimes
                     /// unsigned-computed behaviour byte for byte.
                     using CommonType = std::conditional_t<(sizeof(T0) > sizeof(T1)), T0, T1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
                 }
                 else if constexpr (is_unsigned_v<T0> && is_unsigned_v<T1>)
                 {
                     /// For two unsigned operands `ModuloImpl` takes the plain remainder in the wider type.
                     using CommonType = std::conditional_t<(sizeof(T0) > sizeof(T1)), T0, T1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
                 }
                 else
                 {
@@ -3526,24 +3598,57 @@ template <typename LeftColumnType, typename A, typename B>
                     using SafeSignedT1 = typename NumberTraits::Construct<true, false,
                         is_signed_v<T1> ? sizeof(T1) : next_integer_size(sizeof(T1))>::Type;
                     using CommonType = std::conditional_t<(sizeof(SafeSignedT0) >= sizeof(SafeSignedT1)), SafeSignedT0, SafeSignedT1>;
-                    return executeNumericViaCommonType<DataTypeNumber<CommonType>, ResultDataType>(arguments, right_nullmap, result_nullmap);
+                    return getNumericPairPlanViaCommonType<DataTypeNumber<CommonType>, ResultDataType>();
                 }
             }
             else
             {
                 /// Only the loops are specific to the pair of types: the rest is done in `executeNumericKernels`.
-                const NumericKernels & kernels = getNumericKernels<T0, T1, ResultType>();
-
-                /// When Decimal op Float32/64/16, convert both of them into Float64
-                if constexpr (decimal_with_float)
+                /// When Decimal op Float32/64/16, both of them are converted into Float64 before that.
+                return
                 {
-                    const auto converted_type = std::make_shared<DataTypeFloat64>();
-                    return executeNumericKernels(
-                        kernels, *castColumn(arguments[0], converted_type), *castColumn(arguments[1], converted_type), right_nullmap, result_nullmap);
-                }
-                else
-                    return executeNumericKernels(kernels, *arguments[0].column, *arguments[1].column, right_nullmap, result_nullmap);
+                    .kind = decimal_with_float ? NumericPairPlan::Kind::KernelsOverFloat64 : NumericPairPlan::Kind::Kernels,
+                    .kernels = &getNumericKernels<T0, T1, ResultType>(),
+                };
             }
+        }
+    }
+
+    template <typename LeftDataType, typename RightDataType>
+    ColumnPtr executeNumeric(
+        const ColumnsWithTypeAndName & arguments, const LeftDataType & left, const RightDataType & right,
+        const NullMap * right_nullmap, NullMap * result_nullmap) const
+    {
+        static constexpr NumericPairPlan plan = getNumericPairPlan<LeftDataType, RightDataType>();
+
+        if constexpr (plan.kind == NumericPairPlan::Kind::Kernels)
+        {
+            return executeNumericKernels(*plan.kernels, *arguments[0].column, *arguments[1].column, right_nullmap, result_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::KernelsOverFloat64)
+        {
+            const auto converted_type = std::make_shared<DataTypeFloat64>();
+            return executeNumericKernels(
+                *plan.kernels, *castColumn(arguments[0], converted_type), *castColumn(arguments[1], converted_type), right_nullmap, result_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::KernelsOverCommonType)
+        {
+            return executeNumericKernelsViaCommonType(*plan.kernels, plan.result, arguments, right_nullmap, result_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::Decimal)
+        {
+            using ResultDataType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType;
+            return executeNumericWithDecimal<LeftDataType, RightDataType, ResultDataType>(arguments, left, right, right_nullmap);
+        }
+        else if constexpr (plan.kind == NumericPairPlan::Kind::DecimalToInteger)
+        {
+            using ResultDataType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType;
+            using DecimalResultType = typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::DecimalResultDataType;
+            return executeNumericWithDecimal<LeftDataType, RightDataType, DecimalResultType, ResultDataType>(arguments, left, right, right_nullmap);
+        }
+        else
+        {
+            return nullptr;
         }
     }
 
@@ -3564,6 +3669,32 @@ template <typename LeftColumnType, typename A, typename B>
             arguments, assert_cast<const LeftDataType &>(left), assert_cast<const RightDataType &>(right), right_nullmap, result_nullmap);
     }
 
+    /** What the table has for a pair of the data types of the arguments.
+      *
+      * Most of the pairs are calculated by the loops over the columns of the arguments as they are
+      * (`NumericPairPlan::Kind::Kernels`). The table has a pointer to the loops for such a pair, and
+      * `executeNumericKernels` is called with it, so there is no function for the pair: it would only pass
+      * this pointer, and there are thousands of the pairs. The other pairs have a function.
+      */
+    union PairAction
+    {
+        PairExecutor executor = nullptr;
+        const NumericKernels * kernels;
+    };
+
+    struct PairActions
+    {
+        static constexpr size_t num_types = ArithmeticDataTypes::size;
+
+        std::array<std::array<PairAction, num_types>, num_types> actions;
+
+        /// Which member of `PairAction` it is: for every left data type, the bit of a right data type is set
+        /// if the pair has `kernels`.
+        std::array<UInt32, num_types> with_kernels;
+    };
+
+    static_assert(PairActions::num_types <= 32);
+
     /// Whether the operation is dispatched on the data type (see `castType`).
     template <typename DataType>
     static constexpr bool is_dispatched_data_type
@@ -3573,12 +3704,13 @@ template <typename LeftColumnType, typename A, typename B>
         || (needs_interval && std::is_same_v<DataType, DataTypeInterval>)
         || (valid_on_float_arguments && IsFloatingPoint<DataType>);
 
+    /// Unsupported if the pair of the data types is not in the table.
     template <typename LeftDataType, typename RightDataType>
-    static constexpr PairExecutor makePairExecutor()
+    static constexpr NumericPairPlan getDispatchedPairPlan()
     {
         if constexpr (!is_dispatched_data_type<LeftDataType> || !is_dispatched_data_type<RightDataType>)
         {
-            return nullptr;
+            return {};
         }
         else if constexpr (
             IsOperation<Op>::allow_decimal && valid_on_float_arguments
@@ -3587,34 +3719,61 @@ template <typename LeftColumnType, typename A, typename B>
                 || (IsFloatingPoint<LeftDataType> && IsDataTypeDecimal<RightDataType>)))
         {
             /// Decimal × Float pairs are handled at runtime in `executeImpl2` (converted to Float64 × Float64).
-            return nullptr;
-        }
-        else if constexpr (std::is_same_v<typename BinaryOperationTraits<Op, LeftDataType, RightDataType>::ResultDataType, InvalidType>)
-        {
-            return nullptr;
+            return {};
         }
         else
         {
-            return executePair<LeftDataType, RightDataType>;
+            return getNumericPairPlan<LeftDataType, RightDataType>();
         }
     }
 
-    template <typename LeftDataType, typename... RightDataTypes>
-    static constexpr auto makePairExecutorsRow(TypeList<RightDataTypes...>)
+    template <typename LeftDataType, typename RightDataType>
+    static constexpr PairAction makePairAction()
     {
-        return std::array<PairExecutor, sizeof...(RightDataTypes)>{makePairExecutor<LeftDataType, RightDataTypes>()...};
+        static constexpr NumericPairPlan plan = getDispatchedPairPlan<LeftDataType, RightDataType>();
+
+        if constexpr (plan.kind == NumericPairPlan::Kind::Unsupported)
+            return {};
+        else if constexpr (plan.kind == NumericPairPlan::Kind::Kernels)
+            return {.kernels = plan.kernels};
+        else
+            return {.executor = executePair<LeftDataType, RightDataType>};
+    }
+
+    template <typename LeftDataType, typename... RightDataTypes>
+    static constexpr auto makePairActionsRow(TypeList<RightDataTypes...>)
+    {
+        return std::array<PairAction, sizeof...(RightDataTypes)>{makePairAction<LeftDataType, RightDataTypes>()...};
+    }
+
+    template <typename LeftDataType, typename... RightDataTypes>
+    static constexpr UInt32 makePairsWithKernelsRow(TypeList<RightDataTypes...>)
+    {
+        const std::array<bool, sizeof...(RightDataTypes)> with_kernels
+        {
+            (getDispatchedPairPlan<LeftDataType, RightDataTypes>().kind == NumericPairPlan::Kind::Kernels)...
+        };
+
+        UInt32 res = 0;
+        for (size_t i = 0; i < with_kernels.size(); ++i)
+            res |= UInt32(with_kernels[i]) << i;
+        return res;
     }
 
     template <typename... LeftDataTypes>
-    static constexpr auto makePairExecutors(TypeList<LeftDataTypes...> types)
+    static constexpr PairActions makePairActions(TypeList<LeftDataTypes...> types)
     {
-        return std::array{makePairExecutorsRow<LeftDataTypes>(types)...};
+        return
+        {
+            .actions = std::array{makePairActionsRow<LeftDataTypes>(types)...},
+            .with_kernels = std::array{makePairsWithKernelsRow<LeftDataTypes>(types)...},
+        };
     }
 
-    static PairExecutor getPairExecutor(size_t left_index, size_t right_index)
+    static const PairActions & getPairActions()
     {
-        static constexpr auto executors = makePairExecutors(ArithmeticDataTypes{});
-        return executors[left_index][right_index];
+        static constexpr PairActions pair_actions = makePairActions(ArithmeticDataTypes{});
+        return pair_actions;
     }
 
     /// The operations with strings: only a few operations support them, with a few types of the other argument.
@@ -3875,9 +4034,17 @@ template <typename LeftColumnType, typename A, typename B>
 
         if (left_index >= 0 && right_index >= 0)
         {
-            if (const PairExecutor executor = getPairExecutor(left_index, right_index))
+            const PairActions & pair_actions = getPairActions();
+            const PairAction & action = pair_actions.actions[left_index][right_index];
+
+            if (pair_actions.with_kernels[left_index] & (UInt32(1) << right_index))
             {
-                res = executor(*this, arguments, *left_generic, *right_generic, right_nullmap, result_nullmap);
+                res = executeNumericKernels(*action.kernels, *arguments[0].column, *arguments[1].column, right_nullmap, result_nullmap);
+                valid = res != nullptr;
+            }
+            else if (action.executor)
+            {
+                res = action.executor(*this, arguments, *left_generic, *right_generic, right_nullmap, result_nullmap);
                 valid = res != nullptr;
             }
         }
