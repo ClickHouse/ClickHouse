@@ -403,7 +403,7 @@ common_integration_test_job_config = Job.Config(
 # merge instead of on every PR commit, and master builds them on every commit. Over
 # 2026-09-15 to 2026-11-14 each of them was the only failing build in 0 to 12 PRs (25 in
 # total, about 3 a week), while they cost about $2.4 per PR commit together.
-# `Build (arm_darwin)` stays in pull requests because `Fast test (arm_darwin, tart)` needs its binary,
+# `Build (arm_darwin)` stays in pull requests because `Fast test (arm_darwin)` needs its binary,
 # and so do `Build (wasm64)` (the only Emscripten build, 14 PRs) and `Build (arm_fuzzers)` (66 PRs).
 MERGE_QUEUE_SPECIAL_BUILD_TYPES = (
     BuildTypes.AMD_DARWIN,
@@ -456,7 +456,7 @@ class JobConfigs:
         post_hooks=["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"],
     ).parametrize(
         Job.ParamSet(
-            parameter=f"{BuildTypes.ARM_DARWIN}, tart",
+            parameter=BuildTypes.ARM_DARWIN,
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),

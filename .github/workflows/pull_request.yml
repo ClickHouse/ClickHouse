@@ -317,7 +317,7 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Fast test' --workflow "PR" --ci --timestamp
 
-  fast_test_arm_darwin_tart:
+  fast_test_arm_darwin:
     runs-on: [self-hosted, pr-macos-m2]
     needs:
     - build_amd_asan_ubsan
@@ -354,8 +354,8 @@ jobs:
     - unit_tests_arm_tsan
     - unit_tests_arm_tsan_function_prop_fuzzer
     - unit_tests_arm_tsan_wyrd
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RmFzdCB0ZXN0IChhcm1fZGFyd2luLCB0YXJ0KQ==') }}
-    name: "Fast test (arm_darwin, tart)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RmFzdCB0ZXN0IChhcm1fZGFyd2luKQ==') }}
+    name: "Fast test (arm_darwin)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -383,7 +383,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Fast test (arm_darwin, tart)' --workflow "PR" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Fast test (arm_darwin)' --workflow "PR" --ci --timestamp
 
   build_arm_tidy_1_4:
     runs-on: [self-hosted, pr-arm-medium-cpu]
@@ -11794,7 +11794,7 @@ jobs:
     - docs_check_mintlify
     - docs_examples
     - fast_test
-    - fast_test_arm_darwin_tart
+    - fast_test_arm_darwin
     - install_packages_amd_release_deb
     - install_packages_amd_release_rpm
     - install_packages_amd_release_tgz
