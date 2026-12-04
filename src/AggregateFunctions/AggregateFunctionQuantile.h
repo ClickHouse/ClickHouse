@@ -11,7 +11,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Common/assert_cast.h>
-#include <Interpreters/GatherFunctionQuantileVisitor.h>
 
 #include <type_traits>
 
@@ -19,13 +18,6 @@
 namespace DB
 {
 struct Settings;
-
-namespace ErrorCodes
-{
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int BAD_ARGUMENTS;
-}
 
 template <typename> class QuantileTiming;
 template <typename> class QuantileGK;
@@ -44,8 +36,49 @@ constexpr size_t quantileStateVersion()
         return 0;
 }
 
+/// What the second argument of a function of the quantile family is.
+enum class QuantileSecondArgument : uint8_t
+{
+    None,
+    /// An unsigned integer that is used as `UInt64`.
+    Weight,
+    /// An unsigned integer, any value of its type.
+    Determinator,
+    Float,
+};
+
+/** The code of `AggregateFunctionQuantile` that does not depend on its template arguments. It is in AggregateFunctionQuantile.cpp,
+  * so that it is compiled once instead of once for every type of the argument and every data structure.
+  */
+
+/// Checks the number of the levels and the arguments.
+/// Returns true if the second argument is a weight of the type `UInt128` or `UInt256`.
+bool checkQuantileFunctionArguments(
+    const char * name, bool returns_many, size_t num_levels, const DataTypes & argument_types, QuantileSecondArgument second_argument);
+
+/// The first parameter of `quantileDD` and `quantilesDD`.
+Float64 getQuantileRelativeAccuracyParameter(const char * name, const Array & params);
+
+/// The first parameter of `quantileGK` and `quantilesGK`.
+ssize_t getQuantileAccuracyParameter(const char * name, const Array & params);
+
+/// The weights are `UInt64`: throws if the weight of a wider type does not fit.
+void checkQuantileWeightFitsInUInt64(const IColumn & column, size_t row_num, const char * name);
+
+bool haveSameQuantileStateRepresentation(const IAggregateFunction & lhs, const IAggregateFunction & rhs);
+
+/// The type of the state of `quantiles*(1)(...)` for the function `name`: what `getNormalizedStateType` returns.
+DataTypePtr getNormalizedQuantileStateType(const char * name, const DataTypes & argument_types);
+/// The same for `quantileDD` and `quantileGK`, which have a parameter before the level.
+DataTypePtr getNormalizedQuantileDDStateType(const char * name, const DataTypes & argument_types, Float64 relative_accuracy);
+DataTypePtr getNormalizedQuantileGKStateType(const char * name, const DataTypes & argument_types, ssize_t accuracy);
+
 /** Generic aggregate function for calculation of quantiles.
   * It depends on quantile calculation data structure. Look at Quantile*.h for various implementations.
+  *
+  * The name of the function and whether it returns many quantiles are arguments of the constructor, not of the template:
+  * `quantileExact` and `quantilesExact` differ only in how the result is returned, so they are the same class,
+  * and all the code that calculates is compiled once for both. See `AggregateFunctionQuantileCreator`.
   */
 
 template <
@@ -53,25 +86,20 @@ template <
     typename Value,
     /// Data structure and implementation of calculation. Look at QuantileExact.h for example.
     typename Data,
-    /// Structure with static member "name", containing the name of the aggregate function.
-    typename Name,
     /// Type of the second argument. If there is no second argument, this should be void.
     typename SecondArgumentType,
     /// If non-void, the function will return float of specified type with possibly interpolated results and NaN if there was no values.
     /// Otherwise it will return Value type and default value if there was no values.
     /// As an example, the function cannot return floats, if the SQL type of argument is Date or DateTime.
     typename FloatReturnType,
-    /// If true, the function will accept multiple parameters with quantile levels
-    ///  and return an Array filled with many values of that quantiles.
-    bool returns_many,
     /// If the first parameter (before level) is accuracy.
     bool has_accuracy_parameter>
 class AggregateFunctionQuantile final
-    : public IAggregateFunctionDataHelper<Data, AggregateFunctionQuantile<Value, Data, Name, SecondArgumentType, FloatReturnType, returns_many, has_accuracy_parameter>>
+    : public IAggregateFunctionDataHelper<Data, AggregateFunctionQuantile<Value, Data, SecondArgumentType, FloatReturnType, has_accuracy_parameter>>
 {
 private:
     using ColVecType = ColumnVectorOrDecimal<Value>;
-    using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionQuantile<Value, Data, Name, SecondArgumentType, FloatReturnType, returns_many, has_accuracy_parameter>>;
+    using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionQuantile<Value, Data, SecondArgumentType, FloatReturnType, has_accuracy_parameter>>;
 
     static constexpr bool has_add_many = std::is_same_v<SecondArgumentType, void>
         && requires(Data & data, const Value * values) { data.addMany(values, size_t{}); };
@@ -80,6 +108,19 @@ private:
     static constexpr bool is_quantile_ddsketch = std::is_same_v<Data, QuantileDD<Value>>;
     static constexpr size_t state_version = quantileStateVersion<Data>();
     static_assert(!is_decimal<Value> || !returns_float);
+
+    /// Only a weight is checked: the determinator of `quantileDeterministic` may be any value of its type.
+    static constexpr QuantileSecondArgument second_argument
+        = std::is_same_v<SecondArgumentType, UInt64>
+            ? (requires { Data::second_argument_is_determinator; } ? QuantileSecondArgument::Determinator : QuantileSecondArgument::Weight)
+            : (std::is_same_v<SecondArgumentType, Float64> ? QuantileSecondArgument::Float : QuantileSecondArgument::None);
+
+    /// The name of the aggregate function, a string literal.
+    const char * const name;
+
+    /// If true, the function accepts multiple parameters with quantile levels
+    ///  and returns an Array filled with many values of that quantiles.
+    const bool returns_many;
 
     QuantileLevels<Float64> levels;
 
@@ -98,102 +139,29 @@ private:
     bool weight_is_wide = false;
 
 public:
-    AggregateFunctionQuantile(const DataTypes & argument_types_, const Array & params)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionQuantile<Value, Data, Name, SecondArgumentType, FloatReturnType, returns_many, has_accuracy_parameter>>(
-            argument_types_, params, createResultType(argument_types_))
-        , levels(has_accuracy_parameter && !params.empty() ? Array(params.begin() + 1, params.end()) : params, returns_many)
+    AggregateFunctionQuantile(const char * name_, bool returns_many_, const DataTypes & argument_types_, const Array & params)
+        : Base(argument_types_, params, createResultType(argument_types_, returns_many_))
+        , name(name_)
+        , returns_many(returns_many_)
+        , levels(has_accuracy_parameter && !params.empty() ? Array(params.begin() + 1, params.end()) : params, returns_many_)
         , level(levels.levels[0])
         , argument_type(this->argument_types[0])
     {
-        if (!returns_many && levels.size() > 1)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires one level parameter or less", getName());
-
-        if constexpr (std::is_same_v<SecondArgumentType, UInt64>)
-        {
-            assertBinary(Name::name, argument_types_);
-            if (!isUInt(argument_types_[1]))
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Second argument (weight) for function {} must be unsigned integer, but it has type {}",
-                    Name::name,
-                    argument_types_[1]->getName());
-            /// Only a weight is checked: the determinator of `quantileDeterministic` may be any value of its type.
-            if constexpr (!requires { Data::second_argument_is_determinator; })
-            {
-                const WhichDataType which_weight(argument_types_[1]);
-                weight_is_wide = which_weight.isUInt128() || which_weight.isUInt256();
-            }
-        }
-        else if constexpr (std::is_same_v<SecondArgumentType, Float64>)
-        {
-            assertBinary(Name::name, argument_types_);
-            if (!isFloat(argument_types_[1]))
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Second argument for function {} must be float, but it has type {}",
-                    Name::name,
-                    argument_types_[1]->getName());
-        }
-        else
-        {
-            assertUnary(Name::name, argument_types_);
-        }
+        weight_is_wide = checkQuantileFunctionArguments(name, returns_many, levels.size(), argument_types_, second_argument);
 
         if constexpr (is_quantile_ddsketch)
-        {
-            if (params.empty())
-                throw Exception(
-                    ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires at least one param", getName());
-
-            const auto & relative_accuracy_field = params[0];
-            if (relative_accuracy_field.getType() != Field::Types::Float64)
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} requires relative accuracy parameter with Float64 type", getName());
-
-            relative_accuracy = relative_accuracy_field.safeGet<Float64>();
-
-            if (relative_accuracy <= 0 || relative_accuracy >= 1 || isNaN(relative_accuracy))
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Aggregate function {} requires relative accuracy parameter with value between 0 and 1 but is {}",
-                    getName(),
-                    relative_accuracy);
-            // Throw exception if the relative accuracy is too small.
-            // This is to avoid the case where the user specifies a relative accuracy that is too small
-            // and the sketch is not able to allocate enough memory to satisfy the accuracy requirement.
-            if (relative_accuracy < 1e-6)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Aggregate function {} requires relative accuracy parameter with value greater than 1e-6 but is {}",
-                    getName(),
-                    relative_accuracy);
-        }
+            relative_accuracy = getQuantileRelativeAccuracyParameter(name, params);
         else if constexpr (has_accuracy_parameter)
-        {
-            if (params.empty())
-                throw Exception(
-                    ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires at least one param", getName());
-
-            const auto & accuracy_field = params[0];
-            if (!isInt64OrUInt64FieldType(accuracy_field.getType()))
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Aggregate function {} requires accuracy parameter with integer type", getName());
-
-            if (accuracy_field.getType() == Field::Types::Int64)
-                accuracy = accuracy_field.safeGet<Int64>();
-            else
-                accuracy = accuracy_field.safeGet<UInt64>();
-
-            if (accuracy <= 0)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Aggregate function {} requires accuracy parameter with positive value but is {}",
-                    getName(),
-                    accuracy);
-        }
+            accuracy = getQuantileAccuracyParameter(name, params);
     }
 
-    [[nodiscard]] String getName() const override { return Name::name; }
+    /// Not inlined: the creators of the two functions that are this class, such as `quantileExact` and `quantilesExact`, share it.
+    NO_INLINE static AggregateFunctionPtr create(const char * name_, bool returns_many_, const DataTypes & argument_types_, const Array & params)
+    {
+        return std::make_shared<AggregateFunctionQuantile>(name_, returns_many_, argument_types_, params);
+    }
+
+    [[nodiscard]] String getName() const override { return name; }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
     {
@@ -205,7 +173,7 @@ public:
             new (place) Data;
     }
 
-    static DataTypePtr createResultType(const DataTypes & argument_types_)
+    static DataTypePtr createResultType(const DataTypes & argument_types_, bool returns_many_)
     {
         DataTypePtr res;
 
@@ -214,7 +182,7 @@ public:
         else
             res = argument_types_[0];
 
-        if constexpr (returns_many)
+        if (returns_many_)
             return make_intrusive<DataTypeArray>(res);
         else
             return res;
@@ -222,24 +190,18 @@ public:
 
     [[nodiscard]] bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const override
     {
-        return GatherFunctionQuantileData::toFusedNameOrSelf(getName()) == GatherFunctionQuantileData::toFusedNameOrSelf(rhs.getName())
-            && this->haveEqualArgumentTypes(rhs);
+        return haveSameQuantileStateRepresentation(*this, rhs);
     }
 
     [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         /// Return normalized state type: quantiles*(1)(...)
-        Array params{1};
         if constexpr (is_quantile_ddsketch)
-            params = {relative_accuracy, 1};
+            return getNormalizedQuantileDDStateType(name, this->argument_types, relative_accuracy);
         else if constexpr (has_accuracy_parameter)
-            params = {accuracy, 1};
-        AggregateFunctionProperties properties;
-        return make_intrusive<DataTypeAggregateFunction>(
-            AggregateFunctionFactory::instance().get(
-                GatherFunctionQuantileData::toFusedNameOrSelf(getName()), NullsAction::EMPTY, this->argument_types, params, properties),
-            this->argument_types,
-            params);
+            return getNormalizedQuantileGKStateType(name, this->argument_types, accuracy);
+        else
+            return getNormalizedQuantileStateType(name, this->argument_types);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -270,15 +232,7 @@ public:
     [[nodiscard]] UInt64 getWeight(const IColumn & column, size_t row_num) const
     {
         if (unlikely(weight_is_wide))
-        {
-            const Field weight = column[row_num];
-            const bool fits = weight.getType() == Field::Types::UInt128
-                ? weight.safeGet<UInt128>() <= std::numeric_limits<UInt64>::max()
-                : weight.safeGet<UInt256>() <= std::numeric_limits<UInt64>::max();
-            if (!fits)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The weight {} of function {} is too large: weights are at most the maximum of UInt64",
-                    weight.dump(), Name::name);
-        }
+            checkQuantileWeightFitsInUInt64(column, row_num, name);
         return column.getUInt(row_num);
     }
 
@@ -393,45 +347,69 @@ public:
             this->data(place).deserialize(buf);
     }
 
-    void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
+    /// Inlined into the loops over the groups, such as `insertResultIntoBatch`, as it was when the class was compiled
+    /// for one value of `returns_many`: the array of results is filled in a separate function.
+    void ALWAYS_INLINE insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
         auto & data = this->data(place);
 
-        if constexpr (returns_many)
+        if (returns_many)
         {
-            ColumnArray & arr_to = assert_cast<ColumnArray &>(to);
-            ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
+            insertManyResultsInto(data, to);
+            return;
+        }
 
-            size_t size = levels.size();
-            offsets_to.push_back(offsets_to.back() + size);
+        if constexpr (returns_float)
+            assert_cast<ColumnVector<FloatReturnType> &>(to).getData().push_back(data.getFloat(level));
+        else
+            static_cast<ColVecType &>(to).getData().push_back(data.get(level));
+    }
 
-            if (!size)
-                return;
+private:
+    NO_INLINE void insertManyResultsInto(Data & data, IColumn & to) const
+    {
+        ColumnArray & arr_to = assert_cast<ColumnArray &>(to);
+        ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
 
-            if constexpr (returns_float)
-            {
-                auto & data_to = assert_cast<ColumnVector<FloatReturnType> &>(arr_to.getData()).getData();
-                size_t old_size = data_to.size();
-                data_to.resize(old_size + size);
+        size_t size = levels.size();
+        offsets_to.push_back(offsets_to.back() + size);
 
-                data.getManyFloat(levels.levels.data(), levels.permutation.data(), size, data_to.data() + old_size);
-            }
-            else
-            {
-                auto & data_to = static_cast<ColVecType &>(arr_to.getData()).getData();
-                size_t old_size = data_to.size();
-                data_to.resize(old_size + size);
+        if (!size)
+            return;
 
-                data.getMany(levels.levels.data(), levels.permutation.data(), size, data_to.data() + old_size);
-            }
+        if constexpr (returns_float)
+        {
+            auto & data_to = assert_cast<ColumnVector<FloatReturnType> &>(arr_to.getData()).getData();
+            size_t old_size = data_to.size();
+            data_to.resize(old_size + size);
+
+            data.getManyFloat(levels.levels.data(), levels.permutation.data(), size, data_to.data() + old_size);
         }
         else
         {
-            if constexpr (returns_float)
-                assert_cast<ColumnVector<FloatReturnType> &>(to).getData().push_back(data.getFloat(level));
-            else
-                static_cast<ColVecType &>(to).getData().push_back(data.get(level));
+            auto & data_to = static_cast<ColVecType &>(arr_to.getData()).getData();
+            size_t old_size = data_to.size();
+            data_to.resize(old_size + size);
+
+            data.getMany(levels.levels.data(), levels.permutation.data(), size, data_to.data() + old_size);
         }
+    }
+};
+
+/** Describes a function of the quantile family: the class that implements it, and the name and the kind of the result
+  * that are passed to its constructor. The template arguments are the ones of `AggregateFunctionQuantile`, and also:
+  * - `Name` - a structure with static member "name", containing the name of the aggregate function;
+  * - `returns_many` - if true, the function accepts multiple parameters with quantile levels
+  *   and returns an Array filled with many values of that quantiles.
+  */
+template <
+    typename Value, typename Data, typename Name, typename SecondArgumentType, typename FloatReturnType, bool returns_many, bool has_accuracy_parameter>
+struct AggregateFunctionQuantileCreator
+{
+    static AggregateFunctionPtr create(const DataTypes & argument_types, const Array & params)
+    {
+        return AggregateFunctionQuantile<Value, Data, SecondArgumentType, FloatReturnType, has_accuracy_parameter>::create(
+            Name::name, returns_many, argument_types, params);
     }
 };
 

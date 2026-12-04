@@ -43,7 +43,7 @@ public:
     using IntPairs = Pairs<Int64>;
     using FloatPairs = Pairs<Float64>;
 
-    static constexpr size_t NUM_PAYLOAD_COLUMNS = TimeSeriesHistogramsColumns::getPayloadElements().size();
+    static constexpr size_t NUM_PAYLOAD_COLUMNS = TimeSeriesHistogramsColumns::getAll().size();
 
     /// The payload columns being built, indexed by TimeSeriesHistogramsColumn.
     using Columns = std::array<MutableColumnPtr, NUM_PAYLOAD_COLUMNS>;
