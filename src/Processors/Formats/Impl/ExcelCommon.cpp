@@ -952,7 +952,7 @@ DataTypePtr resolveImplicitTimeZones(const DataTypePtr & type)
     return type;
 }
 
-void insertCell(
+bool insertCell(
     IColumn & column,
     const DataTypePtr & type,
     const SerializationPtr & serialization,
@@ -966,9 +966,9 @@ void insertCell(
     {
         const auto & dictionary_type = low_cardinality_type->getDictionaryType();
         auto value = dictionary_type->createColumn();
-        insertCell(*value, dictionary_type, dictionary_type->getDefaultSerialization(), cell, date1904, format_settings);
+        bool inserted = insertCell(*value, dictionary_type, dictionary_type->getDefaultSerialization(), cell, date1904, format_settings);
         assert_cast<ColumnLowCardinality &>(column).insertFromFullColumn(*value, 0);
-        return;
+        return inserted;
     }
 
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
@@ -977,13 +977,13 @@ void insertCell(
         if (cell.isEmpty())
         {
             nullable_column.insertDefault();
-            return;
+            return true;
         }
         const auto & nested_type = nullable_type->getNestedType();
         insertNotNullCell(
             nullable_column.getNestedColumn(), nested_type, nested_type->getDefaultSerialization(), cell, date1904, format_settings);
         nullable_column.getNullMapData().push_back(false);
-        return;
+        return true;
     }
 
     if (cell.isEmpty())
@@ -995,10 +995,11 @@ void insertCell(
                 "Enable the setting `input_format_null_as_default` to insert the default value instead",
                 type->getName());
         column.insertDefault();
-        return;
+        return false;
     }
 
     insertNotNullCell(column, type, serialization, cell, date1904, format_settings);
+    return true;
 }
 
 void ColumnTypeInferrer::add(const Cell & cell)

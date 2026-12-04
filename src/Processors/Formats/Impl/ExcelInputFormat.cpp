@@ -54,6 +54,7 @@ public:
         , settings(settings_)
         , max_block_size(max_block_size_)
         , file_format(file_format_)
+        , block_missing_values(header_->columns())
     {
         for (const auto & column : *header_)
         {
@@ -64,9 +65,12 @@ public:
 
     [[nodiscard]] String getName() const override { return formatName(file_format); }
 
+    const BlockMissingValues * getMissingValues() const override { return &block_missing_values; }
+
     void resetParser() override
     {
         IInputFormat::resetParser();
+        block_missing_values.clear();
         data.clear();
         range_reader.reset();
         cells.clear();
@@ -80,6 +84,7 @@ private:
         if (is_finished)
             return {};
 
+        block_missing_values.clear();
         if (!range_reader)
             initialize();
 
@@ -99,7 +104,8 @@ private:
                 const auto & cell = i < cells.size() ? cells[i] : empty_cell;
                 try
                 {
-                    Excel::insertCell(*columns[i], types[i], serializations[i], cell, range_reader->isDate1904(), settings);
+                    if (!Excel::insertCell(*columns[i], types[i], serializations[i], cell, range_reader->isDate1904(), settings))
+                        block_missing_values.setBit(i, num_rows);
                 }
                 catch (Exception & e)
                 {
@@ -134,6 +140,7 @@ private:
     const FormatSettings settings;
     const UInt64 max_block_size;
     const ExcelFileFormat file_format;
+    BlockMissingValues block_missing_values;
     DataTypes types;
     Serializations serializations;
 

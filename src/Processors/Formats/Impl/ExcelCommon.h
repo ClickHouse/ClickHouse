@@ -145,7 +145,9 @@ void decodeOOXMLEscapes(String & str);
 DataTypePtr resolveImplicitTimeZones(const DataTypePtr & type);
 
 /// Inserts a cell into a column of the specified type.
-void insertCell(
+/// Returns false if the cell is empty and the default value of a non-`Nullable` type was inserted in its place
+/// (with `input_format_null_as_default`), so the caller can mark it as missing to apply the column's `DEFAULT` expression.
+bool insertCell(
     IColumn & column,
     const DataTypePtr & type,
     const SerializationPtr & serialization,
