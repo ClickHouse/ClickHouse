@@ -341,12 +341,12 @@ namespace
         /// a view of the same bytes.
         static constexpr bool compares_key_bytes = compares_previous_row && adaptive_state_has_key_bytes<State>;
 
-        /// The last row that `probeRows` probed, for the rows that repeat its key. It keeps whether the row hit
-        /// or missed, and what a repeat needs to do the same: the lookup result of a hit, or the hash and the
-        /// key that the stager took for a miss. Rows match by their key bytes under `compares_key_bytes` and by
-        /// their built key otherwise. Only a probed row replaces it, through one setter, so a row that the
-        /// loop does not probe, such as a row of the NULL key or a repeat of the last missed key, leaves it as
-        /// it is.
+        /// The last row that `probeRows` probed, for the rows that repeat its key. It keeps whether the row
+        /// hit or missed, and what a repeat needs to do the same: the lookup result of a hit, or the hash and
+        /// the key that the stager took for a miss. Rows match by their key bytes under `compares_key_bytes`
+        /// and by their built key otherwise. Only a probed row replaces it, through one setter, so a row that
+        /// the loop does not probe, such as a row of the NULL key or a repeat of the last missed key, leaves
+        /// it as it is.
         ///
         /// The consecutive-keys cache of the key states does not serve here: it keeps a copy of the mapped
         /// value, which for a lone `count` is the count itself (so `Aggregator::executeImpl` does not use it
