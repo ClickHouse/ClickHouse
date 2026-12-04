@@ -674,11 +674,10 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed, Event
     if (post_header_length > 13)
         in.skip(post_header_length - 13);
 
-    /// The status variables have no lengths, so that an unknown one ends the parsing of them.
-    /// The ones which are needed here are the first ones.
+    /// The status variables have no lengths, so that an unknown one cannot be passed over, and the ones after it
+    /// (which can change how a statement is applied, such as the time zone) cannot be read: such an event is refused.
     PayloadReader variables(in.readBytes(status_variables_length));
-    bool known = true;
-    while (known && !variables.eof())
+    while (!variables.eof())
     {
         const UInt8 code = variables.readUInt8();
         switch (code)
@@ -748,9 +747,24 @@ QueryEvent EventParser::parseQuery(std::string_view body, bool compressed, Event
             case 20: /// Q_DEFAULT_TABLE_ENCRYPTION
                 variables.skip(1);
                 break;
-            default:
-                known = false;
+            case 129: /// Q_XID of MariaDB
+                variables.skip(8);
                 break;
+            case 130: /// Q_GTID_FLAGS3 of MariaDB: the flags, and the number of the `ALTER` statement for the flags
+                      /// `FL_COMMIT_ALTER_E1` (4) and `FL_ROLLBACK_ALTER_E1` (8).
+            {
+                const UInt8 flags = variables.readUInt8();
+                if (flags & (4 | 8))
+                    variables.skip(8);
+                break;
+            }
+            case 131: /// Q_CHARACTER_SET_COLLATIONS of MariaDB: the number of the pairs and the pairs of two collations.
+                variables.skip(static_cast<size_t>(variables.readUInt8()) * 4);
+                break;
+            default:
+                throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR,
+                    "A QUERY_EVENT has the status variable {}, which is not known: the event is of a newer format, "
+                    "or it is damaged", static_cast<unsigned>(code));
         }
     }
 
@@ -870,6 +884,9 @@ GTIDEvent EventParser::parseGTIDTagged(std::string_view body) const
         else if (field == 3)
         {
             const UInt64 length = in.readSerializedUInt();
+            /// An empty tag is not written: a GTID without a tag is the default value of the field.
+            if (length == 0)
+                throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Empty tag in a GTID_TAGGED_LOG_EVENT");
             if (length > 32)
                 throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "Too long tag ({} bytes) in a GTID_TAGGED_LOG_EVENT", length);
             /// A tag is in lower case everywhere here, as the server keeps it.

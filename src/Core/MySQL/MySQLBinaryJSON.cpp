@@ -6,6 +6,7 @@
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/isValidUTF8.h>
 #include <Core/Types.h>
 #include <IO/DoubleConverter.h>
 #include <IO/WriteBuffer.h>
@@ -105,6 +106,10 @@ struct Fragment
 
 void writeQuotedAsMySQL(std::string_view value, WriteBuffer & out)
 {
+    /// The strings and the keys of a document are in `utf8mb4`: the server does not store other bytes in them.
+    if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+        throwInvalid("a string is not valid UTF-8");
+
     out.write('"');
     for (char c : value)
     {

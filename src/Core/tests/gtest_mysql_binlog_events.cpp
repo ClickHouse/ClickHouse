@@ -294,6 +294,13 @@ TEST(MySQLEventParser, TaggedGTID)
     for (const UInt8 length : {UInt8(3), UInt8(4), UInt8(6), UInt8(7)})
         EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(36, static_cast<UInt8>(length << 1))), Exception) << static_cast<int>(length);
 
+    /// An empty tag: a GTID without a tag is written without the field, and an empty tag is not taken for no tag.
+    {
+        String empty_tag = body.substr(0, 36) + String(1, '\0') + body.substr(42);
+        empty_tag[1] = static_cast<char>(empty_tag.size() << 1);
+        EXPECT_THROW(parseEvent(EventType::GTIDTagged, empty_tag), Exception);
+    }
+
     /// A tag is letters, digits and underscores, and it does not begin with a digit; it is kept in lower case.
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(41, UInt8('-'))), Exception);
     EXPECT_THROW(parseEvent(EventType::GTIDTagged, with_byte(37, UInt8('1'))), Exception);
@@ -340,6 +347,42 @@ TEST(MySQLEventParser, CompressedQueryOfMariaDB)
     EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + compressed.substr(0, compressed.size() - 1)), Exception);
     EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + fromHex("8107" "7801010800f7ff53454c45435420310a1d0212")), Exception);
     EXPECT_THROW(parseEvent(EventType::MariaDBQueryCompressed, header + fromHex("8109" "7801010800f7ff53454c45435420310a1d0212")), Exception);
+}
+
+TEST(MySQLEventParser, StatusVariablesOfQuery)
+{
+    /// The event of a statement: the session, the duration, the length of the name of the database, the error code,
+    /// the length of the status variables; the status variables; the name of the database and a zero byte; the statement.
+    auto make = [](std::string_view variables)
+    {
+        String res(4 + 4 + 1 + 2, '\0');
+        res += static_cast<char>(variables.size());
+        res += '\0';
+        res += variables;
+        res += '\0';
+        res += "SELECT 1";
+        return res;
+    };
+
+    /// `Q_TIME_ZONE_CODE` with `+03:00`.
+    const String time_zone = fromHex("05062b30333a3030");
+    {
+        const Event event = parseEvent(EventType::Query, make(time_zone));
+        const auto & query = std::get<QueryEvent>(event.body);
+        EXPECT_EQ(query.time_zone, "+03:00");
+        EXPECT_EQ(query.query, "SELECT 1");
+    }
+    /// The status variables of MariaDB: `Q_XID`, `Q_GTID_FLAGS3` (with and without the number of an `ALTER` statement)
+    /// and `Q_CHARACTER_SET_COLLATIONS` with one pair, before the time zone.
+    {
+        const String mariadb = fromHex("810102030405060708" "8204" "0102030405060708" "8200" "830121002d00");
+        const Event event = parseEvent(EventType::Query, make(mariadb + time_zone));
+        EXPECT_EQ(std::get<QueryEvent>(event.body).time_zone, "+03:00");
+    }
+    /// A status variable which is not known: the ones after it cannot be read, and the event is not taken as it is.
+    EXPECT_THROW(parseEvent(EventType::Query, make(fromHex("ff") + time_zone)), Exception);
+    /// A status variable which is longer than the place of the status variables.
+    EXPECT_THROW(parseEvent(EventType::Query, make(fromHex("0506"))), Exception);
 }
 
 TEST(MySQLEventParser, TransactionPayloadIsTheRestOfTheEvent)
@@ -605,6 +648,14 @@ TEST(MySQLBinaryJSON, EmptyAndNotFinite)
     EXPECT_THROW(convert(std::string_view("\x05\x01\x00\x00", 4)), Exception);
     EXPECT_THROW(convert(std::string_view("\x0c\x01\x61\x62", 4)), Exception);
     EXPECT_EQ(convert(std::string_view("\x0c\x02\x61\x62", 4)), "\"ab\"");
+    /// A string and a key which are not valid UTF-8: the server keeps them in `utf8mb4`.
+    EXPECT_EQ(convert(std::string_view("\x0c\x02\xc3\xa9", 4)), "\"\xc3\xa9\"");
+    EXPECT_THROW(convert(std::string_view("\x0c\x01\x80", 3)), Exception);
+    EXPECT_THROW(convert(std::string_view("\x0c\x02\xc3\x28", 4)), Exception);
+    /// An object with one element: the number of the elements, the size, the offset and the length of the key,
+    /// the type and the value of the element (the literal `null`), the key.
+    EXPECT_EQ(convert(std::string_view("\x00\x01\x00\x0c\x00\x0b\x00\x01\x00\x04\x00\x00\x61", 13)), "{\"a\": null}");
+    EXPECT_THROW(convert(std::string_view("\x00\x01\x00\x0c\x00\x0b\x00\x01\x00\x04\x00\x00\xff", 13)), Exception);
     /// An empty object and an empty array, with the right size and with one byte more.
     EXPECT_EQ(convert(std::string_view("\x00\x00\x00\x04\x00", 5)), "{}");
     EXPECT_EQ(convert(std::string_view("\x02\x00\x00\x04\x00", 5)), "[]");
