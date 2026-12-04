@@ -13,11 +13,18 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Common/CurrentThread.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+}
 
 ContextPtr getQueryOrGlobalContext()
 {
@@ -45,6 +52,15 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     StoragePtr storage;
 
     const auto & client_info = context->getClientInfo();
+    const auto & query_settings = context->getSettingsRef();
+
+    /// The change data feed of a Delta Lake table (`delta_lake_snapshot_start_version`) is read by
+    /// `ReadFromDeltaLakeTableChangesStep`, which does not distribute work between the nodes of the cluster,
+    /// so every node would return all changes. The initiator reads the change data feed itself instead,
+    /// as the table function without a cluster does.
+    const bool is_delta_lake_change_data_feed = configuration->isDataLakeConfiguration()
+        && (query_settings[Setting::delta_lake_snapshot_start_version] != -1
+            || query_settings[Setting::delta_lake_snapshot_end_version] != -1);
 
     if (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
     {
@@ -71,6 +87,26 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
             /* order_by_ */nullptr,
             /* is_table_function */true,
             /* lazy_init */ true);
+    }
+    else if (is_delta_lake_change_data_feed && !is_insert_query)
+    {
+        storage = std::make_shared<StorageObjectStorage>(
+            configuration,
+            object_storage,
+            context,
+            StorageID(Base::getDatabaseName(), table_name),
+            columns,
+            ConstraintsDescription{},
+            /* comment */ String{},
+            /* format_settings */ std::nullopt,
+            /* mode */ LoadingStrictnessLevel::CREATE,
+            /* catalog*/nullptr,
+            /* if_not_exists*/false,
+            /* is_datalake_query*/ false,
+            /* distributed_processing */ false,
+            /* partition_by_ */Base::partition_by,
+            /* order_by_ */nullptr,
+            /* is_table_function */true);
     }
     else
     {
