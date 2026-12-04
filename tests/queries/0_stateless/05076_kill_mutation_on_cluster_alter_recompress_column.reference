@@ -3,7 +3,7 @@ queued	1
 without ALTER RECOMPRESS COLUMN on the table:
 ACCESS_DENIED
 pending	1
-with ALTER RECOMPRESS COLUMN(s) on the table:
+with ALTER RECOMPRESS COLUMN on the table:
 waiting	(RECOMPRESS COLUMN s)
 pending	0
 -- KILL MUTATION ON CLUSTER

@@ -8,7 +8,7 @@ CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_recompress_column=1"
 # `KILL MUTATION` of a queued `RECOMPRESS COLUMN` mutation must be governed by the `ALTER RECOMPRESS COLUMN`
 # privilege on both entry points:
 #  - the local `KILL MUTATION` checks, per matched mutation, the privilege the mutation's own `ALTER` command
-#    requires (`InterpreterAlterQuery::getRequiredAccessForCommand`), i.e. `ALTER RECOMPRESS COLUMN(col) ON db.table`;
+#    requires (`InterpreterAlterQuery::getRequiredAccessForCommand`), i.e. `ALTER RECOMPRESS COLUMN ON db.table` (for the whole table, like `MATERIALIZE COLUMN`);
 #  - `KILL MUTATION ON CLUSTER` is checked on the initiator before the task is enqueued. The initiator does not
 #    know which mutations the `WHERE` will match on the hosts, so it requires the union of the privileges of
 #    every mutation type, globally (`InterpreterKillQueryQuery::getRequiredAccessForDDLOnCluster`). That union
@@ -39,8 +39,8 @@ ${CLICKHOUSE_CLIENT} --query "GRANT ALTER UPDATE, ALTER MODIFY COLUMN ON ${table
 
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user_local_recompress}"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON system.mutations TO ${user_local_recompress}"
-# Only the column-level privilege of the queued command.
-${CLICKHOUSE_CLIENT} --query "GRANT ALTER RECOMPRESS COLUMN(s) ON ${table} TO ${user_local_recompress}"
+# Only the table-level privilege of the queued command.
+${CLICKHOUSE_CLIENT} --query "GRANT ALTER RECOMPRESS COLUMN ON ${table} TO ${user_local_recompress}"
 
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user_cluster_without}"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON system.mutations TO ${user_cluster_without}"
@@ -71,7 +71,7 @@ echo "without ALTER RECOMPRESS COLUMN on the table:"
 ${CLICKHOUSE_CLIENT} --user "${user_local_other}" --query "KILL MUTATION WHERE database = currentDatabase() AND table = '${table}'" 2>&1 | grep -o -m1 "ACCESS_DENIED"
 pending_count
 
-echo "with ALTER RECOMPRESS COLUMN(s) on the table:"
+echo "with ALTER RECOMPRESS COLUMN on the table:"
 ${CLICKHOUSE_CLIENT} --user "${user_local_recompress}" --query "KILL MUTATION WHERE database = currentDatabase() AND table = '${table}'" | cut -f1,5
 pending_count
 
