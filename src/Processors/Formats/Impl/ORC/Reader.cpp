@@ -21,6 +21,16 @@ namespace ErrorCodes
 namespace DB::ORC
 {
 
+namespace
+{
+
+std::string_view toStringView(const PODArray<char> & data)
+{
+    return {data.data(), data.size()};
+}
+
+}
+
 std::future<void> InputStream::readAsync(void * buf, UInt64 length, UInt64 offset)
 {
     read(buf, length, offset);
@@ -53,14 +63,14 @@ void Reader::readTail()
 
     static constexpr UInt64 DIRECTORY_SIZE_GUESS = 16 * 1024;
     UInt64 tail_size = std::min(file_size, DIRECTORY_SIZE_GUESS);
-    std::string tail(tail_size, '\0');
+    PODArray<char> tail(tail_size);
     stream->read(tail.data(), tail_size, file_size - tail_size);
 
     postscript_length = static_cast<UInt8>(tail.back());
     if (postscript_length + 1 > tail_size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid postscript length {} in ORC file {}", postscript_length, stream->getName());
 
-    postscript.parse(std::string_view(tail).substr(tail_size - 1 - postscript_length, postscript_length));
+    postscript.parse(std::string_view(tail.data(), tail_size).substr(tail_size - 1 - postscript_length, postscript_length));
 
     if (postscript.magic != "ORC")
     {
@@ -89,13 +99,13 @@ void Reader::readTail()
 
     if (tail_length > tail_size)
     {
-        tail.resize(tail_length);
+        tail.resize_exact(tail_length);
         tail_size = tail_length;
         stream->read(tail.data(), tail_size, file_size - tail_size);
     }
 
-    std::string_view footer_data = std::string_view(tail).substr(tail_size - 1 - postscript_length - postscript.footer_length, postscript.footer_length);
-    footer.parse(decompress(footer_data, "footer"));
+    std::string_view footer_data = std::string_view(tail.data(), tail_size).substr(tail_size - 1 - postscript_length - postscript.footer_length, postscript.footer_length);
+    footer.parse(toStringView(decompress(footer_data, "footer")));
 
     if (footer.has_encryption)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Encrypted ORC files are not supported");
@@ -123,10 +133,10 @@ void Reader::readTail()
                 i, stream->getName(), stripe.offset, stripe.index_length, stripe.data_length, stripe.footer_length, file_size);
     }
 
-    std::string_view metadata_data = std::string_view(tail).substr(
+    std::string_view metadata_data = std::string_view(tail.data(), tail_size).substr(
         tail_size - 1 - postscript_length - postscript.footer_length - postscript.metadata_length, postscript.metadata_length);
     if (!metadata_data.empty())
-        metadata.emplace().parse(decompress(metadata_data, "metadata"), footer.stripes.size(), footer.types.size());
+        metadata.emplace().parse(toStringView(decompress(metadata_data, "metadata")), footer.stripes.size(), footer.types.size());
     else
         metadata.emplace();
 }
@@ -136,15 +146,26 @@ const Proto::Metadata & Reader::getMetadata()
     return *metadata;
 }
 
-std::string Reader::decompress(std::string_view data, const std::string & name) const
+PODArray<char> Reader::decompress(std::string_view data, const std::string & name) const
 {
-    if (postscript.compression == CompressionKind::NONE)
-        return std::string(data);
+    PODArray<char> result;
+    auto append = [&](const char * begin, const char * end)
+    {
+        if (static_cast<size_t>(end - begin) > MAX_METADATA_STREAM_SIZE - result.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The {} of ORC file {} is larger than {} bytes", name, stream->getName(), MAX_METADATA_STREAM_SIZE);
+        result.insert(begin, end);
+    };
 
-    std::string result;
+    if (postscript.compression == CompressionKind::NONE)
+    {
+        append(data.data(), data.data() + data.size());
+        return result;
+    }
+
     InputByteStream in(data, postscript.compression, postscript.compression_block_size, name);
     while (in.nextChunk())
-        result.append(in.pos, in.end);
+        append(in.pos, in.end);
     return result;
 }
 
@@ -160,7 +181,7 @@ Proto::StripeFooter Reader::readStripeFooter(size_t stripe_index)
 
     auto slices = readRanges({{offset, stripe.footer_length}});
     Proto::StripeFooter result;
-    result.parse(decompress(slices[0].data, "stripe footer"), footer.types.size());
+    result.parse(toStringView(decompress(slices[0].data, "stripe footer")), footer.types.size());
     if (result.encryption_variants)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Encrypted ORC files are not supported");
     return result;
@@ -571,7 +592,7 @@ void RowReader::loadStripeIndex()
             if (row_indexes.contains(s.column))
                 continue;
             auto data = stripe_streams->getStreamData(s.column, kind);
-            row_indexes[s.column].parse(reader.decompress(data.value_or(std::string_view{}), "row index"), max_entries);
+            row_indexes[s.column].parse(toStringView(reader.decompress(data.value_or(std::string_view{}), "row index")), max_entries);
         }
         else if (kind == Proto::StreamKind::BLOOM_FILTER_UTF8 && use_bloom_filters)
         {
@@ -580,7 +601,7 @@ void RowReader::loadStripeIndex()
             const auto & encoding = stripe_streams->getEncoding(s.column);
             Proto::BloomFilterIndex index;
             auto data = stripe_streams->getStreamData(s.column, kind);
-            index.parse(reader.decompress(data.value_or(std::string_view{}), "bloom filter"), max_entries);
+            index.parse(toStringView(reader.decompress(data.value_or(std::string_view{}), "bloom filter")), max_entries);
             auto & filters = bloom_filters[s.column];
             for (const auto & bf : index.bloom_filter)
             {
