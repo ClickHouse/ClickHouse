@@ -1403,6 +1403,59 @@ TEST(Statistics, DeserializeV3SkipsRevertedNullCount)
     EXPECT_FALSE(restored->hasNullCount());
 }
 
+/// `V4` length-prefixes every statistic, so a type written by a newer build (unknown here) is skipped
+/// and the known statistics next to it are still read.
+TEST(Statistics, DeserializeV4SkipsUnknownType)
+{
+    auto data_type = std::make_shared<DataTypeInt32>();
+
+    auto lengthPrefixed = [](WriteBuffer & out, const String & stat_payload)
+    {
+        writeIntBinary(static_cast<UInt64>(stat_payload.size()), out);
+        out.write(stat_payload.data(), stat_payload.size());
+    };
+
+    String minmax_payload;
+    {
+        WriteBufferFromString buf(minmax_payload);
+        writeIntBinary(static_cast<UInt64>(100), buf); /// row_count
+        writeStringBinary(data_type->getName(), buf);
+        writeFieldBinary(Field(Int64(-5)), buf);
+        writeFieldBinary(Field(Int64(42)), buf);
+        buf.finalize();
+    }
+
+    const String unknown_payload = "payload of a statistics type unknown to this build";
+
+    String file;
+    {
+        WriteBufferFromString buf(file);
+        writeIntBinary(static_cast<UInt16>(4), buf); /// StatisticsFileVersion::V4
+        /// bit 3 = `MinMax`, bit 6 = a type that is not known to this build
+        writeIntBinary(static_cast<UInt64>((1ULL << 3) | (1ULL << 6)), buf);
+        writeStringBinary(data_type->getName(), buf); /// stored_type_name
+        writeIntBinary(static_cast<UInt64>(100), buf); /// rows
+        lengthPrefixed(buf, minmax_payload);
+        lengthPrefixed(buf, unknown_payload);
+        buf.finalize();
+    }
+
+    ReadBufferFromString rb(file);
+    auto restored = ColumnStatistics::deserialize(rb, data_type);
+
+    ASSERT_TRUE(restored != nullptr);
+    EXPECT_EQ(restored->getNumRows(), 100u);
+    EXPECT_TRUE(rb.eof());
+
+    ASSERT_TRUE(restored->hasMinMax());
+    auto estimate = restored->getEstimate();
+    ASSERT_TRUE(estimate.estimated_min.has_value());
+    ASSERT_TRUE(estimate.estimated_max.has_value());
+    EXPECT_EQ(*estimate.estimated_min, Field(Int64(-5)));
+    EXPECT_EQ(*estimate.estimated_max, Field(Int64(42)));
+    EXPECT_EQ(restored->getStats().size(), 1u);
+}
+
 /// `minmax` of `V1` stored inexact `Float64` bounds for any column type: `9007199254740995` and `9007199254740997`
 /// both become `9007199254740996`, and fractional bounds of a `Float64` column could not be distinguished from
 /// rounded ones. The statistics are dropped when read, and the file can still be written again.
@@ -1599,7 +1652,8 @@ TEST(Statistics, CountMinSketchDeserializeCorrupted)
     /// `StatisticsCountMinSketch` itself, without the `ColumnStatistics` wrapper.
     auto create = [&]
     {
-        auto stats = MergeTreeStatisticsFactory::instance().tryCreateSingle(StatisticsType::CountMinSketch, data_type);
+        auto stats = MergeTreeStatisticsFactory::instance().tryCreateSingle(
+            SingleStatisticsDescription(StatisticsType::CountMinSketch, nullptr, false), data_type);
         EXPECT_TRUE(stats != nullptr);
         return stats;
     };
@@ -1638,9 +1692,9 @@ TEST(Statistics, CountMinSketchDeserializeCorrupted)
     };
 
     /// In the second preamble long: [8, 12) the number of buckets, 12 the number of hashes, [13, 15) the seed hash.
-    auto with_dimensions = [&](UInt32 buckets, UInt8 hashes)
+    auto with_dimensions = [&](UInt32 buckets, UInt8 hashes, const String & base)
     {
-        String bytes = sketch_bytes;
+        String bytes = base;
         memcpy(bytes.data() + 8, &buckets, sizeof(buckets));
         bytes[12] = static_cast<char>(hashes);
         return with_size(bytes.size(), bytes);
@@ -1687,10 +1741,13 @@ TEST(Statistics, CountMinSketchDeserializeCorrupted)
     }
 
     /// A valid sketch of other dimensions.
-    expect_illegal_statistics("1 hash x 3 buckets", with_dimensions(3, 1));
+    expect_illegal_statistics("1 hash x 3 buckets", with_dimensions(3, 1, sketch_bytes));
 
     /// The number of counters overflows 32 bits, so `datasketches` 5.2.0 parses a sketch without counters.
-    expect_illegal_statistics("2 hashes x 2^31 buckets", with_dimensions(1u << 31, 2));
+    expect_illegal_statistics("2 hashes x 2^31 buckets", with_dimensions(1u << 31, 2, sketch_bytes));
+
+    /// An empty sketch with dimensions whose counters `datasketches` would allocate (4 GiB) before it checks anything else.
+    expect_illegal_statistics("empty, 1 hash x 2^29 buckets", with_dimensions(1u << 29, 1, empty_sketch_bytes));
 
     /// Truncated payloads with a consistent size. `datasketches` 5.2.0 does not detect a sketch that is
     /// at most 16 bytes too short.

@@ -164,6 +164,8 @@ struct Estimate
 {
     std::set<StatisticsType> types;
     UInt64 rows_count = 0;
+    /// Only set by `getEstimate(true)`: computing the cardinality of every column is relatively expensive,
+    /// so the estimates of the statistics loaded from disk do not have it.
     std::optional<UInt64> estimated_cardinality;
     std::optional<Field> estimated_min;
     std::optional<Field> estimated_max;
@@ -179,6 +181,7 @@ struct Estimate
 };
 
 using Estimates = std::unordered_map<String, Estimate>;
+using EstimatesPtr = std::shared_ptr<const Estimates>;
 
 /// All statistics objects for a column in a part
 class ColumnStatistics
@@ -232,7 +235,7 @@ public:
     [[nodiscard]] std::optional<Float64> estimateEqual(const Field & val) const;
     [[nodiscard]] std::optional<Float64> estimateRange(const Range & range) const;
 
-    [[nodiscard]] Estimate getEstimate() const;
+    [[nodiscard]] Estimate getEstimate(bool with_cardinality = false) const;
     [[nodiscard]] String getNameForLogs() const;
     /// The approximate amount of memory retained by this object and its statistics objects.
     [[nodiscard]] size_t allocatedBytes() const;
@@ -266,6 +269,7 @@ public:
     void build(const Block & block);
     void buildIfExists(const Block & block);
     void merge(const ColumnsStatistics & other);
+    /// With the cardinality: used for the statistics of a new part, which were just built in memory.
     [[nodiscard]] Estimates getEstimates() const;
 };
 
@@ -290,10 +294,12 @@ public:
     [[nodiscard]] ColumnStatisticsPtr get(const ColumnDescription & column_desc) const;
     [[nodiscard]] ColumnStatisticsPtr get(const ColumnStatisticsDescription & stats_desc) const;
     [[nodiscard]] ColumnStatisticsDescription::StatisticsTypeDescMap get(const std::vector<StatisticsType> & stat_types, const DataTypePtr & data_type) const;
+    /// Whether the statistics type is known to this build. The V4 deserializer skips the types it does not know.
+    [[nodiscard]] bool isRegistered(StatisticsType type) const { return validators.contains(type) && creators.contains(type); }
     /// Create a single statistics object by type. Returns `nullptr` if the type is unknown
     /// or unsupported for `data_type`. Used by the V4 deserializer to instantiate statistics
     /// types one at a time (and to silently skip types the current build doesn't know about).
-    [[nodiscard]] StatisticsPtr tryCreateSingle(StatisticsType type, const DataTypePtr & data_type) const;
+    [[nodiscard]] StatisticsPtr tryCreateSingle(const SingleStatisticsDescription & desc, const DataTypePtr & data_type) const;
 
     void registerValidator(StatisticsType type, Validator validator);
     void registerCreator(StatisticsType type, Creator creator);
