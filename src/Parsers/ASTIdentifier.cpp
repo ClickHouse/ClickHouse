@@ -545,7 +545,8 @@ void ASTTableIdentifier::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     else
         updateTreeHashWithNameParts(hash_state, name_parts);
 
-    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases);
+    /// Skip `ASTIdentifier::updateTreeHashImpl` deliberately: it would hash the unfolded components again.
+    ASTWithAlias::updateTreeHashImpl(hash_state, ignore_aliases); // NOLINT(bugprone-parent-virtual-call)
 }
 
 void ASTTableIdentifier::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
