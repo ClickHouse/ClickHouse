@@ -109,7 +109,7 @@ origins=$(exact_origins "$content")
 # The WebSocket endpoint of the terminal is the very route this page was served from, so it must keep
 # the path prefix of that route. A root-absolute `/webterminal` connects to whatever answers at the
 # origin, which behind a path-routed reverse proxy is an unrelated site.
-ws_route=$(echo "$content" | grep -qF "lastIndexOf('/webterminal')" \
+ws_route=$(echo "$content" | grep -qF "path.match(/^(.*)\/webterminal(?:\/|$)/)" \
     && ! echo "$content" | grep -qF "loc.host + '/webterminal'" \
     && echo prefixed || echo root)
 # The query string of that route is part of the endpoint too: a proxy route can select a cluster or a

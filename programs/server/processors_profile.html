@@ -19,8 +19,8 @@
         {
             if (location.protocol === 'file:') return new URL('js/viz-standalone.js', document.baseURI).href;
             const path = location.pathname;
-            const route = path.lastIndexOf('/processors-profile');
-            const url = new URL('js/viz-standalone.js', location.origin + (route != -1 ? path.slice(0, route + 1) : '/'));
+            const route = path.match(/^(.*\/)processors-profile(?:\/|$)/);
+            const url = new URL('js/viz-standalone.js', location.origin + (route ? route[1] : '/'));
             const params = new URLSearchParams(location.search);
             for (const name of ['query', 'user', 'password']) params.delete(name);
             url.search = params.toString();
@@ -441,10 +441,11 @@
             for (const name of [...url.searchParams.keys()])
                 if (PAGE_URL_PARAMETERS.includes(name)) url.searchParams.delete(name);
             url.hash = '';
-            const route = url.pathname.lastIndexOf('/processors-profile');
+            /// The route name must be a whole path segment: an alias such as `/console/processors-profilex` merely contains it.
+            const route = url.pathname.match(/^(.*\/)processors\-profile(?:\/|$)/);
             /// A route name absent from the path means the page is mounted at a configured alias (`http_handlers`),
             /// which says nothing about where the server is exposed: the endpoint is then the origin root, as before.
-            url.pathname = route != -1 ? url.pathname.slice(0, route + 1) : '/';
+            url.pathname = route ? route[1] : '/';
             return url.href;
         }
 

@@ -8856,8 +8856,9 @@ function defaultServerAddress() {
     const url = new URL(location.href);
     url.search = routingParameters();
     url.hash = '';
-    const route = url.pathname.lastIndexOf('/play');
-    url.pathname = route != -1 ? url.pathname.slice(0, route + 1) : '/';
+    /// The route name must be a whole path segment: an alias such as `/console/playground` merely contains it.
+    const route = url.pathname.match(/^(.*\/)play(?:\/|$)/);
+    url.pathname = route ? route[1] : '/';
     return url.href;
 }
 

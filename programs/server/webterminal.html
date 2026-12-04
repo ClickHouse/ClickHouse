@@ -134,8 +134,9 @@
         var loc = window.location;
         var protocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
         var path = loc.pathname;
-        var route = path.lastIndexOf('/webterminal');
-        if (route !== -1) path = path.slice(0, route) + '/webterminal';
+        // The route name must be a whole path segment: an alias such as `/console/webterminalx` merely contains it.
+        var route = path.match(/^(.*)\/webterminal(?:\/|$)/);
+        if (route) path = route[1] + '/webterminal';
         var query = new URLSearchParams(loc.search || '');
         query.delete('user');
         query.delete('password');
