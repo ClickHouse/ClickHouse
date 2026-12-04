@@ -232,7 +232,9 @@ public:
     {
         Accepted,
         Declined,
-        WaitBeforeChangingLeader
+        WaitBeforeChangingLeader,
+        /// The change was asked of Raft, it is in the configuration only once it is committed
+        ChangeRequested
     };
 
     ConfigUpdateState applyConfigUpdate(
@@ -240,9 +242,9 @@ public:
         bool last_command_was_leader_change = false);
 
     // TODO (myrrc) these functions should be removed once "reconfig" is stabilized
-    void applyConfigUpdateWithReconfigDisabled(const ClusterUpdateAction& action);
+    void applyConfigUpdateWithReconfigDisabled(const ClusterUpdateAction & action, const nuraft::ptr<nuraft::cluster_config> & local_config);
     bool waitForConfigUpdateWithReconfigDisabled(const ClusterUpdateAction& action);
-    ClusterUpdateActions getRaftConfigurationDiff(const Poco::Util::AbstractConfiguration & config);
+    ClusterUpdateActions getRaftConfigurationDiff(const Poco::Util::AbstractConfiguration & config, nuraft::ptr<nuraft::cluster_config> & local_config);
 
     uint64_t createSnapshot();
 

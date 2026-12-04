@@ -42,6 +42,7 @@
 #include <future>
 #include <chrono>
 #include <limits>
+#include <random>
 #include <string>
 
 #include <fmt/ranges.h>
@@ -76,6 +77,7 @@ namespace DB
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsMilliseconds dead_session_check_period_ms;
+    extern const CoordinationSettingsMilliseconds heart_beat_interval_ms;
     extern const CoordinationSettingsMilliseconds ttl_gc_period_ms;
     extern const CoordinationSettingsNonZeroUInt64 ttl_gc_batch_size;
     extern const CoordinationSettingsMilliseconds container_gc_period_ms;
@@ -737,9 +739,10 @@ void KeeperDispatcher::clusterUpdateWithReconfigDisabledThread()
                 if (shutdown_called)
                     return;
 
-                if (isLeader())
+                /// Every member keeps a priority change until the configuration shows it, only the leader asks for it
+                if (isLeader() || std::holds_alternative<UpdateRaftServerPriority>(action))
                 {
-                    server->applyConfigUpdateWithReconfigDisabled(action);
+                    server->applyConfigUpdateWithReconfigDisabled(action, update.local_config);
                     done = true;
                 }
                 else if (done = server->waitForConfigUpdateWithReconfigDisabled(action); !done)
@@ -760,14 +763,39 @@ void KeeperDispatcher::clusterUpdateThread()
     using enum KeeperServer::ConfigUpdateState;
     bool last_command_was_leader_change = false;
     const auto & shutdown_called = keeper_context->isShutdownCalled();
+    /// Only this thread frees room in the queue, so it keeps a retried update instead of pushing it back
+    std::optional<QueuedClusterUpdate> retried;
     while (!shutdown_called)
     {
         QueuedClusterUpdate update;
-        if (!cluster_update_queue.pop(update))
+        if (retried)
+        {
+            update = std::move(*retried);
+            retried.reset();
+        }
+        else if (!cluster_update_queue.pop(update))
             return;
         const auto & action = update.action;
 
-        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change); res == Accepted)
+        const auto * priority = std::get_if<UpdateRaftServerPriority>(&action);
+        std::optional<int> current_priority;
+        if (priority && !update.accepted)
+        {
+            const auto config = server->getKeeperStateMachine()->getClusterConfig();
+            const auto target_config = config ? config->get_server(priority->id) : nullptr;
+            /// Removed, or committed or replaced by a later update since it was asked of Raft
+            if (target_config == nullptr
+                || (update.priority_when_requested && target_config->get_priority() != *update.priority_when_requested))
+            {
+                LOG_DEBUG(log, "Processing config update {}: done", action);
+                continue;
+            }
+            current_priority = target_config->get_priority();
+        }
+
+        /// `rcfg` waits for the configuration and queues the action again by itself
+        if (const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
+            res == Accepted || (res == ChangeRequested && update.accepted))
         {
             LOG_DEBUG(log, "Processing config update {}: accepted", action);
             if (update.accepted)
@@ -776,13 +804,32 @@ void KeeperDispatcher::clusterUpdateThread()
         else
         {
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
+            if (res == ChangeRequested)
+            {
+                ++update.changes_requested;
+                if (!update.priority_when_requested)
+                    update.priority_when_requested = current_priority;
+            }
 
-            (void)cluster_update_queue.pushFront(update);
-            LOG_DEBUG(log, "Processing config update {}: declined, backoff", action);
+            retried = update;
+            LOG_DEBUG(log, "Processing config update {}: {}, backoff", action, res == ChangeRequested ? "requested" : "declined");
 
-            std::this_thread::sleep_for(last_command_was_leader_change
-                ? std::chrono::milliseconds(keeper_context->getCoordinationSettings()[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds())
-                : 50ms);
+            const auto & settings = keeper_context->getCoordinationSettings();
+            auto backoff = std::chrono::milliseconds(50);
+            if (last_command_was_leader_change)
+                backoff = std::chrono::milliseconds(settings[CoordinationSetting::sleep_before_leader_change_ms].totalMilliseconds());
+            else if (res == ChangeRequested)
+            {
+                /// A committed change reaches every member within a heartbeat, one that does not show up is asked again at most every 5 s
+                backoff = std::min(
+                    std::max(backoff, std::chrono::milliseconds(settings[CoordinationSetting::heart_beat_interval_ms].totalMilliseconds()))
+                        * static_cast<Int64>(update.changes_requested),
+                    std::chrono::milliseconds(5000));
+                /// Random, so that two members asking opposite values of one priority do not keep undoing each other in turn
+                backoff = std::chrono::milliseconds(
+                    std::uniform_int_distribution<std::chrono::milliseconds::rep>(backoff.count() / 2, backoff.count())(thread_local_rng));
+            }
+            std::this_thread::sleep_for(backoff);
         }
     }
 }
@@ -810,7 +857,8 @@ bool KeeperDispatcher::isServerActive() const
 
 void KeeperDispatcher::updateConfiguration(const Poco::Util::AbstractConfiguration & config, const MultiVersion<Macros>::Version & macros)
 {
-    auto diff = server->getRaftConfigurationDiff(config);
+    nuraft::ptr<nuraft::cluster_config> local_config;
+    auto diff = server->getRaftConfigurationDiff(config, local_config);
 
     if (diff.empty())
         LOG_TRACE(log, "Configuration update triggered, but nothing changed for Raft");
@@ -827,7 +875,7 @@ void KeeperDispatcher::updateConfiguration(const Poco::Util::AbstractConfigurati
 
     if (!reconfigEnabled())
         for (auto & change : diff)
-            if (!cluster_update_queue.push({change, nullptr}))
+            if (!cluster_update_queue.push({.action = change, .accepted = nullptr, .local_config = local_config}))
                 throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot push configuration update to queue");
 
     snapshot_s3.updateS3Configuration(config, macros);

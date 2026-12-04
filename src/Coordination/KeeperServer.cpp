@@ -1589,8 +1589,20 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
         if (ptr->get_priority() == update->priority)
             return Accepted;
 
+        /// Nothing can be sent without a known live leader
+        if (!isLeader() && (getLeaderID() == -1 || !isLeaderAlive()))
+            return Declined;
+
+        /// NuRaft refuses priority 0 for the leader, the request was validated before this server led
+        if (update->priority == 0 && update->id == getLeaderID())
+        {
+            LOG_WARNING(log, "Skipping {}: the server became leader after the request was validated", action);
+            return Accepted;
+        }
+
+        /// The result of a forwarded call does not tell whether the leader applied the change
         raft_instance->set_priority_v2(update->id, update->priority);
-        return Accepted;
+        return ChangeRequested;
     }
     if (const auto * transfer_leader = std::get_if<TransferLeadership>(&action))
     {
@@ -1602,21 +1614,19 @@ KeeperServer::ConfigUpdateState KeeperServer::applyConfigUpdate(
     std::unreachable();
 }
 
-ClusterUpdateActions KeeperServer::getRaftConfigurationDiff(const Poco::Util::AbstractConfiguration & config)
+ClusterUpdateActions KeeperServer::getRaftConfigurationDiff(const Poco::Util::AbstractConfiguration & config, nuraft::ptr<nuraft::cluster_config> & local_config)
 {
     const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
     auto diff = state_manager->getRaftConfigurationDiff(config, coordination_settings);
 
-    if (!diff.empty())
-    {
-        ProfiledExclusiveLock lock(server_write_mutex, ProfileEvents::KeeperServerWriteLockWaitMicroseconds);
-        last_local_config = state_manager->parseServersConfiguration(config, true, coordination_settings[CoordinationSetting::async_replication]).cluster_config;
-    }
+    ProfiledExclusiveLock lock(server_write_mutex, ProfileEvents::KeeperServerWriteLockWaitMicroseconds);
+    last_local_config = state_manager->parseServersConfiguration(config, true, coordination_settings[CoordinationSetting::async_replication]).cluster_config;
+    local_config = last_local_config;
 
     return diff;
 }
 
-void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateAction& action)
+void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateAction & action, const nuraft::ptr<nuraft::cluster_config> & local_config)
 {
     ProfiledExclusiveLock server_write_lock(server_write_mutex, ProfileEvents::KeeperServerWriteLockWaitMicroseconds);
     if (is_recovering) return;
@@ -1631,6 +1641,12 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
         LOG_INFO(log, "Update was not accepted (try {}), backing off for {}", i + 1, sleep_time * (i + 1));
         server_write_lock.unlock();
         std::this_thread::sleep_for(sleep_time * (i + 1));
+        server_write_lock.lock();
+    };
+    auto wait_for_commit = [&](size_t i) TSA_NO_THREAD_SAFETY_ANALYSIS
+    {
+        server_write_lock.unlock();
+        std::this_thread::sleep_for(sleep_time * std::min<size_t>(i + 1, 10));
         server_write_lock.lock();
     };
 
@@ -1671,7 +1687,30 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
     }
     else if (const auto * update = std::get_if<UpdateRaftServerPriority>(&action))
     {
-        raft_instance->set_priority_v2(update->id, update->priority);
+        /// Every member that queued the change waits for it, so the next leader asks for it if this one loses leadership first
+        for (size_t i = 0; !is_recovering && !keeper_context->isShutdownCalled(); ++i)
+        {
+            auto server_config = raft_instance->get_srv_config(update->id);
+            /// A later reload queued the change again if the configuration still does not show it
+            if (server_config == nullptr || last_local_config != local_config)
+            {
+                LOG_INFO(log, "Skipping {}: the server is not in the configuration or the config was reloaded", action);
+                return;
+            }
+            if (server_config->get_priority() == update->priority)
+                return applied(); // NOLINT
+            if (isLeader())
+            {
+                /// NuRaft refuses it, a member that queued it too applies it once it leads
+                if (update->id == state_manager->server_id() && update->priority == 0)
+                {
+                    LOG_WARNING(log, "Skipping {}: the leader cannot set its own priority to 0", action);
+                    return;
+                }
+                raft_instance->set_priority_v2(update->id, update->priority);
+            }
+            wait_for_commit(i);
+        }
         return;
     }
 
