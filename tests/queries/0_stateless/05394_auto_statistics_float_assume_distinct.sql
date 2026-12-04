@@ -1,6 +1,7 @@
 -- With `auto_statistics_assume_floats_distinct`, implicit `uniq` / `uniq_v2` statistics are not built for
 -- Float32 / Float64 columns. Where a cardinality is needed and no sketch exists, the optimizer assumes that
--- all non-NULL values are distinct, capped using `basic` (zeros count as one value, `min == max` is one value).
+-- all non-NULL values are distinct, capped using `basic` (zeros count as one value unless the column is `Nullable`,
+-- `min == max` is one value).
 
 SET allow_statistics = 1;
 SET allow_suspicious_low_cardinality_types = 1;

@@ -2669,8 +2669,9 @@ When enabled, the implicit statistics from [auto_statistics_types](#auto_statist
 `uniq_v2` for `Float32` and `Float64` columns (also inside `Nullable`), because the values of such columns are almost
 always distinct and the sketch costs CPU and memory on every insert and merge. Instead, wherever the optimizer needs
 the number of distinct values of such a column and the parts have `basic` statistics but no sketch of it, it assumes
-that all non-`NULL` values are distinct. The assumed value is capped using `basic` statistics: rows equal to the
-default value (`0`) count as one value, and a column with equal minimum and maximum has one value.
+that all non-`NULL` values are distinct. The assumed value is capped using `basic` statistics: in a column that is
+not `Nullable`, rows equal to the default value (`0`) count as one value, and a column with equal minimum and maximum
+has one value.
 
 - Only implicit statistics are affected: an explicit `STATISTICS(uniq)` or `STATISTICS(uniq_v2)` on a column still
   builds a sketch, and the optimizer then uses it.

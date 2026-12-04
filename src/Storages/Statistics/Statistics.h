@@ -252,8 +252,8 @@ public:
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
 
 private:
-    /// The non-NULL rows, capped using `Basic`: rows equal to the type default count as one value, and `min == max` means
-    /// one value.
+    /// The non-NULL rows, capped using `Basic`: in a column that is not `Nullable`, rows equal to the type default count as
+    /// one value, and `min == max` means one value.
     UInt64 estimateAssumedDistinctCardinality() const;
 
     friend class MergeTreeStatisticsFactory;
