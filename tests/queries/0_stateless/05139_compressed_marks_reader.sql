@@ -1,5 +1,6 @@
 -- Tags: no-random-merge-tree-settings
 -- Keep marks split across blocks while exercising codecs, layouts, and concurrent readers.
+-- External aggregation is disabled: with the thread fuzzer, reading back the spilled blocks of the `GROUP BY` can take minutes.
 -- A compressed marks file with several blocks is decoded on demand, block by block, unless it takes more than 4 bytes per mark.
 -- This is the case for the `ZSTD` marks in 16 KiB blocks, where marks cross the boundaries of blocks,
 -- while the `LZ4` and `NONE` marks with tiny blocks are too large, so all of them are decoded when they are loaded.
@@ -38,19 +39,20 @@ SELECT count(), arraySort(groupUniqArray((c, v, arr, n, lc))) FROM
 (
     SELECT count() AS c, sum(v) AS v, sum(arraySum(arr)) AS arr, sum(n) AS n, sum(cityHash64(lc)) AS lc
     FROM merge(currentDatabase(), '^marks_reader_') WHERE k BETWEEN 10001 AND 10042 GROUP BY _table
-) SETTINGS load_marks_asynchronously = 0;
+) SETTINGS load_marks_asynchronously = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SELECT count(), arraySort(groupUniqArray(rows)) FROM
 (
     SELECT groupArray((k, v, lc, arr, n)) AS rows FROM
         (SELECT _table, k, v, lc, arr, n FROM merge(currentDatabase(), '^marks_reader_')
             WHERE k IN (0, 15, 16, 17, 2047, 9999, 19999) ORDER BY _table, k)
     GROUP BY _table
-) SETTINGS load_marks_asynchronously = 1;
+) SETTINGS load_marks_asynchronously = 1, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SELECT count(), arraySort(groupUniqArray((c, v, arr, n, lc))) FROM
 (
     SELECT count() AS c, sum(v) AS v, sum(arraySum(arr)) AS arr, sum(n) AS n, sum(cityHash64(lc)) AS lc
     FROM merge(currentDatabase(), '^marks_reader_') WHERE k % 17 = 0 GROUP BY _table
-) SETTINGS max_threads = 8, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
+) SETTINGS max_threads = 8, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
+    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
 DROP TABLE marks_reader_wide, marks_reader_lz4, marks_reader_none, marks_reader_fixed,
     marks_reader_plain, marks_reader_compact, marks_reader_substreams;
