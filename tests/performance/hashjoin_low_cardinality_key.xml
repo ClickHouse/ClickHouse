@@ -41,6 +41,14 @@
     <query>SELECT sum(r.w) FROM lck_str_probe AS l ANY LEFT JOIN lck_str_build_1m AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
     <query>SELECT sum(r.w) FROM lck_asof_probe AS l ASOF JOIN lck_asof_build AS r ON l.k = r.k AND l.t >= r.t FORMAT Null</query>
 
+    <!-- A left side sorted by key with 3 rows per key: a block's dictionary has a third as many values as the block has rows. -->
+    <create_query>CREATE TABLE lck_sorted_probe (k LowCardinality(String), v UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE lck_long_build_4m (k LowCardinality(String), w UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO lck_sorted_probe SELECT concat('a_rather_long_join_key_', toString(intDiv(number, 3))), number FROM numbers_mt(12000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE lck_sorted_probe FINAL</fill_query>
+    <fill_query>INSERT INTO lck_long_build_4m SELECT concat('a_rather_long_join_key_', toString(number)), number FROM numbers_mt(4000000)</fill_query>
+    <query>SELECT sum(l.v) FROM lck_sorted_probe AS l ALL INNER JOIN lck_long_build_4m AS r ON l.k = r.k SETTINGS hash_join_layout = 'parallel' FORMAT Null</query>
+
     <drop_query>DROP TABLE IF EXISTS lck_str_build</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_str_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_fs_build</drop_query>
@@ -48,4 +56,6 @@
     <drop_query>DROP TABLE IF EXISTS lck_str_build_1m</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_asof_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS lck_asof_build</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lck_sorted_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS lck_long_build_4m</drop_query>
 </test>
