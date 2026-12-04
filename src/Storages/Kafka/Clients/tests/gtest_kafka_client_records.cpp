@@ -431,7 +431,7 @@ TEST(KafkaClientRecords, ARecordWhoseOffsetIsOutsideTheRangeIsRejected)
     EXPECT_EQ(offsetsOf(assembled), (std::vector<Int64>{std::numeric_limits<Int64>::max() - 1}));
 }
 
-TEST(KafkaClientRecords, ThePositionAfterABatchIsAfterEachOfItsRecords)
+TEST(KafkaClientRecords, ThePositionAfterABatchIsAfterEachRecordThatIsReturned)
 {
     /// A batch with a valid checksum whose header ends at the offset 0, and whose record is at the offset 5.
     BatchRecord record;
@@ -460,19 +460,19 @@ TEST(KafkaClientRecords, ThePositionAfterABatchIsAfterEachOfItsRecords)
     EXPECT_EQ(offsetsOf(unordered), (std::vector<Int64>{17, 12}));
     EXPECT_EQ(unordered.next_offset, 18);
 
-    /// The same for the batches whose records are not returned: the marker of a transaction, and the
-    /// records of an aborted transaction.
+    /// The records that are not returned do not move the position, as in librdkafka, which did not read them:
+    /// the marker of a transaction, and the records of an aborted transaction.
     RecordBatch marker = makeControlBatch(0, 7, 1);
     marker.records[0].offset_delta = 5;
     const auto after_marker = assembleFetchedRecords(encodeBatches({marker}), 0, true, {});
     EXPECT_TRUE(after_marker.records.empty());
-    EXPECT_EQ(after_marker.next_offset, 6);
+    EXPECT_EQ(after_marker.next_offset, 1);
 
     RecordBatch aborted = makeTransactionalBatch(0, 7, true, 1);
     aborted.records[0].offset_delta = 5;
     const auto after_aborted = assembleFetchedRecords(encodeBatches({aborted}), 0, true, {{.producer_id = 7, .first_offset = 0}});
     EXPECT_TRUE(after_aborted.records.empty());
-    EXPECT_EQ(after_aborted.next_offset, 6);
+    EXPECT_EQ(after_aborted.next_offset, 1);
 }
 
 TEST(KafkaClientRecords, ThePositionAfterACompactedBatchIsTheOneOfItsHeader)
