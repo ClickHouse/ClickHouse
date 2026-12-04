@@ -3287,6 +3287,12 @@ static StorageInMemoryMetadata metadataWithTargetSortingKey(
     return result;
 }
 
+static bool modeSupportsPatchParts(MergeTreeData::MergingParams::Mode mode)
+{
+    using Params = MergeTreeData::MergingParams;
+    return mode != Params::Summing && mode != Params::Aggregating && mode != Params::Graphite;
+}
+
 void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const StorageInMemoryMetadata & new_metadata, ContextPtr local_context)
 {
     const auto * engine_func = new_engine_ast->as<ASTFunction>();
@@ -3307,6 +3313,18 @@ void MergeTreeData::applyEngineModification(const ASTPtr & new_engine_ast, const
     /// MergingParams::check has no Graphite branch; the rollup algorithm needs these columns at merge time.
     if (new_params.mode == MergingParams::Graphite)
         checkGraphiteSchema(new_params.graphite_params, metadata_for_engine);
+
+    /// Without patch part support the target engine skips the guards that keep unapplied patches
+    /// applicable, for example on `DETACH PARTITION`.
+    if (!modeSupportsPatchParts(new_params.mode))
+    {
+        std::map<String, DataPartsVector> parts_by_partition;
+        for (const auto & part : getDataPartsVectorForInternalUsage())
+            parts_by_partition[part->info.getPartitionId()].push_back(part);
+
+        for (const auto & [partition_id, partition_parts] : parts_by_partition)
+            assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(partition_id), "MODIFY ENGINE = " + engine_func->name);
+    }
 
     LOG_INFO(log, "MODIFY ENGINE: merge semantics will change from {} to {} on next table load",
         merging_params.getModeName().empty() ? "MergeTree" : merging_params.getModeName(),
@@ -16370,7 +16388,7 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are supported only for tables with custom partitioning"));
 
-    if (merging_params.mode == MergingParams::Summing || merging_params.mode == MergingParams::Aggregating || merging_params.mode == MergingParams::Graphite)
+    if (!modeSupportsPatchParts(merging_params.mode))
         return std::unexpected(PreformattedMessage::create(
             "Lightweight updates are not supported for tables with {}MergeTree engine", merging_params.getModeName()));
 

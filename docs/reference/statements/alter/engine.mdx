@@ -48,6 +48,8 @@ Because existing data is not rewritten, some targets that `CREATE TABLE` accepts
 - `VersionedCollapsingMergeTree` when the version column is not already part of the sorting key, because the reload would append it to the key and existing parts are sorted by the narrower one.
 - Tables created with the old positional `MergeTree(date, [sample], key, granularity)` syntax, whose keys are engine arguments rather than separate clauses.
 
+`SummingMergeTree`, `AggregatingMergeTree` and `GraphiteMergeTree` do not support lightweight updates. So `MODIFY ENGINE` to one of them is refused while the table has patch parts that are not applied yet. Apply them first, for example with `ALTER TABLE ... APPLY PATCHES`.
+
 <Note>
 This feature is experimental. Enable it with the `allow_experimental_alter_modify_engine` [session setting](/reference/settings/session-settings/allow-experimental).
 
