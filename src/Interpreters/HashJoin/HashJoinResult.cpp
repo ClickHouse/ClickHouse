@@ -1,6 +1,7 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/memcpySmall.h>
 #include <base/sanitizer_defs.h>
@@ -402,6 +403,7 @@ HashJoinResult::HashJoinResult(
 HashJoinResult::~HashJoinResult() = default;
 
 /// The bytes of the column's rows if materialized, at most its nested column, which every chunk cut from the block shares.
+/// Only `String` and `LowCardinality` rows are summed: for other types `byteSizeAt` can walk the elements of the row.
 static size_t getReplicatedColumnBytes(const ColumnReplicated & column)
 {
     const auto & nested = column.getNestedColumn();
@@ -411,6 +413,11 @@ static size_t getReplicatedColumnBytes(const ColumnReplicated & column)
         return nested_bytes;
     if (nested->valuesHaveFixedSize())
         return std::min(nested_bytes, nested->sizeOfValueIfFixed() * rows);
+
+    const auto * nullable = checkAndGetColumn<ColumnNullable>(nested.get());
+    const IColumn & values = nullable ? nullable->getNestedColumn() : *nested;
+    if (!values.lowCardinality() && !checkAndGetColumn<ColumnString>(&values))
+        return nested_bytes;
 
     size_t bytes = 0;
     for (size_t row = 0; row < rows && bytes < nested_bytes; ++row)
