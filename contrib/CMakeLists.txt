@@ -12,9 +12,7 @@ if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
     # `unsigned-integer-overflow` is not a part of the `undefined` group and has to be listed
     # separately. Header-only third-party code, which is compiled as a part of our own translation
     # units and therefore is not affected by these options, is excluded in `tests/ubsan_ignorelist.txt`.
-    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler reads `-fno-sanitize=undefined`
-    # as `-f no-sanitize=undefined`, an output format, and fails with `unrecognised output format`.
+    # Only C/C++ (and GNU-style ASM handled by clang) understand these; scope them away from other languages.
     add_compile_options(
         $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=undefined>
         $<$<COMPILE_LANGUAGE:C,CXX,ASM>:-fno-sanitize=unsigned-integer-overflow>)
@@ -163,6 +161,7 @@ elseif (ENABLE_RUST)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
     add_contrib (wasmtime-cmake)
+    add_contrib (dwarf-cmake)
 endif()
 
 if (ENABLE_FUZZING)
@@ -174,7 +173,6 @@ add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
 add_contrib (h3-cmake h3)
-add_contrib (mariadb-connector-c-cmake mariadb-connector-c)
 add_contrib (libfiu-cmake libfiu)
 
 if (ENABLE_TESTS)
@@ -210,11 +208,11 @@ add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
 add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
-add_contrib (libgsasl-cmake libgsasl) # requires krb5
-add_contrib (librdkafka-cmake librdkafka) # requires: libgsasl
-add_contrib (isa-l-cmake isa-l)
-add_contrib (libhdfs3-cmake libhdfs3) # requires: google-protobuf, krb5, isa-l
-add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, libhdfs3
+add_contrib (librdkafka-cmake librdkafka)
+# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
+# besides `krb5` for Kerberos.
+option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
+add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
 add_contrib (cppkafka-cmake cppkafka)
 
 option(ENABLE_LIBPQXX "Enable PostgreSQL" ${ENABLE_LIBRARIES})
