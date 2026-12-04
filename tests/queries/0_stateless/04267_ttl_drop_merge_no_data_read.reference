@@ -20,3 +20,11 @@ TTLDropMerge	0	1
 -- Case 7: Rows TTL + GROUP BY TTL is not short-circuited
 TTLDropMerge	100	200
 100
+-- Case 8: Rows TTL + move TTL is short-circuited
+TTLDropMerge	0	0
+0
+['event_time + toIntervalHour(1)']	[0]	[0]
+-- Case 9: Rows TTL + recompression TTL is short-circuited
+TTLDropMerge	0	0
+0
+['event_time + toIntervalHour(1)']	[0]	[0]

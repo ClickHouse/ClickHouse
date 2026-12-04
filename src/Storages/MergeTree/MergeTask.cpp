@@ -926,17 +926,17 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// Skip creating the read pipeline to avoid opening source parts
     /// and allocating read/prefetch buffers.
     ///
-    /// We restrict this to tables that have only an unconditional rows TTL
-    /// (no column TTL, moves, recompression, GROUP BY, or WHERE-clause TTL).
-    /// When other TTL families are present, TTLTransform::finalize rebuilds
-    /// their maps from scratch, and replicating that logic here would be
-    /// fragile. hasOnlyRowsTTL already excludes WHERE-clause TTLs.
+    /// Move and recompression TTLs only record the bounds of the rows they see. Column, GROUP BY and WHERE-clause TTLs
+    /// do more than that, so such tables take the pipeline.
     ///
     /// A merge cancelled after selection has `need_remove_expired_values` cleared above and must
     /// not drop rows, so it falls through to the normal pipeline, which runs no TTL algorithm.
     const bool can_short_circuit_ttl_drop =
         global_ctx->future_part->merge_type == MergeType::TTLDrop
-        && global_ctx->metadata_snapshot->hasOnlyRowsTTL()
+        && global_ctx->metadata_snapshot->hasRowsTTL()
+        && !global_ctx->metadata_snapshot->hasAnyRowsWhereTTL()
+        && !global_ctx->metadata_snapshot->hasAnyGroupByTTL()
+        && !global_ctx->metadata_snapshot->hasAnyColumnTTL()
         && ctx->need_remove_expired_values
         && std::ranges::all_of(global_ctx->future_part->parts, [&](const auto & part) { return isRowsTTLExpired(*part, global_ctx->time_of_merge); });
 
@@ -1350,12 +1350,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
         global_ctx->ttl_drop_short_circuit = true;
 
-        /// Reset all ttl_infos and mark table TTL as finished, matching what
-        /// TTLTransform::finalize produces in the normal all_data_dropped path:
-        /// it clears the bounds with `data_part->ttl_infos.resetBounds()`, then
-        /// TTLDeleteAlgorithm::finalize sets table_ttl = {0, 0, finished}.
-        global_ctx->new_data_part->ttl_infos.resetBounds();
-        global_ctx->new_data_part->ttl_infos.table_ttl = {0, 0, true};
+        /// The TTL infos of the empty part are what `TTLTransform` writes when it drops every row.
+        TTLTransform(
+            global_ctx->context,
+            std::make_shared<const Block>(),
+            *global_ctx->data,
+            global_ctx->metadata_snapshot,
+            global_ctx->new_data_part,
+            /*expired_columns_=*/ {},
+            global_ctx->time_of_merge,
+            /*apply_ttl_=*/ true,
+            ctx->force_ttl)
+            .finalize();
 
         /// No rows means no projection data to merge or rebuild, and the bookkeeping that would
         /// have announced some was skipped above, so there is nothing to undo here.
