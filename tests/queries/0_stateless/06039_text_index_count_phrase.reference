@@ -55,6 +55,9 @@
 5000
 5000
 5000
+-- a part counted in slices of chunks by several streams
+10000
+10000
 -- lightweight deletes
 6666
 6666
@@ -63,6 +66,7 @@
 1
 6666
 6666
+6667
 6667
 6667
 6667

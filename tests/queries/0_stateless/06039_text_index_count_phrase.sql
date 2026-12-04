@@ -127,6 +127,10 @@ SELECT count() FROM tab WHERE hasPhrase(text, 'beta gamma') SETTINGS use_text_in
 SELECT count() FROM tab WHERE hasPhrase(text, 'beta gamma') SETTINGS use_text_index_postings_cache = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'beta gamma');
 
+SELECT '-- a part counted in slices of chunks by several streams';
+SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 8;
+SELECT count() FROM tab WHERE hasPhrase(text, 'go go') SETTINGS max_threads = 8;
+
 SELECT '-- lightweight deletes';
 DELETE FROM tab WHERE id % 3 = 0;
 DELETE FROM tab_ref WHERE id % 3 = 0;
@@ -151,6 +155,7 @@ SELECT count() FROM tab_none WHERE hasPhrase(text, 'alpha beta');
 SELECT count() FROM tab_none WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go');
 SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_none WHERE hasPhrase(text, 'go go') SETTINGS max_threads = 8;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'go go');
 
 SELECT '-- Nullable';

@@ -338,13 +338,15 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
         const auto & token_info = *phrase.unique_infos[u];
         if (!(token_info.header & PostingsSerialization::Flags::HasBlockIndex))
         {
-            auto docs = std::make_shared<PaddedPODArray<UInt32>>();
-            if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
+            auto read_postings = [&]
             {
-                docs->assign(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
-            }
-            else
-            {
+                auto docs = std::make_shared<PaddedPODArray<UInt32>>();
+                if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
+                {
+                    docs->assign(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
+                    return docs;
+                }
+
                 std::unique_ptr<MergeTreeReaderStream> local_stream;
                 MergeTreeReaderStream * stream = nullptr;
                 if (auto it = sources.postings_streams.find(token); it != sources.postings_streams.end())
@@ -357,6 +359,22 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
                     stream->seekToMark({token_info.offsets[segment_idx], 0});
                     sources.postings_serialization.deserializeToArray(*stream->getDataBuffer(), token_info, segment_idx, *docs);
                 }
+                return docs;
+            };
+
+            /// A list larger than a raw one is decoded once and shared through the postings cache, e.g. by the slices of a part.
+            PaddedPODArrayPtr docs;
+            if ((token_info.header & PostingsSerialization::Flags::RawPostings) || !sources.postings_cache)
+            {
+                docs = read_postings();
+            }
+            else
+            {
+                auto key = TextIndexPostingsCache::hash(
+                    sources.granule.getIndexIdForCaches(), token_info.offsets.front(), static_cast<UInt8>(TextIndexPostingsCacheKind::FlatList));
+                auto cell = sources.postings_cache->getOrSet(
+                    key, [&] { return std::make_shared<TextIndexPostingsCacheCell>(PaddedPODArrayPtr(read_postings())); });
+                docs = std::get<PaddedPODArrayPtr>(cell->value);
             }
             cursors.push_back(std::make_shared<PostingListCursor>(std::move(docs)));
         }
