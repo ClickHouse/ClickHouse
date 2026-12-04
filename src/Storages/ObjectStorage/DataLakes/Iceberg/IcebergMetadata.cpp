@@ -548,7 +548,7 @@ IcebergDataSnapshotPtr IcebergMetadata::createIcebergDataSnapshotFromSnapshotJSO
 
     /// A manifest list entry names one of the table's partition specs;
     /// format version 1 metadata without `partition-specs` has only the spec 0, its `partition-spec`.
-    std::unordered_set<Int32> spec_ids;
+    UnorderedSetWithMemoryTracking<Int32> spec_ids;
     if (partition_specs)
     {
         for (UInt32 i = 0; i < partition_specs->size(); ++i)
