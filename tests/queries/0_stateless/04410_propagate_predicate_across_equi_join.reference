@@ -46,6 +46,9 @@ asof stateful input hash	1
 asof stateful input full_sorting_merge	1
 inner stateful input	1
 asof stateful join condition	1
+asof side effect input	1	2
+asof side effect read filters and join	1	1	1
+asof side effect row policy	1
 asof stateful default	1
 asof stateful prewhere	1
 asof stateful row policy	1
