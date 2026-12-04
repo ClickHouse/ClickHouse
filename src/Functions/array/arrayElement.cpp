@@ -3264,6 +3264,12 @@ DataTypePtr FunctionArrayElement<mode>::getReturnTypeImpl(const DataTypes & argu
 
     if (const auto * map_type = checkAndGetDataType<DataTypeMap>(arguments[0].get()))
     {
+        /// The key of a lookup is compared with the keys of the map like `=` does, so the types of FixedString with different texts are an error.
+        if (hasIncomparableFixedStringRepresentations(map_type->getKeyType(), arguments[1]))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Cannot look up {} in a map with keys of type {} in function {}: FixedString types with different sizes or text representations are not comparable",
+                arguments[1]->getName(), map_type->getKeyType()->getName(), getName());
         auto value_type = recursiveRemoveLowCardinality(map_type->getValueType());
         return (is_null_mode || arguments[1]->isNullable()) && value_type->canBeInsideNullable() ? makeNullable(value_type) : value_type;
     }

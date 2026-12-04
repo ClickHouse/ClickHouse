@@ -1072,6 +1072,13 @@ namespace
                     "Second argument of function {}, must be array of source values to transform from",
                     getName());
 
+            /// The values are matched like `=` does, so the types of FixedString with different texts are an error.
+            if (hasIncomparableFixedStringRepresentations(type_x, type_arr_from->getNestedType()))
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Cannot transform {} with source values of type {} in function {}: FixedString types with different sizes or text representations are not comparable",
+                    type_x->getName(), type_arr_from->getNestedType()->getName(), getName());
+
             const DataTypeArray * type_arr_to = checkAndGetDataType<DataTypeArray>(arguments[2].type.get());
 
             if (!type_arr_to)

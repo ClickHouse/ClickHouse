@@ -327,6 +327,13 @@ void removeAliasesRecursive(QueryTreeNodePtr & node);
 /// text; valid only where the literal's declared type is re-applied to it.
 Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, const DataTypePtr & data_type, bool date_time_as_numbers);
 
+class ConstantNode;
+
+/// The value of a constant as a parameter of a function, as in `f(parameter)(arguments)`. A `Field` does not keep the type of the value,
+/// and a function reads a `String` parameter as the text of the value. So a value of a type that holds a `FixedString(N, 'representation')`
+/// is given as its text, and not as its bytes, which the function would decode a second time.
+Field getConstantAsFunctionParameter(const ConstantNode & constant_node);
+
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
 /// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its

@@ -1,6 +1,7 @@
 #include <Planner/PlannerAggregation.h>
 
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/FunctionNode.h>
 
 #include <Core/ServerSettings.h>
@@ -76,7 +77,7 @@ AggregateDescriptions extractAggregateDescriptions(const QueryTreeNodes & aggreg
         for (const auto & parameter_node : parameters_nodes)
         {
             /// Function parameters constness validated during analysis stage
-            aggregate_description.parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+            aggregate_description.parameters.push_back(getConstantAsFunctionParameter(parameter_node->as<ConstantNode &>()));
         }
 
         const auto & arguments_nodes = aggregate_function_node_typed.getArguments().getNodes();

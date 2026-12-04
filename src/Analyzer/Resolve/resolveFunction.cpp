@@ -1721,7 +1721,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             parameter_node->formatASTForErrorMessage(),
             scope.scope_node->formatASTForErrorMessage());
 
-        parameters.push_back(constant_node->getValue());
+        parameters.push_back(getConstantAsFunctionParameter(*constant_node));
     }
 
     /** Early short-circuit optimization for ordinary builtin AND/OR functions. Perform this

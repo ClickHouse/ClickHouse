@@ -1796,6 +1796,13 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
     return getFieldFromColumnForASTLiteralImpl(column, row, data_type, false, false, date_time_as_numbers);
 }
 
+Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
+{
+    if (!hasFixedStringWithTextRepresentation(*constant_node.getResultType()))
+        return constant_node.getValue();
+    return getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, constant_node.getResultType(), /* date_time_as_numbers = */ false);
+}
+
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:
 /// a static `Decimal`/`DateTime64`/`Time64` anywhere (all scaled decimals), a `Variant` anywhere (a literal
 /// does not keep the active member type), a `Dynamic` whose value's type is not visible in the type, or a

@@ -487,3 +487,22 @@ SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SEL
 SELECT if(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', 'zz']) AS s); -- { serverError INCORRECT_DATA }
 SELECT multiIf(s = '6162', CAST('6162' AS FixedString(2, 'Hex')), s = '6364', CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM (SELECT arrayJoin(['6162', '6364', 'zz']) AS s); -- { serverError INCORRECT_DATA }
 SELECT multiIf(c, CAST('6162' AS FixedString(2, 'Hex')), c2, CAST('6161' AS FixedString(2, 'Hex')), lower(s)) FROM VALUES('c Nullable(UInt8), c2 UInt8, s String', (1, 0, 'x'), (NULL, 1, 'y'), (NULL, 0, '6364'), (0, 0, '6465'));
+
+SELECT '-- A typed identifier as a parameter of an aggregate function';
+SELECT groupArrayInsertAt(CAST('AKb' AS FixedString(2, 'Base58')), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+SELECT groupArrayInsertAt('AKb', 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+
+SELECT '-- The values table function with a nested String';
+SELECT * FROM values('v Array(String)', [CAST('6162' AS FixedString(2, 'Hex'))]);
+SELECT * FROM values('v Tuple(String, UInt8)', (CAST('6162' AS FixedString(2, 'Hex')), 1));
+SELECT CAST([CAST('6162' AS FixedString(2, 'Hex'))] AS Array(String));
+
+SELECT '-- A JOIN keeps the trailing zero byte of an invalid text';
+SELECT count() FROM (SELECT CAST('6162' AS FixedString(2, 'Hex')) AS k) AS a INNER JOIN (SELECT '6162\0' AS k) AS b ON a.k = b.k; -- { serverError INCORRECT_DATA }
+SELECT CAST('6162' AS FixedString(2, 'Hex')) = '6162\0'; -- { serverError INCORRECT_DATA }
+SELECT count() FROM (SELECT CAST('6162' AS FixedString(2, 'Hex')) AS k) AS a INNER JOIN (SELECT '6162' AS k) AS b ON a.k = b.k;
+
+SELECT '-- Map and transform reject FixedString types with different representations';
+WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2, 'Hex')) AS b SELECT map(a, 7)[b]; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2, 'Hex')) AS b SELECT transform(a, [b], [1], 0); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a SELECT map(a, 7)[a], transform(a, [a], [1], 0), map(a, 7)['AKb'], transform('AKb', [a], [1], 0);

@@ -617,7 +617,8 @@ namespace
 /// The type of nested values of `from_type_hint` to pass to the conversion of nested values to `nested_type`, or nullptr.
 const IDataType * getNestedTypeHint(const IDataType * from_type_hint, const IDataType & nested_type, auto && get_nested_hint)
 {
-    if (!from_type_hint || !hasFixedStringWithTextRepresentation(nested_type))
+    /// Needed when the source or the target holds one: the bytes of the source are encoded to a `String`, and a `String` is decoded to the target.
+    if (!from_type_hint || !(hasFixedStringWithTextRepresentation(nested_type) || hasFixedStringWithTextRepresentation(*from_type_hint)))
         return nullptr;
     const auto hint = removeLowCardinalityAndNullable(from_type_hint->getPtr());
     return get_nested_hint(*hint);

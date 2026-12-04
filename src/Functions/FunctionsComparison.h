@@ -117,8 +117,10 @@ static bool hasAlignedStringVsFixedStringElement(const DataTypePtr & type, const
 {
     const auto own = removeLowCardinalityAndNullable(type);
     const auto other = removeLowCardinalityAndNullable(other_type);
+    /// A `String` that faces a `FixedString(N, 'representation')` is a text that is parsed, and it has no zero padding to align:
+    /// the trailing zero byte of an invalid text must stay, so that the parse reports it.
     if (isString(own) && isFixedString(other))
-        return true;
+        return !assert_cast<const DataTypeFixedString &>(*other).hasCustomTextRepresentation();
 
     const auto * own_tuple = checkAndGetDataType<DataTypeTuple>(own.get());
     const auto * other_tuple = checkAndGetDataType<DataTypeTuple>(other.get());
@@ -1028,6 +1030,50 @@ inline bool isStringFacingTextRepresentation(const DataTypePtr & left_type, cons
     if (left_map && right_map)
         return isStringFacingTextRepresentation(left_map->getKeyType(), right_map->getKeyType())
             || isStringFacingTextRepresentation(left_map->getValueType(), right_map->getValueType());
+
+    return false;
+}
+
+/// Whether `FixedString` types at the same position of two types, also nested in an `Array`, a `Tuple` or a `Map`, cannot be compared:
+/// one has a text representation, and the other has another size or another text representation. Their bytes mean different texts.
+inline bool hasIncomparableFixedStringRepresentations(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
+    const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
+
+    const auto * left_fixed_string = typeid_cast<const DataTypeFixedString *>(left.get());
+    const auto * right_fixed_string = typeid_cast<const DataTypeFixedString *>(right.get());
+    if (left_fixed_string && right_fixed_string)
+    {
+        const bool left_has_representation = left_fixed_string->hasCustomTextRepresentation();
+        const bool right_has_representation = right_fixed_string->hasCustomTextRepresentation();
+        if (!left_has_representation && !right_has_representation)
+            return false;
+        return left_fixed_string->getN() != right_fixed_string->getN()
+            || (left_has_representation && right_has_representation
+                && left_fixed_string->getTextRepresentation() != right_fixed_string->getTextRepresentation());
+    }
+
+    const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
+    const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
+    if (left_array && right_array)
+        return hasIncomparableFixedStringRepresentations(left_array->getNestedType(), right_array->getNestedType());
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
+    if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (hasIncomparableFixedStringRepresentations(left_tuple->getElements()[i], right_tuple->getElements()[i]))
+                return true;
+        return false;
+    }
+
+    const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
+    const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
+    if (left_map && right_map)
+        return hasIncomparableFixedStringRepresentations(left_map->getKeyType(), right_map->getKeyType())
+            || hasIncomparableFixedStringRepresentations(left_map->getValueType(), right_map->getValueType());
 
     return false;
 }
