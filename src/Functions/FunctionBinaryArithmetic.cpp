@@ -248,6 +248,35 @@ Converter getConverter(TypeIndex from, TypeIndex result)
 #undef FOR_INTEGER_TYPES
 #undef FOR_DECIMAL_TYPES
 
+/// For an operation that has no loop for a constant argument (see `NumericKernels`): repeats the constant
+/// in a buffer and gives it as a column to the loop over two columns, block by block. The loop calculates
+/// every row from the same two values as a loop for a constant would.
+void runLoopWithConstant(
+    NumericKernels::Loop loop, bool constant_is_left,
+    const char * constant, size_t constant_size, const char * column, size_t column_size, char * result, size_t result_size,
+    size_t size, const NullMap * right_nullmap)
+{
+    /// The buffer of a block stays in the L1 cache. The loop takes the null map of the divisor
+    /// for all the rows at once, so with a null map there is one block.
+    static constexpr size_t max_block_rows = 256;
+    const size_t block_rows = right_nullmap ? size : std::min(size, max_block_rows);
+
+    PaddedPODArray<char> repeated(block_rows * constant_size);
+    for (size_t i = 0; i < block_rows; ++i)
+        memcpy(repeated.data() + i * constant_size, constant, constant_size);
+
+    for (size_t offset = 0; offset < size; offset += block_rows)
+    {
+        const size_t rows = std::min(block_rows, size - offset);
+        const char * column_block = column + offset * column_size;
+
+        if (constant_is_left)
+            loop(repeated.data(), column_block, result + offset * result_size, rows, right_nullmap);
+        else
+            loop(column_block, repeated.data(), result + offset * result_size, rows, right_nullmap);
+    }
+}
+
 }
 
 ColumnPtr executeNumericKernels(
@@ -293,9 +322,29 @@ ColumnPtr executeNumericKernels(
     MutableColumnPtr result = createVector(kernels.result, size, result_data);
 
     if (left_const)
-        kernels.constant_vector(left_data, right_data, result_data, size, right_nullmap);
+    {
+        if (kernels.constant_vector)
+            kernels.constant_vector(left_data, right_data, result_data, size, right_nullmap);
+        else
+            runLoopWithConstant(
+                kernels.vector_vector, true,
+                left_data, left_const->getDataColumn().sizeOfValueIfFixed(), right_data, right.sizeOfValueIfFixed(),
+                result_data, result->sizeOfValueIfFixed(), size, right_nullmap);
+    }
     else if (right_const)
-        kernels.vector_constant(left_data, right_data, result_data, size, right_nullmap);
+    {
+        if (kernels.vector_constant)
+            kernels.vector_constant(left_data, right_data, result_data, size, right_nullmap);
+        else if (!(right_nullmap && (*right_nullmap)[0]))
+        {
+            /// The null map of a constant divisor has one value. If the divisor is NULL, there is nothing to calculate,
+            /// as in the loop for a constant; otherwise the loop over two columns must not get the null map.
+            runLoopWithConstant(
+                kernels.vector_vector, false,
+                right_data, right_const->getDataColumn().sizeOfValueIfFixed(), left_data, left.sizeOfValueIfFixed(),
+                result_data, result->sizeOfValueIfFixed(), size, nullptr);
+        }
+    }
     else
         kernels.vector_vector(left_data, right_data, result_data, size, right_nullmap);
 
@@ -484,6 +533,18 @@ ColumnPtr executeDecimalKernels(
 
     return result;
 }
+
+#if USE_EMBEDDED_COMPILER
+llvm::Value * compileBinaryOperation(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type,
+    CompileBinaryOperation compile_operation, bool is_signed)
+{
+    auto & b = static_cast<llvm::IRBuilder<> &>(builder);
+    auto * lval = nativeCast(b, arguments[0], result_type);
+    auto * rval = nativeCast(b, arguments[1], result_type);
+    return compile_operation(b, lval, rval, is_signed);
+}
+#endif
 
 }
 
