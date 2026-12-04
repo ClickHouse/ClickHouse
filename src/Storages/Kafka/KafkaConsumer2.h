@@ -117,6 +117,11 @@ public:
     void createConsumer(Configuration configuration);
     bool hasConsumer() const { return client != nullptr; }
 
+    /// Makes a call that waits for a broker look at the flag that stops the consumer (`stopped_` of the
+    /// constructor) at once, see `Kafka::Net::InterruptionScope`. Called after the flag is set, from another
+    /// thread: it can be called simultaneously with everything but `createConsumer`.
+    void notifyStopped() const;
+
     auto pollTimeout() const { return poll_timeout; }
 
     inline bool hasMorePolledMessages() const { return (stalled_status == StalledStatus::NOT_STALLED) && (current != messages.end()); }

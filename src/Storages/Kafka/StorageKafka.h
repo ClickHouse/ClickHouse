@@ -181,6 +181,8 @@ private:
 
     void cleanConsumersByTTL();
     void cleanConsumers();
+    /// Makes the consumers that wait for a broker look at the flags of the table, see `Kafka::Net::InterruptionScope`.
+    void notifyConsumers();
     /// Makes the detached consumers leave the consumer group. Must be called without `mutex`.
     void closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close);
 };

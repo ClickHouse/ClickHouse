@@ -2,6 +2,7 @@
 
 #include <IO/ReadBufferFromMemory.h>
 #include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Types.h>
 #include <fmt/ranges.h>
@@ -186,6 +187,12 @@ Int64 KafkaConsumer2::resetOffset(const Kafka::TopicPartition & tp)
     }
 }
 
+void KafkaConsumer2::notifyStopped() const
+{
+    if (client)
+        client->notify();
+}
+
 KafkaConsumer2::Messages KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages)
 {
     const std::chrono::milliseconds timeout{poll_timeout};
@@ -245,11 +252,24 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
     Kafka::PartitionReader * reader = nullptr;
     try
     {
+        /// The requests for the offsets and the fetch wait for a broker longer than the timeout of the poll:
+        /// a fetch for as long as the broker may hold it and five seconds more, the offsets for ten seconds.
+        /// When the consumer is being stopped they end at once: the one that stops the table (also to move it
+        /// to another session of Keeper) waits for this thread, see `StorageKafka2::partialShutdown`.
+        const Kafka::Net::InterruptionScope interruption(stopped);
         reader = &readerFor(topic_partition);
         new_messages = pollReader(*reader, messages_to_pull);
     }
     catch (const Kafka::Exception & e)
     {
+        if (e.getKind() == Kafka::ErrorKind::Wakeup)
+        {
+            /// Not an error of the consumer: it is being stopped.
+            LOG_TRACE(log, "The poll of topic-partition [{}:{}] was interrupted: {}", topic_partition.topic, topic_partition.partition_id, e.message());
+            resetIfStopped();
+            return nullptr;
+        }
+
         /// Fetch errors are transient from the engine's point of view (stale
         /// leaders and lost connections are retried inside the client already):
         /// report them and stall; the next cycle retries. This mirrors the old
@@ -370,6 +390,8 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
     {
         try
         {
+            /// A part of the reading, as the poll itself: see `consume`.
+            const Kafka::Net::InterruptionScope interruption(stopped);
             const auto metadata = client->getMetadata({topic}, GET_KAFKA_METADATA_TIMEOUT);
             for (const auto & topic_metadata : metadata.topics)
             {
@@ -391,6 +413,13 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
                 if (unknown_topics.insert(topic).second)
                     LOG_WARNING(log, "Topic {} has no partitions to read: {}", topic, e.message());
                 continue;
+            }
+
+            /// Not an error: the consumer is being stopped.
+            if (e.getKind() == Kafka::ErrorKind::Wakeup)
+            {
+                topic_partition_offsets.clear();
+                break;
             }
 
             if (isTransient(e))

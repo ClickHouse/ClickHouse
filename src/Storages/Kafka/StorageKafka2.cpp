@@ -242,6 +242,15 @@ void StorageKafka2::partialShutdown()
         task->stream_cancelled = true;
     }
 
+    /// A stream can be waiting for a broker inside a fetch or a request for the offsets, longer than the
+    /// timeout of a poll. It ends the wait when it sees the flag, see `KafkaConsumer2::consume`.
+    {
+        std::lock_guard lock(consumers_mutex);
+        for (const auto & consumer : consumers)
+            if (consumer)
+                consumer->notifyStopped();
+    }
+
     LOG_TRACE(log, "Waiting for cleanup");
     for (auto & task : tasks)
     {

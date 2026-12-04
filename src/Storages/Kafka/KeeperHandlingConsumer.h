@@ -139,6 +139,8 @@ public:
 
     /// Can be called simultaneously with most of the functions, see the class comment for details.
     StorageKafkaUtils::ConsumerStatistics getStat() const;
+    /// The same. Makes a poll that waits for a broker look at the flag that stops the consumer.
+    void notifyStopped() const { kafka_consumer->notifyStopped(); }
     IKafkaExceptionInfoSinkPtr getExceptionInfoSink() const;
 private:
     using TopicPartition = KafkaConsumer2::TopicPartition;

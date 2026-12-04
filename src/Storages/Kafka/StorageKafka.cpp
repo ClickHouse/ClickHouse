@@ -349,6 +349,11 @@ void StorageKafka::shutdown(bool)
     shutdown_called = true;
     cleanup_cv.notify_one();
 
+    /// A stream can be inside a poll that waits for a broker, for as long as the timeouts of the client
+    /// allow (a broker that takes connections and does not answer is waited for much longer than the timeout
+    /// of the poll). It ends the poll when it sees the flag, see `KafkaConsumer::doPoll`.
+    notifyConsumers();
+
     {
         LOG_TRACE(log, "Waiting for consumers cleanup thread");
         Stopwatch watch;
@@ -437,6 +442,14 @@ void StorageKafka::cleanConsumers()
         std::unique_lock lock(mutex);
         consumers.clear();
     }
+}
+
+void StorageKafka::notifyConsumers()
+{
+    std::lock_guard lock(mutex);
+    for (const auto & consumer : consumers)
+        if (const auto group_consumer = consumer->getGroupConsumer())
+            group_consumer->notify();
 }
 
 void StorageKafka::closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close)

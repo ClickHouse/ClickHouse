@@ -7,6 +7,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/Kafka/Clients/Error.h>
+#include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <base/defines.h>
 #include <boost/algorithm/string/join.hpp>
@@ -493,10 +494,27 @@ void KafkaConsumer::doPoll()
         Messages new_messages;
         try
         {
+            /// A poll is many exchanges with the brokers (the connections, the metadata, the join of the group,
+            /// the offsets, the fetches), and each of them waits for its broker as long as the timeouts of the
+            /// client allow, which is much longer than the timeout of the poll when a broker takes connections
+            /// and does not answer. When the table is being stopped, all of them end at once: the one that
+            /// stops the table waits for this thread, see `StorageKafka::shutdown`.
+            /// It is only for the poll: a commit of the offsets of a block that is already written is not
+            /// interrupted.
+            const Kafka::Net::InterruptionScope interruption(stopped);
             new_messages = consumer->poll(std::chrono::milliseconds(actual_poll_timeout_ms), batch_size);
         }
         catch (const Kafka::Exception & e)
         {
+            if (e.getKind() == Kafka::ErrorKind::Wakeup)
+            {
+                /// Not an error of the consumer: the table is being stopped.
+                LOG_TRACE(log, "The poll was interrupted: {}", e.message());
+                last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
+                resetIfStopped();
+                return;
+            }
+
             ProfileEvents::increment(ProfileEvents::KafkaConsumerErrors);
             setExceptionInfo(e.message(), /* with_stacktrace = */ true);
             last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
