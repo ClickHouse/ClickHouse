@@ -216,7 +216,9 @@ struct Reader
         /// column) each contribute their own KeyCondition here; a page must pass all of them.
         VectorWithMemoryTracking<ColumnIndexCondition> column_index_conditions;
         size_t first_step_to_calculate = 0;
-        bool only_for_prewhere = false; // can remove this column after applying prewhere
+        /// The column is after `sample_block`, so it is read only for the row-level filter and PREWHERE,
+        /// and removed after them.
+        bool only_for_prewhere = false;
         /// Only the last prewhere step reads this column; read dictionary-encoded pages as a
         /// `ColumnReplicated` of dictionary values, so that functions applied to it run once per value.
         bool decode_dictionary_as_replicated = false;
@@ -373,9 +375,6 @@ struct Reader
         /// The output column this primitive column belongs to is served from the columns cache in
         /// this row group, so its data is neither prefetched nor decoded.
         bool served_from_cache = false;
-        /// The column is read only for the filter, and the filter is not run in this row group
-        /// (see `RowGroup::filter_passes_all_rows`), so its data is neither prefetched nor decoded.
-        bool skipped_with_filter = false;
         /// The column is written to the columns cache, which makes the row group read in whole chunks
         /// unless they would take too much memory, but the length of its strings is not in the metadata.
         /// So its dictionary is decoded in the `Dictionary` stage, before the row group is split into
@@ -524,7 +523,7 @@ struct Reader
 
         /// The min/max statistics of the column chunks of this row group prove that PREWHERE passes
         /// every row of it (see `filterPassesAllRows`). Its steps are not run here, and the columns
-        /// that only they read are not read (see `ColumnChunk::skipped_with_filter`).
+        /// that only they read are neither prefetched nor decoded (see `isSkippedWithFilter`).
         bool filter_passes_all_rows = false;
 
         /// Lazy materialization: set iff FormatFilterInfo::rows_to_read is set.
@@ -762,14 +761,20 @@ struct Reader
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
 
-    /// The condition of PREWHERE and the primitive columns it uses. Empty unless the statistics of a
-    /// row group can prove that PREWHERE passes all its rows (see `prepareFilterPassConditions`).
-    VectorWithMemoryTracking<std::shared_ptr<const KeyCondition>> filter_pass_conditions;
-    VectorWithMemoryTracking<size_t> filter_pass_columns;
-    void prepareFilterPassConditions();
+    /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that
+    /// PREWHERE passes all its rows (see `prepareFilterPassCondition`).
+    std::shared_ptr<const KeyCondition> filter_pass_condition;
+    void prepareFilterPassCondition();
     /// Whether no row of the row group can fail PREWHERE. `hyperrectangle` is
     /// the one that `getHyperrectangleForRowGroup` gave for this row group.
-    bool filterPassesAllRows(size_t row_group_idx, const Hyperrectangle & hyperrectangle) const;
+    bool filterPassesAllRows(const Hyperrectangle & hyperrectangle) const;
+    /// PREWHERE is not run in the row group, and only PREWHERE reads a column with `only_for_prewhere`, because there
+    /// is no row-level filter then (see `prepareFilterPassCondition`). So the data of the column is neither prefetched
+    /// nor decoded there.
+    bool isSkippedWithFilter(const RowGroup & row_group, size_t primitive_idx) const
+    {
+        return row_group.filter_passes_all_rows && primitive_columns[primitive_idx].only_for_prewhere;
+    }
 
     /// Deserialize bf header and determine which bf blocks to read.
     void processBloomFilterHeader(ColumnChunk & column, const PrimitiveColumnInfo & column_info);
