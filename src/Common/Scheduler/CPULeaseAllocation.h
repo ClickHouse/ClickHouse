@@ -200,10 +200,10 @@ private:
     /// Registers an additional leased thread and returns its thread_num
     size_t upscale();
 
-    /// Unregisters specified thread from leased set
-    /// If shutdown is true, ConcurrencyControlDownscales profile event is not incremented
-    /// (shutdown-induced termination is normal, not resource contention)
-    void downscale(size_t thread_num, bool shutdown = false);
+    /// Unregisters specified thread from leased set.
+    /// ConcurrencyControlDownscales counts only a thread stopped because its preemption wait timed out:
+    /// a thread stopped by shutdown, or releasing its lease when it is done, is not resource contention.
+    void downscale(size_t thread_num, bool preemption_timed_out);
 
     /// Preempted thread set management
     void setPreempted(size_t thread_num);
@@ -228,6 +228,7 @@ private:
 
     /// Resource request failed.
     void failed(const std::exception_ptr & ptr);
+    void failImpl(std::unique_lock<std::mutex> & lock, const std::exception_ptr & ptr);
 
     /// Grant a slot and enqueue another resource request if necessary.
     void grant();
@@ -318,10 +319,16 @@ private:
             --running_count;
             if (last_running == thread_num)
             {
-                while (last_running-- > 0)
+                /// Scan down for the next running thread, `npos` if there is none.
+                last_running = boost::dynamic_bitset<>::npos;
+                for (size_t next = thread_num; next > 0;)
                 {
-                    if (isRunning(last_running))
+                    --next;
+                    if (isRunning(next))
+                    {
+                        last_running = next;
                         break;
+                    }
                 }
             }
         }

@@ -136,10 +136,7 @@ private:
         HashMapWithSavedHash<std::string_view, size_t, DefaultHash<std::string_view>>>;
 
     template <typename Value>
-    using AttributeContainerType = std::conditional_t<
-        std::is_same_v<Value, Array> || std::is_same_v<Value, Map> || std::is_same_v<Value, Object>,
-        VectorWithMemoryTracking<Value>,
-        PaddedPODArray<Value>>;
+    using AttributeContainerType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeContainer<Value>, PaddedPODArray<Value>>;
 
     template <typename Value>
     using AttributeContainerShardsType = VectorWithMemoryTracking<AttributeContainerType<Value>>;
@@ -224,34 +221,46 @@ private:
         DefaultOrFilter default_or_filter,
         KeysProvider && keys_object) const;
 
+    /// The loops over the keys take the containers of the attribute, which the caller gets from `Attribute::containers`
+    /// by the type of the attribute. Then nothing in a loop depends on the type but the size of the value, so the loops
+    /// for the types with values of the same size (such as `Int32`, `UInt32` and `Decimal32`) are the same machine code,
+    /// and the linker keeps one copy of it (identical code folding). A check of the type inside the loop function
+    /// is enough to make every copy different. `NO_INLINE` keeps the loops out of the callers for the same reason.
+    /// The setters are passed by value and capture pointers by value, so that a loop keeps them in registers. If they
+    /// referred to the variables of the caller, the loop would read these variables from memory for every key, because
+    /// it writes through pointers to `char`, which may point to anything as far as the compiler knows.
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & containers,
         DictionaryKeysExtractor<dictionary_key_type> & keys_extractor,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         IColumn::Filter & default_mask) const;
 
     using KeyIndexToElementIndex = std::conditional_t<sharded, PaddedPODArray<std::pair<ssize_t, UInt8>>, PaddedPODArray<ssize_t>>;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
-    void getItemsImpl(
+    NO_INLINE void getItemsImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
-    void getItemsShortCircuitImpl(
+    NO_INLINE void getItemsShortCircuitImpl(
         const Attribute & attribute,
+        const AttributeContainerShardsType<AttributeType> & attribute_containers,
         const KeyIndexToElementIndex & key_index_to_element_index,
-        ValueSetter && set_value,
+        ValueSetter set_value,
         IColumn::Filter & default_mask [[maybe_unused]]) const;
 
     template <typename GetContainerFunc>
