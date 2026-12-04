@@ -12,8 +12,6 @@
 #include <Poco/Net/NetException.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Util/LayeredConfiguration.h>
-#include <Poco/Util/MapConfiguration.h>
-#include <Poco/Util/SystemConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
 #include <Poco/Config.h>
@@ -952,13 +950,6 @@ int Server::run()
 
 void Server::initialize(Poco::Util::Application & self)
 {
-    Poco::AutoPtr<Poco::Util::MapConfiguration> properties(new Poco::Util::MapConfiguration);
-    Poco::Util::AbstractConfiguration::Keys property_keys;
-    config().keys("application", property_keys);
-    for (const auto & key : property_keys)
-        properties->setString("application." + key, config().getRawString("application." + key));
-    application_properties = properties;
-
     ConfigProcessor::registerEmbeddedConfig("config.xml", std::string_view(reinterpret_cast<const char *>(resource_embedded_xml), std::size(resource_embedded_xml)));
     BaseDaemon::initialize(self);
     logger().information("starting up");
@@ -1949,8 +1940,8 @@ try
 
     Settings::checkNoSettingNamesAtTopLevel(config(), config_path);
     /// Validate the loaded XML config directly (not the layered config) so that command-line
-    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and Poco-internal
-    /// layers (`system`, `application`) are not mistaken for unknown top-level config keys.
+    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and the Poco-internal
+    /// layer (`application`) are not mistaken for unknown top-level config keys.
     /// The `skip_check_for_incorrect_settings` escape hatch is resolved from the layered `config()`,
     /// so it works when supplied from the command line as well as from the config file.
     ServerSettings::checkUnknownSettings(
@@ -2800,13 +2791,11 @@ try
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
             }
 
-            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it must have
-            /// the command line on top of the file and, like `config()`, resolve `${application.*}` and `${system.*}` references.
+            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it
+            /// must have the command line on top of the file.
             Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
             file_and_command_line->add(loaded_config, PRIO_DEFAULT);
             argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
-            file_and_command_line->add(application_properties, PRIO_APPLICATION, /* shared */ true);
-            file_and_command_line->add(new Poco::Util::SystemConfiguration, PRIO_SYSTEM, /* shared */ false);
             const ConfigurationPtr reload_config = file_and_command_line;
 
             /// Fail closed on a Prometheus constant label that collides with a label an endpoint writes

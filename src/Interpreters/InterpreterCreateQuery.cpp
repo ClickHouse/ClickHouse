@@ -1133,11 +1133,6 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
             name = literal->value.safeGet<String>();
         else
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source must be a string");
-
-        /// The source reads the name from the dictionary configuration, which expands `${...}` with other values of the
-        /// definition (`${dictionary.comment}`), so the authorized name would not be the one used.
-        if (name.contains("${"))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a named collection in a dictionary source cannot contain `${{`: {}", name);
         return name;
     }
     return {};
