@@ -190,8 +190,16 @@ void WriteTransaction::create(const DB::Names & partition_columns)
     }
     else
     {
-        /// delta-kernel exposes no partitioned write context via FFI (TODO(#2355)), so derive the
-        /// write schema directly; per-partition values are handled when committing.
+        /// Partitioned tables: the write schema is the table schema, and the partition values are
+        /// added at commit.
+        /// TODO: get a write context for each partition with `update_table_txn_get_partitioned_write_context`,
+        /// as for unpartitioned tables (https://github.com/delta-io/delta-kernel-rs/issues/2355).
+        /// Until then, request the write state: it does checks that the commit does not do. For example,
+        /// it refuses a table with column defaults, which this writer does not fill.
+        using KernelWriteState = DeltaLake::KernelPointerWrapper<::SharedWriteState, ::free_write_state>;
+        KernelWriteState write_state(DeltaLake::KernelUtils::unwrapResult(
+            ::update_table_txn_write_state(transaction.get(), engine.get()),
+            "update_table_txn_write_state"));
         write_schema = table_schema;
         write_timestamp_ntz_paths = table_timestamp_ntz_paths;
     }
