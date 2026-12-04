@@ -59,14 +59,9 @@ chmod +x llvm.sh
 sudo ./llvm.sh 23
 ```
 
-<Note>
-  `apt.llvm.org` 为 Ubuntu 24.04 (Noble) 及更高版本以及 Debian 12 (Bookworm) 及更高版本提供 Clang 23 软件包。
-  Ubuntu 22.04 (Jammy) 没有 Clang 23 代码仓库；在 Jammy 上，请改为运行 `sudo ./llvm.sh 21` 安装 Clang 21。
-</Note>
-
 对于其他 Linux 发行版，请确认是否可以安装 LLVM 的任一[预编译软件包](https://releases.llvm.org/download.html)。
 
-截至 2026 年 2 月，需要使用 Clang 21 或更高版本。
+需要使用 Clang 22 或更高版本。
 不支持 GCC 或其他编译器。
 
 <Tip>
