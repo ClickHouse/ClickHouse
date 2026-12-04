@@ -825,7 +825,7 @@ private:
         if (plan_fragment->getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
-                String(fragment_dummy_result_name), std::make_shared<DataTypeUInt8>(), Field(0));
+                String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
             auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
             plan_fragment->addStep(std::move(dummy_step));

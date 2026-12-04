@@ -99,7 +99,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, "v")});
 }
 
@@ -374,7 +374,7 @@ TEST(StreamingExchangeTransport, ColumnsWithASharedTypeAndStatesCrossTheSocket)
     constexpr size_t packets = 4;
     constexpr size_t rows_per_chunk = 100;
 
-    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr number_type = make_intrusive<DataTypeUInt64>();
     const DataTypePtr state_type = DataTypeFactory::instance().get("AggregateFunction(uniq, UInt64)");
     const auto & state_function = assert_cast<const DataTypeAggregateFunction &>(*state_type).getFunction();
     auto header = std::make_shared<const Block>(Block{
@@ -1412,7 +1412,7 @@ RuntimeFilterGeometry partialGeometry()
 Chunk makePartialChunk(size_t keys)
 {
     AdaptiveSetRuntimeFilter filter(
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         partialGeometry(),
         /*distinct_keys_hint_=*/ std::nullopt,
         /*distinct_keys_hint_matches_filter_key_=*/ false);
@@ -1503,7 +1503,7 @@ QueryPipeline makeMergeTaskPipeline(
     settings.parameter_lookup = std::make_shared<BucketParameter>("0");
     MergeRuntimeFiltersStep step(
         "filter",
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         partialGeometry(),
         child.exchange_id,
         {child.source_bucket},

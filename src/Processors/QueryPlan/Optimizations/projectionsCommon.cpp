@@ -719,7 +719,7 @@ void filterPartsAndCollectProjectionCandidates(
         }
 
         if (parent_part_offset_node == nullptr)
-            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
+            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
 
         prewhere_info->prewhere_actions.getOutputs().emplace_back(parent_part_offset_node);
         desc.read_infos.emplace_back(&projection, std::move(prewhere_info));

@@ -57,7 +57,7 @@ public:
              "UInt8/UInt16/UInt32/UInt64 (constant)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

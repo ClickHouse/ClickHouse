@@ -1109,7 +1109,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(nullable_type->getNestedType());
         if (!nullable_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeNullable>(std::move(widened_nested));
+            return make_intrusive<DataTypeNullable>(std::move(widened_nested));
 
         return type;
     }
@@ -1128,7 +1128,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         }
 
         if (widened_any)
-            return std::make_shared<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
+            return make_intrusive<DataTypeTuple>(std::move(widened_elements), tuple_type->getElementNames());
 
         return type;
     }
@@ -1137,7 +1137,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     {
         auto widened_nested = widenTemporalType(array_type->getNestedType());
         if (!array_type->getNestedType()->equals(*widened_nested))
-            return std::make_shared<DataTypeArray>(std::move(widened_nested));
+            return make_intrusive<DataTypeArray>(std::move(widened_nested));
 
         return type;
     }
@@ -1147,7 +1147,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
         auto widened_key = widenTemporalType(map_type->getKeyType());
         auto widened_value = widenTemporalType(map_type->getValueType());
         if (!map_type->getKeyType()->equals(*widened_key) || !map_type->getValueType()->equals(*widened_value))
-            return std::make_shared<DataTypeMap>(std::move(widened_key), std::move(widened_value));
+            return make_intrusive<DataTypeMap>(std::move(widened_key), std::move(widened_value));
 
         return type;
     }
@@ -1156,13 +1156,13 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     DataTypePtr widened;
     if (isDate(inner))
     {
-        widened = std::make_shared<DataTypeDate32>();
+        widened = make_intrusive<DataTypeDate32>();
     }
     else if (isDateTime(inner))
     {
         const auto & dt = typeid_cast<const DataTypeDateTime &>(*inner);
         const String & tz = dt.getTimeZone().getTimeZone();
-        widened = std::make_shared<DataTypeDateTime64>(0, tz);
+        widened = make_intrusive<DataTypeDateTime64>(0, tz);
     }
     else
     {
@@ -1170,7 +1170,7 @@ DataTypePtr widenTemporalType(const DataTypePtr & type)
     }
 
     if (isNullableOrLowCardinalityNullable(type))
-        widened = std::make_shared<DataTypeNullable>(widened);
+        widened = make_intrusive<DataTypeNullable>(widened);
 
     return widened;
 }

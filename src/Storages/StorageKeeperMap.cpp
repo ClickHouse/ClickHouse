@@ -735,9 +735,9 @@ private:
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral(String(version_column_name), std::make_shared<DataTypeInt32>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral(String(version_column_name), make_intrusive<DataTypeInt32>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -868,7 +868,7 @@ void StorageKeeperMap::readImpl(
 
     if (with_version_column)
         sample_block.insert({DataTypeInt32{}.createColumn(),
-                    std::make_shared<DataTypeInt32>(), std::string{version_column_name}});
+                    make_intrusive<DataTypeInt32>(), std::string{version_column_name}});
 
     auto reading = std::make_unique<ReadFromKeeperMap>(
         column_names, query_info, storage_snapshot, context_, std::make_shared<const Block>(std::move(sample_block)), *this, max_block_size, num_streams, with_version_column);

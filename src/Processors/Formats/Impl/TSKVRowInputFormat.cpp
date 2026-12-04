@@ -292,7 +292,7 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
 
             auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Escaped);
             if (had_escape && type && isNumber(removeNullable(recursiveRemoveLowCardinality(type))))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
 
             names_and_types.emplace_back(std::move(name), std::move(type));
         }

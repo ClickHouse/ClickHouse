@@ -17,7 +17,7 @@ using namespace DB;
 TEST(DistinctSpillLayout, KeepsEmittedFlagConstantThroughSorting)
 {
     const auto input_header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k")});
 
     for (const bool preserve_input_order : {false, true})
     {
@@ -77,12 +77,12 @@ TEST(DistinctSpillLayout, SuppressionContainsOnlyRetainedKeys)
     {
         for (const bool preserve_input_order : {false, true})
         {
-            DataTypePtr key_type = std::make_shared<DataTypeUInt64>();
+            DataTypePtr key_type = DB::make_intrusive<DataTypeUInt64>();
             if (generic)
-                key_type = std::make_shared<DataTypeArray>(key_type);
+                key_type = DB::make_intrusive<DataTypeArray>(key_type);
             const auto header = std::make_shared<const Block>(Block{
                 ColumnWithTypeAndName(key_type, "key"),
-                ColumnWithTypeAndName(std::make_shared<DataTypeFixedString>(payload_size), "payload")});
+                ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(payload_size), "payload")});
             auto columns = header->cloneEmptyColumns();
             for (const UInt64 key : {1, 2, 1})
             {
@@ -118,7 +118,7 @@ TEST(DistinctSpillLayout, SuppressionContainsOnlyRetainedKeys)
 TEST(DistinctSpillLayout, ServiceColumnsMatchActualAllocation)
 {
     const auto header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key")});
     for (const auto representation : {DistinctKeyRepresentation::Columns, DistinctKeyRepresentation::Hash128})
     {
         for (const bool ordered : {false, true})

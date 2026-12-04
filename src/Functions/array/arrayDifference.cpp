@@ -38,32 +38,32 @@ struct ArrayDifferenceImpl
         WhichDataType which(expression_return);
 
         if (which.isUInt8() || which.isInt8())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt16>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt16>());
 
         if (which.isUInt16() || which.isInt16() || which.isDate())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>());
 
         if (which.isUInt32() || which.isUInt64() || which.isInt32() || which.isInt64() || which.isDate32() || which.isDateTime())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
 
         if (which.isUInt128() || which.isInt128())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
 
         if (which.isUInt256() || which.isInt256())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
 
         if (which.isFloat32() || which.isFloat64())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
 
         if (which.isDecimal())
-            return std::make_shared<DataTypeArray>(expression_return);
+            return make_intrusive<DataTypeArray>(expression_return);
 
         if (which.isDateTime64())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             UInt32 precision = getDecimalPrecision(*expression_return);
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDecimal<Decimal64>>(precision, scale));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDecimal<Decimal64>>(precision, scale));
         }
 
         throw Exception(

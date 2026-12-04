@@ -58,11 +58,11 @@ IInterpreterUnionOrSelectQuery::IInterpreterUnionOrSelectQuery(
     if (options.shard_num)
         context->addSpecialScalar(
                 "_shard_num",
-                Block{{DataTypeUInt32().createColumnConst(1, *options.shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"}});
+                Block{{DataTypeUInt32().createColumnConst(1, *options.shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"}});
     if (options.shard_count)
         context->addSpecialScalar(
                 "_shard_count",
-                Block{{DataTypeUInt32().createColumnConst(1, *options.shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+                Block{{DataTypeUInt32().createColumnConst(1, *options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
 }
 
 QueryPipelineBuilder IInterpreterUnionOrSelectQuery::buildQueryPipeline()

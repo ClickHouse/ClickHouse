@@ -196,7 +196,7 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
 
         set_elements.emplace_back(set_element->convertToFullColumnIfConst());
 
-    return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
+    return {ColumnTuple::create(set_elements), make_intrusive<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
 bool hashMatchesFilter(const BloomFilterPtr& bloom_filter, UInt64 hash, size_t hash_functions)
@@ -800,7 +800,7 @@ bool MergeTreeIndexConditionBloomFilter::extractAtomFromTree(const RPNBuilderTre
     if (node.isFunction() && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
     {
         out = RPNElement();
-        return traverseTreeEquals("equals", node, std::make_shared<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
+        return traverseTreeEquals("equals", node, make_intrusive<DataTypeUInt8>(), Field(UInt64(1)), out, nullptr);
     }
 
     return false;
@@ -869,7 +869,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
     {
         auto arg = function.getArgumentAt(0);
         if (isString(removeNullable(removeLowCardinality(arg.getDAGNode()->result_type))))
-            return traverseTreeEquals("equals", arg, std::make_shared<DataTypeString>(), Field(String()), out, nullptr);
+            return traverseTreeEquals("equals", arg, make_intrusive<DataTypeString>(), Field(String()), out, nullptr);
     }
 
     if (arguments_size != 2)

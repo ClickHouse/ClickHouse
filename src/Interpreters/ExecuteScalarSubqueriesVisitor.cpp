@@ -282,7 +282,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             {
                 auto types = interpreter->getSampleBlock()->getDataTypes();
                 if (types.size() != 1)
-                    types = {std::make_shared<DataTypeTuple>(types)};
+                    types = {make_intrusive<DataTypeTuple>(types)};
 
                 auto & type = types[0];
                 if (!type->isNullable())
@@ -346,7 +346,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         {
             scalar.insert({
                 ColumnTuple::create(block.getColumns()),
-                std::make_shared<DataTypeTuple>(block.getDataTypes()),
+                make_intrusive<DataTypeTuple>(block.getDataTypes()),
                 "tuple"});
         }
     }

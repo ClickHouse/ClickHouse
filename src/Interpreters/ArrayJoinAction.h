@@ -17,7 +17,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class DataTypeArray;
 class ColumnArray;
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
 const ColumnArray * getArrayJoinColumnRawPtr(const ColumnPtr & column);
 
 /// If input array join column has map type, convert it to array type.

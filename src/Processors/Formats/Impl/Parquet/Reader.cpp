@@ -1205,7 +1205,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     {
         all_spatial_filters = extractSpatialFilters(*format_filter_info->filter_actions_dag, extended_sample_block);
 
-        auto float64 = std::make_shared<DataTypeFloat64>();
+        auto float64 = make_intrusive<DataTypeFloat64>();
         for (const auto & sf : all_spatial_filters)
         {
             auto geo_it = resolve_geo_meta(sf.geometry_column_name);

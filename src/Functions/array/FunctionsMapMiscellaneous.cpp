@@ -213,7 +213,7 @@ public:
                     "Expected Array(Tuple(key, value)) type, got {}", nested_type->getName());
 
             /// Recreate nested type with explicitly named tuple.
-            return Adapter::wrapType(std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{type_tuple->getElement(0), type_tuple->getElement(1)}, Names{"keys", "values"})));
+            return Adapter::wrapType(make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{type_tuple->getElement(0), type_tuple->getElement(1)}, Names{"keys", "values"})));
         }
         else
             return Adapter::wrapType(nested_type);
@@ -341,7 +341,7 @@ struct MapToNestedAdapter : public MapAdapterBase<MapToNestedAdapter<Name, retur
     static DataTypePtr wrapType(DataTypePtr type)
     {
         if constexpr (returns_map)
-            return std::make_shared<DataTypeMap>(std::move(type));
+            return make_intrusive<DataTypeMap>(std::move(type));
         return type;
     }
 
@@ -366,8 +366,8 @@ struct MapEntriesAdapter : public MapAdapterBase<MapEntriesAdapter<Name>, Name>
 
     static DataTypePtr extractNestedType(const DataTypeMap & type_map)
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(type_map.getKeyValueTypes(), Names{"key", "value"}));
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeTuple>(type_map.getKeyValueTypes(), Names{"key", "value"}));
     }
 
     static ColumnPtr extractNestedColumn(const ColumnMap & column_map)
@@ -421,7 +421,7 @@ struct MapToSubcolumnAdapter
     {
         const auto & array_type = assert_cast<const DataTypeArray &>(*type_map.getNestedType());
         const auto & tuple_type = assert_cast<const DataTypeTuple &>(*array_type.getNestedType());
-        return std::make_shared<DataTypeArray>(tuple_type.getElement(position));
+        return make_intrusive<DataTypeArray>(tuple_type.getElement(position));
     }
 
     static ColumnPtr extractNestedColumn(const ColumnMap & column_map)
@@ -549,9 +549,9 @@ struct MapLikeAdapter
             result_type = FunctionMapValueLike().getReturnTypeImpl(lambda_argument_types);
 
         DataTypes argument_types{key_type, value_type};
-        auto function_type = std::make_shared<DataTypeFunction>(argument_types, result_type);
+        auto function_type = make_intrusive<DataTypeFunction>(argument_types, result_type);
 
-        types = {function_type, std::make_shared<DataTypeMap>(key_type, value_type)};
+        types = {function_type, make_intrusive<DataTypeMap>(key_type, value_type)};
         MapToNestedAdapter<Name, returns_map>::extractNestedTypes(types);
     }
 
@@ -576,7 +576,7 @@ struct MapLikeAdapter
         auto result_type = function->getReturnTypeImpl(lambda_argument_types);
 
         DataTypes argument_types{map_type.getKeyType(), map_type.getValueType()};
-        auto function_type = std::make_shared<DataTypeFunction>(argument_types, result_type);
+        auto function_type = make_intrusive<DataTypeFunction>(argument_types, result_type);
 
         if (pattern_arg.column)
         {

@@ -785,7 +785,7 @@ private:
             if (state->enableLogging())
                 LOG_TEST(state->logger(), "List id: {}, type: {}", sibling_list_id, DataType::type_id);
 
-            state->addLiteral(sibling_list_id, value, std::make_shared<DataType>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DataType>());
         });
     }
 
@@ -834,19 +834,19 @@ private:
             if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
             {
                 value = DB::DecimalField<DB::Decimal32>(static_cast<Int32>(value_ls), scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal32>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal32>(precision, scale));
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal64>)
             {
                 value = DB::DecimalField<DB::Decimal64>(value_ls, scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal64>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal64>(precision, scale));
             }
             else if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
             {
                 const auto combined_value = static_cast<DB::Int128>(
                     (static_cast<DB::UInt128>(static_cast<UInt64>(value_ms)) << 64) | static_cast<DB::UInt128>(value_ls));
                 value = DB::DecimalField<DB::Decimal128>(combined_value, scale);
-                state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDecimal128>(precision, scale));
+                state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDecimal128>(precision, scale));
             }
 
             if (state->enableLogging())
@@ -863,7 +863,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Date", sibling_list_id);
 
             const ExtendedDayNum daynum{value};
-            state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeDate32>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeDate32>());
         });
     }
 
@@ -876,7 +876,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Timestamp", sibling_list_id);
 
             const auto datetime_value = DB::DecimalField<DB::Decimal64>(value, 6);
-            state->addLiteral(sibling_list_id, datetime_value, std::make_shared<DB::DataTypeDateTime64>(6));
+            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6));
         });
     }
 
@@ -889,7 +889,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: TimestampNtz", sibling_list_id);
 
             const auto datetime_value = DB::DecimalField<DB::Decimal64>(value, 6);
-            state->addLiteral(sibling_list_id, datetime_value, std::make_shared<DB::DataTypeDateTime64>(6));
+            state->addLiteral(sibling_list_id, datetime_value, DB::make_intrusive<DB::DataTypeDateTime64>(6));
         });
     }
 
@@ -903,7 +903,7 @@ private:
                 LOG_TEST(state->logger(), "List id: {}, type: Binary", sibling_list_id);
 
             std::string value(reinterpret_cast<const char *>(buffer), len);
-            state->addLiteral(sibling_list_id, value, std::make_shared<DB::DataTypeString>());
+            state->addLiteral(sibling_list_id, value, DB::make_intrusive<DB::DataTypeString>());
         });
     }
 
@@ -914,24 +914,24 @@ private:
         switch (type_tag)
         {
             case 0: return DB::DataTypeFactory::instance().get("Bool");  /// boolean (schema maps boolean -> Bool)
-            case 1: return std::make_shared<DB::DataTypeInt8>();         /// byte
-            case 2: return std::make_shared<DB::DataTypeInt16>();        /// short
-            case 3: return std::make_shared<DB::DataTypeInt32>();        /// integer
-            case 4: return std::make_shared<DB::DataTypeInt64>();        /// long
-            case 5: return std::make_shared<DB::DataTypeFloat32>();      /// float
-            case 6: return std::make_shared<DB::DataTypeFloat64>();      /// double
-            case 7: return std::make_shared<DB::DataTypeString>();       /// string
-            case 8: return std::make_shared<DB::DataTypeString>();       /// binary (schema maps binary -> String)
-            case 9: return std::make_shared<DB::DataTypeDate32>();       /// date
-            case 10: return std::make_shared<DB::DataTypeDateTime64>(6); /// timestamp
-            case 11: return std::make_shared<DB::DataTypeDateTime64>(6); /// timestamp_ntz
+            case 1: return DB::make_intrusive<DB::DataTypeInt8>();         /// byte
+            case 2: return DB::make_intrusive<DB::DataTypeInt16>();        /// short
+            case 3: return DB::make_intrusive<DB::DataTypeInt32>();        /// integer
+            case 4: return DB::make_intrusive<DB::DataTypeInt64>();        /// long
+            case 5: return DB::make_intrusive<DB::DataTypeFloat32>();      /// float
+            case 6: return DB::make_intrusive<DB::DataTypeFloat64>();      /// double
+            case 7: return DB::make_intrusive<DB::DataTypeString>();       /// string
+            case 8: return DB::make_intrusive<DB::DataTypeString>();       /// binary (schema maps binary -> String)
+            case 9: return DB::make_intrusive<DB::DataTypeDate32>();       /// date
+            case 10: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp
+            case 11: return DB::make_intrusive<DB::DataTypeDateTime64>(6); /// timestamp_ntz
             case 12:                                                     /// decimal
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal32>)
-                    return std::make_shared<DB::DataTypeDecimal32>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal32>(precision, scale);
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal64>)
-                    return std::make_shared<DB::DataTypeDecimal64>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal64>(precision, scale);
                 if (precision <= DB::DecimalUtils::max_precision<DB::Decimal128>)
-                    return std::make_shared<DB::DataTypeDecimal128>(precision, scale);
+                    return DB::make_intrusive<DB::DataTypeDecimal128>(precision, scale);
                 throw DB::Exception(
                     DB::ErrorCodes::NOT_IMPLEMENTED,
                     "Unsupported decimal precision {} for null literal", precision);
@@ -958,7 +958,7 @@ private:
             state->addLiteral(
                 sibling_list_id,
                 DB::Null(),
-                std::make_shared<DB::DataTypeNullable>(nullInnerTypeForTag(type_tag, precision, scale)));
+                DB::make_intrusive<DB::DataTypeNullable>(nullInnerTypeForTag(type_tag, precision, scale)));
         });
     }
 
@@ -974,7 +974,7 @@ private:
             state->addLiteral(
                 sibling_list_id,
                 std::move(values),
-                std::make_shared<DB::DataTypeArray>(types[0]));
+                DB::make_intrusive<DB::DataTypeArray>(types[0]));
         });
     }
 
@@ -994,7 +994,7 @@ private:
                     sibling_list_id, child_field_list_id, child_value_list_id);
 
             auto [values, types] = state->extractLiteralList<DB::Tuple>(child_value_list_id);
-            state->addLiteral(sibling_list_id, values, std::make_shared<DB::DataTypeTuple>(types));
+            state->addLiteral(sibling_list_id, values, DB::make_intrusive<DB::DataTypeTuple>(types));
         });
     }
 
@@ -1036,7 +1036,7 @@ private:
             {
                 map.emplace_back(DB::Tuple({keys[i], values[i]}));
             }
-            state->addLiteral(sibling_list_id, map, std::make_shared<DB::DataTypeMap>(key_types[0], value_types[0]));
+            state->addLiteral(sibling_list_id, map, DB::make_intrusive<DB::DataTypeMap>(key_types[0], value_types[0]));
         });
     }
 

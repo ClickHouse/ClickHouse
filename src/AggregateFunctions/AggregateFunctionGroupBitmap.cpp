@@ -36,7 +36,7 @@ public:
 
     [[nodiscard]] String getName() const override { return Data::name(); }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
@@ -82,7 +82,7 @@ public:
 
     [[nodiscard]] String getName() const override { return Policy::name; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<T>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<T>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 

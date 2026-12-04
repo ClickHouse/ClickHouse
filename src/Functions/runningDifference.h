@@ -226,7 +226,7 @@ public:
         DataTypePtr res;
         dispatchForSourceType(*removeNullable(arguments[0]), [&](auto field_type_tag)
         {
-            res = std::make_shared<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
+            res = make_intrusive<DataTypeNumber<DstFieldType<decltype(field_type_tag)>>>();
         });
 
         if (arguments[0]->isNullable())

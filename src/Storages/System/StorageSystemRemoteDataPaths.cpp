@@ -173,16 +173,16 @@ StorageSystemRemoteDataPaths::StorageSystemRemoteDataPaths(const StorageID & tab
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"disk_name", std::make_shared<DataTypeString>(), "Disk name."},
-        {"path", std::make_shared<DataTypeString>(), "Disk path."},
-        {"metadata_type", std::make_shared<DataTypeString>(), "Metadata storage type of the disk (e.g. `Local`, `PlainRewritable`)."},
-        {"cache_base_path", std::make_shared<DataTypeString>(), "Base directory of cache files."},
-        {"local_path", std::make_shared<DataTypeString>(), "Path of ClickHouse file, also used as metadata path."},
-        {"remote_path", std::make_shared<DataTypeString>(), "Blob path in object storage, with which ClickHouse file is associated with."},
-        {"size", std::make_shared<DataTypeUInt64>(), "Size of the file (compressed)."},
-        {"common_prefix_for_blobs", std::make_shared<DataTypeString>(), "Common prefix for blobs in object storage."},
-        {"cache_paths", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Cache files for corresponding blob."},
-        {"last_modified", std::make_shared<DataTypeDateTime>(), "Last modification time of the file's metadata. Zero for a metadata storage that records none."},
+        {"disk_name", make_intrusive<DataTypeString>(), "Disk name."},
+        {"path", make_intrusive<DataTypeString>(), "Disk path."},
+        {"metadata_type", make_intrusive<DataTypeString>(), "Metadata storage type of the disk (e.g. `Local`, `PlainRewritable`)."},
+        {"cache_base_path", make_intrusive<DataTypeString>(), "Base directory of cache files."},
+        {"local_path", make_intrusive<DataTypeString>(), "Path of ClickHouse file, also used as metadata path."},
+        {"remote_path", make_intrusive<DataTypeString>(), "Blob path in object storage, with which ClickHouse file is associated with."},
+        {"size", make_intrusive<DataTypeUInt64>(), "Size of the file (compressed)."},
+        {"common_prefix_for_blobs", make_intrusive<DataTypeString>(), "Common prefix for blobs in object storage."},
+        {"cache_paths", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Cache files for corresponding blob."},
+        {"last_modified", make_intrusive<DataTypeDateTime>(), "Last modification time of the file's metadata. Zero for a metadata storage that records none."},
     }));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
@@ -191,8 +191,8 @@ StorageSystemRemoteDataPaths::StorageSystemRemoteDataPaths(const StorageID & tab
 VirtualColumnsDescription StorageSystemRemoteDataPaths::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -239,7 +239,7 @@ void ReadFromSystemRemoteDataPaths::applyFilters(ActionDAGNodes added_filter_nod
     for (const auto & [disk_name, _] : disks)
         disk_name_column->insertData(disk_name.data(), disk_name.size());
 
-    Block block{ColumnWithTypeAndName(std::move(disk_name_column), std::make_shared<DataTypeString>(), "disk_name")};
+    Block block{ColumnWithTypeAndName(std::move(disk_name_column), make_intrusive<DataTypeString>(), "disk_name")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
 
     /// A predicate that says nothing about `disk_name` leaves every row in place.

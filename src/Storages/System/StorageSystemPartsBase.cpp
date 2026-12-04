@@ -303,7 +303,7 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
             database_column_mut->insert(database.first);
         }
         block_to_filter.insert(ColumnWithTypeAndName(
-            std::move(database_column_mut), std::make_shared<DataTypeString>(), database_column_name));
+            std::move(database_column_mut), make_intrusive<DataTypeString>(), database_column_name));
 
         /// Filter block_to_filter with column 'database'.
         if (filter_by_database)
@@ -390,10 +390,10 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
         }
     }
 
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), std::make_shared<DataTypeString>(), table_column_name));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(engine_column_mut), std::make_shared<DataTypeString>(), engine_column_name));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(active_column_mut), std::make_shared<DataTypeUInt8>(), active_column_name));
-    block_to_filter.insert(ColumnWithTypeAndName(std::move(storage_uuid_column_mut), std::make_shared<DataTypeUUID>(), storage_uuid_column_name));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(table_column_mut), make_intrusive<DataTypeString>(), table_column_name));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(engine_column_mut), make_intrusive<DataTypeString>(), engine_column_name));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(active_column_mut), make_intrusive<DataTypeUInt8>(), active_column_name));
+    block_to_filter.insert(ColumnWithTypeAndName(std::move(storage_uuid_column_mut), make_intrusive<DataTypeUUID>(), storage_uuid_column_name));
 
     if (rows)
     {
@@ -465,16 +465,16 @@ void ReadFromSystemPartsBase::applyFilters(ActionDAGNodes added_filter_nodes)
         const auto * predicate = filter_actions_dag->getOutputs().at(0);
 
         Block block;
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), database_column_name));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), database_column_name));
 
         filter_by_database = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
         if (filter_by_database)
             VirtualColumnUtils::buildSetsForDAG(*filter_by_database, context);
 
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), table_column_name));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeString>(), engine_column_name));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUInt8>(), active_column_name));
-        block.insert(ColumnWithTypeAndName({}, std::make_shared<DataTypeUUID>(), storage_uuid_column_name));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), table_column_name));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeString>(), engine_column_name));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeUInt8>(), active_column_name));
+        block.insert(ColumnWithTypeAndName({}, make_intrusive<DataTypeUUID>(), storage_uuid_column_name));
 
         filter_by_other_columns = VirtualColumnUtils::splitFilterDagForAllowedInputs(predicate, &block, context);
         /// `StoragesInfoStream` reads the condition on `table` back from this filter to narrow the
@@ -502,7 +502,7 @@ void StorageSystemPartsBase::readImpl(
     auto [columns_mask, header] = getQueriedColumnsMaskAndHeader(sample, column_names);
 
     if (has_state_column)
-        header.insert(ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "_state"));
+        header.insert(ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "_state"));
 
     auto this_ptr = std::static_pointer_cast<StorageSystemPartsBase>(shared_from_this());
 
@@ -567,9 +567,9 @@ StorageSystemPartsBase::StorageSystemPartsBase(const StorageID & table_id_, Colu
 VirtualColumnsDescription StorageSystemPartsBase::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_state", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_state", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

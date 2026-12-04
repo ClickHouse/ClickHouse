@@ -83,22 +83,22 @@ enum DwarfColumn
 static NamesAndTypesList getHeaderForDWARF()
 {
     NamesAndTypes cols(COL_COUNT);
-    cols[COL_OFFSET] = {"offset", std::make_shared<DataTypeUInt64>()};
-    cols[COL_SIZE] = {"size", std::make_shared<DataTypeUInt32>()};
-    cols[COL_TAG] = {"tag", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_UNIT_NAME] = {"unit_name", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_UNIT_OFFSET] = {"unit_offset", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_ANCESTOR_TAGS] = {"ancestor_tags", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ANCESTOR_OFFSETS] = {"ancestor_offsets", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_NAME] = {"name", std::make_shared<DataTypeString>()};
-    cols[COL_LINKAGE_NAME] = {"linkage_name", std::make_shared<DataTypeString>()};
-    cols[COL_DECL_FILE] = {"decl_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
-    cols[COL_DECL_LINE] = {"decl_line", std::make_shared<DataTypeUInt32>()};
-    cols[COL_RANGES] = {"ranges", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()}))};
-    cols[COL_ATTR_NAME] = {"attr_name", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ATTR_FORM] = {"attr_form", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
-    cols[COL_ATTR_INT] = {"attr_int", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())};
-    cols[COL_ATTR_STR] = {"attr_str", std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))};
+    cols[COL_OFFSET] = {"offset", make_intrusive<DataTypeUInt64>()};
+    cols[COL_SIZE] = {"size", make_intrusive<DataTypeUInt32>()};
+    cols[COL_TAG] = {"tag", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_UNIT_NAME] = {"unit_name", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_UNIT_OFFSET] = {"unit_offset", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_ANCESTOR_TAGS] = {"ancestor_tags", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ANCESTOR_OFFSETS] = {"ancestor_offsets", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_NAME] = {"name", make_intrusive<DataTypeString>()};
+    cols[COL_LINKAGE_NAME] = {"linkage_name", make_intrusive<DataTypeString>()};
+    cols[COL_DECL_FILE] = {"decl_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
+    cols[COL_DECL_LINE] = {"decl_line", make_intrusive<DataTypeUInt32>()};
+    cols[COL_RANGES] = {"ranges", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()}))};
+    cols[COL_ATTR_NAME] = {"attr_name", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ATTR_FORM] = {"attr_form", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
+    cols[COL_ATTR_INT] = {"attr_int", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())};
+    cols[COL_ATTR_STR] = {"attr_str", make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))};
     return NamesAndTypesList(cols.begin(), cols.end());
 }
 

@@ -314,7 +314,7 @@ public:
         }
 
         validateFunctionArguments(name, arguments, mandatory_args, optional_args);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override

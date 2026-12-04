@@ -1337,7 +1337,7 @@ private:
             {
                 if (x[i].type->onlyNull() || isNothing(x[i].type) || y[i].type->onlyNull() || isNothing(y[i].type))
                 {
-                    auto null_type = makeNullable(std::make_shared<DataTypeUInt8>());
+                    auto null_type = makeNullable(make_intrusive<DataTypeUInt8>());
                     x[i] = {null_type->createColumnConstWithDefaultValue(input_rows_count), null_type, ""};
                     y[i] = x[i];
                 }
@@ -1933,7 +1933,7 @@ public:
                     if (element_result_ok && !has_string_vs_non_string
                         && !containsUndecidableNothing(left_array->getNestedType())
                         && !containsUndecidableNothing(right_array->getNestedType()))
-                        return std::make_shared<DataTypeUInt8>();
+                        return make_intrusive<DataTypeUInt8>();
                 }
 
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types of arguments ({}, {})"
@@ -1988,24 +1988,24 @@ public:
 
             // In null-safe cmp mode, return DataTypeUInt8 (null-safe comparison always produces a definite result)
             if (is_null_safe_cmp_mode)
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
 
             if (has_nothing)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
             /// If any element comparison is nullable, return type will also be nullable.
             /// We useDefaultImplementationForNulls, but it doesn't work for tuples.
             if (has_null)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
             if (has_nullable)
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -2147,7 +2147,7 @@ public:
             /// Other systems like MySQL and Spark also do as this.
             if (left_is_float || right_is_float)
             {
-                const auto converted_type = std::make_shared<DataTypeFloat64>();
+                const auto converted_type = make_intrusive<DataTypeFloat64>();
                 ColumnPtr c0_converted = castColumn(col_with_type_and_name_left, converted_type);
                 ColumnPtr c1_converted = castColumn(col_with_type_and_name_right, converted_type);
 
@@ -2293,7 +2293,7 @@ public:
                 using OpSpec = Op<typename LeftDataType::FieldType, typename RightDataType::FieldType>;
                 if constexpr (OpSpec::compilable)
                 {
-                    auto promoted_type = std::make_shared<DataTypeNumber<PromotedType>>();
+                    auto promoted_type = make_intrusive<DataTypeNumber<PromotedType>>();
                     auto & b = static_cast<llvm::IRBuilder<> &>(builder);
                     auto * left_value = nativeCast(b, arguments[0], promoted_type);
                     auto * right_value = nativeCast(b, arguments[1], promoted_type);

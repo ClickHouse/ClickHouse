@@ -79,7 +79,7 @@ class WindowFunctionNonNegativeDerivative final : public IGeneralWindowFunction
 {
 public:
     WindowFunctionNonNegativeDerivative(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , params(name_, argument_types_, parameters_)
     {
     }

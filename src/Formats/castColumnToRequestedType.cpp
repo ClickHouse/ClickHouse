@@ -84,7 +84,7 @@ ColumnWithTypeAndName prepareForCast(
                     if (lc_column.isNullAt(i))
                         block_missing_values->setBit(column_i, i);
             from.column = lc_column.cloneWithDefaultOnNull();
-            from.type = std::make_shared<DataTypeLowCardinality>(std::move(dictionary_type));
+            from.type = make_intrusive<DataTypeLowCardinality>(std::move(dictionary_type));
             return from;
         }
         if (!lc_column.containsNull())
@@ -123,7 +123,7 @@ ColumnWithTypeAndName prepareForCast(
 
         nested = prepareForCast(nested, to_nested, settings);
         from.column = ColumnNullable::create(nested.column, from_null_column.getNullMapColumnPtr());
-        from.type = std::make_shared<DataTypeNullable>(nested.type);
+        from.type = make_intrusive<DataTypeNullable>(nested.type);
         return from;
     }
     /// A `LowCardinality(Nullable)` column keeps its NULL rows for a Nullable `to`, as `CAST` does.
@@ -145,7 +145,7 @@ ColumnWithTypeAndName prepareForCast(
         if (prepared.column == from_arr_column.getDataPtr() && prepared.type == from_arr->getNestedType())
             return from;
         from.column = ColumnArray::create(prepared.column, from_arr_column.getOffsetsPtr());
-        from.type = std::make_shared<DataTypeArray>(prepared.type);
+        from.type = make_intrusive<DataTypeArray>(prepared.type);
         return from;
     }
     if (const auto * to_map = typeid_cast<const DataTypeMap *>(to.get()))
@@ -153,16 +153,16 @@ ColumnWithTypeAndName prepareForCast(
         /// `CAST` builds a map from the (key, value) tuples of a map or an array, or from a tuple of a key array and a value array.
         const DataTypes key_value_types = to_map->getKeyValueTypes();
         if (isTuple(from.type))
-            return prepareForCast(from, std::make_shared<DataTypeTuple>(DataTypes{
-                std::make_shared<DataTypeArray>(key_value_types[0]), std::make_shared<DataTypeArray>(key_value_types[1])}), settings);
+            return prepareForCast(from, make_intrusive<DataTypeTuple>(DataTypes{
+                make_intrusive<DataTypeArray>(key_value_types[0]), make_intrusive<DataTypeArray>(key_value_types[1])}), settings);
         const auto * from_map = typeid_cast<const DataTypeMap *>(from.type.get());
         if (from_map)
             from = {assert_cast<const ColumnMap &>(*from.column).getNestedColumnPtr(), from_map->getNestedType(), from.name};
-        auto entries = prepareForCast(from, std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(key_value_types)), settings);
+        auto entries = prepareForCast(from, make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(key_value_types)), settings);
         if (!from_map)
             return entries;
         const auto & entry_type = assert_cast<const DataTypeArray &>(*entries.type).getNestedType();
-        return {ColumnMap::create(entries.column), std::make_shared<DataTypeMap>(assert_cast<const DataTypeTuple &>(*entry_type).getElements()), from.name};
+        return {ColumnMap::create(entries.column), make_intrusive<DataTypeMap>(assert_cast<const DataTypeTuple &>(*entry_type).getElements()), from.name};
     }
     if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
     {
@@ -216,11 +216,11 @@ ColumnWithTypeAndName prepareForCast(
         /// An empty tuple has no element columns to carry its row count.
         from.column = columns.empty() ? ColumnTuple::create(tuple_column.size()) : ColumnTuple::create(std::move(columns));
         if (match_by_name)
-            from.type = std::make_shared<DataTypeTuple>(std::move(types), from_tuple->getElementNames());
+            from.type = make_intrusive<DataTypeTuple>(std::move(types), from_tuple->getElementNames());
         else if (to_tuple->hasExplicitNames())
-            from.type = std::make_shared<DataTypeTuple>(std::move(types), to_tuple->getElementNames());
+            from.type = make_intrusive<DataTypeTuple>(std::move(types), to_tuple->getElementNames());
         else
-            from.type = std::make_shared<DataTypeTuple>(std::move(types));
+            from.type = make_intrusive<DataTypeTuple>(std::move(types));
         return from;
     }
     return from;
@@ -330,9 +330,9 @@ void matchTupleElementsByName(ColumnWithTypeAndName & column, const DataTypePtr 
         element_types.push_back(pos ? tuple_type->getElement(*pos) : requested_tuple_type->getElement(i));
     }
 
-    DataTypePtr target_type = std::make_shared<DataTypeTuple>(element_types, requested_tuple_type->getElementNames());
+    DataTypePtr target_type = make_intrusive<DataTypeTuple>(element_types, requested_tuple_type->getElementNames());
     if (column.type->isNullable())
-        target_type = std::make_shared<DataTypeNullable>(target_type);
+        target_type = make_intrusive<DataTypeNullable>(target_type);
 
     column.column = castColumnMatchingTupleElementsByName(column, target_type);
     column.type = target_type;

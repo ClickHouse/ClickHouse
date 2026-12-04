@@ -48,7 +48,7 @@ constexpr UInt64 pre_limit_hint_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERS
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
 }
 

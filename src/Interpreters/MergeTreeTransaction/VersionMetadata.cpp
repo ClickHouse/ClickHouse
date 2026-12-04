@@ -809,10 +809,10 @@ void VersionMetadata::writeToBuffer(WriteBuffer & buf, bool one_line) const
 DataTypePtr getTransactionIDDataType()
 {
     DataTypes types;
-    types.push_back(std::make_shared<DataTypeUInt64>());
-    types.push_back(std::make_shared<DataTypeUInt64>());
-    types.push_back(std::make_shared<DataTypeUUID>());
-    types.push_back(std::make_shared<DataTypeInt64>());
-    return std::make_shared<DataTypeTuple>(std::move(types));
+    types.push_back(make_intrusive<DataTypeUInt64>());
+    types.push_back(make_intrusive<DataTypeUInt64>());
+    types.push_back(make_intrusive<DataTypeUUID>());
+    types.push_back(make_intrusive<DataTypeInt64>());
+    return make_intrusive<DataTypeTuple>(std::move(types));
 }
 }

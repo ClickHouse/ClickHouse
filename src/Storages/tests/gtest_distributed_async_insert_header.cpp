@@ -141,7 +141,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         client_info.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
 
         Block block;
-        block.insert({DataTypeUInt64().createColumn(), std::make_shared<DataTypeUInt64>(), "x"});
+        block.insert({DataTypeUInt64().createColumn(), DB::make_intrusive<DataTypeUInt64>(), "x"});
 
         WriteBufferFromOwnString header_buf;
         writeVarUInt(DBMS_TCP_PROTOCOL_VERSION, header_buf);

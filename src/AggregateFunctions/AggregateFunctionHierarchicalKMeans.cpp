@@ -1161,8 +1161,8 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()));
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>()));
     }
 
     void create(AggregateDataPtr __restrict place) const override

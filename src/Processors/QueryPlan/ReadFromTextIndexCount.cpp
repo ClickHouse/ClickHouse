@@ -419,7 +419,7 @@ private:
 SharedHeader makeCountHeader(const String & count_column_name)
 {
     auto agg_count = std::make_shared<AggregateFunctionCount>(DataTypes{});
-    auto type = std::make_shared<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{});
+    auto type = make_intrusive<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{});
     return std::make_shared<const Block>(Block{{type->createColumn(), type, count_column_name}});
 }
 

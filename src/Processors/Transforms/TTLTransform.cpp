@@ -435,7 +435,7 @@ void TTLTransform::consume(Chunk chunk)
     {
         auto positions = ColumnUInt32::create(num_input_rows);
         iota(positions->getData().data(), num_input_rows, UInt32(0));
-        block.insert(ColumnWithTypeAndName(std::move(positions), std::make_shared<DataTypeUInt32>(), ttl_row_position_column_name));
+        block.insert(ColumnWithTypeAndName(std::move(positions), make_intrusive<DataTypeUInt32>(), ttl_row_position_column_name));
     }
 
     executeAlgorithms(block);

@@ -25,12 +25,12 @@ using namespace DB;
 namespace
 {
 
-SharedHeader makeHeader(const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
+SharedHeader makeHeader(const DataTypePtr & key_type = DB::make_intrusive<DataTypeUInt64>())
 {
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(key_type, "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "flag")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt8>(), "flag")});
 }
 
 SortDescription keyDescription()
@@ -132,14 +132,14 @@ TEST(DistinctSortedAlgorithm, SuppressionAndFirstPayloadAcrossInputs)
 
 TEST(DistinctSortedAlgorithm, BoundaryKeysSurviveSourceRefills)
 {
-    const auto numbers = std::make_shared<DataTypeUInt64>();
+    const auto numbers = DB::make_intrusive<DataTypeUInt64>();
     const String long_key(65536, 'x');
     const std::vector<std::pair<DataTypePtr, Array>> cases{
         {numbers, {1u, 2u, 3u, 4u}},
-        {std::make_shared<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
-        {std::make_shared<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
-        {std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), {"a", "b", "c", "d"}},
-        {std::make_shared<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
+        {DB::make_intrusive<DataTypeNullable>(numbers), {1u, 2u, 3u, Null{}}},
+        {DB::make_intrusive<DataTypeString>(), {long_key + "a", long_key + "b", long_key + "c", long_key + "d"}},
+        {DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()), {"a", "b", "c", "d"}},
+        {DB::make_intrusive<DataTypeArray>(numbers), {Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
     for (const auto & [type, keys] : cases)
     {
         SCOPED_TRACE(type->getName());
@@ -169,7 +169,7 @@ TEST(DistinctSortedAlgorithm, DuplicateBatchPrefixKeepsRemainingRange)
 
 TEST(DistinctSortedAlgorithm, SuppressionMayContainSortEqualKeys)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     for (const size_t block_size : {1, 2, 64})
@@ -185,7 +185,7 @@ TEST(DistinctSortedAlgorithm, SuppressionMayContainSortEqualKeys)
 
 TEST(DistinctSortedAlgorithm, SortEqualKeysKeepFirstRepresentation)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeFloat64>());
     const Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
     const Float64 other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     std::vector<Chunks> sources(2);

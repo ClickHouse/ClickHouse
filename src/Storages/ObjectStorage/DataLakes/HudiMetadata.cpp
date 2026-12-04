@@ -470,7 +470,7 @@ void readArchivedCompletionTimes(
     read_settings.remote_fs_settings.random_access = FormatFactory::instance().checkIfFormatIsRandomAccessInput("Parquet", context);
     auto format_settings = getFormatSettings(context);
     format_settings.parquet.allow_missing_columns = true;
-    const auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+    const auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     const Block header{ColumnWithTypeAndName(type, "instantTime"), ColumnWithTypeAndName(type, "completionTime")};
 
     for (const auto & file_name : history_files)

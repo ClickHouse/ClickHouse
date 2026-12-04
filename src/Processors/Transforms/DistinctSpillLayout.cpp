@@ -76,7 +76,7 @@ DistinctSpillLayout::DistinctSpillLayout(
 
     if (preserve_input_order)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         const auto name = uniqueColumnName(ordinary, ARRIVAL_NUMBER_COLUMN_NAME);
         ordinary.insert({type->createColumn(), type, name});
         arrival_number_sort_description.emplace_back(name, 1, 1);
@@ -86,7 +86,7 @@ DistinctSpillLayout::DistinctSpillLayout(
     Block suppression;
     if (key_representation == DistinctKeyRepresentation::Hash128)
     {
-        auto type = std::make_shared<DataTypeUInt128>();
+        auto type = make_intrusive<DataTypeUInt128>();
         ordinary.insert({type->createColumn(), type, uniqueColumnName(ordinary, FINGERPRINT_COLUMN_NAME)});
         suppression.insert(ordinary.getByPosition(ordinary.columns() - 1));
     }
@@ -100,7 +100,7 @@ DistinctSpillLayout::DistinctSpillLayout(
     for (const auto & column : suppression)
         key_sort_description.emplace_back(column.name, 1, 1);
 
-    auto flag_type = std::make_shared<DataTypeUInt8>();
+    auto flag_type = make_intrusive<DataTypeUInt8>();
     flag_column_name = uniqueColumnName(ordinary, FLAG_COLUMN_NAME);
     ordinary.insert({flag_type->createColumn(), flag_type, flag_column_name});
     suppression.insert(ordinary.getByPosition(ordinary.columns() - 1));

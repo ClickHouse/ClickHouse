@@ -13,7 +13,7 @@ using namespace DB;
 
 TEST(MergeTreeSetIndex, checkInRangeOne)
 {
-    DataTypes types = {std::make_shared<const DataTypeInt64>()};
+    DataTypes types = {DB::make_intrusive<DataTypeInt64>()};
 
     auto mut = types[0]->createColumn();
     mut->insert(1);
@@ -61,7 +61,7 @@ TEST(MergeTreeSetIndex, checkInRangeOne)
 
 TEST(MergeTreeSetIndex, checkInRangeTuple)
 {
-    DataTypes types = {std::make_shared<const DataTypeUInt64>(), std::make_shared<const DataTypeString>()};
+    DataTypes types = {DB::make_intrusive<DataTypeUInt64>(), DB::make_intrusive<DataTypeString>()};
 
     Columns columns;
     {
@@ -123,7 +123,7 @@ namespace
 template <typename T>
 void checkSingleIntegerColumn()
 {
-    DataTypes types = {std::make_shared<DataTypeNumber<T>>()};
+    DataTypes types = {DB::make_intrusive<DataTypeNumber<T>>()};
     for (const std::vector<Int64> & values : {std::vector<Int64>{}, std::vector<Int64>{1}, std::vector<Int64>{1, 5, 5, 7}})
     {
         auto column = types[0]->createColumn();

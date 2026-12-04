@@ -1372,7 +1372,7 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
         Block res;
 
         if (analysis_result.use_grouping_set_key)
-            res.insert({ nullptr, std::make_shared<DataTypeUInt64>(), "__grouping_set" });
+            res.insert({ nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set" });
 
         if (context->getSettingsRef()[Setting::group_by_use_nulls] && analysis_result.use_grouping_set_key)
         {
@@ -1392,7 +1392,7 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
             for (size_t j = 0; j < arguments_size; ++j)
                 argument_types[j] = header.getByName(aggregate.argument_names[j]).type;
 
-            DataTypePtr type = std::make_shared<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
+            DataTypePtr type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
 
             res.insert({nullptr, type, aggregate.column_name});
         }
@@ -1612,10 +1612,10 @@ static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node
             ErrorCodes::INVALID_LIMIT_EXPRESSION, "Illegal type {} of {} expression, must be numeric type", type->getName(), expr);
 
     // First check if it is nonnegative limit since they are more common
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>()))
         return {converted->getUInt(0), 0, false};
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeInt64>()))
     {
         Int64 int_value = converted->getInt(0);
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
@@ -1624,7 +1624,7 @@ static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node
         return {magnitude, 0, true};
     }
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeFloat64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeFloat64>()))
     {
         auto value = converted->getFloat64(0);
         if (value < 1 && value > 0)
@@ -2756,7 +2756,7 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
             argument_types[j] = header.getByName(desc.argument_names[j]).type;
 
         auto block_with_count = std::make_shared<const Block>(Block{
-            {std::move(column), std::make_shared<DataTypeAggregateFunction>(func, argument_types, desc.parameters), desc.column_name}});
+            {std::move(column), make_intrusive<DataTypeAggregateFunction>(func, argument_types, desc.parameters), desc.column_name}});
 
         auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
         auto prepared_count = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));

@@ -2157,7 +2157,7 @@ void addRowCountMarkerStepIfNeeded(QueryPlan & query_plan, const PlannerContextP
     }
 
     ActionsDAG marker_dag(header->getNamesAndTypesList());
-    auto marker_type = std::make_shared<DataTypeUInt8>();
+    auto marker_type = make_intrusive<DataTypeUInt8>();
     marker_dag.getOutputs()
         = {&marker_dag.materializeNode(marker_dag.addColumn(marker_type->createColumnConst(0, 0u), marker_type, "__row_count_marker"))};
 

@@ -401,7 +401,7 @@ public:
             auto * aggregate_data_is_null_dst_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_dst_ptr);
             auto * aggregate_data_is_null_src_value = b.CreateLoad(b.getInt8Ty(), aggregate_data_src_ptr);
 
-            auto * is_src_null = nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), aggregate_data_is_null_src_value);
+            auto * is_src_null = nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), aggregate_data_is_null_src_value);
             auto * is_null_result_value = b.CreateSelect(is_src_null, llvm::ConstantInt::get(b.getInt8Ty(), 1), aggregate_data_is_null_dst_value);
             b.CreateStore(is_null_result_value, aggregate_data_dst_ptr);
         }
@@ -434,7 +434,7 @@ public:
             b.CreateStore(llvm::ConstantInt::getNullValue(return_type), nullable_value_ptr);
             auto * nullable_value = b.CreateLoad(return_type, nullable_value_ptr);
 
-            b.CreateCondBr(nativeBoolCast(b, std::make_shared<DataTypeUInt8>(), place), if_not_null, if_null);
+            b.CreateCondBr(nativeBoolCast(b, make_intrusive<DataTypeUInt8>(), place), if_not_null, if_null);
 
             b.SetInsertPoint(if_null);
             b.CreateStore(b.CreateInsertValue(nullable_value, b.getInt1(true), {1}), nullable_value_ptr);

@@ -567,13 +567,13 @@ public:
                     type->getName());
 
             size_t type_value_size_in_memory = type->getSizeOfValueInMemory();
-            data_type = std::make_shared<DataTypeFixedString>(type_value_size_in_memory);
+            data_type = make_intrusive<DataTypeFixedString>(type_value_size_in_memory);
         }
         else
-            data_type = std::make_shared<ToDataType>();
+            data_type = make_intrusive<ToDataType>();
 
         ColumnPtr type_name_column = DataTypeString().createColumnConst(1, data_type->getName());
-        ColumnWithTypeAndName type_column(type_name_column, std::make_shared<DataTypeString>(), "");
+        ColumnWithTypeAndName type_column(type_name_column, make_intrusive<DataTypeString>(), "");
 
         ColumnsWithTypeAndName arguments_with_type
         {

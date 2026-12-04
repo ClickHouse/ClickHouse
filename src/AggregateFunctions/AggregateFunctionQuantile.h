@@ -210,12 +210,12 @@ public:
         DataTypePtr res;
 
         if constexpr (returns_float)
-            res = std::make_shared<DataTypeNumber<FloatReturnType>>();
+            res = make_intrusive<DataTypeNumber<FloatReturnType>>();
         else
             res = argument_types_[0];
 
         if constexpr (returns_many)
-            return std::make_shared<DataTypeArray>(res);
+            return make_intrusive<DataTypeArray>(res);
         else
             return res;
     }
@@ -235,7 +235,7 @@ public:
         else if constexpr (has_accuracy_parameter)
             params = {accuracy, 1};
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(
                 GatherFunctionQuantileData::toFusedNameOrSelf(getName()), NullsAction::EMPTY, this->argument_types, params, properties),
             this->argument_types,
@@ -362,7 +362,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (state_version > 0)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, state_version);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, state_version);
         else
             return IAggregateFunction::getStateType();
     }

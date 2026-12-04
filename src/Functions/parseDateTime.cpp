@@ -712,13 +712,13 @@ namespace
             DataTypePtr data_type;
             if constexpr (return_type == ReturnType::DateTime)
             {
-                data_type = std::make_shared<DataTypeDateTime>(time_zone_name);
+                data_type = make_intrusive<DataTypeDateTime>(time_zone_name);
             }
             else
             {
                 if constexpr (parse_syntax == ParseSyntax::MySQL)
                 {
-                    data_type = std::make_shared<DataTypeDateTime64>(6, time_zone_name);
+                    data_type = make_intrusive<DataTypeDateTime64>(6, time_zone_name);
                 }
                 else
                 {
@@ -739,12 +739,12 @@ namespace
                         if (s_count > 0)
                             break;
                     }
-                    data_type = std::make_shared<DataTypeDateTime64>(s_count, time_zone_name);
+                    data_type = make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(s_count), time_zone_name);
                 }
             }
 
             if (error_handling == ErrorHandling::Null)
-                return std::make_shared<DataTypeNullable>(data_type);
+                return make_intrusive<DataTypeNullable>(data_type);
             return data_type;
         }
 

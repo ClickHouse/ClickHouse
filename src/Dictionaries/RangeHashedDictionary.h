@@ -1133,10 +1133,10 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
         auto keys_column = getColumnFromPODArray(std::move(keys));
-        key_columns = {ColumnWithTypeAndName(std::move(keys_column), std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
+        key_columns = {ColumnWithTypeAndName(std::move(keys_column), make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
     }
 
-    key_columns.emplace_back(ColumnWithTypeAndName{std::move(key_to_index_column), std::make_shared<DataTypeUInt64>(), ""});
+    key_columns.emplace_back(ColumnWithTypeAndName{std::move(key_to_index_column), make_intrusive<DataTypeUInt64>(), ""});
 
     ColumnsWithTypeAndName data_columns = {std::move(range_min_column_with_type), std::move(range_max_column_with_type)};
 

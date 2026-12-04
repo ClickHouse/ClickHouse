@@ -273,9 +273,9 @@ public:
                     /// it's should enough for almost all cases, and the setting
                     /// `allow_suspicious_fixed_string_types` is disabled by default.
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt16>();
+                        result = make_intrusive<DataTypeUInt16>();
                     else
-                        result = std::make_shared<DataType>(type.getN());
+                        result = make_intrusive<DataType>(type.getN());
                 }
             }
             else if constexpr (std::is_same_v<DataTypeString, DataType>)
@@ -285,16 +285,16 @@ public:
                 else
                 {
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt64>();
+                        result = make_intrusive<DataTypeUInt64>();
                     else
-                        result = std::make_shared<DataType>();
+                        result = make_intrusive<DataType>();
                 }
             }
             else if constexpr (std::is_same_v<DataTypeInterval, DataType>)
             {
                 if constexpr (!IsUnaryOperation<Op>::negate)
                     return false;
-                result = std::make_shared<DataTypeInterval>(type.getKind());
+                result = make_intrusive<DataTypeInterval>(type.getKind());
             }
             else
             {
@@ -304,10 +304,10 @@ public:
                 {
                     if constexpr (!allow_decimal)
                         return false;
-                    result = std::make_shared<DataType>(type.getPrecision(), type.getScale());
+                    result = make_intrusive<DataType>(type.getPrecision(), type.getScale());
                 }
                 else
-                    result = std::make_shared<DataTypeNumber<typename Op<T0>::ResultType>>();
+                    result = make_intrusive<DataTypeNumber<typename Op<T0>::ResultType>>();
             }
             return true;
         });

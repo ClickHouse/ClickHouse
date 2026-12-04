@@ -1023,7 +1023,7 @@ static Block generateBlock(size_t size = 0)
     Block block;
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = make_intrusive<DataTypeUInt64>();
 
     {
         MutableColumnPtr mut_col = column.type->createColumn();

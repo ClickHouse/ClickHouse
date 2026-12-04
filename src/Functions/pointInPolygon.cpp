@@ -350,7 +350,7 @@ public:
             /// depth 1  -> polygon without holes
             /// depth 2  -> polygon with holes
             /// depth 3  -> multi polygon
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         }
 
         if (depth_first_polygon_argument == 3)
@@ -383,12 +383,12 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -519,11 +519,11 @@ public:
         {
             ColumnPtr multi_polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>( // depth-1
-                    std::make_shared<DataTypeArray>( // depth-2
-                        std::make_shared<DataTypeArray>( // depth-3
-                            std::make_shared<DataTypeTuple>(
-                                DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})))));
+                make_intrusive<DataTypeArray>( // depth-1
+                    make_intrusive<DataTypeArray>( // depth-2
+                        make_intrusive<DataTypeArray>( // depth-3
+                            make_intrusive<DataTypeTuple>(
+                                DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})))));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -540,10 +540,10 @@ public:
 
             ColumnPtr polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>( // depth-1
-                  std::make_shared<DataTypeArray>( // depth-2
-                    std::make_shared<DataTypeTuple>(
-                      DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()}))));
+                make_intrusive<DataTypeArray>( // depth-1
+                  make_intrusive<DataTypeArray>( // depth-2
+                    make_intrusive<DataTypeTuple>(
+                      DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()}))));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -556,8 +556,8 @@ public:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -853,11 +853,11 @@ private:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 argument,
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeArray>(
-                        std::make_shared<DataTypeTuple>(DataTypes{
-                            std::make_shared<DataTypeFloat64>(),
-                            std::make_shared<DataTypeFloat64>()}))));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeArray>(
+                        make_intrusive<DataTypeTuple>(DataTypes{
+                            make_intrusive<DataTypeFloat64>(),
+                            make_intrusive<DataTypeFloat64>()}))));
 
             const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*polygon_column_float64);
             const IColumn & column_const_data = column_const.getDataColumn();
@@ -868,10 +868,10 @@ private:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 argument,
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeTuple>(DataTypes{
-                        std::make_shared<DataTypeFloat64>(),
-                        std::make_shared<DataTypeFloat64>()})));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeTuple>(DataTypes{
+                        make_intrusive<DataTypeFloat64>(),
+                        make_intrusive<DataTypeFloat64>()})));
 
             const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*polygon_column_float64);
             const IColumn & column_const_data = column_const.getDataColumn();
@@ -902,11 +902,11 @@ private:
     {
         ColumnPtr multi_polygon_column_float64 = castColumn(
             argument,
-            std::make_shared<DataTypeArray>(
-              std::make_shared<DataTypeArray>(
-                std::make_shared<DataTypeArray>(
-                std::make_shared<DataTypeTuple>(
-                  DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})))));
+            make_intrusive<DataTypeArray>(
+              make_intrusive<DataTypeArray>(
+                make_intrusive<DataTypeArray>(
+                make_intrusive<DataTypeTuple>(
+                  DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})))));
 
         const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*multi_polygon_column_float64);
         const auto & array_col = static_cast<const ColumnArray &>(column_const.getDataColumn()); // depth-1 (polygons)

@@ -34,7 +34,7 @@ namespace
 SharedHeader makeHeader()
 {
     return std::make_shared<Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 /// One output, not connected at first. It has some work to do first, so that the graph hands it out as

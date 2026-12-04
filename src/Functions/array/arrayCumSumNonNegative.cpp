@@ -36,37 +36,37 @@ struct ArrayCumSumNonNegativeImpl
         if (which.isUInt())
         {
             if (which.isNativeUInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
             if (which.isUInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt128>());
             if (which.isUInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt256>());
             UNREACHABLE();
         }
 
         if (which.isInt())
         {
             if (which.isNativeInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
             if (which.isInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
             if (which.isInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
             UNREACHABLE();
         }
 
         if (which.isFloat())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
 
         if (which.isDecimal())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             DataTypePtr nested;
             if (which.isDecimal256())
-                nested = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, scale);
+                nested = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
             else
-                nested = std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, scale);
-            return std::make_shared<DataTypeArray>(nested);
+                nested = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), scale);
+            return make_intrusive<DataTypeArray>(nested);
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "arrayCumSumNonNegativeImpl cannot add values of type {}", expression_return->getName());

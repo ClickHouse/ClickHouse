@@ -141,8 +141,8 @@ std::optional<ColumnWithTypeAndName> renderEnumLeaves(const ColumnPtr & column, 
             types.push_back(element->type);
         }
         DataTypePtr result_type = tuple_type->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-            : std::make_shared<DataTypeTuple>(types);
+            ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(types);
         return ColumnWithTypeAndName{ColumnTuple::create(std::move(columns)), result_type, ""};
     }
 
@@ -150,8 +150,8 @@ std::optional<ColumnWithTypeAndName> renderEnumLeaves(const ColumnPtr & column, 
         return {};
 
     DataTypePtr result_type = isStringOrFixedString(operand_value_type)
-        ? DataTypePtr(std::make_shared<DataTypeString>())
-        : DataTypePtr(std::make_shared<DataTypeInt64>());
+        ? DataTypePtr(make_intrusive<DataTypeString>())
+        : DataTypePtr(make_intrusive<DataTypeInt64>());
     auto result = convertColumnToTypeOrNull(*value->column, value->type, result_type);
     if (!result)
         return {};
@@ -304,11 +304,11 @@ private:
                 return nullptr;
             if (isFixedString(removeLowCardinalityAndNullable(key_type)))
             {
-                DataTypePtr string_type = std::make_shared<DataTypeString>();
+                DataTypePtr string_type = make_intrusive<DataTypeString>();
                 key_type = removeLowCardinality(key_type)->isNullable() ? makeNullable(string_type) : string_type;
             }
         }
-        DataTypePtr set_lhs_type = lhs_tuple_type ? std::make_shared<DataTypeTuple>(key_types) : key_types.front();
+        DataTypePtr set_lhs_type = lhs_tuple_type ? make_intrusive<DataTypeTuple>(key_types) : key_types.front();
 
         auto set = getSetElementsForConstantValue(set_lhs_type, constant_node->getColumn(), constant_node->getResultType(), set_params);
         if (set.empty() || set.front().column->empty())

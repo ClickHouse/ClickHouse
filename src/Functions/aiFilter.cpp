@@ -51,7 +51,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeUInt8>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeUInt8>());
     }
 
 private:

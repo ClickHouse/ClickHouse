@@ -101,7 +101,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
     if (ASTLiteral * literal = node->as<ASTLiteral>())
         return from_literal(literal);
 
-    NamesAndTypesList source_columns = {{ "_dummy", std::make_shared<DataTypeUInt8>() }};
+    NamesAndTypesList source_columns = {{ "_dummy", make_intrusive<DataTypeUInt8>() }};
 
     auto ast = node->clone();
 
@@ -654,7 +654,7 @@ namespace
             else
             {
                 column = ColumnTuple::create(std::move(elements));
-                type = std::make_shared<DataTypeTuple>(std::move(types));
+                type = make_intrusive<DataTypeTuple>(std::move(types));
             }
             components.push_back({node, std::move(column), nullptr, nullptr});
             types = {std::move(type)};

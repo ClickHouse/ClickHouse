@@ -181,7 +181,7 @@ bool isSortKeyPassThrough(const ActionsDAG & dag, const String & name)
 Block appendGroupingSetColumn(Block header)
 {
     Block res;
-    res.insert({std::make_shared<DataTypeUInt64>(), "__grouping_set"});
+    res.insert({make_intrusive<DataTypeUInt64>(), "__grouping_set"});
 
     for (auto & col : header)
         res.insert(std::move(col));
@@ -407,7 +407,7 @@ ActionsDAG AggregatingStep::makeCreatingMissingKeysForGroupingSetDAG(
 
     ColumnConst::Ptr grouping_col = ColumnConst::create(ColumnUInt64::create(1, group), 0);
     const auto * grouping_node = &dag.addColumn(
-        std::move(grouping_col), std::make_shared<DataTypeUInt64>(), "__grouping_set");
+        std::move(grouping_col), make_intrusive<DataTypeUInt64>(), "__grouping_set");
 
     grouping_node = &dag.materializeNode(*grouping_node);
     outputs.push_back(grouping_node);

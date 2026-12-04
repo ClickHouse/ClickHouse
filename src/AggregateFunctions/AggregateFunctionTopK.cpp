@@ -109,8 +109,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -120,12 +120,12 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -357,8 +357,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
             };
 
             Strings names
@@ -368,13 +368,13 @@ public:
                 "error",
             };
 
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
 
         }
-        return std::make_shared<DataTypeArray>(argument_types_[0]);
+        return make_intrusive<DataTypeArray>(argument_types_[0]);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override

@@ -194,14 +194,14 @@ SerializationQuantizedVector::SerializationQuantizedVector(const SerializationPt
     , bytes_per_vector(is_product_quantization
           ? ProductQuantizer::bytesPerVector(params_.dimensions, params_.m, params_.bits)
           : VectorQuantizer::bytesPerVector(params_.method, params_.dimensions, params_.bits))
-    , codes_type(std::make_shared<DataTypeFixedString>(bytes_per_vector))
+    , codes_type(make_intrusive<DataTypeFixedString>(bytes_per_vector))
     , codes_serialization(SerializationNamed::create(
           codes_type->getDefaultSerialization(), subcolumn_name, ISerialization::Substream::QuantizedCodes))
 {
     if (is_product_quantization)
     {
         codebook_bytes = ProductQuantizer::codebookFloats(params_.dimensions, params_.m, params_.bits) * sizeof(float);
-        codebook_type = std::make_shared<DataTypeFixedString>(codebook_bytes);
+        codebook_type = make_intrusive<DataTypeFixedString>(codebook_bytes);
         codebook_serialization = SerializationNamed::create(
             SerializationProductQuantizationCodebook::create(codebook_type->getDefaultSerialization(), codebook_type),
             product_quantization_subcolumn_name, ISerialization::Substream::ProductQuantizationCodebook);

@@ -418,7 +418,7 @@ std::unique_ptr<DistinctSetFilter::KeyExtractor> DistinctSetFilter::extractKeys(
     chassert(getTotalRowCount() > 0);
 
     if (getKeyRepresentation() == DistinctKeyRepresentation::Hash128)
-        key_types = {std::make_shared<DataTypeUInt128>()};
+        key_types = {make_intrusive<DataTypeUInt128>()};
 
     auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<KeyExtractor>
     {
