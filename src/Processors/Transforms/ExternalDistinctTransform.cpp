@@ -4,8 +4,6 @@
 #include <type_traits>
 #include <utility>
 
-#include <Columns/replaceNegativeZeros.h>
-#include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Merges/DistinctSortedTransform.h>
@@ -15,7 +13,6 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
-#include <Common/PODArray.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -73,18 +70,11 @@ ExternalDistinctTransform::ExternalDistinctTransform(
     size_t min_free_disk_space_,
     size_t max_block_size_rows_,
     size_t preferred_block_bytes_,
-    bool preserve_input_order_,
-    DistinctSetMemoryTracker::SharedCounter shared_set_bytes_,
-    const SizeLimits & key_limits_,
-    DistinctSetMemoryTracker::SharedCounter estimated_keys_)
+    bool preserve_input_order_)
     : IProcessor({header_}, {header_})
-    , set_memory(shared_set_bytes_)
-    , estimated_keys(estimated_keys_)
     , state(std::in_place_type<Hashing>, *header_, columns_, set_size_limits_)
     , limit_hint(limit_hint_)
     , set_size_limits(set_size_limits_)
-    , key_limits(key_limits_)
-    , key_counter(estimated_keys_ ? std::make_unique<AdaptiveDistinctKeyCounter>(key_limits_.max_rows) : nullptr)
     , max_bytes_before_external_distinct(max_bytes_before_external_distinct_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
@@ -92,8 +82,6 @@ ExternalDistinctTransform::ExternalDistinctTransform(
     , preferred_block_bytes(preferred_block_bytes_)
     , preserve_input_order(preserve_input_order_)
 {
-    chassert(!shared_set_bytes_ || !set_size_limits.hasLimits());
-    chassert(!estimated_keys_ || key_limits.max_rows);
 }
 
 ExternalDistinctTransform::~ExternalDistinctTransform() = default;
@@ -307,14 +295,6 @@ IProcessor::Status ExternalDistinctTransform::prepareInput()
 
 IProcessor::Status ExternalDistinctTransform::prepareCollectingInput(CollectingInput & collecting)
 {
-    if (key_limit_reached)
-    {
-        inputs.front().close();
-        auto remaining = std::move(collecting);
-        state.emplace<PreparingTail>(std::move(remaining));
-        return Status::Ready;
-    }
-
     auto status = prepareInput();
     if (status == Status::Finished)
     {
@@ -459,9 +439,6 @@ void ExternalDistinctTransform::work()
     {
         if constexpr (std::is_same_v<Phase, Hashing>)
         {
-            /// A completed set keeps its bytes in the shared counter until the transform is destroyed. A
-            /// single-stream `DISTINCT` would still retain these keys while other partitions insert theirs,
-            /// so the combined byte limit must count them even if this partition finishes first.
             if (phase.input_finished)
                 state.emplace<Finishing>();
             else
@@ -487,17 +464,11 @@ void ExternalDistinctTransform::consumeHashing(Hashing & hashing)
 {
     if (unlikely(!input_chunk.hasRows()))
     {
-        /// A rowless chunk with a `ChunkInfo` is a marker for the consumer (e.g. a watermark of a streaming
-        /// read). Before spilling, the results of the preceding chunks are already emitted, so it keeps its place.
-        chassert(!output_chunk);
-        if (!input_chunk.getChunkInfos().empty())
-            output_chunk = std::move(input_chunk);
         input_chunk.clear();
         return;
     }
 
     hashing.set.prepareForInsert(input_chunk);
-    set_memory.update(hashing.getRetainedSetBytes());
 
     /// The input columns and existing set are already charged to query memory. The estimates below
     /// cover additional allocations for inserting keys, filtering rows, and preparing the first spill run.
@@ -606,13 +577,10 @@ void ExternalDistinctTransform::consumeHashing(Hashing & hashing)
     }
 
     consumed_rows += processed_rows;
-    set_memory.report(output_chunk, outputs.front().getHeader(), hashing.getRetainedSetBytes());
     result_rows += output_chunk.getNumRows();
-    if (key_counter)
-        checkEstimatedKeys(hashing.set.getTotalRowCount());
 
     /// A hint or a size limit in the 'break' overflow mode retains this final result chunk.
-    if ((limit_hint && result_rows >= limit_hint) || hashing.set.isLimitReached() || key_limit_reached)
+    if ((limit_hint && result_rows >= limit_hint) || hashing.set.isLimitReached())
     {
         state.emplace<Finishing>();
         return;
@@ -669,14 +637,11 @@ void ExternalDistinctTransform::startSpilling(Hashing & hashing)
             hashing.set.getTotalRowCount(), formatReadableSizeWithBinarySuffix(hashing.set.getTotalByteCount()));
         auto keys = std::move(hashing.set).extractKeys();
         auto & extracting = state.emplace<ExtractingSuppression>(std::move(keys));
-        /// The extractor retains the set and arena, but the dictionary filtering state is released.
-        set_memory.update(extracting.keys->getTotalByteCount());
         extractSuppressionRun(extracting);
     }
     else
     {
         state.emplace<CollectingInput>();
-        set_memory.update(0);
         LOG_TRACE(log, "DISTINCT hash set is empty; collecting input for ordinary spill runs");
     }
 }
@@ -691,13 +656,10 @@ void ExternalDistinctTransform::extractSuppressionRun(ExtractingSuppression & ex
     while (!isCancelled() && bytes < DEFAULT_BYTES_IN_RUN)
     {
         auto key_columns = extracting.keys->next(maxRowsInSortingUnit(), DEFAULT_BYTES_IN_RUN - bytes);
-        set_memory.update(extracting.keys->getTotalByteCount());
         if (key_columns.empty())
             break;
 
         auto chunk = spill_layout->prepareSuppressionChunk(std::move(key_columns));
-        if (key_counter)
-            countKeys(chunk, *spill_layout->getSuppressionRunHeader());
         Block block = spill_layout->getSuppressionRunHeader()->cloneWithColumns(chunk.detachColumns());
         /// Stable sorting preserves binary representatives of sort-equivalent keys.
         sortBlock(block, spill_layout->getKeySortDescription(), /*limit=*/ 0, IColumn::PermutationSortStability::Stable);
@@ -801,8 +763,6 @@ void ExternalDistinctTransform::flushSortingUnit(CollectingInput & collecting)
 void ExternalDistinctTransform::collectInput(CollectingInput & collecting)
 {
     auto chunk = std::move(input_chunk);
-    /// Rowless marker chunks are dropped here: after spilling, the rows are emitted only once the input
-    /// ends, so a forwarded marker (e.g. a watermark) would overtake the rows that arrived before it.
     if (unlikely(!chunk.hasRows()))
         return;
 
@@ -813,11 +773,6 @@ void ExternalDistinctTransform::collectInput(CollectingInput & collecting)
     const UInt64 first_arrival_number = consumed_rows;
     consumed_rows += chunk.getNumRows();
     auto prepared = spill_layout->prepareInputChunk(std::move(chunk), first_arrival_number);
-    if (key_counter)
-    {
-        countKeys(prepared, *spill_layout->getInputRunHeader());
-        checkEstimatedKeys(key_counter->getCount());
-    }
     const size_t rows = prepared.getNumRows();
     const size_t bytes = prepared.allocatedBytes();
 
@@ -884,7 +839,7 @@ ExternalDistinctTransform::PreparedRun ExternalDistinctTransform::prepareRun(
         formatReadableSizeWithBinarySuffix(max_bytes_before_external_distinct));
 
     /// Reserving the run's space also preserves the configured amount of free disk space.
-    TemporaryBlockStreamHolder tmp_stream(run_header, tmp_data, getTemporaryFileReserveSize(bytes, min_free_disk_space));
+    TemporaryBlockStreamHolder tmp_stream(run_header, tmp_data, bytes + min_free_disk_space);
     /// The final merge applies the hint after suppression, which can remove keys from ordinary runs.
     auto merger = std::make_unique<MergeSorter>(
         run_header, std::move(chunks), description, max_block_size_rows, /*limit=*/ 0, mode, preferred_block_bytes);
@@ -1057,40 +1012,13 @@ void ExternalDistinctTransform::consumeMerged(Merging & merging)
     /// Arrival numbers have served their purpose after the optional order-restoration sort.
     chassert(!output_chunk);
     output_chunk = spill_layout->restoreOutputChunk(std::move(chunk));
-    set_memory.report(output_chunk, outputs.front().getHeader(), 0);
     result_rows += output_chunk.getNumRows();
 
-    /// The row limit applies to the result. This stream's hash set has been released, so no local set
-    /// memory remains to check against the byte limit. The row limit is checked before applying the hint.
+    /// The row limit applies to the result. The hash set has been released, so no set memory remains
+    /// to check against the byte limit. The row limit is checked before applying the hint.
     if (!set_size_limits.check(result_rows, /*bytes=*/ 0, "DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED)
         || (limit_hint && result_rows >= limit_hint))
         state.emplace<Finishing>();
-}
-
-void ExternalDistinctTransform::countKeys(const Chunk & chunk, const Block & header)
-{
-    /// Keys that the in-memory set finds equal hash equally, whether they come from the set or from the input.
-    const size_t rows = chunk.getNumRows();
-    PaddedPODArray<UInt32> hashes;
-    hashes.assign(rows, WEAK_HASH32_INITIAL_VALUE);
-    for (const auto & key : spill_layout->getKeySortDescription())
-        replaceNegativeZeros(chunk.getColumns()[header.getPositionByName(key.column_name)])
-            ->computeHashInto(0, rows, hashes.data(), /*initial=*/ false);
-    for (const UInt32 hash : hashes)
-        key_counter->add(hash);
-}
-
-void ExternalDistinctTransform::checkEstimatedKeys(UInt64 own_keys)
-{
-    const UInt64 keys = estimated_keys.update(own_keys);
-    const UInt64 limit = key_limits.max_rows;
-    const UInt64 margin = key_counter->getErrorMargin();
-    /// Like `SizeLimits::check`: 'break' stops once the limit is reached, 'throw' only once it is exceeded.
-    const bool crossed = key_limits.overflow_mode == OverflowMode::BREAK
-        ? keys >= limit && keys - limit >= margin
-        : keys > limit && keys - limit > margin;
-    if (crossed)
-        key_limit_reached = !key_limits.check(keys, /*bytes=*/ 0, "DISTINCT", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 ExternalDistinctTransform::PreparedMerge ExternalDistinctTransform::prepareMerge()
@@ -1142,9 +1070,9 @@ void ExternalDistinctTransform::connectMerge(PreparedMerge & prepared, Processor
     processors.emplace_back(prepared.merger);
     for (const auto & processor : prepared.order_restoration)
     {
-        processors.emplace_back(processor);
         connect(*output, processor->getInputs().front());
         output = &processor->getOutputs().front();
+        processors.emplace_back(processor);
     }
 
     inputs.emplace_back(*spill_layout->getMergedHeader(), this);
@@ -1159,29 +1087,29 @@ void ExternalDistinctTransform::connectRunSource(PreparedRun & prepared, Process
 
     chassert(merge_registration);
     auto & merger = *merge_registration->merger;
-    processors.emplace_back(prepared.source);
     merger.addInput(prepared.source->getPort().getHeader());
     connect(prepared.source->getPort(), merger.getInputs().back());
+    processors.emplace_back(prepared.source);
 }
 
 OutputPort & ExternalDistinctTransform::connectRun(PreparedRun & prepared, Processors & processors)
 {
     connectRunSource(prepared, processors);
-    processors.emplace_back(prepared.sink);
     outputs.emplace_back(prepared.sink->getPort().getHeader(), this);
     connect(outputs.back(), prepared.sink->getPort());
+    processors.emplace_back(prepared.sink);
     return outputs.back();
 }
 
-void ExternalDistinctTransform::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate ExternalDistinctTransform::updatePipeline()
 {
-    auto & processors = update.to_add;
+    Processors processors;
     if (!spilled_runs.empty())
     {
         for (auto & run : spilled_runs)
             connectRunSource(run, processors);
         spilled_runs.clear();
-        return;
+        return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
     }
 
     std::visit([this, &processors]<typename Phase>(Phase & phase)
@@ -1223,18 +1151,20 @@ void ExternalDistinctTransform::updatePipeline(PipelineUpdate & update)
         {
             chassert(merge_registration);
             auto source = std::move(phase.source);
-            processors.emplace_back(source);
             auto & merger = *merge_registration->merger;
             merger.addInput(*spill_layout->getInputRunHeader());
             connect(source->getPort(), merger.getInputs().back());
             merger.setHaveAllInputs();
             auto & input = merge_registration->input;
             merge_registration.reset();
+            processors.emplace_back(std::move(source));
             state.emplace<Merging>(input, Chunk{});
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "External DISTINCT has no pipeline update in state {}", state.index());
     }, state);
+
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 }

@@ -4,9 +4,6 @@
 -- needle as LIKE '%needle%' (ILIKE), for a needle inside one token such as 'PointerExc', and that the rows do not change.
 -- Calls with several needles keep reading the column. Every query is compared with use_skip_indexes = 0.
 
--- Disable force_primary_key_reverse_order: the reference pins the plan and the granule counts, which depend on the sorting key direction
-SET force_primary_key_reverse_order = 0;
-
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET query_plan_direct_read_from_text_index = 1;
@@ -52,7 +49,7 @@ SELECT 'multiSearchAnyUTF8, no index', groupArray(id) FROM tab WHERE multiSearch
 SELECT 'multiSearchAnyCaseInsensitive', groupArray(id) FROM tab WHERE multiSearchAnyCaseInsensitive(msg, ['OUTOFMEMORY']) SETTINGS log_comment = 'ss_msa_ci';
 SELECT 'multiSearchAnyCaseInsensitive, no index', groupArray(id) FROM tab WHERE multiSearchAnyCaseInsensitive(msg, ['OUTOFMEMORY']) SETTINGS use_skip_indexes = 0;
 
--- U+212A matches only itself, not 'k', so a needle with 'k' is searched in the dictionary too.
+-- Some characters fold to an ASCII letter, such as U+212A to 'k': a needle with such a letter is not searched in the dictionary.
 SELECT 'multiSearchAnyCaseInsensitiveUTF8', groupArray(id) FROM tab WHERE multiSearchAnyCaseInsensitiveUTF8(msg, ['STANBUL']) SETTINGS log_comment = 'ss_msa_ci_utf8';
 SELECT 'multiSearchAnyCaseInsensitiveUTF8, no index', groupArray(id) FROM tab WHERE multiSearchAnyCaseInsensitiveUTF8(msg, ['STANBUL']) SETTINGS use_skip_indexes = 0;
 

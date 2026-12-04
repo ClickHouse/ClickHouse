@@ -1,7 +1,6 @@
 #include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <Common/Exception.h>
-#include <base/demangle.h>
 
 namespace DB
 {
@@ -9,7 +8,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int ILLEGAL_COLUMN;
 }
 
 SerializationNamed::SerializationNamed(
@@ -20,7 +18,7 @@ SerializationNamed::SerializationNamed(
     , name(name_)
     , substream_type(substream_type_)
 {
-    if (!ISerialization::Substream::isNamedType(substream_type))
+    if (!ISerialization::Substream::named_types.contains(substream_type))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SerializationNamed doesn't support substream type {}", substream_type);
 }
 
@@ -124,15 +122,6 @@ SerializationPtr removeNamedSerialization(const SerializationPtr & serialization
     if (const auto * named = typeid_cast<const SerializationNamed *>(serialization.get()))
         return named->getNested();
     return serialization;
-}
-
-void throwUnexpectedSerialization(const ISerialization & serialization, const std::type_info & expected)
-{
-    throw Exception(
-        ErrorCodes::ILLEGAL_COLUMN,
-        "Unexpected serialization {}, expected {}",
-        demangle(typeid(serialization).name()),
-        demangle(expected.name()));
 }
 
 }

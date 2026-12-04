@@ -4,11 +4,9 @@
 #include <bit>
 #include <functional>
 #include <initializer_list>
-#include <set>
 #include <thread>
 #include <tuple>
 
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
@@ -28,9 +26,7 @@
 #include <Processors/Merges/DistinctSortedTransform.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
-#include <Processors/Transforms/DistinctLimitsCheckingTransform.h>
 #include <Processors/Transforms/ExternalDistinctTransform.h>
-#include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
@@ -49,11 +45,6 @@ namespace ProfileEvents
     extern const Event ExternalDistinctTailKeptRows;
 }
 
-namespace DB::ErrorCodes
-{
-    extern const int SET_SIZE_LIMIT_EXCEEDED;
-}
-
 using namespace DB;
 
 namespace
@@ -67,36 +58,6 @@ Chunk makeChunk(std::initializer_list<UInt64> values)
     return Chunk(Columns{std::move(column)}, values.size());
 }
 
-Chunk makeFloatChunk(std::initializer_list<Float64> values)
-{
-    auto column = ColumnFloat64::create();
-    for (auto value : values)
-        column->insertValue(value);
-    return Chunk(Columns{std::move(column)}, values.size());
-}
-
-/// Each value becomes a one-element array, a key that `DISTINCT` compares by its fingerprint.
-Chunk makeArrayChunk(std::initializer_list<UInt64> values)
-{
-    auto column = ColumnArray::create(ColumnUInt64::create());
-    for (auto value : values)
-        column->insert(Array{value});
-    return Chunk(Columns{std::move(column)}, values.size());
-}
-
-void expectSetSizeLimitExceeded(const std::function<void()> & body)
-{
-    try
-    {
-        body();
-        ADD_FAILURE() << "Expected SET_SIZE_LIMIT_EXCEEDED";
-    }
-    catch (const Exception & exception)
-    {
-        EXPECT_EQ(exception.code(), ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
-    }
-}
-
 class MergeCountingChunkInfo : public ChunkInfoCloneable<MergeCountingChunkInfo>
 {
 public:
@@ -105,7 +66,7 @@ public:
     {
     }
 
-    [[nodiscard]] Ptr merge(const Ptr & right) const override
+    Ptr merge(const Ptr & right) const override
     {
         ++merge_calls;
         return right;
@@ -139,7 +100,8 @@ protected:
 
 struct ConnectedDistinct
 {
-    SharedHeader header;
+    SharedHeader header = std::make_shared<const Block>(
+        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
     OutputPort upstream{header};
     InputPort downstream{header};
     ExternalDistinctTransform transform;
@@ -147,16 +109,10 @@ struct ConnectedDistinct
 
     static constexpr UInt64 default_spill_threshold = 64 << 20;
 
-    explicit ConnectedDistinct(
-        TemporaryDataOnDiskScopePtr tmp_data, UInt64 limit_hint = 0, UInt64 threshold = default_spill_threshold,
-        DistinctSetMemoryTracker::SharedCounter shared_set_bytes = nullptr, const SizeLimits & key_limits = {},
-        DistinctSetMemoryTracker::SharedCounter estimated_keys = nullptr,
-        const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
-        : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
-        , transform(header, SizeLimits{}, limit_hint, Names{}, threshold,
+    explicit ConnectedDistinct(TemporaryDataOnDiskScopePtr tmp_data, UInt64 limit_hint = 0, UInt64 threshold = default_spill_threshold)
+        : transform(header, SizeLimits{}, limit_hint, Names{}, threshold,
             std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 2,
-            /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
-            std::move(shared_set_bytes), key_limits, std::move(estimated_keys))
+            /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false)
     {
         connect(upstream, transform.getInputs().front());
         connect(transform.getOutputs().front(), downstream);
@@ -164,27 +120,15 @@ struct ConnectedDistinct
     }
 
     /// Populate the set and consume its output before introducing memory pressure for the next chunk.
-    void hashChunk(std::initializer_list<UInt64> values) { hashChunk(makeChunk(values)); }
-
-    void hashChunk(Chunk chunk)
+    void hashChunk(std::initializer_list<UInt64> values)
     {
-        const size_t rows = chunk.getNumRows();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        upstream.push(std::move(chunk));
+        upstream.push(makeChunk(values));
         ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
         transform.work();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
         ASSERT_TRUE(downstream.hasData());
-        EXPECT_EQ(downstream.pull().getNumRows(), rows);
-    }
-
-    /// Feed a chunk to a transform that collects its input after a spill.
-    void collectChunk(Chunk chunk)
-    {
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        upstream.push(std::move(chunk));
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-        ASSERT_NO_THROW(transform.work());
+        EXPECT_EQ(downstream.pull().getNumRows(), values.size());
     }
 
     struct RunProcessors
@@ -195,8 +139,7 @@ struct ConnectedDistinct
 
     RunProcessors attachRun()
     {
-        IProcessor::PipelineUpdate update;
-        transform.updatePipeline(update);
+        auto update = transform.updatePipeline();
         RunProcessors run;
         for (const auto & processor : update.to_add)
         {
@@ -213,8 +156,7 @@ struct ConnectedDistinct
 void readFirstSpillRun(ExternalDistinctTransform & transform, Blocks & blocks)
 {
     ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-    IProcessor::PipelineUpdate update;
-    transform.updatePipeline(update);
+    auto update = transform.updatePipeline();
     auto sink_it = std::ranges::find_if(update.to_add, [](const auto & processor)
     {
         return typeid_cast<BufferingToFileSink *>(processor.get());
@@ -616,218 +558,6 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeFilteringWithSpareTableCapacit
     }).join();
 }
 
-TEST_F(ExternalDistinctTransformTest, SpillingReleasesOnlyItsOwnSetMemory)
-{
-    withQueryThread([&]
-    {
-        auto shared_set_bytes = std::make_shared<std::atomic<UInt64>>(0);
-        ConnectedDistinct first(tmp_data, 0, ConnectedDistinct::default_spill_threshold, shared_set_bytes);
-        ConnectedDistinct second(tmp_data, 0, ConnectedDistinct::default_spill_threshold, shared_set_bytes);
-        ASSERT_NO_FATAL_FAILURE(second.hashChunk({10, 11}));
-        const auto second_bytes = shared_set_bytes->load();
-        ASSERT_GT(second_bytes, 0);
-        ASSERT_NO_FATAL_FAILURE(first.hashChunk({1, 2, 3, 4, 5, 6}));
-        ASSERT_GT(shared_set_bytes->load(), second_bytes);
-
-        first.upstream.push(makeChunk({5, 7, 8}));
-        ASSERT_EQ(first.transform.prepare(), IProcessor::Status::Ready);
-        std::ignore = CurrentMemoryTracker::alloc(ConnectedDistinct::default_spill_threshold / 2);
-        SCOPE_EXIT(std::ignore = CurrentMemoryTracker::free(ConnectedDistinct::default_spill_threshold / 2));
-        first.transform.work();
-        ASSERT_EQ(first.transform.prepare(), IProcessor::Status::UpdatePipeline);
-        /// Extracted suppression columns own the keys, so only the other stream's set remains counted.
-        EXPECT_EQ(shared_set_bytes->load(), second_bytes);
-        auto run = first.attachRun();
-        ASSERT_TRUE(run.sink);
-        first.downstream.close();
-        EXPECT_EQ(first.transform.prepare(), IProcessor::Status::Finished);
-    });
-}
-
-TEST_F(ExternalDistinctTransformTest, GlobalLimitsCombineHashingAndSpilledStreams)
-{
-    withQueryThread([&]
-    {
-        for (auto mode : {OverflowMode::THROW, OverflowMode::BREAK})
-        {
-            for (UInt64 row_limit : {5, 8})
-            {
-                SCOPED_TRACE(::testing::Message() << "mode=" << static_cast<int>(mode) << ", row_limit=" << row_limit);
-                const auto header = std::make_shared<const Block>(
-                    Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
-                auto shared_set_bytes = std::make_shared<std::atomic<UInt64>>(0);
-                Pipes pipes;
-                for (UInt64 stream : {0, 1})
-                {
-                    const auto base = stream * 10;
-                    Chunks chunks;
-                    chunks.push_back(makeChunk({base, base + 1, base}));
-                    chunks.push_back(makeChunk({base + 1, base + 2, base + 3}));
-                    Pipe pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks)));
-                    /// One stream spills immediately, while the other emits its keys during hashing.
-                    const auto threshold = stream == 0 ? 1 : ConnectedDistinct::default_spill_threshold;
-                    pipe.addTransform(std::make_shared<ExternalDistinctTransform>(
-                        header, SizeLimits{}, 0, Names{}, threshold, tmp_data, 0, 2, DEFAULT_BLOCK_SIZE * 256, false, shared_set_bytes));
-                    pipes.push_back(std::move(pipe));
-                }
-                auto pipe = Pipe::unitePipes(std::move(pipes));
-                pipe.addTransform(std::make_shared<DistinctLimitsCheckingTransform>(header, SizeLimits(row_limit, 0, mode), 2));
-                pipe.resize(1);
-                QueryPipeline pipeline(std::move(pipe));
-                PullingPipelineExecutor executor(pipeline);
-                std::set<UInt64> keys;
-                size_t rows = 0;
-                auto read = [&]
-                {
-                    Block block;
-                    while (executor.pull(block))
-                    {
-                        rows += block.rows();
-                        const auto & column = assert_cast<const ColumnUInt64 &>(*block.getByPosition(0).column);
-                        for (size_t i = 0; i < block.rows(); ++i)
-                            keys.insert(column.getElement(i));
-                    }
-                };
-                if (mode == OverflowMode::THROW && row_limit == 5)
-                    EXPECT_THROW(read(), Exception);
-                else
-                {
-                    ASSERT_NO_THROW(read());
-                    EXPECT_EQ(rows, keys.size());
-                    if (row_limit == 8)
-                        EXPECT_EQ(keys, (std::set<UInt64>{0, 1, 2, 3, 10, 11, 12, 13}));
-                    else
-                    {
-                        EXPECT_GE(rows, 5);
-                        EXPECT_LE(rows, 8);
-                    }
-                }
-            }
-        }
-    });
-}
-
-TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSuppressionKeysOnce)
-{
-    withQueryThread([&]
-    {
-        struct KeyCase
-        {
-            DataTypePtr type;
-            Chunk (*make)(std::initializer_list<UInt64>);
-            OverflowMode mode;
-        };
-        const auto u64 = std::make_shared<DataTypeUInt64>();
-        for (const auto & key_case : {
-            KeyCase{u64, makeChunk, OverflowMode::THROW},
-            KeyCase{u64, makeChunk, OverflowMode::BREAK},
-            KeyCase{std::make_shared<DataTypeArray>(u64), makeArrayChunk, OverflowMode::THROW}})
-        {
-            const bool throws = key_case.mode == OverflowMode::THROW;
-            SCOPED_TRACE(::testing::Message() << "key=" << key_case.type->getName() << ", throw=" << throws);
-            /// 'throw' accepts four keys, 'break' stops at five: the six keys below cross either limit.
-            ConnectedDistinct connected(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 0, /*shared_set_bytes=*/ nullptr,
-                SizeLimits(throws ? 4 : 5, 0, key_case.mode), std::make_shared<std::atomic<UInt64>>(0), key_case.type);
-            auto & transform = connected.transform;
-            ASSERT_NO_FATAL_FAILURE(connected.hashChunk(key_case.make({1, 2, 3})));
-            ASSERT_GT(transform.getSpillables().front()->spill(1), 0);
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            connected.attachRun();
-
-            /// The suppression keys read again after the spill count once.
-            for (size_t i = 0; i < 5; ++i)
-                ASSERT_NO_FATAL_FAILURE(connected.collectChunk(key_case.make({1, 2, 3})));
-            ASSERT_NO_FATAL_FAILURE(connected.collectChunk(key_case.make({4})));
-            EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-
-            connected.upstream.push(key_case.make({5, 6}));
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            if (throws)
-                expectSetSizeLimitExceeded([&] { transform.work(); });
-            else
-            {
-                transform.work();
-                EXPECT_FALSE(connected.upstream.isFinished());
-                EXPECT_EQ(transform.prepare(), IProcessor::Status::Ready);
-                EXPECT_TRUE(connected.upstream.isFinished());
-            }
-        }
-
-        /// `-0.` read after the spill is the key `0.` of the set; the next new key exceeds the limit.
-        {
-            ConnectedDistinct connected(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 0, /*shared_set_bytes=*/ nullptr,
-                SizeLimits(3, 0, OverflowMode::THROW), std::make_shared<std::atomic<UInt64>>(0),
-                std::make_shared<DataTypeFloat64>());
-            auto & transform = connected.transform;
-            ASSERT_NO_FATAL_FAILURE(connected.hashChunk(makeFloatChunk({0., 1., 2.})));
-            ASSERT_GT(transform.getSpillables().front()->spill(1), 0);
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            connected.attachRun();
-            ASSERT_NO_FATAL_FAILURE(connected.collectChunk(makeFloatChunk({-0., 1., 2.})));
-            EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-            connected.upstream.push(makeFloatChunk({3.}));
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            expectSetSizeLimitExceeded([&] { transform.work(); });
-        }
-
-        /// A spill before hashing: 'break' stops reading after the first chunk that reaches the limit, as in memory.
-        for (const UInt64 limit : {1, 2})
-        {
-            SCOPED_TRACE(::testing::Message() << "break limit=" << limit);
-            ConnectedDistinct connected(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 1, /*shared_set_bytes=*/ nullptr,
-                SizeLimits(limit, 0, OverflowMode::BREAK), std::make_shared<std::atomic<UInt64>>(0));
-            auto & transform = connected.transform;
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-            connected.upstream.push(makeChunk({7}));
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            transform.work();
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            transform.work();
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            auto run = connected.attachRun();
-            ASSERT_TRUE(run.sink);
-            for (size_t i = 0; i < 16 && !connected.upstream.isFinished(); ++i)
-            {
-                if (run.sink->prepare() == IProcessor::Status::Ready)
-                    run.sink->work();
-                if (transform.prepare() == IProcessor::Status::Ready)
-                    transform.work();
-            }
-            EXPECT_EQ(connected.upstream.isFinished(), limit == 1);
-        }
-    });
-}
-
-TEST_F(ExternalDistinctTransformTest, SharedEstimateCountsHashingPartitions)
-{
-    withQueryThread([&]
-    {
-        for (const bool exceed : {false, true})
-        {
-            SCOPED_TRACE(::testing::Message() << "exceed=" << exceed);
-            const SizeLimits limits(4, 0, OverflowMode::THROW);
-            auto estimated_keys = std::make_shared<std::atomic<UInt64>>(0);
-            /// One partition keeps its keys in memory and receives nothing more; the other spills before hashing.
-            ConnectedDistinct hashing(tmp_data, /*limit_hint=*/ 0, ConnectedDistinct::default_spill_threshold,
-                /*shared_set_bytes=*/ nullptr, limits, estimated_keys);
-            ConnectedDistinct spilled(tmp_data, /*limit_hint=*/ 0, /*threshold=*/ 1, /*shared_set_bytes=*/ nullptr,
-                limits, estimated_keys);
-            ASSERT_NO_FATAL_FAILURE(hashing.hashChunk({1, 2, 3}));
-
-            auto & transform = spilled.transform;
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-            spilled.upstream.push(exceed ? makeChunk({10, 11}) : makeChunk({10}));
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            transform.work();
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-            if (exceed)
-                expectSetSizeLimitExceeded([&] { transform.work(); });
-            else
-                EXPECT_NO_THROW(transform.work());
-        }
-    });
-}
-
 TEST_F(ExternalDistinctTransformTest, ReservesSuppressionMemoryAlongsideFilteredOutput)
 {
     MemoryTracker query{&total_memory_tracker, VariableContext::Process, false};
@@ -1177,15 +907,13 @@ TEST_F(ExternalDistinctTransformTest, SuppressionSortingKeepsSortEquivalentKeys)
     {
         const auto header = std::make_shared<const Block>(Block{
             ColumnWithTypeAndName(std::make_shared<DataTypeFloat64>(), "k")});
-        /// Hashing retains distinct NaN bit patterns. Sorting suppression keys must keep every
-        /// representation even when different NaNs compare equal in the sort order.
-        /// `-0.` is the same key as `0.` (see `replaceNegativeZeros`), so it is dropped as a duplicate.
-        const std::vector<UInt64> input_bits{0, 0x8000000000000000ULL, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
-        std::vector<UInt64> expected{0, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
+        /// Hashing retains distinct floating-point bit patterns. Sorting suppression keys must keep
+        /// every representation even when zeros or different NaNs compare equal in the sort order.
+        std::vector<UInt64> expected{0, 0x8000000000000000ULL, 0x7ff8000000000000ULL, 0x7ff8000000000001ULL};
         auto keys = ColumnFloat64::create();
-        for (const auto bits : input_bits)
+        for (const auto bits : expected)
             keys->insertValue(std::bit_cast<Float64>(bits));
-        Chunk input(Columns{std::move(keys)}, input_bits.size());
+        Chunk input(Columns{std::move(keys)}, expected.size());
         constexpr size_t threshold = 64 << 20;
         ExternalDistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{}, threshold,
             tmp_data, /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 1,
@@ -1323,40 +1051,5 @@ TEST_F(ExternalDistinctTransformTest, TailBudgetPreservesFirstPayloadAndOrder)
             EXPECT_EQ(events[ProfileEvents::ExternalDistinctTailSpilledRows] > spills_before, test_case.spills_tail);
             EXPECT_EQ(events[ProfileEvents::ExternalDistinctTailKeptRows] > kept_before, test_case.keeps_tail);
         }
-    });
-}
-
-TEST_F(ExternalDistinctTransformTest, ForwardsRowlessMarkerChunksBeforeSpilling)
-{
-    withQueryThread([&]
-    {
-        ConnectedDistinct connected(tmp_data);
-        auto & transform = connected.transform;
-        auto & downstream = connected.downstream;
-        ASSERT_NO_FATAL_FAILURE(connected.hashChunk({1, 2}));
-
-        /// A rowless chunk with a `ChunkInfo` is a marker for the consumer, such as a watermark of a
-        /// streaming read. It must reach the output in its place among the hashing results.
-        size_t merge_calls = 0;
-        Chunk marker(connected.header->cloneEmptyColumns(), 0);
-        marker.getChunkInfos().add(std::make_shared<MergeCountingChunkInfo>(merge_calls));
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        connected.upstream.push(std::move(marker));
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-        transform.work();
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        ASSERT_TRUE(downstream.hasData());
-        auto forwarded = downstream.pull();
-        EXPECT_EQ(forwarded.getNumRows(), 0);
-        EXPECT_TRUE(forwarded.getChunkInfos().has<MergeCountingChunkInfo>());
-
-        /// A rowless chunk without a `ChunkInfo` carries nothing and is dropped.
-        connected.upstream.push(Chunk(connected.header->cloneEmptyColumns(), 0));
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-        transform.work();
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        EXPECT_FALSE(downstream.hasData());
-
-        ASSERT_NO_FATAL_FAILURE(connected.hashChunk({3}));
     });
 }

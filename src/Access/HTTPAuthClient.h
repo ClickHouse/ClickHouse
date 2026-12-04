@@ -62,11 +62,6 @@ public:
             }
             catch (const Poco::Exception &) // TODO: make retries smarter
             {
-                /// The failed exchange may have left a part of the response on the connection, for
-                /// example when reading the body timed out, and the next attempt would read it as its
-                /// own response. The next attempt connects again.
-                session->reset();
-
                 if (last_attempt)
                     throw;
 
@@ -77,9 +72,9 @@ public:
         UNREACHABLE();
     }
 
-    [[nodiscard]] const Poco::URI & getURI() const { return uri; }
+    const Poco::URI & getURI() const { return uri; }
 
-    [[nodiscard]] const std::set<String, HTTPFieldLess> & getForwardHeaders() const { return forward_headers; }
+    const std::set<String, HTTPFieldLess> & getForwardHeaders() const { return forward_headers; }
 
 private:
     const ConnectionTimeouts timeouts;
@@ -99,7 +94,7 @@ public:
     using HTTPAuthClient<TResponseParser>::HTTPAuthClient;
     using Result = HTTPAuthClient<TResponseParser>::Result;
 
-    [[nodiscard]] Result authenticate(const String & user_name, const String & password, const std::map<String, String, HTTPFieldLess> & headers) const
+    Result authenticate(const String & user_name, const String & password, const std::map<String, String, HTTPFieldLess> & headers) const
     {
         Poco::Net::HTTPRequest request{
             Poco::Net::HTTPRequest::HTTP_GET, this->getURI().getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1};
