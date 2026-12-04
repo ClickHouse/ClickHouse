@@ -2,6 +2,7 @@
 #include <Common/Scheduler/ISchedulerQueue.h>
 #include <Common/Scheduler/Debug.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
@@ -317,6 +318,8 @@ void CPULeaseAllocation::free()
 
 AcquiredSlotPtr CPULeaseAllocation::acquireImpl(std::unique_lock<std::mutex> &)
 {
+    /// Called under `mutex`, which `~Lease` takes, so creating a lease must not throw.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired);
     acquired_increment.add();
     return AcquiredSlotPtr(new Lease(std::static_pointer_cast<CPULeaseAllocation>(shared_from_this()), upscale()));

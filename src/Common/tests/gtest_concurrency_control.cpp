@@ -7,7 +7,12 @@
 #include <base/types.h>
 #include <base/sleep.h>
 #include <Common/ConcurrencyControl.h>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/randomSeed.h>
 
 namespace ProfileEvents
@@ -1184,5 +1189,169 @@ TEST(ConcurrencyControl, FairShare)
         ASSERT_EQ(t.cc.getFairShare(), 5);
         allocations.clear();
         ASSERT_EQ(t.cc.getFairShare(), 10);
+    }
+}
+
+namespace
+{
+    /// While alive, every allocation of the current thread throws `MEMORY_LIMIT_EXCEEDED` once the thread has
+    /// allocated more than `budget` bytes in this scope (as `min_allocation_size_to_throw_on_memory_limit = 1` does).
+    /// A zero `budget` sets no limit.
+    struct FailAllocationsBeyond
+    {
+        explicit FailAllocationsBeyond(Int64 budget)
+        {
+            MainThreadStatus::getInstance();
+            auto & thread = CurrentThread::get();
+            saved_untracked_limit = thread.untracked_memory_limit;
+            saved_hard_limit = thread.memory_tracker.getHardLimit();
+            saved_min_allocation_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+
+            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+            thread.untracked_memory_limit = 0;
+            CurrentThread::flushUntrackedMemory();
+            thread.memory_tracker.resetCounters();
+            thread.memory_tracker.setHardLimit(budget);
+        }
+
+        ~FailAllocationsBeyond()
+        {
+            auto & thread = CurrentThread::get();
+            thread.memory_tracker.setHardLimit(saved_hard_limit);
+            thread.untracked_memory_limit = saved_untracked_limit;
+            CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_to_throw);
+        }
+
+        Int64 saved_untracked_limit = 0;
+        Int64 saved_hard_limit = 0;
+        UInt64 saved_min_allocation_to_throw = 0;
+    };
+
+    /// Peak of the bytes allocated by the current thread in `f`. With a budget of one byte less, the allocation that
+    /// reaches the peak fails, which is the last one if `f` frees nothing before it.
+    template <typename F>
+    Int64 peakAllocatedBytes(F && f)
+    {
+        FailAllocationsBeyond no_limit(0);
+        f();
+        return CurrentThread::get().memory_tracker.getPeak();
+    }
+}
+
+/// The last allocation of `allocate` is the control block of the returned `shared_ptr`. If it fails, the allocation
+/// is destroyed while `allocate` still holds the mutex that its destructor takes.
+TEST(ConcurrencyControl, AllocateWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        SlotAllocationPtr probe;
+        const Int64 bytes = peakAllocatedBytes([&] { probe = t.cc.allocate(1, 4); });
+        ASSERT_GT(bytes, 0);
+        probe.reset();
+
+        SlotAllocationPtr allocation;
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                allocation = t.cc.allocate(1, 4);
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        ASSERT_EQ(error_code, 0);
+        ASSERT_TRUE(allocation);
+
+        std::vector<AcquiredSlotPtr> acquired;
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
+    }
+}
+
+/// The last allocation of `tryAcquire` is the control block of the returned `shared_ptr`. If it fails, a competing
+/// slot is destroyed while `tryAcquire` still holds the mutex that its destructor takes.
+TEST(ConcurrencyControl, TryAcquireWhenLastAllocationFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin", "max_min_fair"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        /// The first slot is the non-competing one of `min` (except for round_robin), the second one is competing.
+        auto probe = t.cc.allocate(1, 4);
+        auto probe_first = probe->tryAcquire();
+        AcquiredSlotPtr probe_second;
+        const Int64 bytes = peakAllocatedBytes([&] { probe_second = probe->tryAcquire(); });
+        ASSERT_GT(bytes, 0);
+        ASSERT_TRUE(probe_second);
+
+        auto allocation = t.cc.allocate(1, 4);
+        auto first = allocation->tryAcquire();
+        ASSERT_TRUE(first);
+
+        AcquiredSlotPtr second;
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                second = allocation->tryAcquire();
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        ASSERT_EQ(error_code, 0);
+        EXPECT_TRUE(second);
+    }
+}
+
+/// Growing a saturated allocation inserts it into the waiters, which allocates a list node under the mutex.
+/// The max_min_fair waiters are an intrusive set, so its `setMax` does not allocate.
+TEST(ConcurrencyControl, SetMaxWhenWaiterInsertionFails)
+{
+    for (const auto * scheduler : {"round_robin", "fair_round_robin"})
+    {
+        SCOPED_TRACE(scheduler);
+        ConcurrencyControlTest t;
+        ASSERT_TRUE(t.cc.setScheduler(scheduler));
+
+        auto allocation = t.cc.allocate(1, 1);
+
+        Int64 bytes = 0;
+        {
+            auto probe = t.cc.allocate(1, 1);
+            bytes = peakAllocatedBytes([&] { probe->setMax(4); });
+        }
+        ASSERT_GT(bytes, 0);
+
+        int error_code = 0;
+        {
+            FailAllocationsBeyond armed(bytes - 1);
+            try
+            {
+                allocation->setMax(4);
+            }
+            catch (const Exception & e)
+            {
+                error_code = e.code();
+            }
+        }
+        EXPECT_EQ(error_code, 0);
+
+        std::vector<AcquiredSlotPtr> acquired;
+        while (auto slot = allocation->tryAcquire())
+            acquired.emplace_back(std::move(slot));
+        EXPECT_EQ(acquired.size(), 4u);
     }
 }
