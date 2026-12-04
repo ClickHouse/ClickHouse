@@ -31,7 +31,7 @@ struct TopKPartBounds
         const RangesInDataParts & parts);
 
     /// Nullopt if the statistics of the part do not bound the column. Reads them from disk only if `load` is set.
-    std::optional<Field> getBound(const IMergeTreeDataPart & part, bool load) const;
+    [[nodiscard]] std::optional<Field> getBound(const IMergeTreeDataPart & part, bool load) const;
 
     /// Puts the parts without a known bound first, as they may hold any value, then the parts with the best bound.
     void sortParts(RangesInDataParts & parts) const;
