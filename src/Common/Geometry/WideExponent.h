@@ -73,6 +73,16 @@ struct WideExponent
         return WideExponent(std::rint(value()));
     }
 
+    /// The square root, rounded as `std::sqrt` rounds it.
+    [[nodiscard]] WideExponent squareRoot() const
+    {
+        if (mantissa == 0 || !std::isfinite(mantissa))
+            return WideExponent(std::sqrt(mantissa));
+        /// An even exponent has a half; an odd one gives a bit to the mantissa.
+        const int odd = exponent & 1;
+        return WideExponent(std::sqrt(std::scalbn(mantissa, odd)), (exponent - odd) / 2);
+    }
+
     friend WideExponent operator*(const WideExponent & a, const WideExponent & b)
     {
         return WideExponent(a.mantissa * b.mantissa, a.exponent + b.exponent);

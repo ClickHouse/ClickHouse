@@ -1,8 +1,11 @@
 #include <Common/Geometry/Angles.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/TopologyScaling.h>
+#include <Common/Geometry/WideExponent.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 
@@ -64,6 +67,20 @@ std::optional<Float64> angleBetween(const Point & a1, const Point & a2, const Po
     if (result < 0)
         result += 2 * pi;
     return result;
+}
+
+/// The point at `distance` from `b` along the direction from `a` to `b`, where the plain formula has a step that is
+/// not a usual number of `Float64`: the same formula in numbers with a wide exponent, which has the digits that
+/// the plain one has for the same points in another unit. A coordinate that is beyond the range is infinite.
+NO_INLINE Point projectOfAnyMagnitude(const Point & a, const Point & b, Float64 distance)
+{
+    if (a == b)
+        return b;
+
+    const WideExponent dx = WideExponent(b.x) - WideExponent(a.x);
+    const WideExponent dy = WideExponent(b.y) - WideExponent(a.y);
+    const WideExponent ratio = WideExponent(distance) / (dx * dx + dy * dy).squareRoot();
+    return Point((WideExponent(b.x) + dx * ratio).value(), (WideExponent(b.y) + dy * ratio).value());
 }
 
 /// The first and the last points of a non-empty `LineString`.
@@ -156,14 +173,21 @@ bool project(const GeometryView & from, const GeometryView & to, Float64 distanc
     const Float64 dx = b->x - a->x;
     const Float64 dy = b->y - a->y;
     const Float64 length = std::sqrt(dx * dx + dy * dy);
-    if (length == 0)
+
+    /// The length is not to be trusted if the squares are not numbers or lost their digits: the points are far
+    /// from each other or close to each other for `Float64`, or they are at the two ends of its range.
+    if (TopologyDetail::isUsualLength(length)) [[likely]]
     {
-        result = *b;
-        return true;
+        /// The quotient is not a usual number if the distance is of quite another magnitude than the length:
+        /// it is infinite, and so is the result, or it is below the least normal number, where it has lost digits.
+        const Float64 ratio = distance / length;
+        result = Point(b->x + dx * ratio, b->y + dy * ratio);
+        if (std::isfinite(result.x) && std::isfinite(result.y)
+            && (std::abs(ratio) >= std::numeric_limits<Float64>::min() || distance == 0)) [[likely]]
+            return true;
     }
 
-    const Float64 ratio = distance / length;
-    result = Point(b->x + dx * ratio, b->y + dy * ratio);
+    result = projectOfAnyMagnitude(*a, *b, distance);
     return true;
 }
 

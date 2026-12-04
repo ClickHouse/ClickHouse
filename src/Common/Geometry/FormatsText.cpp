@@ -66,6 +66,18 @@ constexpr UInt32 POLYLINE_CHARACTER_OFFSET = 63;
 constexpr UInt32 POLYLINE_CONTINUATION = 0x20;
 constexpr UInt32 POLYLINE_CHUNK_MASK = 0x1F;
 
+/// Ten to the power of the precision: a coordinate of the format is a whole number of it. With a power that is not
+/// a number of `Float64` no coordinate could be written, and every coordinate would be read as zero.
+Float64 polylineScale(Int64 precision)
+{
+    constexpr Int64 max_precision = std::numeric_limits<Float64>::max_exponent10;
+    if (precision > max_precision)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "The precision of an encoded polyline is {}, it must not be greater than {}",
+            precision, max_precision);
+    return powerOfTen(precision);
+}
+
 Int64 scalePolylineCoordinate(Float64 value, Float64 scale, Int64 precision)
 {
     /// `round` rounds a half away from zero, as PostGIS does. A NaN does not pass the comparison.
@@ -176,7 +188,22 @@ public:
             if (relative)
             {
                 const Point current = rounded(part.data[i]);
-                const Point difference(current.x - position.x, current.y - position.y);
+                Point difference(current.x - position.x, current.y - position.y);
+                if (!std::isfinite(difference.x) || !std::isfinite(difference.y)) [[unlikely]]
+                {
+                    /// The move between points at the two ends of the range of `Float64` is not a number.
+                    /// It is written as two moves, a half of it each: they draw the same line. (If a coordinate
+                    /// itself is not a number, there is no half either, and it is written as it is.)
+                    const Point half(current.x / 2 - position.x / 2, current.y / 2 - position.y / 2);
+                    if (std::isfinite(half.x) && std::isfinite(half.y))
+                    {
+                        appendCoordinates(half.x, half.y);
+                        out += ' ';
+                        position.x += half.x;
+                        position.y += half.y;
+                        difference = Point(current.x - position.x, current.y - position.y);
+                    }
+                }
                 appendCoordinates(difference.x, difference.y);
                 position.x += difference.x;
                 position.y += difference.y;
@@ -192,7 +219,18 @@ public:
 private:
     [[nodiscard]] Point rounded(const Point & point) const
     {
-        return Point(std::round(point.x * scale) / scale, std::round(point.y * scale) / scale);
+        return Point(rounded(point.x), rounded(point.y));
+    }
+
+    [[nodiscard]] Float64 rounded(Float64 value) const
+    {
+        const Float64 scaled = value * scale;
+        /// The product is not a number for a coordinate at the end of the range of `Float64`, and for any coordinate
+        /// if ten to the power of the digits is not a number. Such a coordinate has no digit to round: it is
+        /// the rounded one (PostGIS writes `Infinity` and `NaN` in its place).
+        if (!std::isfinite(scaled)) [[unlikely]]
+            return value;
+        return std::round(scaled) / scale;
     }
 
     /// The axis of the ordinates of SVG is directed down.
@@ -625,7 +663,7 @@ void writeEncodedPolyline(const GeometryView & geometry, Int64 precision, String
 
     if (precision < 0)
         precision = DEFAULT_POLYLINE_PRECISION;
-    const Float64 scale = powerOfTen(precision);
+    const Float64 scale = polylineScale(precision);
 
     Int64 previous_latitude = 0;
     Int64 previous_longitude = 0;
@@ -650,7 +688,7 @@ void readEncodedPolyline(std::string_view text, Int64 precision, Geometry & geom
 
     if (precision < 0)
         precision = DEFAULT_POLYLINE_PRECISION;
-    const Float64 scale = powerOfTen(precision);
+    const Float64 scale = polylineScale(precision);
 
     Int64 latitude = 0;
     Int64 longitude = 0;

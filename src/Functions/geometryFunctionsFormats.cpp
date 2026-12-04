@@ -440,7 +440,7 @@ Returns a `LineString` or a `MultiPoint` in the Encoded Polyline Algorithm Forma
 
 `precision` is the number of decimal digits of the coordinates that are kept: 5 by default, and also if it is negative. Some services use 6.
 
-The result for an empty geometry is an empty string. An exception is thrown for a geometry of another type, and if a coordinate is too large to be written with the precision.
+The result for an empty geometry is an empty string. An exception is thrown for a geometry of another type, if a coordinate is too large to be written with the precision, and if the precision is greater than 308 (ten to that power is not a number of `Float64`).
 
 Unlike PostGIS, which only takes a geometry with the SRID 4326, this function does not check the spatial reference identifier.
 )",
@@ -469,7 +469,7 @@ Reads a line from the Encoded Polyline Algorithm Format, the text format of line
 
 `precision` is the number of decimal digits of the coordinates in the text: 5 by default, and also if it is negative. It must be the precision the text was written with.
 
-The result for an empty string is an empty line. A point that is equal to the previous one is skipped. An exception is thrown if the text is not an encoded polyline.
+The result for an empty string is an empty line. A point that is equal to the previous one is skipped. An exception is thrown if the text is not an encoded polyline, and if the precision is greater than 308.
 )",
             "lineFromEncodedPolyline(polyline[, precision])",
             {{"polyline", "An encoded polyline.", {"String"}},
@@ -560,6 +560,8 @@ A line or a polygon is the value of the attribute `d` of the element `<path>`: `
 A point is `cx="1" cy="-2"`, the attributes of the element `<circle>`, or `x="1" y="-2"` if `relative` is not zero. The points of a multi-point are separated by commas.
 
 The coordinates are written with at most `max_decimal_digits` digits after the decimal point (15 by default). The result for an empty geometry is an empty string.
+
+A path of a geometry with finite coordinates has only numbers: a relative move that is larger than the largest number of `Float64` (between points at the two ends of its range) is written as two moves, a half of it each, which draw the same line.
 )",
             "asSVG(geometry[, relative[, max_decimal_digits]])",
             {{"geometry", "A geometry.", {"Geometry", "String"}},
