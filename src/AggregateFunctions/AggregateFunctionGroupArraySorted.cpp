@@ -403,6 +403,55 @@ public:
         limitIfNeeded(state);
     }
 
+    /// Inserting the values one by one into a column of a `Variant`, a `Dynamic` or a `JSON` is slow, and so is
+    /// sorting the column every few rows. So the rows that can be in the result are selected with one comparison each,
+    /// then inserted at once, and the column is limited once per batch.
+    void addBatchSinglePlace( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** __restrict columns,
+        Arena *,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if (row_begin >= row_end)
+            return;
+
+        const IColumn & column = *columns[0];
+        auto & state = data(place);
+        auto & values = getValues(place);
+
+        const UInt8 * flags = nullptr;
+        if (if_argument_pos >= 0)
+            flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+        IColumn::Filter filter(column.size(), 0);
+        size_t selected = 0;
+        for (size_t row = row_begin; row < row_end; ++row)
+        {
+            if (flags && !flags[row])
+                continue;
+            if (state.has_threshold && column.compareAt(row, state.threshold_row, *values, nan_direction_hint) >= 0)
+                continue;
+            filter[row] = 1;
+            ++selected;
+        }
+
+        if (selected == 0)
+            return;
+
+        if (selected == column.size())
+        {
+            values->insertRangeFrom(column, 0, selected);
+        }
+        else
+        {
+            const ColumnPtr selected_values = column.filter(filter, selected);
+            values->insertRangeFrom(*selected_values, 0, selected_values->size());
+        }
+        limitIfNeeded(state);
+    }
+
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         const auto & rhs_values = data(rhs).values;
