@@ -160,9 +160,8 @@ void ZooKeeperArgs::initFromKeeperServerSection(const Poco::Util::AbstractConfig
             auto load_balancing = magic_enum::enum_cast<DB::LoadBalancing>(Poco::toUpper(load_balancing_str));
             if (!load_balancing)
                 throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unknown load balancing: {}", load_balancing_str);
-            if (hosts.empty())
-                throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "No servers in {}.raft_configuration", config_name);
-            get_priority_load_balancing = DB::GetPriorityForLoadBalancing(*load_balancing, thread_local_rng() % hosts.size());
+            get_priority_load_balancing
+                = DB::GetPriorityForLoadBalancing(*load_balancing, hosts.empty() ? 0 : thread_local_rng() % hosts.size());
             break;
         }
     }
@@ -359,11 +358,8 @@ void ZooKeeperArgs::initFromKeeperSection(const Poco::Util::AbstractConfiguratio
     }
 
     if (load_balancing)
-    {
-        if (hosts.empty())
-            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "No nodes in {}, but a load balancing is set", config_name);
-        get_priority_load_balancing = DB::GetPriorityForLoadBalancing(*load_balancing, thread_local_rng() % hosts.size());
-    }
+        get_priority_load_balancing
+            = DB::GetPriorityForLoadBalancing(*load_balancing, hosts.empty() ? 0 : thread_local_rng() % hosts.size());
 
     if (prefer_local_availability_zone)
         client_availability_zone = DB::PlacementInfo::PlacementInfo::instance().getAvailabilityZone();
