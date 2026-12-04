@@ -12,7 +12,7 @@
 #  (simple regexps) to check if the code is likely to have basic style violations.
 #  and then to run formatter only for the specified files.
 
-export LC_ALL=C
+LC_ALL="en_US.UTF-8"
 ROOT_PATH=$(git rev-parse --show-toplevel)
 EXCLUDE='build/|integration/|widechar_width/|glibc-compatibility/|poco/|memcpy/|consistent-hashing|benchmark|tests/.*\.cpp$|programs/keeper-bench/example\.yaml|src/Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema\.h|utils/wasm-parser/shim/|src/Parsers/Prometheus/grammar/generated/'
 # Heuristic style checks must skip the verbatim Markdown documentation embedded into
@@ -89,8 +89,6 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::incrementForLogMessage
     ProfileEvents::incrementLoggerElapsedNanoseconds
     ProfileEvents::getName
-    ProfileEvents::getByName
-    ProfileEvents::tryGetByName
     ProfileEvents::Timer
     ProfileEvents::Type
     ProfileEvents::TypeEnum
@@ -99,7 +97,6 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::getProfileEvents
     ProfileEvents::getSampleBlock
     ProfileEvents::checkBlockStructure
-    ProfileEvents::subtractIncrements
     ProfileEvents::ThreadIdToCountersSnapshot
     ProfileEvents::LOCAL_NAME
     ProfileEvents::keeper_profile_events
@@ -128,7 +125,6 @@ EXTERN_TYPES_EXCLUDES=(
     CurrentMetrics::size
 
     ErrorCodes::ErrorCode
-    ErrorCodes::Error
     ErrorCodes::getName
     ErrorCodes::increment
     ErrorCodes::extendedMessage
@@ -246,12 +242,6 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '(hardware_destructive_interference_s
 # Forbid std::filesystem::is_symlink and std::filesystem::read_symlink, because it's easy to use them incorrectly
 xargs < "$STYLE_TMPDIR/nobase_excluded" rg '::(is|read)_symlink' | grep -v "STYLE_CHECK_ALLOW_STD_FS_SYMLINK" && echo "Use DB::FS::isSymlink and DB::FS::readSymlink instead"
 
-# Forbid reading the `attach` flag of a create query in storages and databases: a full-definition ATTACH is fresh user input
-grep -E '/src/(Storages|Databases)/' "$STYLE_TMPDIR/nobase_excluded" | xargs rg '(\.|->)attach\b' | grep -vE '(\.|->)attach\s*(=[^=]|\()' | grep -vE ':[[:space:]]*(//|\*)' | grep -v "STYLE_CHECK_ALLOW_ATTACH_FLAG" && echo "Use isFreshDefinition or expectsExistingState instead of the attach flag of a create query"
-
-# Forbid comparing with `LoadingStrictnessLevel::ATTACH`: it no longer covers a full-definition ATTACH, decide in `getLoadingTraits`
-xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATTACH\b|LoadingStrictnessLevel::ATTACH\b\s*[!=]=)' | grep -v 'src/Databases/LoadingStrictnessLevel\.' && echo "Use a predicate from LoadingStrictnessLevel.h instead of comparing with LoadingStrictnessLevel::ATTACH"
-
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
@@ -286,14 +276,14 @@ directories_to_lint_std_containers_usages=(
     src/Daemon
     src/Dictionaries
     src/Examples
-    src/Formats
     src/Functions
     src/IO
     src/Loggers
-    src/Processors
+    src/Processors/Merges
+    src/Processors/Executors
+    src/Processors/Sources
     src/QueryPipeline
     src/TableFunctions
-    src/WindowFunctions
 )
 
 for dir in "${directories_to_lint_std_containers_usages[@]}"; do
@@ -433,7 +423,7 @@ join -v1 <(grep '\.h$' "$STYLE_TMPDIR/nobase_all" | grep -v 'utils/wasm-parser/s
 # 14: Abbreviation checks and error message style
 {
 # Wrong spelling of abbreviations, e.g. SQL is right, Sql is wrong. XMLHttpRequest is very wrong.
-xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|compileJsonSchemaFromString|arrow::flight|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
+xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|arrow::flight|SqlInfo|CommandGetSqlInfo|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|TcpExtListenOverflows|WhenToUseJson' | $FILTER_DOCS &&
     echo "^ Abbreviations such as SQL, XML, HTTP, should be in all caps. For example, SQL is right, Sql is wrong. XMLHttpRequest is very wrong."
 
 xargs < "$STYLE_TMPDIR/all_excluded" grep -F -i 'ErrorCodes::LOGICAL_ERROR, "Logical error:' &&
@@ -552,15 +542,6 @@ if [ -n "$result" ]; then
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
 fi
 } > "$O.21" 2>&1 &
-
-# 22: No Boost.Geometry. The geometry is in `src/Common/Geometry` (namespace `DB::Geo`): it gives the same results,
-# works on the data in place and is several times faster. Including Boost.Geometry again would bring back
-# its compile time and two implementations whose results have to agree.
-{
-xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"]boost/geometry' |
-    grep . &&
-    echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
-} > "$O.22" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 

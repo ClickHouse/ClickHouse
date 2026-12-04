@@ -48,9 +48,6 @@ public:
 
     String getFrom() const;
 
-    /// `where_expression` and `limit_length` are not in `children`, so they are checked here.
-    bool hasSecretParts() const override;
-
 protected:
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 

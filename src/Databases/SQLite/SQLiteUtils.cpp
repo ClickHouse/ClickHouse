@@ -3,7 +3,6 @@
 #if USE_SQLITE
 #include <filesystem>
 #include <Interpreters/Context.h>
-#include <Common/CurrentThread.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -19,12 +18,6 @@ namespace ErrorCodes
 }
 
 static std::mutex init_sqlite_db_mutex;
-
-int openSQLiteHandle(const String & path, int flags, sqlite3 ** db)
-{
-    std::lock_guard lock(init_sqlite_db_mutex);
-    return sqlite3_open_v2(path.c_str(), db, flags, nullptr);
-}
 
 String quoteSQLiteIdentifier(std::string_view identifier)
 {
@@ -90,7 +83,11 @@ SQLitePtr openSQLiteDB(const String & path, ContextPtr context, bool throw_on_er
     }
 
     sqlite3 * tmp_sqlite_db = nullptr;
-    int status = openSQLiteHandle(database_path, open_flags, &tmp_sqlite_db);
+    int status = 0;
+    {
+        std::lock_guard lock(init_sqlite_db_mutex);
+        status = sqlite3_open_v2(database_path.c_str(), &tmp_sqlite_db, open_flags, nullptr);
+    }
 
     if (status != SQLITE_OK)
     {
@@ -99,11 +96,8 @@ SQLitePtr openSQLiteDB(const String & path, ContextPtr context, bool throw_on_er
         /// The handle must be closed to avoid a memory leak, see https://www.sqlite.org/c3ref/open.html.
         /// `sqlite3_close` is a harmless no-op when passed a null pointer.
         sqlite3_close(tmp_sqlite_db);
-        /// Name the file only in a record logged outside of a query: an exception or a query's log record can reach
-        /// a client before its access to the database is checked.
-        String file = !throw_on_error && CurrentThread::getQueryId().empty() ? " " + quoteString(database_path) : "";
-        processSQLiteError(fmt::format("Cannot access sqlite database{}. Error status: {}. Message: {}",
-                                       file, status, sqlite3_errstr(status)), throw_on_error);
+        processSQLiteError(fmt::format("Cannot access sqlite database. Error status: {}. Message: {}",
+                                       status, sqlite3_errstr(status)), throw_on_error);
         return nullptr;
     }
 
