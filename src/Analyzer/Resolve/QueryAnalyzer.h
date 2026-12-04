@@ -126,7 +126,8 @@ public:
         bool only_analyze_,
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
-        bool view_source_in_subqueries_ = false);
+        bool view_source_in_subqueries_ = false,
+        bool allow_compound_table_identifier_qualification_ = true);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -137,6 +138,8 @@ private:
     /// Utility functions
 
     IdentifierResolveScope & createIdentifierResolveScope(const QueryTreeNodePtr & scope_node, IdentifierResolveScope * parent_scope);
+
+    void applyRootScopeRestrictions(const QueryTreeNodePtr & node, IdentifierResolveScope & scope) const;
 
     static ProjectionName calculateFunctionProjectionName(const QueryTreeNodePtr & function_node,
         const ProjectionNames & parameters_projection_names,
@@ -169,8 +172,6 @@ private:
     static void convertLimitOffsetExpression(QueryTreeNodePtr & expression_node, const String & expression_description, IdentifierResolveScope & scope);
 
     static void validateTableExpressionModifiers(const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope);
-
-    void validateJoinTableExpressionWithoutAlias(const QueryTreeNodePtr & join_node, const QueryTreeNodePtr & table_expression_node, IdentifierResolveScope & scope) const;
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
@@ -257,6 +258,22 @@ private:
 
     QueryTreeNodesWithNames resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
+    /// A matched column before the column transformers replaced it.
+    struct MatchedColumnBeforeTransformers
+    {
+        QueryTreeNodePtr node;
+        /// The projection name of the matched column itself.
+        String name;
+        /// Whether the projection name of the transformed result depends on the name of the matched column.
+        bool projection_name_derived_from_column = true;
+    };
+
+    static void validateMatchedColumnsFromJoinCanBeQualified(
+        const QueryTreeNodePtr & matcher_node,
+        const std::vector<MatchedColumnBeforeTransformers> & matched_columns,
+        const ProjectionNames & matched_projection_names,
+        const IdentifierResolveScope & scope);
+
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     ProjectionName resolveWindow(QueryTreeNodePtr & window_node, IdentifierResolveScope & scope);
@@ -288,6 +305,10 @@ private:
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
+
+    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
+    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
+    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
@@ -407,6 +428,8 @@ private:
     const StoragePtr replaced_storage;
     /// See `SelectQueryOptions`. Not passed to the analyzers of inlined views: the inner query of a view reads the table itself.
     const bool view_source_in_subqueries;
+    /// False for stored SQL: table names in it are read as written.
+    const bool allow_compound_table_identifier_qualification;
 
     /// True while resolving a cloned AND/OR expression to infer its real result type and detect
     /// semantic carriers. Scalar subqueries are analyzed without execution, and the regular early
