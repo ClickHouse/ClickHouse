@@ -854,6 +854,9 @@ protected:
     std::optional<AIConfiguration> ai_session_provider;
     /// Whether `ai_session_provider` was saved for the future sessions.
     bool ai_session_provider_saved = false;
+    /// The saved provider that `ai_agent` uses, as this session has read it from its file or
+    /// written it there: another session can change the file at any time.
+    std::optional<AIConfiguration> ai_saved_provider;
     /// Where the provider of `ai_agent` comes from, which is also where a model chosen with
     /// `? model` belongs: the client configuration is not written by the client, a provider of
     /// `? login` is kept with its model, and for a credential of the environment the user is asked.

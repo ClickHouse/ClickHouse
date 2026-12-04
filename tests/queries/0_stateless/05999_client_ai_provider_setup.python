@@ -461,6 +461,13 @@ def model_server(base):
         for request in requests:
             show(f"  request: {request['path']} authorization={request['authorization']} model={request['model']}")
         show(f"  saved: {session.saved()}")
+
+        # A model that is chosen later is saved with the provider that this session has saved.
+        for model in ["model-a", "model-b"]:
+            session.send(f"? model {model}")
+            text = session.expect("to choose another one")
+            show(f"  model saved: {'yes' if 'It is saved in' in text else 'no'}")
+            show(f"  saved: {session.saved()}")
     finally:
         session.close()
 

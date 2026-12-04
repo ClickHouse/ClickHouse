@@ -111,3 +111,15 @@ logout_after_the_saved_file_is_gone:
   forgotten: yes
   setup offered: yes
   requests after logout: 0
+model_after_another_session_changed_the_saved_provider:
+  answered by: luna-2
+  request: POST /v1/chat/completions model=luna-2
+  uses: The AI agent uses openai (sol-3) at http://MOCK.
+  not saved: It is used until the client exits, and it is not saved: another session has changed or removed the provider saved in WORK/model_after_another_session_changed_the_saved_provider/xdg/clickhouse/ai.xml. Type `? model` to choose another one.
+  saved: mode 600: provider=anthropic api_key=another-key base_url=http://MOCK/another
+  answered by: sol-3
+  request: GET /v1/models
+  request: POST /v1/chat/completions model=sol-3
+  uses: The AI agent uses openai (luna-1) at http://MOCK.
+  said saved: no
+  saved: no file

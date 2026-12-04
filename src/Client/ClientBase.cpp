@@ -4863,6 +4863,7 @@ void ClientBase::initAIAgent()
         /// over a key in the environment: the key is there for every program, while this choice
         /// was made for the client.
         AIProviderOrigin origin = AIProviderOrigin::Configuration;
+        std::optional<AIConfiguration> saved_provider;
         if (ai_config.provider.empty())
         {
             origin = AIProviderOrigin::Environment;
@@ -4871,7 +4872,7 @@ void ClientBase::initAIAgent()
                 AIClientFactory::applyProvider(ai_config, *ai_session_provider);
                 origin = AIProviderOrigin::Login;
             }
-            else if (const auto saved_provider = AISavedProvider::load())
+            else if ((saved_provider = AISavedProvider::load()))
             {
                 AIClientFactory::applyProvider(ai_config, *saved_provider);
                 origin = AIProviderOrigin::Saved;
@@ -4903,6 +4904,7 @@ void ClientBase::initAIAgent()
         if (ai_result.client.has_value())
         {
             ai_provider_origin = origin;
+            ai_saved_provider = std::move(saved_provider);
             ai_inferred_from_env = ai_result.inferred_from_env;
             ai_provider_name = ai_result.provider;
             ai_unused_environment_key = ai_result.unused_environment_key;
@@ -7496,6 +7498,9 @@ void ClientBase::setAIModel(const String & model)
 
     const auto path = AISavedProvider::getPath();
     bool saved = false;
+    /// The file of the saved provider does not hold the provider of this session anymore:
+    /// another session has removed it or has saved another provider there.
+    bool saved_provider_is_another = false;
 
     switch (ai_provider_origin)
     {
@@ -7504,21 +7509,15 @@ void ClientBase::setAIModel(const String & model)
             ai_session_provider->model = model;
             if (ai_session_provider_saved)
             {
-                AISavedProvider::save(*ai_session_provider);
-                saved = true;
+                saved = AISavedProvider::saveModel(*ai_session_provider, model);
+                saved_provider_is_another = !saved;
             }
             break;
         }
         case AIProviderOrigin::Saved:
         {
-            /// Nothing is saved if another session has removed the file since: what `? logout`
-            /// has forgotten there does not come back from here.
-            if (auto provider = AISavedProvider::load())
-            {
-                provider->model = model;
-                AISavedProvider::save(*provider);
-                saved = true;
-            }
+            saved = ai_saved_provider && AISavedProvider::saveModel(*ai_saved_provider, model);
+            saved_provider_is_another = !saved;
             break;
         }
         case AIProviderOrigin::Environment:
@@ -7535,6 +7534,7 @@ void ClientBase::setAIModel(const String & model)
                 provider.model = model;
                 AISavedProvider::save(provider);
                 ai_provider_origin = AIProviderOrigin::Saved;
+                ai_saved_provider = std::move(provider);
                 saved = true;
             }
             break;
@@ -7542,6 +7542,13 @@ void ClientBase::setAIModel(const String & model)
         case AIProviderOrigin::Configuration:
         case AIProviderOrigin::Server:
             break;
+    }
+
+    if (saved_provider_is_another)
+    {
+        output_stream << "It is used until the client exits, and it is not saved: another session has changed or removed the provider saved in "
+                      << path.string() << ". Type `? model` to choose another one." << std::endl << std::endl;
+        return;
     }
 
     if (saved)

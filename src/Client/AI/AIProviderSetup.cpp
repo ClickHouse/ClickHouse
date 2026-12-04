@@ -349,6 +349,30 @@ void AISavedProvider::save(const AIConfiguration & provider)
     fs::rename(temporary_path, path);
 }
 
+bool AISavedProvider::saveModel(const AIConfiguration & provider, const String & model)
+{
+    auto saved = load();
+    if (!saved)
+        return false;
+
+    /// Everything that the file holds but the model.
+    for (const auto setting :
+        {&AIConfiguration::provider,
+         &AIConfiguration::api_key,
+         &AIConfiguration::auth_token,
+         &AIConfiguration::api_key_command,
+         &AIConfiguration::auth_token_command,
+         &AIConfiguration::base_url})
+    {
+        if ((*saved).*setting != provider.*setting)
+            return false;
+    }
+
+    saved->model = model;
+    save(*saved);
+    return true;
+}
+
 bool AISavedProvider::remove()
 {
     const auto path = getPath();

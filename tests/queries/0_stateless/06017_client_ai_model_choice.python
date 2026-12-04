@@ -17,6 +17,8 @@
 #   that the provider sent along with the call (its reasoning), and another model, which did not
 #   make these items, gets the call and its result without them.
 # - `? logout` forgets the saved provider also when another session has removed its file already.
+# - A model is not saved into a provider that another session has saved since, and it does not
+#   bring back a file that another session has removed.
 #
 # The provider is a mock on the loopback interface, so nothing leaves the machine. Its models have
 # names that no real provider uses, so that the default model of the client is never among them.
@@ -830,6 +832,44 @@ def logout_after_the_saved_file_is_gone(base, url):
         session.close()
 
 
+def model_after_another_session_changed_the_saved_provider(base, url):
+    session = Session(
+        "model_after_another_session_changed_the_saved_provider",
+        base,
+        saved={"provider": "openai", "api_key": "saved-key", "base_url": url + "/v1", "model": "luna-2"},
+    )
+    try:
+        show_answer(session.ask())
+        session.show_requests()
+
+        # As if `? login` of another session had saved another provider: it does not get a model
+        # of the provider of this session.
+        write_file(
+            session.saved_path,
+            ai_section({"provider": "anthropic", "api_key": "another-key", "base_url": url + "/another"}),
+            0o600,
+        )
+        session.send("? model sol-3")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show_lines("not saved", NOT_SAVED, text)
+        show(f"  saved: {session.saved()}")
+
+        # This session goes on with its provider and with the model.
+        show_answer(session.ask())
+        session.show_requests()
+
+        # As if `? logout` of another session had removed the file: the model does not bring it back.
+        os.remove(session.saved_path)
+        session.send("? model luna-1")
+        text = session.expect(SAVED, NOT_SAVED)
+        show_lines("uses", "The AI agent uses", text)
+        show(f"  said saved: {'yes' if seen(SAVED, text) else 'no'}")
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+
 def main():
     shutil.rmtree(WORK_DIR, ignore_errors=True)
     os.makedirs(WORK_DIR)
@@ -850,6 +890,7 @@ def main():
         api_of_openai(base, url)
         tool_call_over_the_responses_api(base, url)
         logout_after_the_saved_file_is_gone(base, url)
+        model_after_another_session_changed_the_saved_provider(base, url)
     finally:
         server.shutdown()
         shutil.rmtree(WORK_DIR, ignore_errors=True)

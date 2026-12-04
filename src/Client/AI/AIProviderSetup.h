@@ -31,6 +31,14 @@ public:
     /// Writes the file so that only its owner can read it: it may hold an API key.
     static void save(const AIConfiguration & provider);
 
+    /// Sets the model of the saved provider, if what is saved is still `provider` - the same
+    /// provider, at the same address, with the same credential - whatever its model is. Another
+    /// session of the client may have removed the file since this one has read or written it, or
+    /// may have saved another provider there: what `? logout` has forgotten does not come back
+    /// from here, and a provider does not get a model of another one. Returns whether the model
+    /// was saved.
+    static bool saveModel(const AIConfiguration & provider, const String & model);
+
     /// Returns whether there was a file to remove.
     static bool remove();
 };
