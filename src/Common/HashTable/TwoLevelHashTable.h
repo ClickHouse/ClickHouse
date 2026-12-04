@@ -109,7 +109,7 @@ public:
             impl.grower.setRobinHoodMode(mode, budget);
     }
 
-    size_t robinHoodBucketsForDenseKeys() const
+    [[nodiscard]] size_t robinHoodBucketsForDenseKeys() const
     requires GrowerWithRobinHood<Grower>
     {
         size_t res = 0;
