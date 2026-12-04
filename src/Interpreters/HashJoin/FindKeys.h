@@ -163,16 +163,22 @@ struct DictionaryLookup
     };
 
     template <typename KeyGetter, typename FindResult, bool is_asof_join>
-    NO_INLINE static std::shared_ptr<void> makeState(const FindKeysArgs & args)
+    NO_INLINE static std::shared_ptr<void> makeState(const FindKeysArgs & args, const UInt8 * skip_data)
     {
         const auto & column = assert_cast<const ColumnLowCardinality &>(*args.keys().key_columns[0]);
         const IColumn * dictionary = column.getDictionary().getNestedNotNullableColumn().get();
         ColumnRawPtrs key_columns = args.keys().key_columns;
         key_columns[0] = dictionary;
-        return std::make_shared<State<KeyGetter, FindResult>>(
+        auto state = std::make_shared<State<KeyGetter, FindResult>>(
             createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, args.table.keySizes(), args.table.keyRange()),
             column,
             dictionary->size());
+        if constexpr (PreparedKeyGetter<KeyGetter>)
+        {
+            const auto positions = reachedPositions(column, skip_data, dictionary->size());
+            state->key_getter.prepareAscendingRows({positions.data(), positions.size()}, state->key_getter.skipOrAllSelected(nullptr));
+        }
+        return state;
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
@@ -184,18 +190,19 @@ struct DictionaryLookup
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
         chassert(row_list == (args.rows.rows != nullptr));
-        std::shared_ptr<void> & kept = args.disjunct.key_getter;
-        if (!kept)
-            kept = makeState<KeyGetter, FindResult, is_asof_join>(args);
-        auto & state = *static_cast<State<KeyGetter, FindResult> *>(kept.get());
-
-        const Map & map = args.table.mapOf<TYPE, Maps>();
         const UInt8 * skip_data = nullptr;
         if constexpr (!fast_path)
         {
             if (args.rows.size)
                 skip_data = skipBytesOf(args);
         }
+
+        std::shared_ptr<void> & kept = args.disjunct.key_getter;
+        if (!kept)
+            kept = makeState<KeyGetter, FindResult, is_asof_join>(args, skip_data);
+        auto & state = *static_cast<State<KeyGetter, FindResult> *>(kept.get());
+
+        const Map & map = args.table.mapOf<TYPE, Maps>();
 
         /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
         switch (state.index_size)
@@ -210,6 +217,33 @@ struct DictionaryLookup
     }
 
 private:
+    /// The dictionary positions, in increasing order, that a row of `column` reaches; with `skip`, only the rows where it is 0.
+    NO_INLINE static PaddedPODArray<UInt64>
+    reachedPositions(const ColumnLowCardinality & column, const UInt8 * skip, size_t dictionary_size)
+    {
+        PaddedPODArray<UInt8> reached(dictionary_size, 0);
+        const auto mark = [&]<typename Index>()
+        {
+            const Index * indexes = assert_cast<const ColumnVector<Index> &>(column.getIndexes()).getData().data();
+            if (!skip)
+                for (size_t row = 0; row < column.size(); ++row)
+                    reached[indexes[row]] = 1;
+            else
+                for (size_t row = 0; row < column.size(); ++row)
+                    reached[indexes[row]] |= !skip[row];
+        };
+        /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
+        if (column.getSizeOfIndexType() == sizeof(UInt8))
+            mark.template operator()<UInt8>();
+        else
+            mark.template operator()<UInt16>();
+        PaddedPODArray<UInt64> positions;
+        for (size_t position = 0; position < dictionary_size; ++position)
+            if (reached[position])
+                positions.push_back(position);
+        return positions;
+    }
+
     template <typename Index, bool fast_path, bool row_list, typename Map, typename KeyGetter, typename FindResult, typename OnRow>
     ALWAYS_INLINE static size_t searchRows(
         const FindKeysArgs & args, const Map & map, State<KeyGetter, FindResult> & state, const UInt8 * skip_data, OnRow & on_row)
@@ -234,8 +268,31 @@ private:
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
         constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
 
+        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+        bool use_prefetch = false;
+        if constexpr (can_prefetch)
+            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        auto prefetcher = makeJoinPrefetcher(
+            use_prefetch,
+            size,
+            [&](size_t k) ALWAYS_INLINE
+            {
+                if constexpr (can_prefetch)
+                {
+                    const size_t row = row_of(k);
+                    if (!fast_path && skip_data && skip_data[row])
+                        return;
+                    const size_t position = indexes[row];
+                    if (!searched[position])
+                        map.prefetch(state.key_getter.getKeyHolder(position, pool));
+                }
+            });
+
         for (size_t i = 0; i < size; ++i)
         {
+            if constexpr (can_prefetch)
+                prefetcher.prefetchAt(i);
+
             const size_t ind = row_of(i);
 
             const FindResult * result = &not_found;

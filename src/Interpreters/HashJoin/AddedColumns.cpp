@@ -15,8 +15,8 @@ bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column)
     if (!low_cardinality || low_cardinality->nestedIsNullable())
         return false;
 
-    /// Below two rows per dictionary value, one search per value saves fewer searches than the per-row search gains by
-    /// building its keys in batches and prefetching. Indexes wider than two bytes would need their own copies of this probe.
+    /// One search per dictionary value must save at least half of the searches of the rows, i.e. two rows per value. Indexes wider
+    /// than two bytes would need their own copies of this probe.
     if (low_cardinality->getDictionary().size() * 2 > low_cardinality->size() || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
         return false;
 
