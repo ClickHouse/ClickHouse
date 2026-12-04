@@ -40,6 +40,14 @@ Otherwise the result is `Nullable` (or `Geometry`, which has `NULL`), and it is 
 - The functions with the suffix `Cartesian` calculate in the plane, as the functions of PostGIS do for the `geometry` type.
 - There is no `geography` data type. What PostGIS calculates for it is in separate functions, whose arguments are geometries with the longitude and the latitude in degrees: the functions with the suffix `Spheroid` calculate on the WGS 84 spheroid, as PostGIS does for `geography` by default, and the functions with the suffix `Spherical` calculate on the sphere, as PostGIS does with `use_spheroid = false`. For example, `ST_Distance(a::geography, b::geography)` of PostGIS is `distanceSpheroid(a, b)`.
 
+## Precision {#precision}
+
+The functions calculate in `Float64`.
+
+The predicates and the functions that are built on them (`intersectsCartesian`, `relateCartesian`, `clusterIntersecting` and the like) do not depend on distances: two points intersect only if their coordinates are equal.
+
+The measures and the functions that compare a distance with a limit (`distanceCartesian`, `lengthCartesian`, `dWithinCartesian`, `dFullyWithinCartesian`, `clusterWithin`, `clusterDBSCAN` and the like) use the squares and the products of the differences of the coordinates. Their results are meaningful while these fit in `Float64`, that is for differences of coordinates from about 1e-154 to 1e154. A smaller distance loses its precision, and the distance between two different points that are closer than about 1e-162 is 0, so for these functions they are one point. A larger distance is infinite.
+
 ## Exceptions {#exceptions}
 
 Where PostGIS raises an error, a function throws an exception:

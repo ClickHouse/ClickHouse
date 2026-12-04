@@ -407,7 +407,13 @@ private:
         const Element & first = elements[a];
         const Element & second = elements[b];
         if (first.is_point && second.is_point)
+        {
+            /// Two points intersect if they are equal. A distance of zero is not the test of it: the square of
+            /// a difference of coordinates that is not zero can be zero.
+            if (proximity == Proximity::Intersects)
+                return first.box.min_corner == second.box.min_corner;
             return pointDistance(first.box.min_corner, second.box.min_corner) <= eps;
+        }
 
         if (minBoxDistance(first.box, second.box) > eps)
             return false;
@@ -454,7 +460,13 @@ private:
     /// Everything in the node is near the geometry, as the boxes tell.
     [[nodiscard]] bool isWholeNodeNear(const Node & node, const Element & element) const
     {
-        return element.is_point && node.all_points && maxBoxDistance(node.box, element.box) <= eps;
+        if (!element.is_point || !node.all_points)
+            return false;
+
+        /// Points intersect if they are equal, see `areNear`: every point of the node is the point of the geometry.
+        if (proximity == Proximity::Intersects)
+            return node.box.min_corner == element.box.min_corner && node.box.max_corner == element.box.min_corner;
+        return maxBoxDistance(node.box, element.box) <= eps;
     }
 
     /// Adds the number of the geometries of the node that are near the geometry (itself included) to `count`.
