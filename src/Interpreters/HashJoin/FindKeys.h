@@ -14,8 +14,7 @@ namespace DB::ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
-/// The key search of the hash join probe: `PrefetchingLookup`, `DictionaryLookup`, and `findKeys`, which writes what any lookup
-/// method finds.
+/// The key search of the hash join probe: `PrefetchingLookup`, `DictionaryLookup`, and `findKeys`, which writes what any lookup finds.
 namespace DB::JoinProbe
 {
 
@@ -122,27 +121,21 @@ struct PrefetchingLookup
     }
 };
 
-/// Looks up a `LowCardinality` key by its dictionary. It searches the key of each dictionary position at most once per block,
-/// with the key getter of the map on the dictionary instead of on the key column, and every row takes the result of its
-/// position. So a block with few distinct keys is not converted to a full column, and the keys of its rows are not hashed and
-/// looked up one by one. The probe keeps the key `LowCardinality` only if `canSearchKeyByDictionary` holds for it, which also
-/// guarantees that the dictionary has the column type that the key getter reads.
+/// Looks a `LowCardinality` key up at most once per dictionary position and block, with the map's key getter on the dictionary.
+/// The key stays `LowCardinality` only if `canSearchKeyByDictionary` holds, which guarantees the column type the getter reads.
 struct DictionaryLookup
 {
     static constexpr bool retires_rows_in_order = true;
 
-    /// The maps of one `String` key, see `canSearchKeyByDictionary`.
     template <HashJoin::Type TYPE, typename>
     static constexpr bool supports = isDictionarySearchMapType(TYPE);
 
-    /// Whether the key of the disjunct `keys` with one key column, or with an ASOF key after it, is searched by its dictionary.
     static bool searches(HashJoin::Type key_type, const JoinOnKeyColumns & keys)
     {
         return !keys.key_columns.empty() && canSearchKeyByDictionary(key_type, *keys.key_columns[0]);
     }
 
-    /// What the search keeps for the rows of a block, in `DisjunctState::key_getter`: the key getter on the dictionary, and
-    /// for each dictionary position whether its key was searched and what the search found.
+    /// Kept for the rows of a block in `DisjunctState::key_getter`: whether each dictionary position was searched, and the result.
     template <typename KeyGetter, typename FindResult>
     struct State
     {
@@ -204,7 +197,6 @@ struct DictionaryLookup
 
         const Map & map = args.table.mapOf<TYPE, Maps>();
 
-        /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
         switch (state.index_size)
         {
             case sizeof(UInt8):

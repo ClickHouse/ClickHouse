@@ -37,8 +37,7 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
-    /// With `dictionary_key_type`, the first key column stays `LowCardinality` if the probe can search it by its dictionary
-    /// in a map of that type, see `canSearchKeyByDictionary`.
+    /// With `dictionary_key_type`, the first key column stays `LowCardinality` if `canSearchKeyByDictionary` holds for it.
     JoinOnKeyColumns(
         const ScatteredBlock & block,
         const Names & key_names_,
@@ -59,16 +58,13 @@ struct JoinOnKeyColumns
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
 const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
-/// The map types whose key `JoinProbe::DictionaryLookup` can search by the dictionary of a `LowCardinality(String)` column.
 constexpr bool isDictionarySearchMapType(HashJoin::Type type)
 {
     return type == HashJoin::Type::key_string || type == HashJoin::Type::key_packed_string
         || type == HashJoin::Type::two_level_key_string || type == HashJoin::Type::two_level_key_packed_string;
 }
 
-/// Whether the probe can search the key column `key_column` by its dictionary in a map of `type`, see
-/// `JoinProbe::DictionaryLookup`: a map of one `String` key, a non-nullable `LowCardinality(String)` column, at least two
-/// rows per value of its dictionary, and indexes of at most two bytes.
+/// Whether `JoinProbe::DictionaryLookup` can search `key_column` by its dictionary in a map of `type`.
 bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column);
 
 struct LazyOutput

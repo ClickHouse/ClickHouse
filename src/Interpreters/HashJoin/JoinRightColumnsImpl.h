@@ -908,8 +908,7 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 
 /// Picks the functions of a join for one block, with `fast_path` from `canUseFastPath` and `need_filter` from
 /// `AddedColumns::need_filter`. Per block, it always sees the current key type and strictness: both may change after the
-/// build filled the tables. `dictionary_key`: the single disjunct, without an additional filter, has a key that
-/// `DictionaryLookup` searches.
+/// build filled the tables.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
 Functions selectFunctions(
     HashJoin::Type key_type,
@@ -999,8 +998,7 @@ size_t probeBlock(
     LeftBlockState & left_block_state,
     const ScatteredBlock::Selector & selector)
 {
-    /// The probe keeps a key `LowCardinality` for `DictionaryLookup` only with one disjunct and no additional filter, see
-    /// `HashJoinMethods::joinBlockImpl`.
+    /// `HashJoinMethods::joinBlockImpl` keeps a key `LowCardinality` for `DictionaryLookup` only with one disjunct, no additional filter.
     const bool dictionary_key = left_block_state.disjuncts.size() == 1 && added_columns.additional_filter_expression == nullptr
         && DictionaryLookup::searches(key_type, left_block_state.disjuncts[0].columns);
 

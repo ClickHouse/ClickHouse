@@ -32,9 +32,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         for (const auto & onexpr : join.table_join->getClauses())
         {
             const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
-            /// The single pass of one disjunct without an additional filter may search a join key by its dictionary (see
-            /// `JoinProbe::DictionaryLookup`): the only key column, or the one equality key of an ASOF join, whose ASOF key
-            /// is the last key column.
+            /// `DictionaryLookup` needs one disjunct, no additional filter and one equality key (an ASOF key is the last key column).
             std::optional<HashJoin::Type> dictionary_key_type;
             if (!is_join_get && join.table_join->oneDisjunct() && !join.table_join->getMixedJoinExpression()
                 && key_names.size() == (join_features.is_asof_join ? 2 : 1))

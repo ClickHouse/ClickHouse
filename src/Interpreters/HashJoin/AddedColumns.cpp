@@ -28,8 +28,7 @@ namespace
 {
 
 /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
-/// Exceptions: single-LowCardinality-column joins keep the dictionary so the key getter can use it, and with
-/// `dictionary_key_type` the first key column stays LowCardinality if the probe searches it by its dictionary.
+/// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
 Columns materializeKeyColumns(
     const Block & block, const Names & key_names, bool keep_lowcardinality, std::optional<HashJoin::Type> dictionary_key_type)
 {
@@ -40,8 +39,7 @@ Columns materializeKeyColumns(
 
     Columns columns;
     columns.reserve(key_names.size());
-    /// The steps of `JoinCommon::materializeColumn`, which removes the `LowCardinality` last: the first key keeps it if the
-    /// probe searches the key by its dictionary, and every key is converted once.
+    /// The steps of `JoinCommon::materializeColumn`; the first key may skip the last one, which removes `LowCardinality`.
     ColumnPtr first = removeSpecialRepresentations(block.getByName(key_names[0]).column->convertToFullColumnIfConst());
     if (!canSearchKeyByDictionary(*dictionary_key_type, *first))
         first = recursiveRemoveLowCardinality(first);
