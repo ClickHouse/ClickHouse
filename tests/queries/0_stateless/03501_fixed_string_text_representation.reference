@@ -521,3 +521,17 @@ abcd	1	1
 7
 7
 0
+-- A partition value held by a Dynamic or a Variant is not parsed again
+zz	other
+zz	other
+-- A represented value in an Array of Dynamic held by a Dynamic or in a Map held by a Variant keeps its text
+[['AKb'],['zz']]
+[{'k':'AKb'},{'k':'zz'}]
+[{'k':'AKb'},{'k':'zz'}]
+-- sumMapFiltered reads the keys of a raw FixedString and of a represented one by their bytes
+(['AKb'],[1])
+(['ab'],[1])
+([],[])
+(['6162'],[1])
+([],[])
+(['8Qq'],[1])

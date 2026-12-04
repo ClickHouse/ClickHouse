@@ -11674,6 +11674,18 @@ static bool containsDecimalField(const Field & value)
     }
 }
 
+/// Evaluates a constant partition expression. A `Field` has no type, so when the type holds a `Dynamic` or a `Variant`,
+/// the type that is returned is the one of the active alternative of the value, which tells if the value is a `FixedString(N, 'representation')`.
+static std::pair<Field, DataTypePtr> evaluatePartitionExpression(const ASTPtr & ast, const ContextPtr & context)
+{
+    auto [value, type] = evaluateConstantExpression(ast, context);
+    if (!type || !hasDynamicOrVariant(*type))
+        return {std::move(value), std::move(type)};
+
+    const auto constant = evaluateConstantExpressionAsColumn(ast, context);
+    return {std::move(value), getActiveValueType(*constant.getColumn(), 0, constant.getType())};
+}
+
 /// Converts one field of a partition value to the type of the partition key column.
 ///
 /// Text parsing of the date and time types is lenient: a day or a time of day that does not exist rolls over
@@ -11939,7 +11951,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             }
         }
         /// Simple partition key, need to evaluate and cast
-        auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context);
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -11959,7 +11971,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        const auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
+        const auto [partition_key_value, partition_key_type] = evaluatePartitionExpression(partition_value_ast, local_context);
         if (partition_key_value.getType() != Field::Types::Tuple)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Expected tuple for complex partition key, got {}", partition_key_value.getTypeName());

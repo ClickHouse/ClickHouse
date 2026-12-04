@@ -691,3 +691,27 @@ SELECT map(if(number = 0, 'zz', 'abcd'), 7)[if(number = 0, NULL, CAST('ABCD' AS 
 SELECT map('zz', 7)[CAST(NULL AS Nullable(FixedString(2, 'Hex')))];
 SELECT map('zz', 7)[CAST('zz' AS Nullable(String))];
 SELECT map(if(number = 0, 'zz', 'abcd'), 7)[if(number = 0, 'zz', 'ABCD')::Nullable(String)] FROM numbers(2);
+
+SELECT '-- A partition value held by a Dynamic or a Variant is not parsed again';
+DROP TABLE IF EXISTS t_fs_partition_carrier;
+CREATE TABLE t_fs_partition_carrier (id FixedString(2, 'Base58'), label String) ENGINE = MergeTree ORDER BY id PARTITION BY id;
+INSERT INTO t_fs_partition_carrier VALUES ('AKb', 'target'), ('zz', 'other');
+ALTER TABLE t_fs_partition_carrier DROP PARTITION CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic);
+SELECT toString(id), label FROM t_fs_partition_carrier;
+INSERT INTO t_fs_partition_carrier VALUES ('AKb', 'target');
+ALTER TABLE t_fs_partition_carrier DROP PARTITION CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Variant(FixedString(2, 'Base58'), UInt64));
+SELECT toString(id), label FROM t_fs_partition_carrier;
+DROP TABLE t_fs_partition_carrier;
+
+SELECT '-- A represented value in an Array of Dynamic held by a Dynamic or in a Map held by a Variant keeps its text';
+SELECT groupArrayInsertAt(CAST([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)] AS Dynamic), 2)([CAST('zz' AS FixedString(2, 'Base58'))], 1);
+SELECT groupArrayInsertAt(CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Dynamic), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+SELECT groupArrayInsertAt(CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Variant(Map(String, FixedString(2, 'Base58')), UInt64)), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+
+SELECT '-- sumMapFiltered reads the keys of a raw FixedString and of a represented one by their bytes';
+SELECT sumMapFiltered([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([toFixedString('ab', 2)], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([toFixedString('cd', 2)], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)])([CAST('6162' AS FixedString(2, 'Hex'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('8Qq' AS FixedString(2, 'Base58'))], [toUInt64(1)]);

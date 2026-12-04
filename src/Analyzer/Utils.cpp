@@ -1006,7 +1006,10 @@ inline AggregateFunctionPtr resolveAggregateFunction(FunctionNode & function_nod
 {
     AggregateFunctionProperties properties;
     auto action = NullsAction::EMPTY;
-    return AggregateFunctionFactory::instance().get(function_name, action, getArgumentNodeTypes(function_node), getParameterValues(function_node), properties);
+    const auto argument_types = getArgumentNodeTypes(function_node);
+    auto parameters = getParameterValues(function_node);
+    adaptFunctionParametersToArgumentTypes(function_name, argument_types, function_node.getParameters().getNodes(), parameters);
+    return AggregateFunctionFactory::instance().get(function_name, action, argument_types, parameters, properties);
 }
 
 inline GeneralWindowFunctionPtr resolveWindowFunctionImpl(FunctionNode & function_node, const String & function_name, const ContextPtr & context)
@@ -1850,6 +1853,50 @@ void restoreMapFields(Field & field, const IDataType & type)
 
 }
 
+void adaptFunctionParametersToArgumentTypes(
+    const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters)
+{
+    if (argument_types.empty() || parameters.empty() || parameter_nodes.empty())
+        return;
+
+    /// The combinator `If` adds an argument at the end, so the first one is the same.
+    std::string_view base_name = function_name;
+    if (base_name.ends_with("If"))
+        base_name.remove_suffix(2);
+
+    DataTypePtr target;
+    if (base_name == "groupArrayInsertAt")
+        target = argument_types[0];
+    else if (base_name == "sumMapFiltered" || base_name == "sumMapFilteredWithOverflow")
+    {
+        target = argument_types[0];
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(target.get()); tuple_type && !tuple_type->getElements().empty())
+            target = tuple_type->getElement(0);
+        if (!typeid_cast<const DataTypeArray *>(target.get()))
+            return;
+    }
+    else
+        return;
+
+    const auto * constant_node = parameter_nodes[0]->as<ConstantNode>();
+    if (!constant_node)
+        return;
+
+    const DataTypePtr & type = constant_node->getResultType();
+    const bool holds_fixed_string = hasDynamicOrVariant(*type)
+        || anyInTypeTree(*type, [](const IDataType & nested) { return WhichDataType(nested).isFixedString(); });
+    if (!holds_fixed_string || type->equals(*target))
+        return;
+    if (!hasFixedStringWithTextRepresentation(*target) && !columnHoldsRepresentedFixedString(*constant_node->getColumn(), type))
+        return;
+
+    /// A `FixedString` of another size or representation is not comparable, which is an error, and not a value that matches nothing.
+    const ColumnPtr converted = castColumnAccurate(ColumnWithTypeAndName{constant_node->getColumn(), type, ""}, target);
+    Field field = getFieldFromColumnForASTLiteral(converted, 0, target, /* date_time_as_numbers = */ false);
+    restoreMapFields(field, *target);
+    parameters[0] = std::move(field);
+}
+
 Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
 {
     /// A `Field` has no type, so the value of a `FixedString(N, 'representation')` is given as its text, which the function parameter parses.
@@ -1858,7 +1905,7 @@ Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
         return constant_node.getValue();
 
     Field field = getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, constant_node.getResultType(), /* date_time_as_numbers = */ false);
-    restoreMapFields(field, *constant_node.getResultType());
+    restoreMapFields(field, *getActiveValueType(*constant_node.getColumn(), 0, constant_node.getResultType()));
     return field;
 }
 

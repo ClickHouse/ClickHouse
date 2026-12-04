@@ -99,6 +99,10 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type);
 /// Whether `type` holds a `Dynamic` or a `Variant`, also in the elements of an `Array`, a `Tuple`, a `Map`, a `Nullable` or a `LowCardinality`.
 bool hasDynamicOrVariant(const IDataType & type);
 
+/// The type of the value in `row` of `column_or_const`, where a `Dynamic` or a `Variant` is replaced by its active alternative, also as an element
+/// of a `Tuple`. It is the type to give as the type of a `Field` that was read from the column. The elements of an `Array` or a `Map` stay as they are.
+DataTypePtr getActiveValueType(const IColumn & column_or_const, size_t row, const DataTypePtr & type);
+
 /// Whether a value of `column_or_const` is, or has in an element, a `FixedString(N, 'representation')`. The type of a `Dynamic` or a `Variant`
 /// does not tell the type of its value, so the active alternative of each value is looked at, also in the elements of an `Array`, a `Tuple` or a `Map`.
 /// A `Field` has no type, so such a value must be given as its text where it is read from a `Field` again.

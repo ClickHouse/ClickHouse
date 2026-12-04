@@ -334,6 +334,12 @@ class ConstantNode;
 /// is given as its text, and not as its bytes, which the function would decode a second time.
 Field getConstantAsFunctionParameter(const ConstantNode & constant_node);
 
+/// Some aggregate functions read a parameter as a value of a type of their arguments: the default value of `groupArrayInsertAt`, and the keys
+/// of `sumMapFiltered`. When such a parameter holds a `FixedString`, raw or with a representation, also in a `Dynamic` or a `Variant`, it is
+/// converted to this type, and then given as the text of the type, so that the function reads the same bytes as the parameter holds.
+void adaptFunctionParametersToArgumentTypes(
+    const String & function_name, const DataTypes & argument_types, const QueryTreeNodes & parameter_nodes, Array & parameters);
+
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
 /// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its

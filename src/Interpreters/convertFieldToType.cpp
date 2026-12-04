@@ -747,6 +747,11 @@ bool hasDynamicOrVariant(const IDataType & type)
     return hasCarrier(type);
 }
 
+DataTypePtr getActiveValueType(const IColumn & column_or_const, size_t row, const DataTypePtr & type)
+{
+    return resolveActiveType(column_or_const, row, type);
+}
+
 bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const DataTypePtr & type)
 {
     if (hasFixedStringWithTextRepresentation(*type))
@@ -760,7 +765,9 @@ bool columnHoldsRepresentedFixedString(const IColumn & column_or_const, const Da
     if (const auto * dynamic_column = typeid_cast<const ColumnDynamic *>(&column))
     {
         for (size_t i = 0; i < dynamic_column->size(); ++i)
-            if (DataTypePtr active_type = dynamic_column->getTypeAt(i); active_type && hasFixedStringWithTextRepresentation(*active_type))
+            /// An active type that holds a `Dynamic` or a `Variant` in its elements, such as `Array(Dynamic)`, can hold one: it is not looked into.
+            if (DataTypePtr active_type = dynamic_column->getTypeAt(i);
+                active_type && (hasFixedStringWithTextRepresentation(*active_type) || hasCarrier(*active_type)))
                 return true;
         return false;
     }
