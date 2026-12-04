@@ -773,15 +773,13 @@ bool canSplitIntoLayersLikeStreams(
 
     ::sort(parts.begin(), parts.end(), [&](const auto & lhs, const auto & rhs) { return compareValues(lhs.first, rhs.first, in_reverse_order) < 0; });
 
-    /// A part that starts before the last granule of the previous one overlaps it.
     for (size_t i = 1; i < parts.size(); ++i)
     {
         if (compareValues(parts[i].first, parts[i - 1].last, in_reverse_order) < 0)
             return false;
     }
 
-    /// The key has to change between the rows where layers of equal size would end: a run of equal keys
-    /// as long as a layer gives fewer or unequal layers.
+    /// The key has to change at the rows where layers of equal size would end.
     const size_t rows_per_layer = std::max<size_t>(total_rows / max_layers, 1);
     size_t next_border_row = rows_per_layer;
     size_t rows_before_range = 0;
@@ -807,8 +805,7 @@ bool canSplitIntoLayersLikeStreams(
         }
     }
 
-    /// The key also has to change between most neighbouring marks: keys that fill whole granules mean few keys in
-    /// a layer, which the streams of a plain read aggregate in parallel anyway. Check evenly spaced pairs of marks.
+    /// The key also has to change between most neighbouring marks: check evenly spaced pairs of marks.
     static constexpr size_t mark_pairs_to_check = 64;
     size_t total_marks = 0;
     for (const auto & part_ranges : ranges_in_data_parts)

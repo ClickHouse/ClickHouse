@@ -2289,11 +2289,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
     }
 }
 
-/// Whether the layers read the parts like the streams of a plain read in order, only split at other marks: a layer for
-/// every stream (a prefix with few values gives fewer layers, while equal keys spread over all streams of a plain read),
-/// no layer with more than twice its share of rows (a frequent value is not split), and no more ranges of parts than
-/// layers and parts together, so that the parts do not overlap: every layer merges the rows of all parts it reads, each
-/// with its own reader.
+/// Whether the layers read the parts like the streams of a plain read in order: one per stream, balanced, parts not overlapping.
 static bool layersReadLikeStreams(const SplitPartsByRanges & split, const RangesInDataParts & parts_with_ranges, size_t num_streams)
 {
     if (split.layers.size() < num_streams)
@@ -2312,7 +2308,6 @@ static bool layersReadLikeStreams(const SplitPartsByRanges & split, const Ranges
 
 /// Splits the read into layers by the first `prefix` sorting key columns, so that no value of the prefix is in two
 /// layers (see `ReadFromMergeTree::readByLayers`). With `apply = false`, only checks that the split succeeds.
-/// With `like_streams`, only if the layers read the parts like the streams of a plain read (see `layersReadLikeStreams`).
 static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & reading, bool apply, bool like_streams = false)
 {
     if (prefix == 0 || reading.isQueryWithFinal() || reading.isParallelReadingFromReplicas() || reading.getNumStreams() <= 1)
@@ -2339,7 +2334,6 @@ static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & readin
     if (!analysis->split_parts.layers.empty())
         return false;
 
-    /// The split visits every mark; check first what can rule it out. Every part of a layer gets its own reader.
     if (like_streams
         && (analysis->parts_with_ranges.size() > 2 * reading.getNumStreams()
             || !canSplitIntoLayersLikeStreams(analysis->parts_with_ranges, reading.getNumStreams(), prefix, *in_reverse_order)))
@@ -2476,15 +2470,12 @@ void optimizeAggregationInOrder(
     }
 }
 
-/// `FinishAggregatingInOrderTransform` merges the streams of an aggregation in order on one thread and takes the rows
-/// of the smallest keys from all of them, so streams of disjoint ranges of keys (the ranges of one large part) are
-/// aggregated one after another. Split the read into layers by a prefix of the primary key that equal keys have equal
-/// values of instead: no group is then in two streams, and every stream is aggregated separately, without a merge.
+/// `FinishAggregatingInOrderTransform` takes the smallest keys of all streams on one thread, so streams of disjoint key ranges
+/// run one after another. Layers by a primary key prefix that the keys determine share no group and need no merge.
 static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPlan::Node & node)
 {
     const auto & params = aggregating.getParams();
-    /// With a limit pushed into the aggregation, the merged streams stop after the first keys, while every layer would
-    /// aggregate its own first keys: not worth it while the keys fit into one block.
+    /// With a pushed-down limit the merged streams stop after the first keys, while every layer would aggregate its own.
     const size_t limit_hint = aggregating.getLimitHint();
     /// `max_rows_to_group_by` limits the groups of the whole query, not of a stream (see `applyStreamDisjointness`).
     if (!aggregating.inOrder() || aggregating.explicitSortingRequired() || aggregating.isMergingSkipped()
@@ -2498,13 +2489,11 @@ static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPl
     if (!reading || !reading->getInputOrder() || reading->getInputOrder()->direction != 1)
         return;
 
-    /// The same restrictions as for the window functions by layers (`optimizeWindowByLayers`).
     if (reading->isParallelReadingEnabled() || reading->getDistributedReadBucketCount() > 0
         || reading->willOutputEachPartitionThroughSeparatePort() || dag->hasStatefulFunctions() || dag->hasNonDeterministic())
         return;
 
-    /// Only keys that are columns of the table: a key computed by the query may differ from the stored key computed by
-    /// the same function, as the function can depend on settings.
+    /// Only table columns: a key computed by the query can differ from the stored one, as functions can depend on settings.
     NameSet table_column_keys;
     for (const auto & name : params.keys)
     {
@@ -2530,8 +2519,7 @@ static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPl
             break;
     }
 
-    /// Every layer is merged by the prefix of the sorting key that is read in order, and its range filter relies on the
-    /// merged stream being sorted by the columns it compares.
+    /// The range filter of a layer needs its merged stream sorted by every column it compares, so only the prefix read in order.
     prefix = std::min(prefix, reading->getInputOrder()->used_prefix_of_sorting_key_size);
     if (prefix > 0 && splitReadInOrderIntoLayers(prefix, *reading, /*apply=*/true, /*like_streams=*/true))
         aggregating.skipMerging();
