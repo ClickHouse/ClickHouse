@@ -103,7 +103,7 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
     const auto storage_it = (engine && !is_database) ? storages.find(engine->name) : storages.end();
 
     /// `replaceExternalEngineWithNullIfNeeded` replaces the whole storage, its settings included.
-    if (external_engine_replaced_to_null && storage_it != storages.end() && StorageFactory::instance().getSourceAccessObject(engine->name))
+    if (external_engine_replaced_to_null && engine && storage_it != storages.end() && StorageFactory::instance().getSourceAccessObject(engine->name))
         return;
 
     if (engine && engine->arguments)

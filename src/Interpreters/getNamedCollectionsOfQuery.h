@@ -37,9 +37,9 @@ struct NamedCollectionsOfQuery
     }
 
     /// `NAMED COLLECTION` on `used`.
-    AccessRightsElements getUseRights() const;
+    [[nodiscard]] AccessRightsElements getUseRights() const;
     /// `getUseRights`, `SHOW NAMED COLLECTIONS SECRETS` on `overridden`, and both `SHOW` rights on all with `all_values`.
-    AccessRightsElements getRights() const;
+    [[nodiscard]] AccessRightsElements getRights() const;
 };
 
 /// What `RESTORE` replaces by `Null`: such an object uses no collection.
