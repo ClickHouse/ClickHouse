@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -71,12 +72,17 @@ public:
 
     /// How long every read that found no data would have waited for a broker that does not answer.
     std::vector<std::chrono::milliseconds> waits;
+    /// Such a read waits for all that time, as a read from a socket does: for the tests of what the client
+    /// does at the moment when the wait is over.
+    bool wait_for_silent_broker = false;
 
     size_t readSome(char * data, size_t size, const Net::Deadline & deadline) override
     {
         if (actions.empty())
         {
             waits.push_back(deadline.remainingClamped(std::chrono::hours{24}));
+            while (wait_for_silent_broker && !deadline.expired())
+                std::this_thread::sleep_for(deadline.remainingClamped(std::chrono::hours{24}));
             throw Exception(ErrorKind::Timeout, "Scripted transport has no more data");
         }
         /// As with a socket: a read that starts after its deadline fails, also when the data is there.

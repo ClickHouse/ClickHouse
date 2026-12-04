@@ -60,7 +60,7 @@ struct TopicProducer::Impl
     std::optional<Clock::time_point> topic_requested_at;
     /// The brokers are not asked about the topic again before this time.
     Clock::time_point retry_at{};
-    /// Why the partitions of the topic are not known yet.
+    /// Why the partitions of the topic are not known yet: what the last attempt to ask the brokers failed with.
     String last_error;
     /// Lazily created, one per partition that ever received a record.
     /// PartitionProducer is neither copyable nor movable; try_emplace
@@ -99,6 +99,12 @@ struct TopicProducer::Impl
             return timeout;
         const auto left = std::chrono::ceil<std::chrono::milliseconds>(unrouted_since + *options.delivery_timeout - Clock::now());
         return std::min(timeout, std::max(left, std::chrono::milliseconds::zero()));
+    }
+
+    /// Whether the records that wait for the partitions of the topic cannot wait any longer.
+    [[nodiscard]] bool deliveryTimeIsOver() const
+    {
+        return options.delivery_timeout && Clock::now() - unrouted_since >= *options.delivery_timeout;
     }
 
     /// Asks the brokers how many partitions the topic has.
@@ -236,13 +242,18 @@ struct TopicProducer::Impl
                     throw;
                 }
 
-                last_error = e.message();
+                /// An attempt that ends by a timeout at the moment when the records cannot wait any longer was
+                /// stopped by the producer, see `withinDeliveryTimeout`: the brokers did not fail in it. It may
+                /// have had a millisecond, and its timeout tells only that the time is over. What an earlier
+                /// attempt failed with is why the records are not delivered.
+                if (last_error.empty() || e.getKind() != ErrorKind::Timeout || !deliveryTimeIsOver())
+                    last_error = e.message();
                 retry_at = Clock::now() + options.retry_backoff;
                 LOG_DEBUG(
                     log,
                     "Topic '{}': {}; {} record(s) wait for the partitions of the topic, the next attempt is in {} ms",
                     topic,
-                    last_error,
+                    e.message(),
                     unrouted.size(),
                     options.retry_backoff.count());
                 /// Not only the pause ends at the deadline of the caller: the attempts do as well.
@@ -424,7 +435,11 @@ struct TopicProducer::Impl
         if (partition_count == 0)
         {
             if (unrouted.empty())
+            {
                 unrouted_since = accepted_at;
+                /// What the brokers failed with before is about the records that are not here anymore.
+                last_error.clear();
+            }
             unrouted.insert(unrouted.end(), std::make_move_iterator(records.begin()), std::make_move_iterator(records.end()));
         }
         else

@@ -73,8 +73,10 @@ struct PartitionProducer::Impl
     Clock::time_point retry_at{};
     /// The partition leader may have moved: the connection is replaced as soon as nothing is in flight on it.
     bool reconnect = false;
-    /// What made the producer send a batch again the last time, for the message about the delivery timeout.
+    /// What made the producer send a batch again the last time, and when: for the messages about the batches
+    /// that are not delivered.
     String last_error;
+    Clock::time_point last_error_at{};
 
     /// When the oldest batch was accepted, if there is a batch.
     [[nodiscard]] std::optional<Clock::time_point> oldestAcceptedAt() const
@@ -99,6 +101,30 @@ struct PartitionProducer::Impl
             return timeout;
         const auto left = std::chrono::ceil<std::chrono::milliseconds>(*oldest + *options.delivery_timeout - Clock::now());
         return std::min(timeout, std::max(left, std::chrono::milliseconds::zero()));
+    }
+
+    /// Whether the oldest batch cannot wait any longer.
+    [[nodiscard]] bool deliveryTimeIsOver() const
+    {
+        const auto oldest = oldestAcceptedAt();
+        return oldest && options.delivery_timeout && Clock::now() - *oldest >= *options.delivery_timeout;
+    }
+
+    void rememberError(String message)
+    {
+        last_error = std::move(message);
+        last_error_at = Clock::now();
+    }
+
+    /// The last error, if it is about the batches that wait now. An error from before the oldest of them was
+    /// accepted is one that the producer got over: the batches of that time are delivered, and it does not
+    /// tell what stops the ones that came later.
+    [[nodiscard]] String errorOfTheBatches() const
+    {
+        const auto oldest = oldestAcceptedAt();
+        if (!oldest || last_error_at < *oldest)
+            return {};
+        return last_error;
     }
 
     [[nodiscard]] Deadline connectDeadline() const { return Deadline::after(withinDeliveryTimeout(cluster.getConfig().connect_timeout)); }
@@ -182,7 +208,12 @@ struct PartitionProducer::Impl
             return true;
         }
 
-        last_error = e.message();
+        /// A step that ends by a timeout at the moment when the oldest batch cannot wait any longer was stopped
+        /// by the producer, see `withinDeliveryTimeout`: the broker did not fail in it. It may have had
+        /// a millisecond, and its timeout tells only that the time is over. What an earlier attempt failed
+        /// with is why the batches are not delivered.
+        if (e.getKind() != ErrorKind::Timeout || !deliveryTimeIsOver() || errorOfTheBatches().empty())
+            rememberError(e.message());
         const size_t was_in_flight = in_flight.size();
         dropConnection();
         cluster.invalidateTopic(tp.topic);
@@ -192,7 +223,7 @@ struct PartitionProducer::Impl
             "Produce to {}[{}]: {}; {} batch(es) that were in flight and {} queued one(s) are going to be sent in {} ms",
             tp.topic,
             tp.partition,
-            last_error,
+            e.message(),
             was_in_flight,
             unsent.size() - was_in_flight,
             options.retry_backoff.count());
@@ -202,10 +233,8 @@ struct PartitionProducer::Impl
     /// Throws the final error if a batch cannot be delivered: it is too old, or it was sent too many times.
     void checkLimits()
     {
-        const auto oldest = oldestAcceptedAt();
-
         String reason;
-        if (oldest && options.delivery_timeout && Clock::now() - *oldest >= *options.delivery_timeout)
+        if (deliveryTimeIsOver())
             reason = fmt::format("in {} ms", options.delivery_timeout->count());
         else if (std::ranges::any_of(unsent, [&](const Batch & batch) { return batch.failed_attempts > options.max_retries; }))
             reason = fmt::format("in {} attempt(s)", options.max_retries + 1);
@@ -218,6 +247,7 @@ struct PartitionProducer::Impl
         for (const auto & entry : in_flight)
             records += entry.batch.record_count;
         const size_t batches = unsent.size() + in_flight.size();
+        const String cause = errorOfTheBatches();
 
         /// The batches accepted later are given up as well: the caller is going to fail anyway,
         /// and it must not find them delivered behind its back afterwards.
@@ -234,7 +264,7 @@ struct PartitionProducer::Impl
             tp.topic,
             tp.partition,
             reason,
-            last_error.empty() ? String{} : ": " + last_error);
+            cause.empty() ? String{} : ": " + cause);
     }
 
     /// Receive the oldest acknowledgement, waiting for it not longer than the deadline.
@@ -325,7 +355,7 @@ struct PartitionProducer::Impl
         if (!isBrokerErrorRetriable(code))
             throw error();
 
-        last_error = error().message();
+        rememberError(error().message());
         LOG_DEBUG(log, "{}; the batch is going to be sent again in {} ms", last_error, options.retry_backoff.count());
         requeue(std::move(batch));
         cluster.invalidateTopic(tp.topic);
@@ -441,6 +471,8 @@ struct PartitionProducer::Impl
             if (isDone(until_acknowledged))
                 break;
             if (!can_continue || deadline.expired())
+            {
+                const String cause = errorOfTheBatches();
                 throw Exception(
                     ErrorKind::Timeout,
                     "Producing to {}[{}] is not finished in time: {} batch(es) are not sent, {} are not acknowledged{}",
@@ -448,7 +480,8 @@ struct PartitionProducer::Impl
                     tp.partition,
                     unsent.size(),
                     in_flight.size(),
-                    last_error.empty() ? String{} : " (the last error: " + last_error + ")");
+                    cause.empty() ? String{} : " (the last error: " + cause + ")");
+            }
         }
     }
 

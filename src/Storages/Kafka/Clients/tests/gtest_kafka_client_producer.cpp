@@ -355,6 +355,39 @@ TEST(KafkaClientProducer, TheBrokerErrorsThatDoNotLastSendTheBatchAgain)
     }
 }
 
+TEST(KafkaClientProducer, AnErrorThatTheProducerGotOverIsNotAboutTheLaterBatches)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            /// The first batch is refused once and taken at the second attempt. The second batch is not answered.
+            {apiVersionsFrame(),
+             produceAckFrame(2, -1, BrokerError::NOT_LEADER_OR_FOLLOWER),
+             metadataFrame(3),
+             produceAckFrame(4, 7)},
+        },
+        /*leader_readable=*/false);
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.retry_backoff = no_backoff});
+    producer.send(makeRecords(5), short_timeout);
+    ASSERT_EQ(producer.flush(long_timeout).size(), 1);
+
+    producer.send(makeRecords(5), short_timeout);
+    EXPECT_EQ(producer.inFlight(), 1);
+    try
+    {
+        producer.flush(short_timeout);
+        FAIL() << "expected a timeout";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+        EXPECT_TRUE(String(e.message()).contains("0 batch(es) are not sent, 1 are not acknowledged")) << e.message();
+        /// The broker has taken the batch that it refused: it is not what the second batch waits for.
+        EXPECT_FALSE(String(e.message()).contains("NOT_LEADER_OR_FOLLOWER")) << e.message();
+    }
+}
+
 TEST(KafkaClientProducer, MaxRetriesLimitsTheAttempts)
 {
     Rig rig(
