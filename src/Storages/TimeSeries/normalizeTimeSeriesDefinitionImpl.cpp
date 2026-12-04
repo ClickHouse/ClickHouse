@@ -1239,7 +1239,8 @@ namespace
     }
 
     /// Removes what this table can't keep from an inner engine copied from the old table: the engine if this table generates
-    /// another kind (then `normalizeInnerEngine` generates it), and the keys referring to columns this table doesn't have.
+    /// another kind (then `normalizeInnerEngine` generates it), the partition key replaced by the settings of this table,
+    /// and the keys referring to columns this table doesn't have.
     /// `old_settings` are the settings of the old table, `new_settings` are the settings of this table.
     void removeInnerEngineDisabledByNewSettings(
         ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & old_settings, const TimeSeriesSettings & new_settings)
@@ -1248,6 +1249,10 @@ namespace
         /// it's generated again with the same family, without the arguments of the old engine.
         if (getDefaultInnerEngineKind(old_settings, inner_table_kind) != getDefaultInnerEngineKind(new_settings, inner_table_kind))
             inner_engine.reset(inner_engine.engine);
+
+        if (((inner_table_kind == ViewTarget::Samples) && new_settings[TimeSeriesSetting::samples_partition_by].value)
+            || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
+            inner_engine.reset(inner_engine.partition_by);
 
         /// The names of the columns the keys of the old table can refer to which this table doesn't have.
         std::vector<std::string_view> missing_columns;
@@ -2577,6 +2582,26 @@ namespace
 
             /// The `id_type` and `id_generator` of the old table are not copied if this table has another `id` type.
             removeOldSettingsDisabledByIdTypeChange(merged_settings->changes, old_types.id_type, new_types.id_type);
+
+            /// This table evaluates the inherited expressions too, but the keys generated from them are not copied below.
+            if (check_copied_definition)
+            {
+                SettingsChanges inherited_changes = merged_settings->changes;
+                if (create_query.storage->settings)
+                {
+                    inherited_changes.removeSettings(create_query.storage->settings->default_settings);
+                    for (const auto & change : create_query.storage->settings->changes)
+                        inherited_changes.removeSetting(change.name);
+                }
+                TimeSeriesSettings inherited_settings;
+                inherited_settings.applyChanges(inherited_changes);
+                for (const auto * setting :
+                     {&TimeSeriesSetting::id_generator,
+                      &TimeSeriesSetting::samples_partition_by,
+                      &TimeSeriesSetting::recent_samples_partition_by})
+                    if (const auto & expression = inherited_settings[*setting].value)
+                        check_copied_definition(*expression);
+            }
 
             if (create_query.storage->settings)
             {
