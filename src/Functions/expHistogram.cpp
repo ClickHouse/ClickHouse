@@ -616,7 +616,8 @@ happens to the buckets of subnormal numbers, and at some scales to the bucket of
 kept, but the quantiles that fall there have the value of that bin.
 
 A non-empty bucket with no finite numbers is an error, for example bucket 1024 of scale 0, which is (2¹⁰²⁴, 2¹⁰²⁵].
-Empty buckets are ignored. Negative values follow the same rules, using |x|.
+Empty buckets are ignored. Negative values follow the same rules, using |x|. The state keeps the counts as `Float64`,
+so counts above 2⁵³ lose precision.
 
 Data points of different scales can be merged. The result has the coarsest of their scales, but not finer than the
 relative accuracy of the merge allows: relative accuracy `0.01` keeps the scales up to 5, `0.0001` up to 11, and
@@ -722,12 +723,12 @@ an [OpenTelemetry exponential histogram](https://opentelemetry.io/docs/specs/ote
 data point. It is the opposite of [`fromExpHistogram`](#fromExpHistogram).
 
 If the state came from `fromExpHistogram`, also after merges with other such states, the conversion is exact, except
-for the buckets that `fromExpHistogram` moved into the nearest bin. The scale of the result can be lower than that of
-the data points: when the values were too far apart for the bins of the state, or the merges had a coarser relative
-accuracy (see `fromExpHistogram`). Otherwise, as for a state of `quantileDD` over values, the bins of the sketch do not
-match the buckets of any scale: the result has the finest scale whose buckets are not narrower than the bins (scale 5
-for `relative_accuracy = 0.01`), and every bin [γᵏ, γᵏ⁺¹) of the sketch goes into the bucket that holds its middle
-value γ^(k + ½):
+for the buckets that `fromExpHistogram` moved into the nearest bin, and for counts above 2⁵³ (see below). The scale of
+the result can be lower than that of the data points: when the values were too far apart for the bins of the state, or
+the merges had a coarser relative accuracy (see `fromExpHistogram`). Otherwise, as for a state of `quantileDD` over
+values, the bins of the sketch do not match the buckets of any scale: the result has the finest scale whose buckets are
+not narrower than the bins (scale 5 for `relative_accuracy = 0.01`), and every bin [γᵏ, γᵏ⁺¹) of the sketch goes into
+the bucket that holds its middle value γ^(k + ½):
 
 ```text
 bins of the state     ├─────┼─────┼─────┼─────┼─────┼─────┼─────┼─────┤  bin k: [γᵏ, γᵏ⁺¹)
@@ -738,8 +739,10 @@ buckets of scale s    ├───────┼───────┼──�
 bins in the bucket        1       2       1       1       2       1
 ```
 
-The scale of the result is at most 20, the maximum scale of OpenTelemetry. Counts are rounded to integers. The result
-has no sum, minimum or maximum, because the state does not keep them.
+The scale of the result is at most 20, the maximum scale of OpenTelemetry. Counts are rounded to integers. The state
+keeps the counts as `Float64`, so a count, including `zero_count` and the sum of the counts that merge into one bucket,
+is exact only up to 2⁵³. Larger counts are rounded to the nearest `Float64`, and a count that rounds to 2⁶⁴ is an
+error. The result has no sum, minimum or maximum, because the state does not keep them.
     )DOCS_MD";
     FunctionDocumentation::Syntax syntax_to = "toExpHistogram(state[, scale])";
     FunctionDocumentation::Arguments arguments_to = {
