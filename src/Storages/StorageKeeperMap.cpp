@@ -455,8 +455,6 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRef().getString("keeper_map_path_prefix", "");
-    if (path_prefix.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -488,20 +486,19 @@ StorageKeeperMap::StorageKeeperMap(
         LOG_INFO(log, "Keys limit will be set to {}", keys_limit);
     }
 
-    zk_root_path = zkutil::joinZooKeeperPath(path_prefix, std::string_view{zk_root_path}.substr(1));
+    zk_root_path = getRootPathWithPrefix(path_prefix, zk_root_path);
 
-    zk_data_path = zkutil::joinZooKeeperPath(zk_root_path, "data");
+    zk_data_path = zk_root_path + "/data";
 
-    const auto metadata_path = zkutil::joinZooKeeperPath(zk_root_path, "metadata");
-    zk_metadata_path = metadata_path;
-    zk_tables_path = zkutil::joinZooKeeperPath(metadata_path, "tables");
+    zk_metadata_path = zk_root_path + "/metadata";
+    zk_tables_path = zk_metadata_path + "/tables";
 
     table_unique_id = toString(table_id.uuid) + toString(ServerUUID::get());
     zk_table_path = zkutil::joinZooKeeperPath(zk_tables_path, table_unique_id);
 
-    zk_dropped_path = zkutil::joinZooKeeperPath(metadata_path, "dropped");
-    zk_dropped_lock_path = zkutil::joinZooKeeperPath(zk_dropped_path, "lock");
-    zk_dropped_lock_version_path = zkutil::joinZooKeeperPath(metadata_path, "drop_lock_version");
+    zk_dropped_path = zk_metadata_path + "/dropped";
+    zk_dropped_lock_path = zk_dropped_path + "/lock";
+    zk_dropped_lock_version_path = zk_metadata_path + "/drop_lock_version";
 
     if (attach)
     {
@@ -1013,18 +1010,31 @@ void StorageKeeperMap::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     });
 }
 
+String StorageKeeperMap::getRootPathWithPrefix(const String & path_prefix, const String & zk_root_path)
+{
+    if (path_prefix.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "KeeperMap is disabled because 'keeper_map_path_prefix' config is not defined");
+
+    /// Plain concatenation: `fs::path` operator `/` drops the prefix when the right side is absolute (`//x`). The result always
+    /// starts with the prefix, and Keeper does not resolve `.` and `..`, so the table cannot use nodes outside of the prefix.
+    std::string_view prefix = path_prefix;
+    while (prefix.ends_with('/'))
+        prefix.remove_suffix(1);
+    return String(prefix) + zk_root_path;
+}
+
 void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, String path_prefix_, String zk_root_path_, String uuid, LoggerPtr logger)
 {
-    zk_root_path_ = zkutil::joinZooKeeperPath(path_prefix_, std::string_view{zk_root_path_}.substr(1));
+    zk_root_path_ = getRootPathWithPrefix(path_prefix_, zk_root_path_);
 
-    String zk_data_path_to_remove = zkutil::joinZooKeeperPath(zk_root_path_, "data");
+    String zk_data_path_to_remove = zk_root_path_ + "/data";
 
-    String zk_metadata_path_to_remove = zkutil::joinZooKeeperPath(zk_root_path_, "metadata");
-    String zk_tables_path_to_remove = zkutil::joinZooKeeperPath(zk_metadata_path_to_remove, "tables");
+    String zk_metadata_path_to_remove = zk_root_path_ + "/metadata";
+    String zk_tables_path_to_remove = zk_metadata_path_to_remove + "/tables";
 
-    String zk_dropped_path_to_remove = zkutil::joinZooKeeperPath(zk_metadata_path_to_remove, "dropped");
-    String zk_dropped_lock_path_to_remove = zkutil::joinZooKeeperPath(zk_dropped_path_to_remove, "lock");
-    String zk_dropped_lock_version_path = zkutil::joinZooKeeperPath(zk_metadata_path_to_remove, "drop_lock_version");
+    String zk_dropped_path_to_remove = zk_metadata_path_to_remove + "/dropped";
+    String zk_dropped_lock_path_to_remove = zk_dropped_path_to_remove + "/lock";
+    String zk_dropped_lock_version_path = zk_metadata_path_to_remove + "/drop_lock_version";
 
     LOG_INFO(logger, "Removing table data in ZooKeeper at {}", zk_root_path_);
 
@@ -1431,6 +1441,7 @@ void StorageKeeperMap::restoreDataImpl(
         throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file);
 
     CompressedReadBufferFromFile compressed_in{backup->readFile(data_file)};
+
     auto max_multi_size = with_retries->getKeeperSettings().batch_size_for_multi;
 
     Coordination::Requests create_requests;
@@ -1455,6 +1466,9 @@ void StorageKeeperMap::restoreDataImpl(
         readStringBinary(key, compressed_in);
         readStringBinary(value, compressed_in);
 
+        /// Plain concatenation: `fs::path` operator `/` drops the data path when the key from the backup starts with '/'.
+        const String key_path = zk_data_path + "/" + key;
+
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
@@ -1463,15 +1477,15 @@ void StorageKeeperMap::restoreDataImpl(
             [&, &zk = holder.faulty_zookeeper]()
             {
                 with_retries->renewZooKeeper(zk);
-                if (auto res = zk->tryCreate(zkutil::joinZooKeeperPath(zk_data_path, key), value, zkutil::CreateMode::Persistent);
+                if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
-                    throw zkutil::KeeperException::fromPath(res, zkutil::joinZooKeeperPath(zk_data_path, key));
+                    throw zkutil::KeeperException::fromPath(res, key_path);
             });
         }
         /// otherwise we can do multi requests
         else
         {
-            create_requests.push_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(zk_data_path, key), value, zkutil::CreateMode::Persistent));
+            create_requests.push_back(zkutil::makeCreateRequest(key_path, value, zkutil::CreateMode::Persistent));
 
             if (create_requests.size() == max_multi_size)
             {
