@@ -210,8 +210,9 @@ std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
     /// how constant node names are generated (using source expression instead of _CAST wrapper),
     /// leading to column name mismatches with the expected header.
     auto select_query_options = SelectQueryOptions(processed_stage);
-    select_query_options.is_local_shard_plan
-        = processed_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit;
+    /// Both stages leave the query's final LIMIT to the initiator, so a LIMIT here only bounds this replica's share.
+    select_query_options.is_local_shard_plan = processed_stage == QueryProcessingStage::WithMergeableState
+        || processed_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit;
     /// The local replica's plan is united into the parent pipeline in this process.
     select_query_options.is_local_plan_for_distributed_query = true;
 
@@ -430,8 +431,29 @@ QueryPlanPtr createRemotePlanFragmentForParallelReplicas(
     /// on the query-tree-based path in `ClusterProxy::executeQueryWithParallelReplicas`.
     plan_fragment->ensureSerialized(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
+    /// The limits of all reads split across replicas, checked against the progress the remote replicas report.
+    /// Not of a JOIN's broadcast side: without parallel replicas it is read first, so its limits miss the other side.
+    auto storage_limits = std::make_shared<StorageLimitsList>();
+    VectorWithMemoryTracking<QueryPlan::Node *> reading_nodes;
+    collectReadFromMergeTreeSteps(plan_fragment->getRootNode(), reading_nodes);
+    for (auto * reading_node : reading_nodes)
+    {
+        const auto & reading = typeid_cast<const ReadFromMergeTree &>(*reading_node->step);
+        if (!reading.isParallelReadingFromReplicas())
+            continue;
+        if (const auto & limits = reading.getQueryInfo().storage_limits)
+            storage_limits->insert(storage_limits->end(), limits->begin(), limits->end());
+    }
+
     auto read_from_remote = std::make_unique<ReadFromParallelReplicasStep>(
-        std::move(plan_fragment), cluster, coordinator, context, connection_pools, exclude_pool_index, cluster->getShardsInfo().at(0).pool);
+        std::move(plan_fragment),
+        cluster,
+        coordinator,
+        context,
+        connection_pools,
+        std::move(storage_limits),
+        exclude_pool_index,
+        cluster->getShardsInfo().at(0).pool);
 
     auto query_plan = std::make_unique<QueryPlan>();
     query_plan->addStep(std::move(read_from_remote));

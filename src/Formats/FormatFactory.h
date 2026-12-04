@@ -8,13 +8,14 @@
 #include <Common/Allocator_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/NamePrompter.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/noncopyable.hpp>
 
 #include <functional>
 #include <memory>
-#include <set>
-#include <unordered_map>
 
 
 namespace DB
@@ -106,7 +107,7 @@ public:
     using FileSegmentationEngineCreator = std::function<FileSegmentationEngine(
         const FormatSettings & settings)>;
 
-    VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 private:
     // On the input side, there are two kinds of formats:
     //  * InputCreator - formats parsed sequentially, e.g. CSV. Almost all formats are like this.
@@ -227,8 +228,8 @@ private:
         Documentation documentation;
     };
 
-    using FormatsDictionary = std::unordered_map<String, Creators>;
-    using FileExtensionFormats = std::unordered_map<String, String>;
+    using FormatsDictionary = UnorderedMapWithMemoryTracking<String, Creators>;
+    using FileExtensionFormats = UnorderedMapWithMemoryTracking<String, String>;
 
     InputFormatPtr getInputImpl(
         const String & name,
@@ -316,7 +317,7 @@ public:
     OutputFormatPtr getDefaultJSONEachRowOutputFormat(WriteBuffer & buf, const Block & sample) const;
 
     /// Content-Type to set when sending HTTP response with this output format.
-    String getContentType(const String & name, const std::optional<FormatSettings> & settings) const;
+    [[nodiscard]] String getContentType(const String & name, const std::optional<FormatSettings> & settings) const;
 
     /// overload for formats that support object storage metadata
     SchemaReaderPtr getSchemaReader(
@@ -332,7 +333,7 @@ public:
         const ContextPtr & context,
         const std::optional<FormatSettings> & format_settings = std::nullopt) const;
 
-    ExternalSchemaReaderPtr getExternalSchemaReader(
+    [[nodiscard]] ExternalSchemaReaderPtr getExternalSchemaReader(
         const String & name,
         const ContextPtr & context,
         const std::optional<FormatSettings> & format_settings = std::nullopt) const;
@@ -377,7 +378,7 @@ public:
     /// `WithNames`/`WithNamesAndTypes` base format, in a deterministic order. The lowercased
     /// format name is always a part of the result, because format names are registered as
     /// extensions of the format itself.
-    std::vector<String> getFileExtensionsForFormat(const String & format_name) const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getFileExtensionsForFormat(const String & format_name) const;
     String getFormatFromFileName(String file_name);
     std::optional<String> tryGetFormatFromFileName(String file_name);
     String getFormatFromFileDescriptor(int fd);
@@ -398,65 +399,67 @@ public:
 
     void markFormatSupportsSubsetOfColumns(const String & name);
     void registerSubsetOfColumnsSupportChecker(const String & name, SubsetOfColumnsSupportChecker subset_of_columns_support_checker);
-    bool checkIfFormatSupportsSubsetOfColumns(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkIfFormatSupportsSubsetOfColumns(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
-    bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    bool checkIfFormatHasSchemaReader(const String & name) const;
-    bool checkIfFormatHasExternalSchemaReader(const String & name) const;
-    bool checkIfFormatHasAnySchemaReader(const String & name) const;
-    bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
-    bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
-    bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
+    [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
+    [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
+    [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
+    [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
+    [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
+    [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to
     /// seek: with `input_format_allow_seeks = 0` it reads sequentially from the start instead.
-    bool checkIfFormatIsRandomAccessInput(
+    [[nodiscard]] bool checkIfFormatIsRandomAccessInput(
         const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    bool checkParallelizeOutputAfterReading(const String & name, const ContextPtr & context) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReading(
+        const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
     /// The same check for a read whose files can have any format, such as the data files of a data
     /// lake snapshot: it allows parallelizing only when every format would.
-    bool checkParallelizeOutputAfterReadingForAnyFormat(const ContextPtr & context) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReadingForAnyFormat(
+        const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     void registerAdditionalInfoForSchemaCacheGetter(const String & name, AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter);
     String getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt);
 
-    const FormatsDictionary & getAllFormats() const
+    [[nodiscard]] const FormatsDictionary & getAllFormats() const
     {
         return dict;
     }
 
-    std::vector<String> getAllInputFormats() const;
+    [[nodiscard]] VectorWithMemoryTracking<String> getAllInputFormats() const;
 
-    bool isInputFormat(const String & name) const;
-    bool isOutputFormat(const String & name) const;
+    [[nodiscard]] bool isInputFormat(const String & name) const;
+    [[nodiscard]] bool isOutputFormat(const String & name) const;
 
     /// Check that format with specified name exists and throw an exception otherwise.
     void checkFormatName(const String & name) const;
-    bool exists(const String & name) const;
+    [[nodiscard]] bool exists(const String & name) const;
 
     FileBucketInfoPtr getFileBucketInfo(const String & format);
     void registerFileBucketInfo(const String & format, FileBucketInfoCreator bucket_info);
     void registerSplitter(const String & format, BucketSplitterCreator splitter);
     BucketSplitter getSplitter(const String & format);
-    bool checkIfFormatHasSplitter(const String & format) const;
+    [[nodiscard]] bool checkIfFormatHasSplitter(const String & format) const;
 
 private:
     FormatsDictionary dict;
     FileExtensionFormats file_extension_formats;
     /// Lowercased format name -> all extensions registered for it (including the ones with
     /// used_for_format_inference = false, which are absent from file_extension_formats).
-    std::unordered_map<String, std::set<String>> format_file_extensions;
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_file_extensions;
     /// Lowercased alias -> lowercased canonical format name, see registerFormatAlias.
-    std::unordered_map<String, String> format_aliases;
+    UnorderedMapWithMemoryTracking<String, String> format_aliases;
     /// The reverse of format_aliases: lowercased canonical format name -> all of its aliases.
     /// Every spelling of a format is a format of its own and carries its own name as a file
     /// extension, so the lookup has to walk the aliases in both directions.
-    std::unordered_map<String, std::set<String>> format_alias_groups;
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_alias_groups;
 
-    const Creators & getCreators(const String & name) const;
+    [[nodiscard]] const Creators & getCreators(const String & name) const;
     Creators & getOrCreateCreators(const String & name);
 
     // Creates a ReadBuffer to give to an input format. Returns nullptr if we should use `buf` directly.
