@@ -3195,6 +3195,124 @@ def test_committing_select_slow_read_not_mistaken_for_deadlock(started_cluster):
         node.query(f"DROP TABLE {table_name} SYNC")
 
 
+def test_committing_select_detach_recreate_same_keeper_path(started_cluster):
+    """
+    [Blocker] A DETACH followed by a CREATE of the same queue (same keeper_path) churns the
+    metadata object: the detached table's object leaves the factory (its in-flight committing
+    SELECT reader survives the shutdown until the current file ends), and the recreated table
+    gets a fresh object. The committing-SELECT lock registry is keyed by the factory key of
+    the keeper path (not by the metadata object), so the recreated table's background must
+    wait for the old table's reader before it may advance the shared /processed pointer.
+
+    q1 (commit_on_select=1, one prefix with a.csv + b.csv, 3 rows each): a committing SELECT
+    on q1 parks 5s inside a.csv (the one-shot object_storage_queue_sleep_in_generate failpoint;
+    the instance is reset before every test, so the failpoint is unconsumed here). While it is
+    parked, q1 is DETACHed (returns while the reader is still inside the file) and the queue is
+    recreated as q2 (fresh metadata, same keeper path, MV to a Memory table). Point-in-time
+    (while the reader is still inside a.csv): q2's fresh metadata must have claimed nothing
+    (after the DETACH only q2's object is visible in the factory-backed
+    system.s3queue_metadata_cache) and the /processed pointer must not have advanced past
+    a.csv. The reader then commits a.csv (its scan ends at the DETACH shutdown) and q2 takes
+    over from the pointer (b.csv only). Invariants in every variant: every row lands exactly
+    once in total (the SELECT's count + the MV destination), the queue keeps ingesting after
+    the churn (d.csv), no LOGICAL_ERROR. Pre-fix: q2's background saw the fresh object's fresh
+    lock state, claimed and committed a.csv while the reader was still inside it, and the
+    destination ended up with both files' rows.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+    suffix = generate_random_string()
+    q1, q2 = f"test_churn1_{suffix}", f"test_churn2_{suffix}"
+    dst2, mv2 = f"test_churn_dst_{suffix}", f"test_churn_mv_{suffix}"
+    files_path = f"test_churn_{suffix}_data"
+    zk_path = f"/clickhouse/test_churn_shared_{suffix}"
+    put_s3_file_content(started_cluster, f"{files_path}/a.csv", b"x\n1\n2\n3\n")
+    put_s3_file_content(started_cluster, f"{files_path}/b.csv", b"x\n4\n5\n6\n")
+
+    common_settings = {
+        "s3queue_processing_threads_num": 1,
+        "commit_on_select": 1,
+        "enable_hash_ring_filtering": 0,
+        "use_persistent_processing_nodes": False,
+        "s3queue_polling_min_timeout_ms": 100,
+        "s3queue_polling_max_timeout_ms": 100,
+        "s3queue_polling_backoff_ms": 100,
+        "keeper_path": zk_path,
+    }
+    create_table(started_cluster, node, q1, "ordered", files_path, format="x UInt32", additional_settings=common_settings)
+    res_a = {}
+    res_a["done"], res_a["count"], res_a["err"] = False, 0, None
+
+    def run_a():
+        try:
+            res_a["count"] = int(node.query(
+                f"SELECT count() FROM {q1} SETTINGS stream_like_engine_allow_direct_select = 1",
+                timeout=300,
+            ).strip())
+            res_a["err"] = None
+        except Exception as e:
+            res_a["err"] = str(e)
+        res_a["done"] = True
+
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_sleep_in_generate")
+    try:
+        th = threading.Thread(target=run_a, daemon=True)
+        th.start()
+        assert_eq_with_retry(
+            node,
+            f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' "
+            f"AND file_name LIKE '%a.csv' AND status = 'Processing' AND rows_processed > 0",
+            "1\n",
+            timeout=60,
+        )
+        # The churn: DETACH while the reader is parked (returns immediately; the reader
+        # survives the shutdown until the file ends), then recreate the queue as q2.
+        node.query(f"DETACH TABLE {q1}")
+        create_table(started_cluster, node, q2, "ordered", files_path, format="x UInt32", additional_settings=common_settings)
+        node.query(f"CREATE TABLE {dst2} (x UInt32) ENGINE = Memory")
+        node.query(f"CREATE MATERIALIZED VIEW {mv2} TO {dst2} AS SELECT * FROM {q2}")
+        # Give q2's background time to act if it were NOT waiting for the reader's unit.
+        time.sleep(3)
+        if not res_a["done"]:
+            # The reader is still inside a.csv (holding the unit for the path): q2's fresh
+            # metadata has claimed nothing and the shared pointer has not advanced past a.csv.
+            claimed = node.query(
+                f"SELECT count() FROM system.s3queue_metadata_cache WHERE zookeeper_path = '{zk_path}' "
+                f"AND file_name LIKE '%a.csv' AND status IN ('Processing', 'Processed')")
+            assert claimed == "0\n", (
+                f"churned q2 claimed a.csv into its fresh metadata while the reader still holds "
+                f"the unit of the path (lock bypassed): {claimed!r}")
+            pointer = node.query(f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'")
+            assert "b.csv" not in pointer, (
+                f"/processed pointer advanced past a.csv ({pointer!r}) while the reader still "
+                f"holds the unit of the path (lock bypassed)")
+        th.join(300)
+        assert res_a["err"] is None, f"the committing SELECT errored: {res_a['err']}"
+        # Let q2's background take over from the pointer (b.csv) and settle, then measure.
+        dst2_prev = -1
+        for _ in range(24):
+            dst2_cur = int(node.query(f"SELECT count() FROM {dst2}").strip())
+            if dst2_cur == dst2_prev:
+                break
+            dst2_prev = dst2_cur
+            time.sleep(5)
+        dst2_main = dst2_prev
+        # Every row lands exactly once in total (the reader's result + q2's MV destination):
+        # the reader committed a.csv, q2 took over from the pointer (b.csv).
+        assert res_a["count"] + dst2_main == 6, (
+            f"rows processed in total != 6 (duplicate or lost processing): "
+            f"SELECT={res_a['count']}, MV destination={dst2_main}")
+        # The queue must keep working after the churn.
+        put_s3_file_content(started_cluster, f"{files_path}/d.csv", b"x\n7\n8\n9\n")
+        assert_eq_with_retry(node, f"SELECT count() > {dst2_main} FROM {dst2}", "1\n", timeout=120)
+        assert not node.contains_in_log("already processed, while expected it not to be")
+        node.query(f"DROP TABLE IF EXISTS {mv2} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {q2} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {q1} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {dst2} SYNC")
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_sleep_in_generate")
+
+
 def test_committing_select_partitioned_overtaken_cross_partition(started_cluster):
     """
     [Blocker, thread on ObjectStorageQueueSource.cpp] In a partitioned ordered queue (regex

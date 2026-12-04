@@ -99,6 +99,7 @@ public:
     const auto & getFormatName() const { return configuration->format; }
 
     const fs::path & getZooKeeperPath() const { return zk_path; }
+    const std::string & getZooKeeperName() const { return zookeeper_name; }
 
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
