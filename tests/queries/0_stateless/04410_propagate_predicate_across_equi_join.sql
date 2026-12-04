@@ -721,9 +721,66 @@ WITH
      SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof rhs stateful filter', with_pass = without_pass;
 
+-- An input that numbers its rows gets no copy: pruning its read would renumber them
+DROP TABLE IF EXISTS prop_asof_sl;
+DROP TABLE IF EXISTS prop_asof_sr;
+CREATE TABLE prop_asof_sl (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts) SETTINGS index_granularity = 1;
+CREATE TABLE prop_asof_sr (k UInt64, z UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO prop_asof_sl VALUES (7, 2);
+INSERT INTO prop_asof_sr SELECT number, 0 FROM numbers(10);
+
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_sr) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_sr) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful input rhs where', with_pass = without_pass;
+
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_sr) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT k, rowNumberInAllBlocks() AS ts FROM prop_asof_sr) AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful input lhs where', with_pass = without_pass;
+
+-- The same when the join computes the numbering itself
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.z + rowNumberInAllBlocks()
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.z + rowNumberInAllBlocks()
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful join condition', with_pass = without_pass;
+
+-- And when the reader numbers the rows to fill a column the part does not have
+ALTER TABLE prop_asof_sr ADD COLUMN ts UInt64 DEFAULT rowNumberInAllBlocks();
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.ts
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful default', with_pass = without_pass;
+
 DROP TABLE prop_asof_trades;
 DROP TABLE prop_asof_quotes;
 DROP TABLE prop_asof_fl;
 DROP TABLE prop_asof_fr;
 DROP TABLE prop_asof_nl;
 DROP TABLE prop_asof_nr;
+DROP TABLE prop_asof_sl;
+DROP TABLE prop_asof_sr;

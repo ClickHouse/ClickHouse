@@ -59,3 +59,7 @@ asof rhs correctness inner hash > not equals	(9899,0,4914212,5333596873653875756
 asof rhs correctness left hash >= not equals	(9999,99,4915047,10650369815939300764)	1
 asof rhs float key correctness	1
 asof rhs stateful filter	1
+asof stateful input rhs where	1
+asof stateful input lhs where	1
+asof stateful join condition	1
+asof stateful default	1
