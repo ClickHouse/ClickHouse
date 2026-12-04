@@ -682,6 +682,7 @@
                 "ar/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "ar/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "ar/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",

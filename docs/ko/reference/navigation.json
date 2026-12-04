@@ -682,6 +682,7 @@
                 "ko/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "ko/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "ko/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "ko/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",

@@ -7,44 +7,44 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T12:32:21.107Z",
+          "updatedAt": "2026-12-04T12:47:32.578Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "es": {
-          "updatedAt": "2026-12-04T12:32:20.559Z",
+          "updatedAt": "2026-12-04T12:47:32.160Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "zh": {
-          "updatedAt": "2026-12-04T12:32:20.956Z",
+          "updatedAt": "2026-12-04T12:47:32.463Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T12:32:20.804Z",
+          "updatedAt": "2026-12-04T12:47:32.348Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ja": {
-          "updatedAt": "2026-12-04T12:32:20.645Z",
+          "updatedAt": "2026-12-04T12:47:32.225Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ru": {
-          "updatedAt": "2026-12-04T12:32:20.880Z",
+          "updatedAt": "2026-12-04T12:47:32.406Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ar": {
-          "updatedAt": "2026-12-04T12:32:21.031Z",
+          "updatedAt": "2026-12-04T12:47:32.520Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         },
         "ko": {
-          "updatedAt": "2026-12-04T12:32:20.727Z",
+          "updatedAt": "2026-12-04T12:47:32.290Z",
           "fileName": "docs.json",
-          "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
+          "postProcessHash": "20984c0a8da3ce075a81d4c849a9d717a2e5721d1f3ffd3e8c99edfd051863ea"
         }
       },
       "fileName": "docs.json"
@@ -158234,6 +158234,53 @@
         }
       },
       "fileName": "clickstack/managed-onboarding/using-the-mcp-server-serverless.mdx"
+    },
+    {
+      "fileId": "e08bba28325d9b51addcf1e2227e12ec465390625a56067dd47ebcba7c2d5f06",
+      "versionId": "63fec9454f9ddf8b880efae68274dbc9ecb4143406106db9ac92fb7541230712",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-04T12:47:34.261Z",
+          "fileName": "ja/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "1efe499126bd3511e7c207688efc5908a9b1c0417959a3b7e9537b3dde9ec30d"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-04T12:47:34.262Z",
+          "fileName": "pt-BR/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "3810b72aca4f7a554ffd5856b1e1796fe8ce0253a9f5dadb05cea18f6b0e010f"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T12:47:34.262Z",
+          "fileName": "ru/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "b1c9d6a051b759d579da17446bfb915cb8a75f1bad4b8237e8b64b9e2e34fa1b"
+        },
+        "es": {
+          "updatedAt": "2026-12-04T12:47:34.262Z",
+          "fileName": "es/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "97b13807c9688aa1291d89848c056e0a37ac83c2afce92bc8f2517faab41a506"
+        },
+        "zh": {
+          "updatedAt": "2026-12-04T12:47:34.262Z",
+          "fileName": "zh/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "07ba4d1b4173904f6c788f44379c983f6dc644e7384903ec4fa50b5ca7725025"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T12:47:34.263Z",
+          "fileName": "ar/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "c2e48718485ce55b03365a9850b4bc042e83d2bb2b9bcba1e5e3fd859dc4c76e"
+        },
+        "fr": {
+          "updatedAt": "2026-12-04T12:47:34.263Z",
+          "fileName": "fr/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "c23e16b2988da522177e764ca0df7575d098591fb9c76da57ee49fa40660db6a"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T12:47:34.263Z",
+          "fileName": "ko/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx",
+          "postProcessHash": "5bb7bab250280418f31844753da880f88b0237baba895e8435c5ced2658a2d4d"
+        }
+      },
+      "fileName": "reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid.mdx"
     }
   ]
 }

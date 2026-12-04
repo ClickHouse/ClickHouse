@@ -682,6 +682,7 @@
                 "ja/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "ja/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "ja/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "ja/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "ja/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "ja/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "ja/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",

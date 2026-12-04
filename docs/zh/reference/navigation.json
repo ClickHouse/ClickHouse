@@ -682,6 +682,7 @@
                 "zh/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "zh/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "zh/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
