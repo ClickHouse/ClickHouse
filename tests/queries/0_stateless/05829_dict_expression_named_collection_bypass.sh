@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-replicated-database
-# Tag no-replicated-database: named collections are server-global, and `DETACH TABLE` is not allowed in a `Replicated` database.
+# Tag no-replicated-database: named collections are server-global, and `DETACH DICTIONARY` is not allowed in a `Replicated` database.
 
 # An attribute `EXPRESSION` (and the source `WHERE` / `QUERY` / `UPDATE_FIELD` / `INVALIDATE_QUERY`) is raw SQL executed on the dictionary source.
 # When the source resolves a named collection that confines the data with a `NOT OVERRIDABLE` `table` / `database`,
@@ -26,6 +26,7 @@ function cleanup()
         DROP DICTIONARY IF EXISTS dict_leak_update_field;
         DROP DICTIONARY IF EXISTS dict_leak_invalidate;
         DROP DICTIONARY IF EXISTS dict_open_expr;
+        DROP DICTIONARY IF EXISTS dict_fresh_after_lock;
         DROP TABLE IF EXISTS safe_table;
         DROP TABLE IF EXISTS secret_table;
         DROP USER IF EXISTS $user;
@@ -97,4 +98,21 @@ ${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
         (id UInt64, value UInt64 EXPRESSION '$secret')
     PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc_open)) LAYOUT(FLAT()) LIFETIME(0);
     SELECT dictGet('dict_open_expr', 'value', toUInt64(1));
+"
+
+# A dictionary that was authorized before the confining key was locked must keep loading: its stored definition is
+# replayed on `ATTACH`, `RESTORE`, and server startup, and refusing it there would break the dictionary on upgrade.
+echo 'A replayed definition is exempt: the dictionary still attaches after the collection is locked'
+${CLICKHOUSE_CLIENT} --multiquery --query "
+    ALTER NAMED COLLECTION $nc_open SET table = 'safe_table' NOT OVERRIDABLE;
+    DETACH DICTIONARY dict_open_expr;
+    ATTACH DICTIONARY dict_open_expr;
+    SELECT dictGet('dict_open_expr', 'value', toUInt64(1));
+"
+
+echo 'The same fresh definition is rejected after the collection is locked'
+${CLICKHOUSE_CLIENT} --user "$user" --multiquery --query "
+    CREATE DICTIONARY dict_fresh_after_lock
+        (id UInt64, value UInt64 EXPRESSION '$secret')
+    PRIMARY KEY id SOURCE(CLICKHOUSE(NAME $nc_open)) LAYOUT(FLAT()) LIFETIME(0); -- { serverError BAD_ARGUMENTS }
 "

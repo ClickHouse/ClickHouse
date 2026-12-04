@@ -298,7 +298,7 @@ void checkNamedCollectionOverride(const NamedCollection & collection, const std:
 }
 
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, bool is_replayed_definition)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -319,7 +319,7 @@ void checkNamedCollectionOverridesInDictionarySource(
         if (key == "name")
             continue;
 
-        checkNamedCollectionOverride(*collection, key, context);
+        checkNamedCollectionOverride(*collection, key, context, is_replayed_definition);
     }
 
     /// A free-form expression or `WHERE` / `QUERY` is raw SQL that runs on the source and is not a named collection
@@ -327,7 +327,10 @@ void checkNamedCollectionOverridesInDictionarySource(
     /// key, such SQL could still read outside the pinned table (for example a subquery), bypassing the lock, so it is
     /// rejected together with the lock it would evade. `config_prefix` is "<dict_root>.source.<type>", so its first
     /// component is the dictionary root under which the structure lives.
-    if (dictionarySourceIsConfinedByLock(*collection))
+    /// A replayed definition is exempt: it was already authorized when the dictionary was created, and refusing it
+    /// would break the dictionary on attach, restore or server startup (for example after the collection is altered
+    /// to lock a key, or after an upgrade that introduced this check).
+    if (!is_replayed_definition && dictionarySourceIsConfinedByLock(*collection))
     {
         const auto dict_root = config_prefix.substr(0, config_prefix.find('.'));
         if (const auto raw_sql = findRawSourceSQLInDictionary(config, dict_root, config_prefix); !raw_sql.empty())

@@ -46,9 +46,17 @@ void checkNamedCollectionOverride(
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
 /// Every key that replaces a stored key is checked with `checkNamedCollectionOverride` in `context`.
+/// Also rejects raw SQL in the dictionary (an `EXPRESSION`, or a source `WHERE` / `QUERY` / `UPDATE_FIELD` /
+/// `INVALIDATE_QUERY`) when the collection confines the readable data with a `NOT OVERRIDABLE` key, because such SQL
+/// runs on the source verbatim and could read outside the confined scope. A replayed definition
+/// (see `isReplayedTableDefinition`) is exempt from this rejection: it was already authorized when the dictionary
+/// was created, and refusing it would block loading the dictionary on attach, restore or server startup.
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
+    const Poco::Util::AbstractConfiguration & config,
+    const std::string & config_prefix,
+    ContextPtr context,
+    bool is_replayed_definition = false);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
