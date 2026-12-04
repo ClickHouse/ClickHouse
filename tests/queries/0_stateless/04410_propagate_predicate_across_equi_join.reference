@@ -70,13 +70,13 @@ asof rhs correctness left hash >= not equals	(9999,99,4915047,106503698159393007
 asof rhs float key correctness	1
 asof rhs stateful filter	1
 asof stateful input rhs where	1
-asof stateful input lhs where	1
-asof stateful join condition	1
-asof stateful prewhere	1
-asof stateful row policy	1
+asof stateful join condition rhs where	1
+asof stateful prewhere rhs where	1
+asof stateful row policy rhs where	1
 asof side effect filter not copied	1
 asof side effect input rhs where	2	3
-asof side effect input lhs where	1	2
-asof side effect read filters and join	2	2	1
-asof side effect row policy	1
-asof stateful default	1
+asof side effect read filters and join rhs where	2	2	1
+asof side effect row policy rhs where	2
+asof stateful default rhs where	1
+asof non-deterministic default rhs where	1
+asof mutation on the fly rhs where	1

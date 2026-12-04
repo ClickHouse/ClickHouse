@@ -98,6 +98,24 @@ WITH
      WHERE s.k = 77 SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof stateful default', with_pass = without_pass;
 
+-- The same for a condition on the key of the file, and for a default with the number of rows in its block
+WITH
+    (SELECT sum(t.ts) FROM src_asof AS s
+     ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT rowNumberInAllBlocks()') AS t ON s.k = t.k AND s.ts >= t.ts
+     WHERE t.k = 77 SETTINGS max_threads = 1) AS with_pass,
+    (SELECT sum(t.ts) FROM src_asof AS s
+     ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT rowNumberInAllBlocks()') AS t ON s.k = t.k AND s.ts >= t.ts
+     WHERE t.k = 77 SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful default rhs where', with_pass = without_pass;
+WITH
+    (SELECT sum(t.ts) FROM src_asof AS s
+     ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT blockSize()') AS t ON s.k = t.k AND s.ts >= t.ts
+     WHERE t.k = 77 SETTINGS max_threads = 1) AS with_pass,
+    (SELECT sum(t.ts) FROM src_asof AS s
+     ASOF JOIN file(currentDatabase() || '_05497_rn.parquet', Parquet, 'k Int64, ts UInt64 DEFAULT blockSize()') AS t ON s.k = t.k AND s.ts >= t.ts
+     WHERE t.k = 77 SETTINGS max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof non-deterministic default rhs where', with_pass = without_pass;
+
 -- A default over a column the query does not read is never computed by a query that succeeds, so the copy is made
 INSERT INTO FUNCTION file(currentDatabase() || '_05497_unread.parquet', Parquet, 'k Int64, z UInt64, v UInt64')
 SELECT number, number + 2, number + 1 FROM numbers(100) SETTINGS output_format_parquet_row_group_size = 10;

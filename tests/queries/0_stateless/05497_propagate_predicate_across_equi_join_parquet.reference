@@ -18,6 +18,8 @@ nan result	500
 default	1
 default result	500
 asof stateful default	1
+asof stateful default rhs where	1
+asof non-deterministic default rhs where	1
 default over unread column	2
 default over unread column asof	1	79
 default over unread column inner	1	79
