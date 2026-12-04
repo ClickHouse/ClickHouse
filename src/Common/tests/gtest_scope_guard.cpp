@@ -81,3 +81,37 @@ TEST(ScopeGuard, ScopeExitExceptionDoesNotReplaceOriginalException)
     }
     EXPECT_TRUE(original_exception_caught);
 }
+
+TEST(ScopeGuard, MovedGuardKeepsUnwindingBaseline)
+{
+    bool original_exception_caught = false;
+    try
+    {
+        scope_guard guard([] { throw std::runtime_error("cleanup"); });
+        SCOPE_EXIT(scope_guard moved(std::move(guard)););
+        throw std::runtime_error("original");
+    }
+    catch (const std::runtime_error & error)
+    {
+        original_exception_caught = std::string(error.what()) == "original";
+    }
+    EXPECT_TRUE(original_exception_caught);
+}
+
+TEST(ScopeGuard, MoveAssignedGuardKeepsUnwindingBaseline)
+{
+    bool original_exception_caught = false;
+    try
+    {
+        scope_guard guard([] { throw std::runtime_error("cleanup"); });
+        SCOPE_EXIT(
+            scope_guard target;
+            target = std::move(guard););
+        throw std::runtime_error("original");
+    }
+    catch (const std::runtime_error & error)
+    {
+        original_exception_caught = std::string(error.what()) == "original";
+    }
+    EXPECT_TRUE(original_exception_caught);
+}

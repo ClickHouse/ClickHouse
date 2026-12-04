@@ -10,7 +10,7 @@ class [[nodiscard]] BasicScopeGuard
 {
 public:
     constexpr BasicScopeGuard() = default;
-    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
+    constexpr BasicScopeGuard(BasicScopeGuard && src) : function{src.release()}, exceptions{src.exceptions} {} // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
 
     constexpr BasicScopeGuard & operator=(BasicScopeGuard && src) // NOLINT(hicpp-noexcept-move, performance-noexcept-move-constructor, cppcoreguidelines-noexcept-move-operations)
     {
@@ -18,6 +18,7 @@ public:
         {
             invoke();
             function = src.release();
+            exceptions = src.exceptions;
         }
         return *this;
     }
@@ -83,7 +84,7 @@ private:
     }
 
     F function = F{};
-    const int exceptions{std::uncaught_exceptions()};
+    int exceptions{std::uncaught_exceptions()};
 };
 
 using scope_guard = BasicScopeGuard<std::function<void()>>;
