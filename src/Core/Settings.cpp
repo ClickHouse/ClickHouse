@@ -5473,6 +5473,8 @@ Enables [GROUP BY](/reference/statements/select/group-by) optimization in [SELEC
 
 It also applies to a single `uniqExact` (or `count(DISTINCT)`) without `GROUP BY` over a table sorted by its argument: the distinct values are counted as they arrive in order, so they are not kept in memory. With several threads, the read is split into ranges of the sorting key that are counted in parallel; when it cannot be split (for example, for a floating-point argument or a function of the sorting key), the usual aggregation is used.
 
+With several threads, the read of one part, or of parts whose ranges of the sorting key do not overlap, can be split into ranges of the leading primary key columns that are `GROUP BY` keys. Every range is then aggregated by its own thread, without a final merge.
+
 Projections are chosen before the order of aggregation. If a [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) reads fewer granules than the table, it is used even when it is not sorted by the `GROUP BY` key, and the aggregation then keeps all the groups in memory instead of aggregating in order.
 
 Possible values:
