@@ -1,5 +1,6 @@
 #pragma once
 
+#include <AggregateFunctions/AggregateFunctionGeoTypes.h>
 #include <Functions/geometry.h>
 
 #include <algorithm>

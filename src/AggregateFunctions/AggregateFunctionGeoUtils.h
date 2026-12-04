@@ -2,6 +2,7 @@
 
 #include <DataTypes/IDataType.h>
 
+#include <AggregateFunctions/AggregateFunctionGeoTypes.h>
 #include <Functions/geometry.h>
 
 #include <optional>
