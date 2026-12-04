@@ -244,7 +244,7 @@ void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 }
 
 
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof() || *buf.position() != *s)
         return false;
@@ -253,7 +253,7 @@ bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & bu
     return true;
 }
 
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf)
 {
     if (buf.eof())
         return false;
@@ -2395,13 +2395,8 @@ void saveUpToPosition(ReadBuffer & in, Memory<> & memory, char * current)
     in.position() = current;
 }
 
-bool loadAtPosition(ReadBuffer & in, Memory<> & memory, char * & current)
+bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 {
-    chassert(current <= in.buffer().end());
-
-    if (current < in.buffer().end())
-        return true;
-
     saveUpToPosition(in, memory, current);
 
     bool loaded_more = !in.eof();

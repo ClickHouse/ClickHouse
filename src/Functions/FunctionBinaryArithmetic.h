@@ -650,6 +650,13 @@ struct BinaryOperationImpl : BinaryOperation<A, B, Op, ResultType, can_have_divi
   * them (unwrapping the argument columns, allocating the result, folding the constants) is the same for all
   * the pairs and is done by `executeNumericKernels`, which is compiled once. Otherwise that code would be
   * repeated for every pair of types of every operation, which was several times more code than the loops.
+  *
+  * A loop over two columns can calculate everything: `executeNumericKernels` repeats a constant argument
+  * in a small buffer and gives it to the loop as a column, block by block. A separate loop for a constant
+  * argument only saves reading the constant from that buffer for every row, and it is two more loops for every
+  * pair of types. So it is compiled only for the operations that say that the case is frequent for them, with
+  * `static constexpr bool has_left_constant_loop = true` and `has_right_constant_loop = true` in the structure
+  * of the operation: `x + 1` and `1 - x` are, `gcd(10, x)` is not.
   */
 struct NumericKernels
 {
@@ -660,6 +667,7 @@ struct NumericKernels
     using DivisionNullMapLoop = void (*)(const void * a, size_t a_step, const void * b, size_t b_step, UInt8 * null_map, size_t size);
 
     Loop vector_vector;
+    /// The loops for a constant left argument and for a constant right argument: nullptr if the operation does not have them.
     Loop constant_vector;
     Loop vector_constant;
     DivisionNullMapLoop division_null_map;
@@ -758,6 +766,23 @@ ColumnPtr executeDecimalKernels(
     const IColumn & left_column, TypeIndex left, const IColumn & right_column, TypeIndex right,
     UInt32 result_scale, const void * scale_a, const void * scale_b,
     bool check_overflow, bool check_right_vector, const NullMap * right_nullmap);
+
+#if USE_EMBEDDED_COMPILER
+/// The function of an operation that emits its code for two values of the type of the result, such as `PlusImpl::compile`.
+using CompileBinaryOperation = llvm::Value * (*)(llvm::IRBuilder<> &, llvm::Value *, llvm::Value *, bool);
+
+/** The code that `FunctionBinaryArithmetic::compileImpl` emits: both arguments are converted to the type of the result,
+  * and the function of the operation is called for them.
+  *
+  * It is here and not in `compileImpl`, where it would be inside a lambda that is instantiated for every pair of types
+  * of the arguments of every operation. These instances have the same machine code, but the linker does not fold them:
+  * a function that has to destroy something when an exception is thrown through it is not a subject of
+  * the folding of identical code.
+  */
+llvm::Value * compileBinaryOperation(
+    llvm::IRBuilderBase & builder, const ValuesWithType & arguments, const DataTypePtr & result_type,
+    CompileBinaryOperation compile_operation, bool is_signed);
+#endif
 
 /**
  * Binary operations with Decimals (either Decimal OP Decimal or Decimal Op Float) need to scale the args correctly.
@@ -3331,6 +3356,33 @@ template <typename LeftColumnType, typename A, typename B>
             return nullptr;
     }
 
+    /// The loop for a constant argument, if the operation has it (see `NumericKernels`).
+    template <OpCase op_case, typename T0, typename T1, typename ResultType>
+    static constexpr NumericKernels::Loop getConstantLoop()
+    {
+        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
+
+        static constexpr bool has_loop = []
+        {
+            if constexpr (op_case == OpCase::LeftConstant)
+            {
+                if constexpr (requires { Op<T0, T1>::has_left_constant_loop; })
+                    return bool(Op<T0, T1>::has_left_constant_loop);
+            }
+            else
+            {
+                if constexpr (requires { Op<T0, T1>::has_right_constant_loop; })
+                    return bool(Op<T0, T1>::has_right_constant_loop);
+            }
+            return false;
+        }();
+
+        if constexpr (has_loop)
+            return numericKernel<OpImpl, op_case, T0, T1, ResultType>;
+        else
+            return nullptr;
+    }
+
     template <typename T0, typename T1, typename ResultType>
     static const NumericKernels & getNumericKernels()
     {
@@ -3339,8 +3391,8 @@ template <typename LeftColumnType, typename A, typename B>
         static constexpr NumericKernels kernels
         {
             .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = numericKernel<OpImpl, OpCase::LeftConstant, T0, T1, ResultType>,
-            .vector_constant = numericKernel<OpImpl, OpCase::RightConstant, T0, T1, ResultType>,
+            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType>(),
+            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType>(),
             .division_null_map = getDivisionNullMapLoop<T0, T1>(),
             .left = TypeToTypeIndex<T0>,
             .right = TypeToTypeIndex<T1>,
@@ -3976,7 +4028,11 @@ template <typename LeftColumnType, typename A, typename B>
 
         auto denull_left_type = removeNullable(arguments[0].type);
         auto denull_right_type = removeNullable(arguments[1].type);
-        llvm::Value * result = nullptr;
+
+        /// The lambda is instantiated for every pair of types, so it only finds what depends on the types.
+        /// The code is emitted in `compileBinaryOperation`.
+        impl_::CompileBinaryOperation compile_operation = nullptr;
+        bool is_signed = false;
 
         castBothTypes(
             denull_left_type.get(),
@@ -3995,17 +4051,18 @@ template <typename LeftColumnType, typename A, typename B>
                         !std::is_same_v<ResultDataType, InvalidType> && !IsDataTypeDecimal<ResultDataType>
                         && !IsDataTypeDecimal<LeftDataType> && !IsDataTypeDecimal<RightDataType> && OpSpec::compilable)
                     {
-                        auto & b = static_cast<llvm::IRBuilder<> &>(builder);
-                        auto * lval = nativeCast(b, arguments[0], result_type);
-                        auto * rval = nativeCast(b, arguments[1], result_type);
-                        result = OpSpec::compile(b, lval, rval, is_signed_v<typename ResultDataType::FieldType>);
+                        compile_operation = &OpSpec::compile;
+                        is_signed = is_signed_v<typename ResultDataType::FieldType>;
                         return true;
                     }
                 }
                 return false;
             });
 
-        return result;
+        if (!compile_operation)
+            return nullptr;
+
+        return impl_::compileBinaryOperation(builder, arguments, result_type, compile_operation, is_signed);
     }
 #endif
 
