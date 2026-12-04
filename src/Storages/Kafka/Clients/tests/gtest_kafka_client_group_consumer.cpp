@@ -91,6 +91,14 @@ BrokerVersions kafka22Brokers()
     return versions;
 }
 
+/// The time of a request in the tests of a broker that does not answer. The answers of the other requests
+/// of such a test have to come within it, also in a slow build on a busy machine: the transport of the
+/// tests refuses a read whose deadline has passed, as a socket does.
+constexpr auto short_request_timeout = 100ms;
+/// Longer than `short_request_timeout` together with the 10 ms that the tests add to it (the wait of a
+/// fetch, the time of a rebalance).
+constexpr auto longer_than_a_request = 130ms;
+
 TopicID topicID(const String & topic)
 {
     TopicID id;
@@ -1761,7 +1769,7 @@ TEST(KafkaClientGroupConsumer, AFetchThatTheBrokerDoesNotAnswerIsGivenUpAndSentA
     auto config = consumerConfig();
     config.fetch_max_wait = 10ms;
     auto client_config = clientConfig();
-    client_config.request_timeout = 20ms;
+    client_config.request_timeout = short_request_timeout;
     Rig rig(config, modernBrokers(), client_config);
     rig.expectJoin(1, {{"t", {0}}});
 
@@ -1773,7 +1781,7 @@ TEST(KafkaClientGroupConsumer, AFetchThatTheBrokerDoesNotAnswerIsGivenUpAndSentA
     /// Every poll waits only for its own timeout. It is the request that gets late.
     EXPECT_TRUE(rig.poll().empty());
     EXPECT_TRUE(rig.errors.empty());
-    std::this_thread::sleep_for(50ms);
+    std::this_thread::sleep_for(longer_than_a_request);
 
     /// The connection is closed, and the fetch is sent again over a new one, to the same position.
     EXPECT_TRUE(rig.poll().empty());
@@ -1795,14 +1803,14 @@ TEST(KafkaClientGroupConsumer, AResponseToAFetchThatCameWhileNobodyPolledIsNotLa
     auto config = consumerConfig();
     config.fetch_max_wait = 10ms;
     auto client_config = clientConfig();
-    client_config.request_timeout = 20ms;
+    client_config.request_timeout = short_request_timeout;
     Rig rig(config, modernBrokers(), client_config);
     rig.expectJoin(1, {{"t", {0}}});
     EXPECT_TRUE(rig.poll().empty());
 
     /// The answer waits in the connection for longer than a request may take.
     rig.brokers.replyFetch({fetched("t", 0, 0, {"a"})});
-    std::this_thread::sleep_for(50ms);
+    std::this_thread::sleep_for(longer_than_a_request);
 
     EXPECT_EQ(rig.poll(), (Strings{"t[0]@0=a"}));
     EXPECT_TRUE(rig.errors.empty());
@@ -1814,7 +1822,7 @@ TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndT
     auto config = consumerConfig();
     config.max_poll_interval = 10ms;
     auto client_config = clientConfig();
-    client_config.request_timeout = 20ms;
+    client_config.request_timeout = short_request_timeout;
     Rig rig(config, modernBrokers(), client_config);
 
     JoinGroupResponse join;
@@ -1830,7 +1838,7 @@ TEST(KafkaClientGroupConsumer, ASyncThatTheCoordinatorDoesNotAnswerIsGivenUpAndT
     EXPECT_EQ(rig.brokers.count<SyncGroupRequest>(), 1);
     EXPECT_TRUE(rig.poll().empty());
     EXPECT_TRUE(rig.errors.empty());
-    std::this_thread::sleep_for(50ms);
+    std::this_thread::sleep_for(longer_than_a_request);
 
     /// The join starts over, with a new connection to the coordinator.
     EXPECT_TRUE(rig.poll().empty());

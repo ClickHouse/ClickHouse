@@ -27,6 +27,9 @@ namespace
 const auto short_timeout = std::chrono::milliseconds{200};
 /// For the cases where the producer has to wait before it sends a batch again.
 const auto long_timeout = std::chrono::milliseconds{10'000};
+/// The limit of a batch in the tests that wait until it is over. The calls before the wait have to fit
+/// into it, also in a slow build on a busy machine.
+const auto short_delivery_timeout = std::chrono::milliseconds{200};
 const auto no_backoff = std::chrono::milliseconds{1};
 
 String frameResponse(Int32 correlation_id, bool flexible_header, const std::function<void(Writer &)> & body)
@@ -342,7 +345,7 @@ TEST(KafkaClientProducer, ATimeoutLosesNothingAndTheDeliveryTimeoutIsFinal)
         },
         /*leader_readable=*/false);
 
-    const auto delivery_timeout = std::chrono::milliseconds{30};
+    const auto delivery_timeout = short_delivery_timeout;
     PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
     producer.send(makeRecords(5), short_timeout);
 
@@ -413,7 +416,7 @@ TEST(KafkaClientProducer, ABatchWhoseAcknowledgementHasArrivedIsNotGivenUp)
         {apiVersionsFrame(), produceAckFrame(2, 40)},
     });
 
-    const auto delivery_timeout = std::chrono::milliseconds{30};
+    const auto delivery_timeout = short_delivery_timeout;
     PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
     producer.send(makeRecords(5), short_timeout);
     ASSERT_EQ(producer.inFlight(), 1);
@@ -434,7 +437,7 @@ TEST(KafkaClientProducer, PollReadsTheAcknowledgementOfABatchThatCannotWaitAnyLo
         {apiVersionsFrame(), produceAckFrame(2, 40)},
     });
 
-    const auto delivery_timeout = std::chrono::milliseconds{30};
+    const auto delivery_timeout = short_delivery_timeout;
     PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
     producer.send(makeRecords(5), short_timeout);
     ASSERT_EQ(producer.inFlight(), 1);
