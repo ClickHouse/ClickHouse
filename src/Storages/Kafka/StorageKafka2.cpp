@@ -696,7 +696,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
     chassert((thread_per_consumer || num_consumers == 1) && "StorageKafka2 cannot handle multiple consumers on a single thread");
     auto & stream_cancelled = tasks[consumer_number]->stream_cancelled;
     return std::make_shared<KafkaConsumer2>(
-        log, getPollMaxBatchSize(), getPollTimeoutMillisecond(), stream_cancelled, topics, group, getSchemaRegistrySkipBytes());
+        log, getPollMaxBatchSize(), getPollTimeoutMillisecond(), stream_cancelled, topics, getSchemaRegistrySkipBytes());
 }
 
 KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
@@ -710,10 +710,12 @@ KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t con
         client_id,
         getMaxBlockSize()};
     auto configuration = KafkaConfigLoader::getConsumerConfiguration(*this, params);
-    /// There is no consumer group here, so the rest of its configuration (the session, the heartbeats,
-    /// the assignment strategy) has nothing to apply to.
+    /// The consumer is not a member of the consumer group: it only reads and writes the offsets of the group.
+    /// So the name of the group is used (the configuration can set another one with `group.id`), and the rest
+    /// of the configuration of the group (the session, the heartbeats, the assignment strategy) has nothing to apply to.
     return {
         .client = std::move(configuration.client),
+        .group_id = std::move(configuration.group.group_id),
         .fetch_max_bytes = configuration.group.max_partition_fetch_bytes,
         .fetch_min_bytes = configuration.group.fetch_min_bytes,
         .offset_reset_policy = configuration.group.auto_offset_reset,

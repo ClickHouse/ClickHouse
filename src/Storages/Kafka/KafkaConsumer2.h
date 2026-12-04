@@ -92,7 +92,6 @@ public:
         size_t poll_timeout_,
         const std::atomic<bool> & stopped_,
         const Names & topics_,
-        const String & group_,
         size_t skip_bytes_ = 0);
 
     ~KafkaConsumer2() override;
@@ -101,6 +100,10 @@ public:
     struct Configuration
     {
         Kafka::ClientConfig client;
+        /// `group.id`: the consumer group whose offsets in the brokers are where a partition without an offset
+        /// in Keeper starts, and which gets a copy of every committed offset. It is `kafka_group_name` of the table,
+        /// unless the configuration sets `group.id`.
+        String group_id;
         /// `fetch.message.max.bytes`: how many bytes of a partition one fetch asks for.
         Int32 fetch_max_bytes = 1 << 20;
         /// `fetch.min.bytes`: the broker holds a fetch, up to the poll timeout, while it has less than that.
@@ -213,7 +216,8 @@ private:
     CurrentOffsetsMap offsets_snapshot TSA_GUARDED_BY(offsets_snapshot_mutex);
 
     const Names topics;
-    const String group;
+    /// The consumer group in the brokers, see `Configuration::group_id`.
+    String group;
     /// The topics that the brokers did not know the last time, to report it once and not at every poll.
     std::unordered_set<String> unknown_topics;
 

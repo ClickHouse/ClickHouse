@@ -59,7 +59,6 @@ KafkaConsumer2::KafkaConsumer2(
     size_t poll_timeout_,
     const std::atomic<bool> & stopped_,
     const Names & topics_,
-    const String & group_,
     size_t skip_bytes_)
     : exceptions_buffer(EXCEPTIONS_DEPTH)
     , log(log_)
@@ -69,7 +68,6 @@ KafkaConsumer2::KafkaConsumer2(
     , stopped(stopped_)
     , current(messages.begin())
     , topics(topics_)
-    , group(group_)
 {
 }
 
@@ -83,6 +81,7 @@ void KafkaConsumer2::createConsumer(Configuration configuration)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KafkaConsumer2::createConsumer called when consumer already exists");
 
     client_id = configuration.client.client_id;
+    group = std::move(configuration.group_id);
     fetch_max_bytes = configuration.fetch_max_bytes;
     fetch_min_bytes = configuration.fetch_min_bytes;
     offset_reset_policy = configuration.offset_reset_policy;
