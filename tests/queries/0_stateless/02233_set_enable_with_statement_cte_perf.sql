@@ -6,6 +6,8 @@ DROP TABLE IF EXISTS idx;
 
 CREATE TABLE ev (a Int32, b Int32) Engine=MergeTree() ORDER BY a SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 CREATE TABLE idx (a Int32) Engine=MergeTree() ORDER BY a SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+-- The three queries must read the same parts.
+SYSTEM STOP MERGES ev;
 INSERT INTO ev SELECT number, number FROM numbers(10000000);
 INSERT INTO idx SELECT number * 5 FROM numbers(1000);
 
