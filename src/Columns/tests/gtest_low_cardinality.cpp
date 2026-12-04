@@ -530,9 +530,9 @@ TEST(ColumnLowCardinality, CompactPreservingEncodings)
         /// Every position except `42`, in reverse order and twice.
         std::vector<UInt8> positions;
         for (size_t repeat = 0; repeat < 2; ++repeat)
-            for (size_t i = values.size(); i-- > 0;)
-                if (values[i] != Float{42})
-                    positions.push_back(static_cast<UInt8>(i));
+            for (size_t i = values.size(); i > 0; --i)
+                if (values[i - 1] != Float{42})
+                    positions.push_back(static_cast<UInt8>(i - 1));
         auto indexes = ColumnUInt8::create();
         indexes->getData().assign(positions.begin(), positions.end());
         auto source = ColumnLowCardinality::create(std::move(dictionary), std::move(indexes), /*is_shared=*/true);
@@ -578,8 +578,8 @@ TEST(ColumnLowCardinality, ReplaceNegativeZerosPreservesNaNEncodings)
         keys->getData().assign(values.begin(), values.end());
         MutableColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(*dictionary_type, std::move(keys));
         std::vector<UInt8> positions;
-        for (size_t i = values.size(); i-- > 0;)
-            positions.push_back(static_cast<UInt8>(i));
+        for (size_t i = values.size(); i > 0; --i)
+            positions.push_back(static_cast<UInt8>(i - 1));
         auto indexes = ColumnUInt8::create();
         indexes->getData().assign(positions.begin(), positions.end());
         auto source = ColumnLowCardinality::create(std::move(dictionary), std::move(indexes), /*is_shared=*/true);
