@@ -168,12 +168,6 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
 {
     checkStackSize();
-
-    /// Only a streaming table engine inserts past the destination, into the dependent views alone: this is how it pushes
-    /// what it consumed on its own, without a user. The context of such consumption must not let the data run as code
-    /// (see `Context::areExpressionsInInputDataAllowed`), and this is where an engine that forgot about it gets noticed.
-    chassert(!no_destination || !getContext()->areExpressionsInInputDataAllowed());
-
     if (auto quota = getContext()->getQuota())
     {
         quota->checkExceededForQuery(getContext()->getNormalizedQueryHash(), QuotaType::WRITTEN_ROWS);

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 
 # The `Values` format can interpret SQL expressions found in the data. A query does it with the access rights
-# of its user. A streaming table engine reads with a context that has no user, so an expression in what it
-# consumes would run with unrestricted access on behalf of whoever wrote the data, e.g. a subquery would
+# of its user, and so does a direct SELECT from a streaming table engine. But when the engine consumes in the
+# background, to push the data to materialized views, it reads with a context that has no user, so an expression
+# in the data would run with unrestricted access on behalf of whoever wrote the data, e.g. a subquery would
 # read any table. Only literals are accepted there: a value that is not a literal is a broken record.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -13,9 +14,15 @@ DATA_DIR="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${DATA_DIR:?}"
 mkdir -p "${DATA_DIR}/direct" "${DATA_DIR}/views"
 
+# A user is a global object, so its name carries the name of the database of this run.
+READER="reader_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE secret (s String) ENGINE = Memory;
     INSERT INTO secret VALUES ('top secret');
+
+    DROP USER IF EXISTS ${READER};
+    CREATE USER ${READER};
 "
 
 # One record per line. The values `1e1` and `0x1F` are literals which the streaming parser of `UInt64` does
@@ -37,19 +44,22 @@ $CLICKHOUSE_CLIENT -q "
     SELECT * FROM file('${DATA_DIR}/direct/data.values', 'Values', 'k UInt64, v String') ORDER BY k
 "
 
-echo "--- A direct SELECT from the streaming engine does not: FileLog reads with its own context"
+echo "--- So does a direct SELECT from the streaming engine: this user may read the table, but not the secret"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE file_log_direct (k UInt64, v String)
     ENGINE = FileLog('${DATA_DIR}/direct/', 'Values')
     SETTINGS handle_error_mode = 'stream';
 
-    SELECT k, v, replaceAll(_raw_record, currentDatabase() || '.', ''), extract(_error, 'Only literals are accepted')
-    FROM file_log_direct
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.file_log_direct TO ${READER};
+"
+$CLICKHOUSE_CLIENT --user "${READER}" -q "
+    SELECT k, v, replaceAll(_raw_record, currentDatabase() || '.', ''), extract(_error, 'Not enough privileges')
+    FROM ${CLICKHOUSE_DATABASE}.file_log_direct
     ORDER BY _offset
     SETTINGS stream_like_engine_allow_direct_select = 1;
 "
 
-echo "--- Neither does the background streaming to a materialized view"
+echo "--- The background streaming to a materialized view does not interpret the expressions at all"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE dst (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
 
@@ -72,6 +82,7 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE mv SYNC;
     DROP TABLE file_log_views SYNC;
     DROP TABLE file_log_direct SYNC;
+    DROP USER ${READER};
 "
 
 rm -rf "${DATA_DIR:?}"
