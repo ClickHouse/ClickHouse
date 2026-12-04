@@ -383,7 +383,7 @@ common_integration_test_job_config = Job.Config(
 # merge instead of on every PR commit, and master builds them on every commit. Over
 # 2026-09-15 to 2026-11-14 each of them was the only failing build in 0 to 12 PRs (25 in
 # total, about 3 a week), while they cost about $2.4 per PR commit together.
-# `Build (arm_darwin)` stays in pull requests because `Fast test (arm_darwin)` needs its binary,
+# `Build (arm_darwin)` stays in pull requests because `Fast test (arm_darwin, tart)` needs its binary,
 # and so do `Build (wasm64)` (the only Emscripten build, 14 PRs) and `Build (arm_fuzzers)` (66 PRs).
 MERGE_QUEUE_SPECIAL_BUILD_TYPES = (
     BuildTypes.AMD_DARWIN,
@@ -425,48 +425,22 @@ class JobConfigs:
         result_name_for_cidb="Tests",
         needs_submodules=True,
     )
+    # The fast test runs in a throwaway Tart VM; the first run on a host builds the image.
     darwin_fast_test_jobs = Job.Config(
         name="Fast test",
         runs_on=None,  # from parametrize()
-        # macOS needs 127.0.0.2+ aliased on lo0 (it does not auto-route 127.0.0.0/8)
-        # so remote()/cluster() tests are reachable, and the aliases must be removed
-        # afterwards or the reused runner leaks them into later jobs. That setup and
-        # fail-closed teardown live in a wrapper script (not pre/post hooks, whose
-        # exit codes praktika does not propagate to job status). The script path is
-        # the whole command: an inlined shell command tripped str.format() braces and
-        # the run-command file-path validator. See ci/jobs/scripts/fast_test_darwin.sh.
-        command="./ci/jobs/scripts/fast_test_darwin.sh",
+        command="python3 ./ci/jobs/tart_fast_test_job.py",
         digest_config=darwin_fast_test_digest_config,
         result_name_for_cidb="Tests",
-        pre_hooks=[
-            "sudo rm -rf /Library/Logs/DiagnosticReports/*",
-        ],
-        post_hooks=[
-            # Timeout safety net only: a timed-out command is killed before its
-            # teardown runs, so drop any leaked aliases here (best-effort: a hook
-            # cannot fail the job, and a timed-out job already fails).
-            'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
-            "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
-            "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
-        ],
+        timeout=3600,
+        post_hooks=["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"],
     ).parametrize(
-        Job.ParamSet(
-            parameter=BuildTypes.ARM_DARWIN,
-            runs_on=RunnerLabels.MACOS_ARM_SMALL,
-            requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
-        ),
-        # The same fast test in a throwaway Tart VM; the first run on a host builds the image.
         Job.ParamSet(
             parameter=f"{BuildTypes.ARM_DARWIN}, tart",
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
-            command="python3 ./ci/jobs/tart_fast_test_job.py",
-            timeout=3600,
         ),
     )
-    # The Tart job touches no host diagnostics, loopback aliases or test processes.
-    darwin_fast_test_jobs[1].pre_hooks = []
-    darwin_fast_test_jobs[1].post_hooks = ["python3 ./ci/jobs/scripts/job_hooks/darwin_tart_cleanup_hook.py"]
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.
     tidy_build_arm_jobs = common_build_job_config.parametrize(
