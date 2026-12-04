@@ -97,7 +97,7 @@ Field DataTypeFixedString::getDefault() const
 
 bool DataTypeFixedString::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this)
+    return typeidEquals(typeid(rhs), typeid(*this))
         && n == static_cast<const DataTypeFixedString &>(rhs).n
         && text_representation == static_cast<const DataTypeFixedString &>(rhs).text_representation;
 }
