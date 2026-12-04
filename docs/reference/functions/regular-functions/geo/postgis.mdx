@@ -7,8 +7,12 @@ doc_type: 'reference'
 ---
 
 The functions on this page work with geometries the way the functions of [PostGIS](https://postgis.net/docs/reference.html) do.
-Every function has a ClickHouse name and the name it has in PostGIS as an alias: `intersectsCartesian` is also `ST_Intersects`.
+A function has a ClickHouse name and the name it has in PostGIS as an alias: `intersectsCartesian` is also `ST_Intersects`.
 The aliases can be written in any letter case (`ST_Intersects`, `st_intersects`), as PostgreSQL does not distinguish it.
+
+A name of PostGIS is the name of the function of its `geometry` type, which calculates in the plane.
+The functions that calculate on the surface of the Earth, as PostGIS does for the `geography` type, have only their ClickHouse names (with the suffixes `Spheroid` and `Spherical`), because PostGIS has one name for both types: `ST_DWithin` is `dWithinCartesian`, and it compares the distance in the units of the coordinates, which are degrees for a longitude and a latitude, while `dWithinSpheroid` compares the distance in meters.
+The exceptions are the two names that PostGIS has for the calculation on the Earth itself: `ST_DistanceSpheroid` is `distanceSpheroid`, and `ST_DistanceSphere` is `distanceSpherical`.
 
 ## Geometries {#geometries}
 
@@ -38,27 +42,33 @@ Otherwise the result is `Nullable` (or `Geometry`, which has `NULL`), and it is 
 - There is no type for a collection of geometries of different types (`GEOMETRYCOLLECTION`). The functions that return a set of rows or a collection in PostGIS return an array, and a function whose result would need a collection of geometries of different dimensions throws an exception or returns the parts of the highest dimension, as its description says.
 - The functions that are aggregate functions in PostGIS take an array of geometries: `ST_Collect(groupArray(geometry))`.
 - The functions with the suffix `Cartesian` calculate in the plane, as the functions of PostGIS do for the `geometry` type.
-- There is no `geography` data type. What PostGIS calculates for it is in separate functions, whose arguments are geometries with the longitude and the latitude in degrees: the functions with the suffix `Spheroid` calculate on the WGS 84 spheroid, as PostGIS does for `geography` by default, and the functions with the suffix `Spherical` calculate on the sphere, as PostGIS does with `use_spheroid = false`. For example, `ST_Distance(a::geography, b::geography)` of PostGIS is `distanceSpheroid(a, b)`.
+- There is no `geography` data type. What PostGIS calculates for it is in separate functions, whose arguments are geometries with the longitude and the latitude in degrees: the functions with the suffix `Spheroid` calculate on the WGS 84 spheroid, as PostGIS does for `geography` by default, and the functions with the suffix `Spherical` calculate on the sphere, as PostGIS does with `use_spheroid = false`. For example, `ST_Distance(a::geography, b::geography)` of PostGIS is `distanceSpheroid(a, b)`. A query for the `geography` type has to be written with these functions: the names of PostGIS (`ST_Distance`, `ST_DWithin`, `ST_Intersects`, `ST_Area`, `ST_Project`, `ST_Segmentize` and the others) are the functions of the plane here, as they are in PostGIS for an argument that is not `geography`.
 
 ## Precision {#precision}
 
-The functions calculate in `Float64`, with the squares and the products of the differences of the coordinates: a distance is the root of a sum of squares, an area is a sum of products, and the side of a line that a point is on is the sign of a difference of products. The results are meaningful while these fit in `Float64`, that is for differences of coordinates from about 1e-154 to 1e154.
+The functions calculate in `Float64`, with the squares and the products of the differences of the coordinates: a distance is the root of a sum of squares, an area is a sum of products, and the side of a line that a point is on is the sign of a difference of products. Some functions multiply three or four coordinates: the crossing point of two segments, the centroid of an area, the circle through three points, the squared distance from a line. Such a product is not a number of `Float64` for every coordinate: the square of 1e155 is infinite, and the square of 1e-163 is zero.
 
-Some functions multiply three or four coordinates: the crossing point of two segments, the centroid of an area, the circle through three points, the squared distance from a line. They have the same range. A geometry whose largest coordinate is outside of the usual magnitudes (from about 1e-77 to 1e77, and from 1e-58 to 1e58 where four coordinates are multiplied) is multiplied by a power of two, which changes no digit of the coordinates, the function calculates, and the result is multiplied back. So the unit of the coordinates does not matter: if all coordinates of a geometry and the distances in the other arguments are multiplied by 2^300, the result is the result for the original geometry multiplied by 2^300 (coordinates that are rounded to a precision grid of a decimal size, such as 0.01, can differ in the last digit). What can be lost by that: if one geometry has coordinates above 1e77 and other coordinates that are hundreds of orders of magnitude less than them, the small ones lose digits. For a buffer and an offset curve the distance counts as a coordinate, and a geometry that is more than 150 orders of magnitude smaller than the distance is a point for it at every scale, as in PostGIS: the buffer of a square with the side 1e-200 by the distance 1 with `join=mitre` is a circle.
+So a function calculates in a unit where the products are numbers. If the largest coordinate of the geometries of a call is outside of the usual magnitudes (from about 1e-30 to 1e135 where two coordinates are multiplied, from 1e-77 to 1e77 where three are, and from 1e-58 to 1e58 where four are), the coordinates of the geometries, and the arguments that are distances or areas, are multiplied by a power of two, which changes no digit of them, the function calculates, and the result is multiplied back. The other calls are calculated as they are. So the unit of the coordinates does not matter over the whole range of `Float64`: if all coordinates of the geometries and the distances in the other arguments are multiplied by 2^700 or by 2^-700, the result is the result for the original geometries multiplied by the same number (coordinates that are rounded to a precision grid of a decimal size, such as 0.01, can differ in the last digit).
 
-A result that reaches further than `Float64` does is the exception `BAD_ARGUMENTS`: the buffer of a point with the coordinates 1e308 by the distance 1e308, the Voronoi diagram of such points (its rectangle is larger than their envelope), the polygon of `minimumBoundingCircle` around them. The radius of `minimumBoundingRadius` is infinite then.
+What depends on the magnitudes is a call with numbers of very different magnitudes:
 
-The functions that take their defaults and tolerances from PostGIS take its absolute numbers and its numbers of single precision, so their results depend on the unit as they do in PostGIS, and they are meant for coordinates of the usual magnitudes (degrees, meters):
+- `Float64` has 15 to 17 decimal digits, so the numbers next to 1e200 are 1e184 apart from each other, and a calculation with coordinates of 1e200 does not keep a 1 next to them. The distance from the point (0, 1) to the line between the points (-1e200, -1e200) and (1e200, 1e200) is 0, not 0.7, as in PostGIS.
+- A difference of coordinates that is more than about 120 orders of magnitude less than the largest coordinate of the call is lost in a square: the distance between the points (0, 5) and (1e-180, 5) is 0. For the functions that calculate a distance or compare it with a limit (`distanceCartesian`, `dWithinCartesian`, `dFullyWithinCartesian`, `clusterWithin`, `clusterDBSCAN` and the like) such points are one point.
+- If a call has coordinates above 1e77 and other coordinates that are hundreds of orders of magnitude less than them, the small ones lose digits in the other unit.
+- For a buffer and an offset curve the distance counts as a coordinate, and a geometry that is more than 150 orders of magnitude smaller than the distance is a point for it at every scale, as in PostGIS: the buffer of a square with the side 1e-200 by the distance 1 with `join=mitre` is a circle.
+
+The comparison of two points does not depend on it: two points are equal, and intersect, only if their coordinates are equal (`equalsCartesian`, `intersectsCartesian`, `clusterIntersecting`).
+
+A distance, a length or an area that is larger than the largest number of `Float64` is infinite (the area of a square with the side 1e200), and one that is less than the smallest number is zero (the area of a square with the side 1e-200).
+A geometry that reaches further than `Float64` does is the exception `BAD_ARGUMENTS`: the buffer of a point with the coordinates 1e308 by the distance 1e308, the Voronoi diagram of such points (its rectangle is larger than their envelope), the polygon of `minimumBoundingCircle` around them, the line that `lineExtend` makes 1e308 longer after the point (1e308, 0). The radius of `minimumBoundingRadius` is infinite then.
+
+The functions that take their defaults and tolerances from PostGIS take its absolute numbers and its numbers of single precision, so their results depend on the unit as they do in PostGIS, and they are meant for coordinates of the usual magnitudes (degrees, meters). If a function calculates in another unit, these numbers are the numbers of that unit:
 
 - `geometricMedian`: the default tolerance is not less than 1e-8, a point that is not farther than 2.2e-16 from the estimate is at it, and the search stops when the sum of the reciprocals of the distances to the points is less than 2.2e-16 (coordinates of about 1e16 and more: the result is the mean of the points then);
 - `simplify`: a segment whose squared length is less than 2.2e-16 is a point;
 - `simplifyVW`: all areas above the largest number of single precision (3.4e38) are equal;
 - `subdivide`: a cut is not made closer than 1e-12 to the side of the box that is divided;
 - `maximumInscribedCircle` and `largestEmptyCircle` (the default tolerance), `squareGrid` and `hexagonGrid` (the cells), `voronoiPolygons` and `voronoiLines` (the argument `extend_to`): the bounding box of a geometry is taken in single precision, rounded outwards.
-
-Below that range a distance loses its precision, and the distance between two different points that are closer than about 1e-162 is 0. So for the functions that calculate a distance or compare it with a limit (`distanceCartesian`, `dWithinCartesian`, `dFullyWithinCartesian`, `clusterWithin`, `clusterDBSCAN` and the like) such points are one point. The predicates of lines and polygons of that size can be wrong too: a point inside a square with the side 1e-170 is found outside of it. Above that range a distance or an area can be infinite or `NaN`.
-
-The comparison of two points does not depend on it: two points are equal, and intersect, only if their coordinates are equal (`equalsCartesian`, `intersectsCartesian`, `clusterIntersecting`).
 
 ## Exceptions {#exceptions}
 
