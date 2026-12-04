@@ -148,6 +148,7 @@ namespace MergeTreeSetting
 namespace Setting
 {
     extern const SettingsBool merge_tree_use_prefixes_deserialization_thread_pool;
+    extern const SettingsUInt64 unique_key_sst_reader_cache_max_probe_rows;
     extern const SettingsBool use_streaming_marks_compression;
 }
 
@@ -2258,12 +2259,16 @@ std::string IMergeTreeDataPart::getDeleteBitmapCacheIdentity() const
 }
 
 #if USE_ROCKSDB
-SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
+SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader(size_t rows_to_probe, const Settings & query_settings) const
 {
     const auto direct_open = [&]
     {
         return openSSTReaderFromStorage(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
     };
+
+    /// A shared reader opens a buffer per read batch, which costs a large probe more than the cache saves.
+    if (rows_to_probe > query_settings[Setting::unique_key_sst_reader_cache_max_probe_rows])
+        return direct_open();
 
     auto cache = storage.getContext()->getUniqueKeySSTReaderCache();
     if (!cache)
@@ -2284,7 +2289,7 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
         /// free time, which runs in whichever query drops the last reference.
         MemoryTrackerBlockerInThread not_charged_to_the_query;
         return SSTFileReaderPtr(
-            new SSTFileReader(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME),
+            new SSTFileReader(getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true),
             [](const SSTFileReader * cached_reader)
             {
                 MemoryTrackerBlockerInThread not_credited_to_the_query;

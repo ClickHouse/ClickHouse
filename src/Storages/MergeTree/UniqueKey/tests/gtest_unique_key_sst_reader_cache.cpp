@@ -14,6 +14,7 @@
 #include <Disks/SingleDiskVolume.h>
 
 #include <Interpreters/Context.h>
+#include <Common/ProfileEvents.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <fmt/format.h>
@@ -28,6 +29,11 @@
 #include <vector>
 
 using namespace DB;
+
+namespace ProfileEvents
+{
+    extern const Event CreatedReadBufferOrdinary;
+}
 
 namespace
 {
@@ -107,7 +113,7 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
     constexpr size_t NUM_THREADS = 8;
 
     auto storage = writeSST("part_a", NUM_KEYS);
-    SSTFileReaderPtr reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
+    SSTFileReaderPtr reader = std::make_shared<SSTFileReader>(storage, SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true);
 
     std::vector<String> owned_keys;
     for (size_t i = 0; i < NUM_KEYS; ++i)
@@ -136,6 +142,37 @@ TEST_F(UniqueKeySSTReaderCacheTest, SharedReaderServesConcurrentProbes)
     EXPECT_EQ(failures.load(), 0);
 
     EXPECT_TRUE(reader->verifyChecksum().ok());
+}
+
+/// A reader that is not shared reads through one buffer; a shared reader opens one per probed batch.
+TEST_F(UniqueKeySSTReaderCacheTest, OnlySharedReaderOpensBufferPerReadBatch)
+{
+    constexpr size_t NUM_KEYS = 4 * PROBE_BATCH_SIZE;
+
+    auto storage = writeSST("part_a", NUM_KEYS);
+
+    std::vector<String> owned_keys;
+    for (size_t i = 0; i < NUM_KEYS; ++i)
+        owned_keys.push_back(keyOf(i));
+    std::vector<std::string_view> views(owned_keys.begin(), owned_keys.end());
+
+    const auto probe_all = [&](const SSTFileReaderPtr & reader)
+    {
+        SSTProbeTargetPart target(/*part=*/nullptr, /*pinned_bitmap=*/nullptr, reader);
+        std::vector<std::optional<UInt64>> out;
+        target.findRowIndexBatch(views, out);
+    };
+
+    const auto opened_buffers = [] { return ProfileEvents::global_counters[ProfileEvents::CreatedReadBufferOrdinary]; };
+
+    const auto opened_before = opened_buffers();
+    probe_all(openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME));
+    EXPECT_EQ(opened_buffers() - opened_before, 1u);
+
+    SSTFileReaderPtr shared = std::make_shared<SSTFileReader>(storage, SSTIndexWriter::FILE_NAME, /*shared_across_queries=*/true);
+    const auto opened_before_shared_probe = opened_buffers();
+    probe_all(shared);
+    EXPECT_EQ(opened_buffers() - opened_before_shared_probe, NUM_KEYS / PROBE_BATCH_SIZE);
 }
 
 }

@@ -30,13 +30,15 @@ class DeleteBitmap;
 /// Probe window size, matching RocksDB's per-call `MultiGet` cap.
 constexpr size_t PROBE_BATCH_SIZE = 32;
 
-/// Reads a part's `unique_key_index.sst` through `IDataPartStorage`, so remote disks work too.
-/// Each `Read` or `MultiRead` batch uses a short-lived positional buffer with the reading thread's
-/// settings, so readers can be shared across queries and threads without sharing query-owned buffers.
+/// Reads a part's `unique_key_index.sst` through `IDataPartStorage` via a custom
+/// RocksDB `Env`, so remote (S3 etc.) disks work as well. Block
+/// cache is disabled: load-time validation would only pollute it.
+/// The reader reads through one buffer opened with the opening query's read settings, so it must
+/// not outlive that query. With `shared_across_queries` every read opens its own buffer instead.
 class SSTFileReader
 {
 public:
-    SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name);
+    SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name, bool shared_across_queries = false);
 
     /// Single-chunk lookup of at most `PROBE_BATCH_SIZE` keys (more throws;
     /// empty is a no-op). Keys may be in any order - RocksDB sorts them

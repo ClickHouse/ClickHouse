@@ -85,14 +85,15 @@ namespace
         return buffer;
     }
 
-    /// `FSRandomAccessFile` over `IDataPartStorage`. Each `Read` or `MultiRead` batch uses its own
-    /// buffer with the reading thread's settings, so concurrent calls need no shared state.
+    /// `FSRandomAccessFile` backed by a `ReadBuffer`. `readBigAt` is positional
+    /// and lock-free, so concurrent RocksDB reads need no serialization. The
+    /// buffer must support positional reads; that is enforced at open time by
+    /// `NewRandomAccessFile`, so the ctor can assume it here.
     class ReadBufferBasedRandomAccessFile : public rocksdb::FSRandomAccessFile
     {
     public:
-        ReadBufferBasedRandomAccessFile(DataPartStoragePtr storage_, String file_name_, uint64_t file_size_)
-            : storage(std::move(storage_))
-            , file_name(std::move(file_name_))
+        ReadBufferBasedRandomAccessFile(std::unique_ptr<SeekableReadBuffer> buffer_, uint64_t file_size_)
+            : buffer(std::move(buffer_))
             , file_size(file_size_)
         {
         }
@@ -118,8 +119,7 @@ namespace
                 }
                 n = std::min(n, static_cast<size_t>(file_size - offset));
 
-                auto buffer = openPositionalBuffer(*storage, file_name, n);
-                const size_t bytes_read = buffer->readBigAt(scratch, n, offset, {});
+                size_t bytes_read = buffer->readBigAt(scratch, n, offset, {});
                 *result = rocksdb::Slice(scratch, bytes_read);
                 return rocksdb::IOStatus::OK();
             }
@@ -129,13 +129,51 @@ namespace
             }
         }
 
-        /// One temporary buffer serves all blocks in a `MultiGet` batch, without operation
-        /// context or thread affinity. The internal allocation is sized to the largest request.
+    private:
+        std::unique_ptr<SeekableReadBuffer> buffer;
+        uint64_t file_size;
+    };
+
+    /// `FSRandomAccessFile` of a shared reader. A buffer keeps state of the query that opened it
+    /// (throttlers, IO scheduling links, S3 request settings), so each `Read` or `MultiRead` opens its own.
+    class PerReadBufferRandomAccessFile : public rocksdb::FSRandomAccessFile
+    {
+    public:
+        PerReadBufferRandomAccessFile(DataPartStoragePtr storage_, String file_name_, uint64_t file_size_)
+            : storage(std::move(storage_))
+            , file_name(std::move(file_name_))
+            , file_size(file_size_)
+        {
+        }
+
+        /// No alignment, as in `ReadBufferBasedRandomAccessFile`.
+        [[nodiscard]] size_t GetRequiredBufferAlignment() const override { return 1; }
+
+        rocksdb::IOStatus Read(
+            uint64_t offset,
+            size_t n,
+            const rocksdb::IOOptions & options,
+            rocksdb::Slice * result,
+            char * scratch,
+            rocksdb::IODebugContext * dbg) const override
+        {
+            try
+            {
+                ReadBufferBasedRandomAccessFile file(openPositionalBuffer(*storage, file_name, n), file_size);
+                return file.Read(offset, n, options, result, scratch, dbg);
+            }
+            catch (...)
+            {
+                return rocksdb::IOStatus::IOError(getCurrentExceptionMessage(/*with_stacktrace=*/false));
+            }
+        }
+
+        /// One buffer for the whole batch, sized to the largest request.
         rocksdb::IOStatus MultiRead(
             rocksdb::FSReadRequest * reqs,
             size_t num_reqs,
-            const rocksdb::IOOptions &,
-            rocksdb::IODebugContext *) override
+            const rocksdb::IOOptions & options,
+            rocksdb::IODebugContext * dbg) override
         {
             try
             {
@@ -143,14 +181,8 @@ namespace
                 for (size_t i = 0; i < num_reqs; ++i)
                     max_read_size = std::max(max_read_size, reqs[i].len);
 
-                auto buffer = openPositionalBuffer(*storage, file_name, max_read_size);
-                for (size_t i = 0; i < num_reqs; ++i)
-                {
-                    auto & req = reqs[i];
-                    readOne(*buffer, req.offset, req.len, &req.result, req.scratch);
-                    req.status = rocksdb::IOStatus::OK();
-                }
-                return rocksdb::IOStatus::OK();
+                ReadBufferBasedRandomAccessFile file(openPositionalBuffer(*storage, file_name, max_read_size), file_size);
+                return file.MultiRead(reqs, num_reqs, options, dbg);
             }
             catch (...)
             {
@@ -159,31 +191,20 @@ namespace
         }
 
     private:
-        void readOne(
-            SeekableReadBuffer & buffer, uint64_t offset, size_t n, rocksdb::Slice * result, char * scratch) const
-        {
-            if (offset >= file_size)
-            {
-                *result = rocksdb::Slice(scratch, 0);
-                return;
-            }
-            n = std::min(n, static_cast<size_t>(file_size - offset));
-            const size_t bytes_read = buffer.readBigAt(scratch, n, offset, {});
-            *result = rocksdb::Slice(scratch, bytes_read);
-        }
-
         const DataPartStoragePtr storage;
         const String file_name;
         const uint64_t file_size;
     };
 
-    /// Read-only `FileSystem` over `IDataPartStorage`, so remote SSTs are read in place. Serves
-    /// random-access reads; everything else is `NotSupported`.
+    /// Read-only `FileSystem` that opens files through `IDataPartStorage`, so
+    /// remote SSTs are read in place. Only random-access is
+    /// supported; everything else returns `NotSupported`.
     class ReadBufferFileSystem : public rocksdb::FileSystem
     {
     public:
-        explicit ReadBufferFileSystem(DataPartStoragePtr storage_)
+        ReadBufferFileSystem(DataPartStoragePtr storage_, bool shared_across_queries_)
             : storage(std::move(storage_))
+            , shared_across_queries(shared_across_queries_)
         {
         }
 
@@ -198,7 +219,10 @@ namespace
             try
             {
                 const uint64_t file_size = storage->getFileSize(f);
-                *r = std::make_unique<ReadBufferBasedRandomAccessFile>(storage, f, file_size);
+                if (shared_across_queries)
+                    *r = std::make_unique<PerReadBufferRandomAccessFile>(storage, f, file_size);
+                else
+                    *r = std::make_unique<ReadBufferBasedRandomAccessFile>(openPositionalBuffer(*storage, f, file_size), file_size);
                 return rocksdb::IOStatus::OK();
             }
             catch (...)
@@ -276,15 +300,16 @@ namespace
             const std::string &, const rocksdb::IOOptions &, bool *, rocksdb::IODebugContext *)
 
     private:
-        const DataPartStoragePtr storage;
+        DataPartStoragePtr storage;
+        bool shared_across_queries;
     };
 }
 
 #undef ROCKSDB_IO_NOT_SUPPORTED
 
-SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name)
+SSTFileReader::SSTFileReader(const DataPartStoragePtr & storage, const String & sst_file_name, bool shared_across_queries)
 {
-    sst_env = rocksdb::NewCompositeEnv(std::make_shared<ReadBufferFileSystem>(storage));
+    sst_env = rocksdb::NewCompositeEnv(std::make_shared<ReadBufferFileSystem>(storage, shared_across_queries));
 
     /// Bloom policy must match `SSTIndexWriter`.
     rocksdb::Options options;
