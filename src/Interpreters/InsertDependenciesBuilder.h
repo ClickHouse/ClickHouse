@@ -208,6 +208,15 @@ public:
     /// applies when it is reached through a forwarding hop (`Alias`, a materialized view `TO` it).
     static bool bufferWriteIsInsensitiveToFanOut(const StoragePtr & storage);
 
+    /// Whether `storage` is a `Distributed` table whose writes cannot be affected by the parallel write
+    /// fan-out of an `INSERT` into it, like `bufferWriteIsInsensitiveToFanOut` for a `Buffer`. Every
+    /// `DistributedSink` writes into the tables on the shards through its own nested `INSERT`s, which
+    /// number their source blocks from zero, so this is only true when nothing is sent to a remote server -
+    /// every shard is local and has no remote replicas, and `prefer_localhost_replica` is enabled - and the
+    /// local table resolves to a `MergeTree`-family table that never deduplicates and has no dependent
+    /// views at all. Anything else fails closed (returns false).
+    static bool distributedWriteIsInsensitiveToFanOut(const StoragePtr & storage, ContextPtr context);
+
     /// Whether `storage` has a dependent materialized view which the nested `INSERT` will execute.
     /// This mirrors the pruning done by `collectAllDependencies` for unavailable views, dropped
     /// targets, stale dependency entries, and errors ignored by `materialized_views_ignore_errors`.

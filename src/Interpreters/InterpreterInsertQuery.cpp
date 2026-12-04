@@ -432,7 +432,12 @@ static bool insertDeduplicationNeedsSingleStream(const StoragePtr & table, const
     /// Keep the pipeline single-stream in all those cases before `AddDeduplicationInfoTransform` runs.
     /// A `Buffer` over a destination that neither deduplicates nor has dependent views has none of
     /// those hazards, also when it is reached through a forwarding hop: every probe below treats it
-    /// as a plain sink, see `InsertDependenciesBuilder::bufferWriteIsInsensitiveToFanOut`.
+    /// as a plain sink, see `InsertDependenciesBuilder::bufferWriteIsInsensitiveToFanOut`. The same holds
+    /// for a `Distributed` table writing only into such a local table, see
+    /// `InsertDependenciesBuilder::distributedWriteIsInsensitiveToFanOut`.
+    if (InsertDependenciesBuilder::distributedWriteIsInsensitiveToFanOut(table, context))
+        return false;
+
     const bool dedup_enabled_for_insert = isDeduplicationEnabledForInsert(async_insert, settings);
     const bool source_deduplicates = InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(table)
         && dedup_enabled_for_insert;
@@ -1126,7 +1131,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     // several sinks would push those hidden views concurrently even though
     // `parallel_view_processing` is disabled. Keep such inserts single-stream, independently of any
     // deduplication hazard. (`Distributed` and `Buffer` also hide their dependent views, but they
-    // are already kept single-stream by `forwards_to_separate_context`.)
+    // are already kept single-stream by `forwards_to_separate_context`, unless they write into a
+    // local table without dependent views.)
     const bool serial_hidden_views = !settings[Setting::parallel_view_processing]
         && InsertDependenciesBuilder::forwardedInsertHidesDependentView(table, context);
 

@@ -1317,8 +1317,9 @@ bool InsertDependenciesBuilder::forwardedInsertReachesDependentView(const Storag
     /// ... and fail closed where the ultimate target is not cheaply known here: `Distributed` and `Buffer`
     /// forward the write through a separate (remote or background) `INSERT` that may reach a dependent view,
     /// and a `TimeSeries` opens nested `INSERT`s into its inner tables, which may have dependent views of
-    /// their own. A `Buffer` over a plain destination without dependent views reaches none.
-    if (bufferWriteIsInsensitiveToFanOut(storage))
+    /// their own. A `Buffer` over a plain destination without dependent views reaches none, and neither
+    /// does a `Distributed` table writing only into such a local table.
+    if (bufferWriteIsInsensitiveToFanOut(storage) || distributedWriteIsInsensitiveToFanOut(storage, context))
         return false;
     if (dynamic_cast<const StorageDistributed *>(storage.get()) || dynamic_cast<const StorageBuffer *>(storage.get())
         || dynamic_cast<const StorageTimeSeries *>(storage.get()))
@@ -1349,8 +1350,9 @@ bool InsertDependenciesBuilder::forwardedInsertHidesDependentView(const StorageP
     /// `Distributed` and `Buffer` forward the write through a separate (remote or background) `INSERT`
     /// whose destination is not cheaply known here, and a `TimeSeries` expands the dependent-view graph
     /// of its inner tables only inside the nested `INSERT`s `TimeSeriesSink` opens at execution time:
-    /// fail closed. A `Buffer` over a plain destination without dependent views hides none.
-    if (bufferWriteIsInsensitiveToFanOut(storage))
+    /// fail closed. A `Buffer` over a plain destination without dependent views hides none, and neither does
+    /// a `Distributed` table writing only into such a local table.
+    if (bufferWriteIsInsensitiveToFanOut(storage) || distributedWriteIsInsensitiveToFanOut(storage, context))
         return false;
     if (dynamic_cast<const StorageDistributed *>(storage.get()) || dynamic_cast<const StorageBuffer *>(storage.get())
         || dynamic_cast<const StorageTimeSeries *>(storage.get()))
@@ -1391,6 +1393,32 @@ bool InsertDependenciesBuilder::bufferWriteIsInsensitiveToFanOut(const StoragePt
     /// regardless of the settings that could make the nested `INSERT` skip some of them.
     return !storageDeduplicatesBlocksOnInsert(destination)
         && DatabaseCatalog::instance().getDependentViews(destination->getStorageID()).empty();
+}
+
+
+bool InsertDependenciesBuilder::distributedWriteIsInsensitiveToFanOut(const StoragePtr & storage, ContextPtr context)
+{
+    const auto * distributed = dynamic_cast<const StorageDistributed *>(storage.get());
+    if (!distributed)
+        return false;
+
+    /// A remote server may forward the write further (e.g. into a `Buffer` that flushes in its own context),
+    /// so every write must stay on this server.
+    const auto cluster = distributed->getCluster();
+    const auto & shards_info = cluster->getShardsInfo();
+    if (shards_info.empty())
+        return false;
+    for (const auto & shard_info : shards_info)
+        if (!shard_info.isLocal() || shard_info.hasRemoteConnections())
+            return false;
+
+    /// Null when `prefer_localhost_replica` is disabled: then the local shards are written through connections.
+    auto target = tryGetDistributedLocalTarget(*distributed, context);
+    if (!target || !castStorage<MergeTreeData>(target, DeferredTable::Load))
+        return false;
+
+    return !storageDeduplicatesBlocksOnInsert(target)
+        && DatabaseCatalog::instance().getDependentViews(target->getStorageID()).empty();
 }
 
 
