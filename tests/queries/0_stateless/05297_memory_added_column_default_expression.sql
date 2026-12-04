@@ -105,6 +105,22 @@ SELECT k, c FROM t_memory_add_default_nested_input ORDER BY k;
 SELECT k, c, n.b FROM t_memory_add_default_nested_input ORDER BY k;
 DROP TABLE t_memory_add_default_nested_input;
 
+SELECT 'a default reading a Nested by its name';
+DROP TABLE IF EXISTS t_memory_add_default_nested_prefix;
+CREATE TABLE t_memory_add_default_nested_prefix (n Nested(a UInt64, b String)) ENGINE = Memory;
+INSERT INTO t_memory_add_default_nested_prefix VALUES ([3, 4], ['x', 'y']);
+ALTER TABLE t_memory_add_default_nested_prefix ADD COLUMN c UInt64 DEFAULT length(tupleNames(n[1]));
+ALTER TABLE t_memory_add_default_nested_prefix ADD COLUMN s String DEFAULT arrayStringConcat(arrayMap(x -> concat(toString(x.a), x.b), n));
+SELECT c FROM t_memory_add_default_nested_prefix;
+SELECT n.a, c, s FROM t_memory_add_default_nested_prefix;
+DROP TABLE t_memory_add_default_nested_prefix;
+CREATE TABLE t_memory_add_default_nested_prefix (k UInt64, n Nested(a UInt64, b String)) ENGINE = Memory;
+INSERT INTO t_memory_add_default_nested_prefix VALUES (1, [3, 4], ['x', 'y']);
+ALTER TABLE t_memory_add_default_nested_prefix ADD COLUMN s String DEFAULT arrayStringConcat(arrayMap(x -> concat(toString(x.a), x.b), n));
+SELECT s FROM t_memory_add_default_nested_prefix;
+SELECT k, s FROM t_memory_add_default_nested_prefix PREWHERE k = 1;
+DROP TABLE t_memory_add_default_nested_prefix;
+
 SELECT 'only the rows that passed PREWHERE';
 DROP TABLE IF EXISTS t_memory_add_default_div;
 CREATE TABLE t_memory_add_default_div (k UInt64) ENGINE = Memory;
@@ -123,7 +139,7 @@ ALTER TABLE t_memory_add_default_stateful ADD COLUMN r UInt64 DEFAULT rowNumberI
 SELECT k, r FROM t_memory_add_default_stateful ORDER BY k SETTINGS max_threads = 1;
 DROP TABLE t_memory_add_default_stateful;
 
-SELECT 'a non-deterministic default has one value for the whole read';
+SELECT 'a non-deterministic default has one value over the blocks with the same columns';
 DROP TABLE IF EXISTS t_memory_add_default_now;
 CREATE TABLE t_memory_add_default_now (k UInt64) ENGINE = Memory;
 INSERT INTO t_memory_add_default_now VALUES (1);

@@ -56,6 +56,11 @@ a default reading a Nested member added without a default
 2	1
 1	2	[0,0]
 2	1	[0]
+a default reading a Nested by its name
+2
+[3,4]	2	3x4y
+3x4y
+1	3x4y
 only the rows that passed PREWHERE
 2
 a stateful default starts over in every block
@@ -63,7 +68,7 @@ a stateful default starts over in every block
 2	1
 3	0
 4	1
-a non-deterministic default has one value for the whole read
+a non-deterministic default has one value over the blocks with the same columns
 1	1
 the query condition cache keeps no verdict over a default that changes between reads
 0

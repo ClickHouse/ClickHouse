@@ -211,9 +211,19 @@ void MemorySourceDefaults::initialize() const
     enableAllExperimentalSettings(default_context);
 
     VectorWithMemoryTracking<StoredInput> inputs;
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    const auto all_physical = columns.getAllPhysical();
     const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
     NameSet stored_input_names;
-    for (const auto & column : storage_snapshot->metadata->getColumns())
+    auto add_input = [&](const NameAndTypePair & stored_column)
+    {
+        if (stored_input_names.emplace(stored_column.getNameInStorage()).second)
+            inputs.push_back(
+                {{stored_column.getNameInStorage(), stored_column.getTypeInStorage()},
+                 columns.getDefault(stored_column.getNameInStorage()).has_value()});
+    };
+
+    for (const auto & column : columns)
     {
         if (!column.default_desc.expression)
             continue;
@@ -222,12 +232,18 @@ void MemorySourceDefaults::initialize() const
         column.default_desc.expression->collectIdentifierNames(identifiers);
         for (const auto & identifier : identifiers)
         {
-            auto stored_column = storage_snapshot->tryGetColumn(options, identifier);
-            if (stored_column && stored_input_names.emplace(stored_column->getNameInStorage()).second)
+            if (auto stored_column = storage_snapshot->tryGetColumn(options, identifier))
             {
-                inputs.push_back(
-                    {{stored_column->getNameInStorage(), stored_column->getTypeInStorage()},
-                     storage_snapshot->metadata->getColumns().getDefault(stored_column->getNameInStorage()).has_value()});
+                add_input(*stored_column);
+                continue;
+            }
+
+            /// The prefix of a flattened `Nested` names all its members.
+            for (const auto & physical_column : all_physical)
+            {
+                const auto [nested_name, member_name] = Nested::splitName(std::string_view(physical_column.name));
+                if (isArray(physical_column.type) && !member_name.empty() && nested_name == identifier)
+                    add_input(physical_column);
             }
         }
     }
