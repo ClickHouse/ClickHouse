@@ -56,11 +56,6 @@ struct TimeSeriesColumnNames
     /// column of `timeSeriesSelector` with them. Tables of earlier versions have neither.
     static constexpr const char * Histograms = "histograms";
 
-    /// The column of an instant vector returned by `prometheusQuery` over a table of version MIN_WITH_NATIVE_HISTOGRAMS or later with
-    /// the sample of the row if it's a histogram, otherwise NULL (see TimeSeriesHistogramsColumns::getPayloadTupleType). A range vector
-    /// has the column `histograms` instead.
-    static constexpr const char * Histogram = "histogram";
-
     /// Internal columns used by steps of prometheus query evaluation.
     /// The function prometheusQuery() doesn't output them.
     static constexpr const char * Group = "group";
