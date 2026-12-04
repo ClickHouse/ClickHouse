@@ -963,16 +963,19 @@ size_t encodeOperations(UInt8 * dst, const UInt8 * src, size_t size, int level)
   * Which of the two loops is faster depends on the data.
   *
   * The kinds of operations in real data often follow each other without a pattern, so a branch on the kind
-  * is mispredicted for most of the operations. The first loop (in `decompress`) has no such branch: it takes
+  * is mispredicted for most of the operations. The first loop (`decodeWithTables`) has no such branch: it takes
   * what it needs from tables by the first byte of the operation. It takes about the same time for every
   * short operation, whatever the order of the kinds is. An operation that is not short (seven and more
   * literals, or a long length) costs it a mispredicted branch on top of that.
   *
   * The second loop (`decodeWithBranches`) has a branch for every kind. It costs almost nothing but its
-  * mispredicted branches, and it has about as many of them with long operations as without.
+  * mispredicted branches. It is the faster one where runs of seven and more literals are frequent, as in text
+  * and JSON after the fastest encoder: there the runs and the copies take turns, which a processor predicts.
   *
-  * So the choice is by the share of the operations that are not short, and it is made again all the time:
-  * the parts of a block differ.
+  * So the choice is by the share of the runs of seven and more literals among the operations, and it is made
+  * again all the time: the parts of a block differ. The other operations that are not short, the ones with
+  * a long length, do not count. Where they are frequent (columns of long runs of equal values), the kinds
+  * still follow each other without a pattern, and the first loop is the faster one.
   */
 
 /// Makes the compiler compute the value at this place, and not later where it is used.
@@ -996,13 +999,13 @@ constexpr size_t MAX_INLINE_LITERALS = 192;
 /// with one comparison.
 ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW size_t subtractWithWraparound(size_t a, size_t b) { return a - b; }
 
-/// The loop without branches counts the operations that are not short, and after this many of them
-/// it gives way to the loop with branches if there were less than three short operations for one that is not.
-constexpr size_t DECODER_SLOW_LIMIT = 16;
-constexpr size_t DECODER_SHORT_PER_SLOW = 3;
-/// The loop with branches looks at this many operations, and gives way if less than a fifth of them are not short.
+/// The loop without branches counts the runs of seven and more literals, and after this many of them
+/// it gives way to the loop with branches if there were less than three short operations for one such run.
+constexpr size_t DECODER_LONG_LITERALS_LIMIT = 16;
+constexpr size_t DECODER_SHORT_PER_LONG_LITERALS = 3;
+/// The loop with branches looks at this many operations, and gives way if less than a fifth of them are such runs.
 constexpr size_t DECODER_WINDOW = 256;
-constexpr size_t DECODER_WINDOW_PER_SLOW = 5;
+constexpr size_t DECODER_WINDOW_PER_LONG_LITERALS = 5;
 
 /** What the first byte of an operation tells, for the loop without branches.
   *
@@ -1027,14 +1030,14 @@ struct OperationTables
     /// Bits 0-5: the place of the offset in the eight bytes. Bits 8-28: its mask (zero: the operation has
     /// no offset). Bits 32-48: what to add to it. For literals: an offset that is always possible in the loop.
     alignas(64) UInt64 offsets[256];
-    /// Whether the operation is not short: the loop without branches does it in another way.
-    UInt8 is_slow[256];
+    /// Whether the operation is a run of seven and more literals: the loops count them to choose between themselves.
+    UInt8 is_long_literals[256];
 
     static constexpr UInt64 LONG = 255;
     static constexpr UInt64 FAR = 0x80;
 
     constexpr OperationTables()
-        : sizes{}, offsets{}, is_slow{}
+        : sizes{}, offsets{}, is_long_literals{}
     {
         for (size_t tag = 0; tag < 256; ++tag)
         {
@@ -1095,8 +1098,9 @@ struct OperationTables
                 }
             }
 
+            /// Only literals are that long: a copy with literals is at most seven bytes.
             const bool is_far = advance >= 8;
-            is_slow[tag] = is_far || length > 32;
+            is_long_literals[tag] = is_far;
             sizes[tag] = (is_far ? FAR : 8 * advance) | (advance << 8) | (literals << 16) | (length_mask << 24) | (literals_shift << 32) | (length << 56);
             offsets[tag] = offset_shift | (offset_mask << 8) | (offset_base << 32);
         }
@@ -1507,7 +1511,7 @@ ALWAYS_INLINE bool decodeOperation(
 }
 
 /// The loop with a branch for every kind of operation. It runs while the fast loops may,
-/// and while enough of the operations are not short. Returns false if the block is malformed.
+/// and while enough of the operations are runs of seven and more literals. Returns false if the block is malformed.
 NO_INLINE bool decodeWithBranches(
     const UInt8 *& ip_, const UInt8 * const src_end, const UInt8 * const dst, UInt8 *& op_, UInt8 * const dst_end, size_t & offset_)
 {
@@ -1519,23 +1523,190 @@ NO_INLINE bool decodeWithBranches(
     UInt8 * const op_fast_end = dst_end - DECODER_MARGIN;
 
     size_t window_left = DECODER_WINDOW;
-    size_t window_slow = 0;
+    size_t window_long_literals = 0;
 
     while (ip <= ip_fast_end && op <= op_fast_end)
     {
         const UInt64 value = load64(ip);
-        window_slow += operation_tables.is_slow[value & 0xff];
+        window_long_literals += operation_tables.is_long_literals[value & 0xff];
 
         if (unlikely(!decodeOperation(value, ip, src_end, dst, op, dst_end, offset)))
             return false;
 
         if (unlikely(--window_left == 0))
         {
-            if (window_slow * DECODER_WINDOW_PER_SLOW < DECODER_WINDOW)
+            if (window_long_literals * DECODER_WINDOW_PER_LONG_LITERALS < DECODER_WINDOW)
                 break;
             window_left = DECODER_WINDOW;
-            window_slow = 0;
+            window_long_literals = 0;
         }
+    }
+
+    ip_ = ip;
+    op_ = op;
+    offset_ = offset;
+    return true;
+}
+
+/// The loop without a branch on the kind of an operation. It runs while the fast loops may, and gives way
+/// to `decodeWithBranches` for the parts of the block where that one is faster.
+/// Returns false if the block is malformed.
+///
+/// The place in the block, the place in the output and the offset are copies here, and it matters.
+/// A variable that is passed by reference to a function that is not inlined lives in memory, and a loop
+/// with such variables stores each of them after every operation and reads some of them back.
+NO_INLINE bool decodeWithTables(
+    const UInt8 *& ip_, const UInt8 * const src_end, const UInt8 * const dst, UInt8 *& op_, UInt8 * const dst_end, size_t & offset_)
+{
+    if (static_cast<size_t>(src_end - ip_) < DECODER_MARGIN || static_cast<size_t>(dst_end - op_) < DECODER_MARGIN)
+        return true;
+
+    const UInt8 * ip = ip_;
+    UInt8 * op = op_;
+    size_t offset = offset_;
+
+    const UInt8 * const ip_fast_end = src_end - DECODER_MARGIN;
+    UInt8 * const op_fast_end = dst_end - DECODER_MARGIN;
+    /// An offset is checked as `offset - 16 <= op - (dst + 16)`: it is false for a short offset as well.
+    const UInt8 * const dst_history = dst + DECODER_HISTORY;
+
+    const char * const sizes_table = reinterpret_cast<const char *>(operation_tables.sizes);
+    const char * const offsets_table = reinterpret_cast<const char *>(operation_tables.offsets);
+    constexpr size_t entry_shift = 3;
+
+    /// The operation at `ip`: its eight bytes, and its value from the table of sizes.
+    /// The loop keeps nothing else about it between the operations: every value that lives that long takes
+    /// a register for the whole loop, and x86-64 has few of them.
+    UInt64 value = 0;
+    UInt64 sizes = 0;
+
+    /// The short operations since the choice of the loop, and the runs of seven and more literals.
+    size_t window_operations = 0;
+    size_t window_long_literals = 0;
+
+    /// The place of an operation in the tables, by its eight bytes.
+    auto table_entry = [](UInt64 operation) ALWAYS_INLINE { return (operation & 0xff) << entry_shift; };
+
+    auto load_operation = [&]() ALWAYS_INLINE
+    {
+        /// The first byte is read on its own, so that the load from the table does not wait for the eight bytes.
+        sizes = unalignedLoad<UInt64>(sizes_table + table_entry(*ip));
+        value = load64(ip);
+    };
+
+    /// Decodes an operation of up to 32 bytes that has its length in the first byte.
+    /// Otherwise (and if the offset is wrong) returns false and changes nothing.
+    /// It has no branches on the kind of the operation.
+    auto decode_short = [&]() ALWAYS_INLINE
+    {
+        /// The next operation is loaded first, before this one is done. The loop is as fast as the chain
+        /// from one operation to the next, and a processor runs the earlier instructions first
+        /// when many of them are ready at once: these loads must not wait for the loads and stores of the copy.
+        UInt64 next_sizes = unalignedLoad<UInt64>(sizes_table + table_entry(value >> (sizes & 63)));
+        /// The size of the operation is the same shift in bytes: one bit field, without the carry of a byte.
+        const UInt8 * next_ip = ip + ((sizes >> 3) & 7);
+        UInt64 next_value = load64(next_ip);
+        KEEP_HERE(next_sizes);
+        KEEP_HERE(next_value);
+
+        const size_t length = (sizes >> 56) + ((value >> 5) & ((sizes >> 24) & 0xff));
+        if (unlikely(length > 32))
+            return false;
+
+        if (unlikely(sizes & OperationTables::FAR))
+        {
+            /// Seven and more literals: the next operation is after them. What is loaded above is not it.
+            if (unlikely(++window_long_literals >= DECODER_LONG_LITERALS_LIMIT))
+                return false;
+            next_ip = ip + ((sizes >> 8) & 0xff);
+            next_value = load64(next_ip);
+            next_sizes = unalignedLoad<UInt64>(sizes_table + table_entry(next_value));
+        }
+
+        const UInt64 offset_info = unalignedLoad<UInt64>(offsets_table + table_entry(value));
+        const size_t literals = (sizes >> 16) & 0xff;
+        const bool is_literal = (value & 7) == 0;
+
+        const size_t offset_mask = (offset_info >> 8) & 0x1fffff;
+        const size_t new_offset = ((value >> (offset_info & 63)) & offset_mask) + (offset_info >> 32);
+        const size_t copy_offset = offset_mask ? new_offset : offset;
+        /// Literals pass the check of the offset: the table has an offset for them that is always possible here.
+        /// (The check does not ask whether these are literals: it would be a branch that is hard to predict.)
+        const size_t checked_offset = is_literal ? new_offset : copy_offset;
+
+        /// The literals before a copy: at most four, they are in the eight bytes, and the copy overwrites the rest.
+        /// (For an operation without them, these are four bytes that are overwritten as a whole.)
+        store32(op, static_cast<UInt32>(value >> ((sizes >> 32) & 63)));
+        UInt8 * const copy_op = op + literals;
+
+        /// An offset below `DECODER_HISTORY` wraps around here and takes the other branch, as a wrong one does.
+        if (likely(subtractWithWraparound(checked_offset, DECODER_HISTORY) <= static_cast<size_t>(copy_op - dst_history)))
+        {
+            /// Literals and a copy are the same here: up to 32 bytes from one place or from another.
+            const UInt8 * source = is_literal ? ip + 1 : copy_op - copy_offset;
+            copy16(copy_op, source);
+            copy16(copy_op + 16, source + 16);
+        }
+        else
+        {
+            /// A copy from less than 16 bytes back. (Or the offset is wrong: the code for any operation tells.)
+            if (unlikely(copy_offset > static_cast<size_t>(copy_op - dst)))
+                return false;
+            writePattern16(copy_op, copy_offset);
+            copy16(copy_op + 16, copy_op + 16 - pattern_masks.next_offset[copy_offset]);
+        }
+
+        offset = copy_offset;
+        op = copy_op + length;
+        ip = next_ip;
+        sizes = next_sizes;
+        value = next_value;
+        return true;
+    };
+
+    load_operation();
+
+    while (ip <= ip_fast_end && op <= op_fast_end)
+    {
+        /// The margins are enough for two short operations, or for a short one and one of any kind.
+        if (likely(decode_short()) && likely(decode_short())) /// NOLINT(misc-redundant-expression): two operations
+        {
+            window_operations += 2;
+            continue;
+        }
+
+        /// The operation is not a short one, or the limit of the runs of literals is reached.
+        /// Of the long ones, only literals count for the choice (30 and more of them here).
+        window_long_literals += (value & 7) == 0;
+        if (window_long_literals >= DECODER_LONG_LITERALS_LIMIT)
+        {
+            const bool use_branches = window_operations < DECODER_LONG_LITERALS_LIMIT * DECODER_SHORT_PER_LONG_LITERALS;
+            window_operations = 0;
+            window_long_literals = 0;
+
+            if (use_branches)
+            {
+                /// The other loop gets the variables of the caller, and not the ones of this loop.
+                ip_ = ip;
+                op_ = op;
+                offset_ = offset;
+                if (!decodeWithBranches(ip_, src_end, dst, op_, dst_end, offset_))
+                    return false;
+                ip = ip_;
+                op = op_;
+                offset = offset_;
+
+                if (ip <= ip_fast_end)
+                    load_operation();
+                continue;
+            }
+        }
+
+        if (unlikely(!decodeOperation(value, ip, src_end, dst, op, dst_end, offset)))
+            return false;
+
+        if (ip <= ip_fast_end)
+            load_operation();
     }
 
     ip_ = ip;
@@ -1624,141 +1795,8 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const siz
     if (!decodeCarefully(ip, src_end, dst, op, dst_end, offset, DECODER_HISTORY))
         return false;
 
-    if (static_cast<size_t>(src_end - ip) >= DECODER_MARGIN && static_cast<size_t>(dst_end - op) >= DECODER_MARGIN)
-    {
-        const UInt8 * const ip_fast_end = src_end - DECODER_MARGIN;
-        UInt8 * const op_fast_end = dst_end - DECODER_MARGIN;
-        /// An offset is checked as `offset - 16 <= op - (dst + 16)`: it is false for a short offset as well.
-        const UInt8 * const dst_history = dst + DECODER_HISTORY;
-
-        const char * const sizes_table = reinterpret_cast<const char *>(operation_tables.sizes);
-        const char * const offsets_table = reinterpret_cast<const char *>(operation_tables.offsets);
-        constexpr size_t entry_shift = 3;
-
-        /// The operation at `ip`: its first byte as an offset in the tables, its value from the table
-        /// of sizes, and its eight bytes.
-        size_t entry = 0;
-        UInt64 sizes = 0;
-        UInt64 value = 0;
-
-        /// The short operations since the choice of the loop, and the other ones.
-        size_t window_operations = 0;
-        size_t window_slow = 0;
-
-        auto load_operation = [&]() ALWAYS_INLINE
-        {
-            entry = static_cast<size_t>(*ip) << entry_shift;
-            sizes = unalignedLoad<UInt64>(sizes_table + entry);
-            value = load64(ip);
-        };
-
-        /// Decodes an operation of up to 32 bytes that has its length in the first byte.
-        /// Otherwise (and if the offset is wrong) returns false and changes nothing.
-        /// It has no branches on the kind of the operation.
-        auto decode_short = [&]() ALWAYS_INLINE
-        {
-            /// The next operation is loaded first, before this one is done. The loop is as fast as the chain
-            /// from one operation to the next, and a processor runs the earlier instructions first
-            /// when many of them are ready at once: these loads must not wait for the loads and stores of the copy.
-            size_t next_entry = ((value >> (sizes & 63)) & 0xff) << entry_shift;
-            UInt64 next_sizes = unalignedLoad<UInt64>(sizes_table + next_entry);
-            /// The size of the operation is the same shift in bytes: one bit field, without the carry of a byte.
-            const UInt8 * next_ip = ip + ((sizes >> 3) & 7);
-            UInt64 next_value = load64(next_ip);
-            KEEP_HERE(next_sizes);
-            KEEP_HERE(next_value);
-
-            const size_t length = (sizes >> 56) + ((value >> 5) & ((sizes >> 24) & 0xff));
-            if (unlikely(length > 32))
-                return false;
-
-            if (unlikely(sizes & OperationTables::FAR))
-            {
-                /// Seven and more literals: the next operation is after them. What is loaded above is not it.
-                if (unlikely(++window_slow >= DECODER_SLOW_LIMIT))
-                    return false;
-                next_ip = ip + ((sizes >> 8) & 0xff);
-                next_value = load64(next_ip);
-                next_entry = (next_value & 0xff) << entry_shift;
-                next_sizes = unalignedLoad<UInt64>(sizes_table + next_entry);
-            }
-
-            const UInt64 offset_info = unalignedLoad<UInt64>(offsets_table + entry);
-            const size_t literals = (sizes >> 16) & 0xff;
-            const bool is_literal = (entry & (7 << entry_shift)) == 0;
-
-            const size_t offset_mask = (offset_info >> 8) & 0x1fffff;
-            const size_t new_offset = ((value >> (offset_info & 63)) & offset_mask) + (offset_info >> 32);
-            const size_t copy_offset = offset_mask ? new_offset : offset;
-            /// Literals pass the check of the offset: the table has an offset for them that is always possible here.
-            /// (The check does not ask whether these are literals: it would be a branch that is hard to predict.)
-            const size_t checked_offset = is_literal ? new_offset : copy_offset;
-
-            /// The literals before a copy: at most four, they are in the eight bytes, and the copy overwrites the rest.
-            /// (For an operation without them, these are four bytes that are overwritten as a whole.)
-            store32(op, static_cast<UInt32>(value >> ((sizes >> 32) & 63)));
-            UInt8 * const copy_op = op + literals;
-
-            /// An offset below `DECODER_HISTORY` wraps around here and takes the other branch, as a wrong one does.
-            if (likely(subtractWithWraparound(checked_offset, DECODER_HISTORY) <= static_cast<size_t>(copy_op - dst_history)))
-            {
-                /// Literals and a copy are the same here: up to 32 bytes from one place or from another.
-                const UInt8 * source = is_literal ? ip + 1 : copy_op - copy_offset;
-                copy16(copy_op, source);
-                copy16(copy_op + 16, source + 16);
-            }
-            else
-            {
-                /// A copy from less than 16 bytes back. (Or the offset is wrong: the code for any operation tells.)
-                if (unlikely(copy_offset > static_cast<size_t>(copy_op - dst)))
-                    return false;
-                writePattern16(copy_op, copy_offset);
-                copy16(copy_op + 16, copy_op + 16 - pattern_masks.next_offset[copy_offset]);
-            }
-
-            offset = copy_offset;
-            op = copy_op + length;
-            ip = next_ip;
-            entry = next_entry;
-            sizes = next_sizes;
-            value = next_value;
-            return true;
-        };
-
-        load_operation();
-
-        while (ip <= ip_fast_end && op <= op_fast_end)
-        {
-            /// The margins are enough for two short operations, or for a short one and one of any kind.
-            if (likely(decode_short()) && likely(decode_short())) /// NOLINT(misc-redundant-expression): two operations
-            {
-                window_operations += 2;
-                continue;
-            }
-
-            if (++window_slow >= DECODER_SLOW_LIMIT)
-            {
-                const bool is_slow = window_operations < DECODER_SLOW_LIMIT * DECODER_SHORT_PER_SLOW;
-                window_operations = 0;
-                window_slow = 0;
-
-                if (is_slow)
-                {
-                    if (!decodeWithBranches(ip, src_end, dst, op, dst_end, offset))
-                        return false;
-                    if (ip <= ip_fast_end)
-                        load_operation();
-                    continue;
-                }
-            }
-
-            if (unlikely(!decodeOperation(value, ip, src_end, dst, op, dst_end, offset)))
-                return false;
-
-            if (ip <= ip_fast_end)
-                load_operation();
-        }
-    }
+    if (!decodeWithTables(ip, src_end, dst, op, dst_end, offset))
+        return false;
 
     /// The end of the block.
     if (!decodeCarefully(ip, src_end, dst, op, dst_end, offset, MAX_BLOCK_SIZE + 1))
