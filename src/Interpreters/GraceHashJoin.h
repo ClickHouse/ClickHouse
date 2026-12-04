@@ -18,6 +18,7 @@
 #include <base/defines.h>
 
 #include <atomic>
+#include <limits>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -172,11 +173,12 @@ private:
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
 
     /// The scatter hash that all rows of `block` share, if they share one and `resident_hash` still needs it.
-    /// Caller holds `hash_join_mutex`.
     std::optional<UInt32> residentHashOf(const Block & block) const;
-    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it. Caller holds
-    /// `hash_join_mutex`.
+    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it. The threads of a
+    /// parallel load call it concurrently.
     void addResidentRows(std::optional<UInt32> block_hash, bool stored);
+    /// Whether a split can separate the rows of `hash_join`.
+    bool residentRowsCanSplit() const;
 
     /// Completes pending build waves synchronously for delayed buckets and direct non-pipeline callers.
     void finishWavesInline();
@@ -258,10 +260,11 @@ private:
     /// A build wave or repartition on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     ExecutionStatus failure;
-    /// `resident_hash` is set while every row of `hash_join` has that scatter hash: no split can separate them.
-    bool has_resident_rows = false;
-    std::optional<UInt32> resident_hash;
-    std::atomic<bool> parallel_rows_added{false};
+    /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_resident_rows` while it is
+    /// empty, `mixed_resident_hashes` once it holds rows of two hashes.
+    static constexpr UInt64 no_resident_rows = std::numeric_limits<UInt64>::max();
+    static constexpr UInt64 mixed_resident_hashes = no_resident_rows - 1;
+    std::atomic<UInt64> resident_hash{no_resident_rows};
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
 
