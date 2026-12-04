@@ -20,6 +20,11 @@ struct CurrentMemoryTracker
     [[nodiscard]] static AllocationTrace free(Int64 size);
     static void check();
 
+    /// Move an existing server charge into or out of the current thread's tracker hierarchy.
+    /// The server keeps tracking the bytes. Taking ownership checks the thread, query and user limits.
+    static void takeOwnershipFromServer(Int64 size);
+    static void returnOwnershipToServer(Int64 size) noexcept;
+
     /// Throws MEMORY_LIMIT_EXCEEDED (if it's allowed to throw exceptions)
     static void injectFault();
 
