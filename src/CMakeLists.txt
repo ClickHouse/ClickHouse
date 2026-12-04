@@ -147,10 +147,15 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
 endif()
 
 add_headers_and_sources(clickhouse_common_io Common)
+# Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
+# invalidate the ThinLTO cache entries of the modules that use them.
+clickhouse_add_no_lto_sources(clickhouse_common_io
+    Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
+add_headers_and_sources(clickhouse_common_io Common/Geometry)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler)
 add_headers_and_sources(clickhouse_common_io Common/Scheduler/Nodes)
 add_headers_and_sources(clickhouse_common_io Common/Silk)
@@ -202,6 +207,7 @@ endif()
 
 if (USE_PULSAR)
     add_subdirectory(Storages/Pulsar/Client/Proto)
+    add_headers_and_sources(dbms Storages/Pulsar)
     add_headers_and_sources(dbms Storages/Pulsar/Client)
 endif()
 
@@ -216,6 +222,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Common)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Iceberg)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/DeltaLake)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Paimon)
+add_headers_and_sources(dbms Common/ColumnsHashing)
 add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
@@ -238,6 +245,10 @@ if (USE_RABBITMQ)
     add_headers_and_sources(dbms Storages/RabbitMQ)
 endif()
 
+if (USE_MONGODB)
+    add_headers_and_sources(dbms Core/MongoDB)
+endif()
+
 if (USE_LIBPQXX)
     add_headers_and_sources(dbms Core/PostgreSQL)
     add_headers_and_sources(dbms Databases/PostgreSQL)
@@ -256,6 +267,11 @@ endif()
 if (TARGET ch_contrib::azure_sdk)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage)
     add_headers_and_sources(dbms IO/AzureBlobStorage)
+endif()
+
+if (TARGET ch_contrib::google_cloud_cpp)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/GCS)
+    add_headers_and_sources(dbms Storages/ObjectStorage/GCS)
 endif()
 
 if (TARGET ch_contrib::hdfs)
@@ -292,8 +308,8 @@ else()
 endif ()
 
 list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.cpp)
-# Changes with every commit, see NO_LTO_COMPILE_OPTIONS.
-set_source_files_properties(${CONFIG_INCLUDE_PATH}/config_version.cpp PROPERTIES COMPILE_OPTIONS "${NO_LTO_COMPILE_OPTIONS}")
+# Changes with every commit.
+clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 
 if (NOT ENABLE_SSL)
     list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
@@ -461,6 +477,9 @@ add_object_library(clickhouse_server_http Server/HTTP)
 add_object_library(clickhouse_server_iceberg_rest_catalog Server/IcebergRESTCatalog)
 
 # Track dependencies for #embed directives so that changes to embedded files trigger recompilation.
+set_source_files_properties(Interpreters/Lemmatizers.cpp PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Interpreters/LemmatizerModels/en.bin")
+
 set_source_files_properties(Server/WebUIRequestHandler.cpp PROPERTIES OBJECT_DEPENDS
     "${CMAKE_SOURCE_DIR}/programs/server/play.html;\
 ${CMAKE_SOURCE_DIR}/programs/server/dashboard.html;\
@@ -687,20 +706,12 @@ target_link_libraries(clickhouse_common_io
             Poco::Foundation
 )
 
-if (TARGET ch_contrib::libdeflate)
-    target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libdeflate)
-endif()
-
 if (TARGET ch_contrib::libfiu)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::libfiu)
 endif()
 
 if (TARGET ch_contrib::silk_fibers)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::silk_fibers)
-endif()
-
-if (TARGET ch_contrib::cpuid)
-    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::cpuid)
 endif()
 
 if (TARGET ch_contrib::crc32-vpmsum)
@@ -761,23 +772,11 @@ target_link_libraries(
         boost::system
         clickhouse_compression
         clickhouse_common_io
-        Poco::Redis
 )
 
 if (TARGET ch_contrib::jwt-cpp)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::jwt-cpp)
 endif()
-
-if (TARGET ch_contrib::mongocxx)
-    target_link_libraries(
-        dbms
-        PUBLIC
-            ch_contrib::libbson
-            ch_contrib::libmongoc
-            ch_contrib::bsoncxx
-            ch_contrib::mongocxx
-    )
-endif ()
 
 if (TARGET ch::mysqlxx)
     target_link_libraries(dbms PUBLIC ch::mysqlxx)
@@ -841,6 +840,14 @@ endif ()
 
 if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
+endif ()
+
+if (TARGET ch_rust::dwarf)
+    target_link_libraries(dbms PRIVATE ch_rust::dwarf)
+    set_source_files_properties(
+        Processors/Formats/Impl/DWARFBlockInputFormat.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/dwarf-cmake/include"
+    )
 endif ()
 
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
@@ -912,10 +919,6 @@ if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
 endif()
 
-if (TARGET ch_contrib::bcrypt)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::bcrypt)
-endif()
-
 if (TARGET ch_contrib::msgpack)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::msgpack)
 endif()
@@ -946,10 +949,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (ENABLE_NLP)
-    target_link_libraries(dbms PUBLIC ch_contrib::wnb)
 endif()
 
 if (TARGET ch_contrib::ulid)
@@ -1013,10 +1012,6 @@ if (TARGET ch_rust::vortex)
     target_link_libraries(clickhouse_common_io PRIVATE ch_rust::vortex)
     target_link_libraries(dbms PRIVATE ch_rust::vortex)
 endif ()
-
-if (TARGET ch_contrib::sha3iuf)
-    target_link_libraries(dbms PUBLIC ch_contrib::sha3iuf)
-endif()
 
 if (TARGET ch_contrib::arrow_flight_proto)
     target_link_libraries(dbms PUBLIC ch_contrib::arrow_flight_proto)
