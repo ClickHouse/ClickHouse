@@ -1,0 +1,29 @@
+par_all_inner	1
+par_any_inner	1
+par_all_left	1
+par_any_left	1
+par_semi_left	1
+par_anti_left	1
+par_all_right	1
+par_any_right	1
+par_semi_right	1
+par_anti_right	1
+par_all_full	1
+packed_all_inner	1
+packed_all_right	1
+packed_anti_left	1
+par_all_inner_u8	1
+par_asof_inner	1
+par_asof_left	1
+par_asof_packed	1
+ser_asof_inner	1
+ser_asof_left	1
+par_skipped_rows	1
+par_row_limit_inner	1
+par_row_limit_right	1
+par_join_use_nulls	1
+par_mixed_on	1
+par_or	1
+par_distinct_keys	1
+mem_parallel	4000	3998000	6000
+mem_asof	2000	1999000	4996
