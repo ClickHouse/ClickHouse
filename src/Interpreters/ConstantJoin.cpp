@@ -338,8 +338,13 @@ StepAnalysisReport ConstantJoin::getAnalysisReport() const
 {
     StepAnalysisReport report;
 
-    report.push_back({MetricGroupKey::Left, joinSideMetrics(total_rows_left.load(std::memory_order_relaxed), std::nullopt)});
-    report.push_back({MetricGroupKey::Right, joinSideMetrics(total_rows_to_join, std::nullopt)});
+    /// The predicate is the same for every pair of rows: with a true one every row of a side matches when the other side
+    /// has a row. The kind and the strictness only choose which of the matches are output.
+    const UInt64 left_rows = total_rows_left.load(std::memory_order_relaxed);
+    const UInt64 matched_left = constant_predicate_value && total_rows_to_join != 0 ? left_rows : 0;
+    const UInt64 matched_right = constant_predicate_value && left_rows != 0 ? total_rows_to_join : 0;
+    report.push_back({MetricGroupKey::Left, joinSideMetrics(left_rows, matched_left)});
+    report.push_back({MetricGroupKey::Right, joinSideMetrics(total_rows_to_join, matched_right)});
 
     MetricList buffer_metrics;
     buffer_metrics.emplace_back(MetricKey::Memory, peak_allocated_size);

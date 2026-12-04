@@ -1,0 +1,36 @@
+49500
+99000
+1000	100
+100
+300
+49500
+49500
+49500
+49500
+49500
+100
+49500
+-- hash
+HASH	INNER	1	1	1	1	['UInt64']	1	0	0	100	100	1	1000	100	100	1	1	0.1	0	0
+-- two joins
+2	2	[100,100]
+-- left
+LEFT	100	1000	100	1000
+-- right semi
+RIGHT	SEMI	100	1000	100	100	100
+-- cross
+CONSTANT	3	100	100	3	300
+-- grace_hash
+GRACE_HASH	1	100	1000	100	100
+-- partial_merge
+PARTIAL_MERGE	100
+-- full_sorting_merge
+FULL_SORTING_MERGE	100
+-- sharded
+1	100
+-- runtime filter
+1	1	1	1	1	1	1	100
+-- masked keys
+1	0	100
+-- disabled
+0

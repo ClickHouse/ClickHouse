@@ -21,6 +21,8 @@ enum class LeftMatchedSource
     DefaultRowMarkers,
     OutputFilter,
     OutputFilterComplement,
+    /// The probes count the left rows whose key they found, see `AddedColumns::found_left_rows`.
+    FoundKeys,
     Unsupported,
 };
 
@@ -28,6 +30,8 @@ enum class RightMatchedSource
 {
     NonJoinedComplement,
     RefsFlags,
+    /// RIGHT SEMI outputs each matched right row once, from the probe, see `countOutputRightRows`.
+    ProbeOutput,
     Unsupported,
 };
 
@@ -36,8 +40,10 @@ constexpr LeftMatchedSource leftMatchedSource(JoinKind kind, JoinStrictness stri
     if (strictness == JoinStrictness::All && isLeftOrFull(kind))
         return LeftMatchedSource::DefaultRowMarkers;
 
-    /// RightAny emits one row per left row just like ALL, so the markers mean the same
-    if (strictness == JoinStrictness::RightAny && isLeftOrFull(kind))
+    /// RightAny, Any and Asof emit at most one row per left row, and a default row for a left row without a match,
+    /// so the default rows count the left rows without a match just like for ALL
+    if ((strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Any || strictness == JoinStrictness::Asof)
+        && isLeftOrFull(kind))
         return LeftMatchedSource::DefaultRowMarkers;
 
     if (strictness == JoinStrictness::All)
@@ -55,6 +61,13 @@ constexpr LeftMatchedSource leftMatchedSource(JoinKind kind, JoinStrictness stri
     if (kind == JoinKind::Right && strictness == JoinStrictness::RightAny)
         return LeftMatchedSource::OutputFilter;
 
+    /// The output does not show which left rows found their key: INNER ANY gives a right row to the first left row that
+    /// claims it, RIGHT ANY and RIGHT SEMI give each right row to one left row, RIGHT ANTI outputs no left row.
+    if ((kind == JoinKind::Inner && strictness == JoinStrictness::Any)
+        || (kind == JoinKind::Right
+            && (strictness == JoinStrictness::Any || strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti)))
+        return LeftMatchedSource::FoundKeys;
+
     return LeftMatchedSource::Unsupported;
 }
 
@@ -65,6 +78,9 @@ constexpr RightMatchedSource rightMatchedSource(JoinKind kind, JoinStrictness st
 
     if (isInnerOrLeft(kind) && strictness == JoinStrictness::All)
         return RightMatchedSource::RefsFlags;
+
+    if (kind == JoinKind::Right && strictness == JoinStrictness::Semi)
+        return RightMatchedSource::ProbeOutput;
 
     return RightMatchedSource::Unsupported;
 }
@@ -116,6 +132,8 @@ public:
     MatchedRowsStats(JoinKind, JoinStrictness, JoinAnalyzeMode);
 
     void collectProbeBlock(UInt64 probed_block_size, std::optional<UInt64> matched_left);
+    /// The right rows a probe block output, for `RightMatchedSource::ProbeOutput`.
+    void collectProbeOutputRight(std::optional<UInt64> output_right);
 
     void markRightMatched(UInt64 ref_word);
 
@@ -140,6 +158,8 @@ private:
     std::atomic<UInt64> non_joined_right_rows = 0;
     std::atomic<size_t> finished_non_joined_streams = 0;
     std::atomic<bool> non_joined_finished = false;
+    std::atomic<UInt64> probe_output_right_rows = 0;
+    std::atomic<bool> probe_output_right_available = true;
 
     JoinKind join_kind;
     JoinStrictness join_strictness;
@@ -164,15 +184,8 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
         if (added_columns.additional_filter_expression)
             return added_columns.matched_left_rows;
 
-        /// The markers live in LazyOutput::row_refs, which gets allocated and filled only
-        /// when a flag gets turned on
-        if (!added_columns.record_row_refs)
-            return std::nullopt;
-
-        UInt64 not_matched = 0;
-        for (const UInt64 ref_word : added_columns.lazy_output.getRowRefs())
-            not_matched += ref_word == 0;
-        return probed_rows - not_matched;
+        /// The probes count the rows that got the default row, see `AddedColumns::missed_left_rows`.
+        return probed_rows - added_columns.missed_left_rows;
     }
     else if constexpr (source == LeftMatchedSource::OutputFilter)
     {
@@ -184,10 +197,32 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
         chassert(added_columns.need_filter);
         return probed_rows - countBytesInFilter(added_columns.filter);
     }
+    else if constexpr (source == LeftMatchedSource::FoundKeys)
+    {
+        /// With an additional filter a row matches by the filter too, and that probe does not count the rows
+        if (added_columns.additional_filter_expression)
+            return std::nullopt;
+        return added_columns.found_left_rows;
+    }
     else
     {
         return std::nullopt;
     }
+}
+
+/// The right rows the probe output for the left rows it processed, for `RightMatchedSource::ProbeOutput`. RIGHT SEMI
+/// replicates each left row once per right row it claimed, so the last replication offset counts them.
+template <JoinKind KIND, JoinStrictness STRICTNESS, typename AddedColumns>
+static std::optional<UInt64> countOutputRightRows(const AddedColumns & added_columns, size_t probed_rows)
+{
+    static_assert(rightMatchedSource(KIND, STRICTNESS) == RightMatchedSource::ProbeOutput);
+
+    /// With an additional filter the probe does not claim the right rows it outputs
+    if (added_columns.additional_filter_expression)
+        return std::nullopt;
+    if (probed_rows == 0)
+        return 0;
+    return added_columns.offsets_to_replicate[probed_rows - 1];
 }
 
 template <typename AddedColumns>

@@ -4,6 +4,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinsLog.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/ExpressionActions.h>
@@ -50,6 +51,22 @@ std::string getExecutedJoinAlgorithm(const IJoin & join, bool use_sharding)
         return toString(JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
 
     return join.getAlgorithm();
+}
+
+/// What `system.joins_log` takes from the step that runs `join` on top of the probe side `probe_header`.
+JoinsLogRegistration makeJoinsLogRegistration(const IJoin & join, const Block & probe_header, UInt64 step_index)
+{
+    JoinsLogRegistration registration;
+    registration.step_index = step_index;
+    for (const auto & clause : join.getTableJoin().getClauses())
+    {
+        for (const auto & key : clause.key_names_left)
+        {
+            const auto * column = probe_header.findByName(key);
+            registration.key_types.push_back(column ? column->type->getName() : String{});
+        }
+    }
+    return registration;
 }
 
 VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const JoinPtr & join, const ExplainFormatSettings & settings)
@@ -172,6 +189,18 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
     bool use_sharding = !primary_key_sharding.empty() && pipelines[0]->getNumStreams() == pipelines[1]->getNumStreams();
 
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
+
+    if (auto joins_log_collector = JoinsLogCollector::getForCurrentQuery())
+    {
+        auto registration = makeJoinsLogRegistration(*join, *(swap_streams ? input_headers[1] : input_headers[0]), getStepIndex());
+        registration.algorithm = getExecutedJoinAlgorithm(*join, use_sharding);
+        registration.is_sharded = use_sharding;
+        /// The estimation is set by the logical optimizer after it ordered the inputs, so it names the physical sides.
+        registration.estimated_probe_rows = estimation.left_rows;
+        registration.estimated_build_rows = estimation.right_rows;
+        registration.estimated_output_rows = estimation.output_rows;
+        joins_log_collector->add(join, std::move(registration));
+    }
 
     if (!use_sharding)
     {
@@ -388,26 +417,31 @@ StepAnalyzer JoinStep::makeAnalyzer() const
     /// available after the step is gone. Nothing else of the step is captured.
     analyzer.reporter = [join_ptr = join](StepProcessors step_processors) -> StepAnalysisReport
     {
-        /// Case of Y-shaped join
-        if (typeid_cast<const FullSortingMergeJoin *>(join_ptr.get()))
-            return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
-
-        if (typeid_cast<const PasteJoin *>(join_ptr.get()))
-            return join_ptr->getAnalysisReport();
-
-        /// Case for sharded join
-        auto executed_joins = collectExecutedJoins(step_processors);
-        const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join_ptr.get());
-        if (executed_by_shard_clones)
-            return buildShardedHashJoinReport(executed_joins);
-
-        chassert(executed_joins.size() == 1);
-
-        /// Case for one join, stored in the JoinStep directly
-        return join_ptr->getAnalysisReport();
+        return buildJoinAnalysisReport(*join_ptr, step_processors);
     };
 
     return analyzer;
+}
+
+StepAnalysisReport JoinStep::buildJoinAnalysisReport(const IJoin & join, StepProcessors step_processors)
+{
+    /// Case of Y-shaped join
+    if (typeid_cast<const FullSortingMergeJoin *>(&join))
+        return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
+
+    if (typeid_cast<const PasteJoin *>(&join))
+        return join.getAnalysisReport();
+
+    /// Case for sharded join
+    auto executed_joins = collectExecutedJoins(step_processors);
+    const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(&join);
+    if (executed_by_shard_clones)
+        return buildShardedHashJoinReport(executed_joins);
+
+    chassert(executed_joins.size() <= 1);
+
+    /// Case for one join, stored in the JoinStep directly
+    return join.getAnalysisReport();
 }
 
 bool JoinStep::allowPushDownToRight() const
@@ -685,6 +719,14 @@ FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_
 void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     QueryExecutionCounters::addExecutedJoin(*join);
+
+    if (auto joins_log_collector = JoinsLogCollector::getForCurrentQuery())
+    {
+        auto registration = makeJoinsLogRegistration(*join, *input_headers.front(), getStepIndex());
+        registration.algorithm = join->getAlgorithm();
+        registration.is_filled = true;
+        joins_log_collector->add(join, std::move(registration));
+    }
 
     bool default_totals = false;
     if (!pipeline.hasTotals() && !join->getTotals().empty())

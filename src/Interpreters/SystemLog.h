@@ -46,6 +46,7 @@
     M(IcebergMetadataLog,    iceberg_metadata_log, DB::SYSTEM_LOG_DOCUMENTATION_ICEBERG_METADATA_LOG) \
     M(DeltaMetadataLog,    delta_lake_metadata_log, DB::SYSTEM_LOG_DOCUMENTATION_DELTA_LAKE_METADATA_LOG) \
     M(PredicateStatisticsLog, predicate_statistics_log, DB::SYSTEM_LOG_DOCUMENTATION_PREDICATE_STATISTICS_LOG) \
+    M(JoinsLog,              joins_log,            DB::SYSTEM_LOG_DOCUMENTATION_JOINS_LOG) \
 
 #define LIST_OF_CLOUD_SYSTEM_LOGS(M) \
     M(DistributedCacheLog, distributed_cache_log, "Contains the history of all interactions with distributed cache.") \
@@ -1652,6 +1653,67 @@ LIMIT 10;
 .see_also
 - [`predicate_statistics_sample_rate`](/reference/settings/session-settings/other#predicate_statistics_sample_rate)
 - [system.query_log](/reference/system-tables/query_log)
+)DOCS_MD";
+
+inline constexpr char SYSTEM_LOG_DOCUMENTATION_JOINS_LOG[] = R"DOCS_MD(
+.description
+Contains one row for every join a query executed, with the statistics of its build side, its hash table, its probe side and the runtime filters built from it. Use it to see how the joins of production queries behaved without running them again with [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze), and to aggregate join statistics over many queries.
+
+A row is written for a query when [`log_joins`](/reference/settings/session-settings/log#log_joins) is enabled (the default), and only where its row of `system.query_log` is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries), `log_queries_min_type` and `log_queries_min_query_duration_ms` apply to it as well. Each server of a distributed query writes the rows of the joins it executed itself; use `initial_query_id` to put them together.
+
+You can change settings of the log in the `joins_log` section of the server configuration. It is safe to truncate or drop this table at any time.
+
+## Sides of a join {#sides}
+
+The columns name the physical sides of the join. The build side is the one the join keeps, for a hash join in its hash table, and the probe side is the one it streams through. The join order optimizer may put either table of the query on the build side; `probe_keys` and `build_keys` show which one it chose.
+
+## What is collected and what it costs {#overhead}
+
+The statistics come from counters the joins keep anyway. Enabling `log_joins` makes hash joins count the probe rows that found a match where this count can be derived from what the probe produces, which costs a pass over each probed block's join result and two atomic additions per block. The counts that need extra bookkeeping for every row are left NULL; the `matches` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-matches) explains which they are.
+
+The times are the times the pipeline executor measures for the processors of the join step, so they are filled only when [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) is enabled (the default). They are summed over the threads, so they can be larger than the duration of the query.
+
+A join that ran in a pipeline which finished before the query, such as the one of a scalar subquery, is not logged. The joins that run in their own plan steps without an `IJoin` (`block_nested_loop`, `inequality`, and the multiway merge join) are not logged yet.
+
+## Key names {#key-names}
+
+Key names are the names of the join's input columns. In a key computed by an expression, every string literal is replaced with `?`, which also hides secret arguments such as the key of `encrypt`, and `query_masking_rules` are applied.
+
+.examples
+```sql
+SELECT count()
+FROM numbers(1000000) AS l
+INNER JOIN numbers(1000) AS r ON l.number = r.number
+FORMAT Null;
+
+SYSTEM FLUSH LOGS joins_log;
+
+SELECT
+    algorithm,
+    hash_table_type,
+    build_rows,
+    hash_table_entries,
+    formatReadableSize(hash_table_peak_bytes) AS hash_table_memory,
+    probe_rows,
+    round(probe_hit_rate, 4) AS probe_hit_rate,
+    output_rows,
+    build_time_us,
+    probe_time_us,
+    runtime_filter_kinds,
+    runtime_filter_rows_checked,
+    runtime_filter_rows_passed
+FROM system.joins_log
+WHERE event_date = today()
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT Vertical;
+```
+
+.see_also
+- [`log_joins`](/reference/settings/session-settings/log#log_joins)
+- [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze)
+- [system.query_log](/reference/system-tables/query_log)
+- [system.processors_profile_log](/reference/system-tables/processors_profile_log)
 )DOCS_MD";
 
 namespace ErrorCodes

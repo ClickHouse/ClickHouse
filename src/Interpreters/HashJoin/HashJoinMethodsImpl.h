@@ -81,6 +81,8 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     if (auto * stats = join.matched_rows_stats.get())
     {
         stats->collectProbeBlock(processed_rows, countMatchedLeftRows<KIND, STRICTNESS>(added_columns, processed_rows));
+        if constexpr (rightMatchedSource(KIND, STRICTNESS) == RightMatchedSource::ProbeOutput)
+            stats->collectProbeOutputRight(countOutputRightRows<KIND, STRICTNESS>(added_columns, processed_rows));
 
         const bool right_matches_marked_inline = added_columns.additional_filter_expression != nullptr;
         if (stats->hasRightFlags() && !right_matches_marked_inline)

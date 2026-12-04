@@ -47,6 +47,8 @@ struct RuntimeFilterStats
     std::atomic<Int64> blocks_skipped = 0;
     /// Looked up while the filter was registered but not built yet; such rows pass unfiltered.
     std::atomic<Int64> rows_before_ready = 0;
+    /// Time of the checks of the rows in `rows_checked`, summed over threads. Measured once per block.
+    std::atomic<Int64> check_time_ns = 0;
 };
 
 enum class RuntimeFilterKind : UInt8
@@ -169,6 +171,7 @@ public:
 
     void updateStats(UInt64 rows_checked, UInt64 rows_passed) const;
     void recordLookupBeforeReady(UInt64 rows) const { stats->rows_before_ready += rows; }
+    void recordCheckTime(UInt64 nanoseconds) const { stats->check_time_ns += nanoseconds; }
     const RuntimeFilterStats & getStats() const { return *stats; }
     /// Drops the statistics of this state and shares those of `other`, so both count into the same counters.
     void shareStatsWith(const RuntimeFilterEvaluationState & other) { stats = other.stats; }

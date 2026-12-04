@@ -77,6 +77,14 @@ public:
 
     StepAnalysisReport getAnalysisReport() const override;
 
+    /// The `HashJoin` that holds the build side while it fits in memory, nullptr once the join
+    /// switched to an external one.
+    const HashJoin * getInMemoryHashJoin() const
+    {
+        const auto current_state = state.load(std::memory_order_acquire);
+        return current_state == State::COLLECTING || current_state == State::IN_MEMORY_JOIN ? hash_join.get() : nullptr;
+    }
+
     ISpillable * getSpillable() override { return &spillable; }
     /// While collecting: the whole right side, spilled by switching to the external join.
     /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.

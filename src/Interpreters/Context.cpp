@@ -163,6 +163,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/SystemLog.h>
+#include <Interpreters/JoinsLog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -8759,6 +8760,16 @@ std::shared_ptr<PredicateStatisticsLog> Context::getPredicateStatisticsLog() con
     return shared->system_logs->predicate_statistics_log;
 }
 
+std::shared_ptr<JoinsLog> Context::getJoinsLog() const
+{
+    SharedLockGuard lock(shared->mutex);
+
+    if (!shared->system_logs)
+        return {};
+
+    return shared->system_logs->joins_log;
+}
+
 SystemLogs Context::getSystemLogs() const
 {
     SharedLockGuard lock(shared->mutex);
@@ -10815,6 +10826,21 @@ QueryPlanLogCapturePtr Context::getPlanLogCapture() const
     if (!hasQueryContext())
         return nullptr;
     return getQueryContext()->query_plan_log_capture;
+}
+
+void Context::enableJoinsLog()
+{
+    joins_log_collector = std::make_shared<JoinsLogCollector>();
+    /// `Derived` counts only what the probe produces anyway. `EXPLAIN ANALYZE` and plan capture may ask for more.
+    if (join_analyze_mode == JoinAnalyzeMode::None)
+        setJoinAnalyzeMode(JoinAnalyzeMode::Derived);
+}
+
+JoinsLogCollectorPtr Context::getJoinsLogCollector() const
+{
+    if (!hasQueryContext())
+        return nullptr;
+    return getQueryContext()->joins_log_collector;
 }
 
 ServerSettings Context::getServerSettingsCopy() const

@@ -320,6 +320,10 @@ public:
     StepAnalysisReport getAnalysisReport() const override;
     const MatchedRowsStats * getMatchStats() const { return matched_rows_stats.get(); }
 
+    /// The name of the maps' key type, e.g. `key64` or `keys128`, for `system.joins_log`. Empty when
+    /// the join has no maps, as a `CROSS` join.
+    std::string_view getKeyTypeName() const;
+
     bool alwaysReturnsEmptySet() const final;
 
     JoinKind getKind() const { return kind; }

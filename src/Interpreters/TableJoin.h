@@ -386,6 +386,12 @@ public:
         static const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> empty;
         return join_operator ? join_operator->shared_runtime_filter_descriptors : empty;
     }
+    const VectorWithMemoryTracking<JoinRuntimeFilterLogInfo> & getRuntimeFilters() const
+    {
+        static const VectorWithMemoryTracking<JoinRuntimeFilterLogInfo> empty;
+        return join_operator ? join_operator->runtime_filters : empty;
+    }
+
     /// For a join whose hash table holds only a part of the right side, which must not replace the
     /// runtime filter of the whole right side.
     void clearSharedRuntimeFilterDescriptors()
