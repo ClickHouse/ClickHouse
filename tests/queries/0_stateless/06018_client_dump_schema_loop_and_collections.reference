@@ -77,3 +77,6 @@ Note: some tables depend on tables in another dumped database; replay these file
 Warning: d_dx.d uses named collection d_own_nc, which the dump does not create; create it before replaying.
 Warning: d_dx.d reads a named collection, so it may read a table of database d_dy, whose file is replayed after its own.
 equal
+Warning: d_cc.aaa uses named collection d_base_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.zzz uses named collection d_aaa_nc, which the dump does not create; create it before replaying.
+Warning: d_cc.aaa, d_cc.zzz read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.

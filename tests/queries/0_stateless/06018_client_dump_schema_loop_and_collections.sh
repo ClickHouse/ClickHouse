@@ -85,4 +85,19 @@ dir_round_trip "${D}_da,${D}_dz" dir_read
 dir_round_trip "${D}_dx,${D}_dy" dir_own
 run "DROP NAMED COLLECTION ${D}_dir_nc; DROP NAMED COLLECTION ${D}_own_nc"
 
+# `zzz` reads `aaa` through a named collection, and this session cannot see the collections' values, so the dump
+# cannot order the two eager dictionaries and says so.
+run "
+CREATE NAMED COLLECTION ${D}_base_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_cc', table = 'base';
+CREATE NAMED COLLECTION ${D}_aaa_nc AS host = '127.0.0.1', port = ${CLICKHOUSE_PORT_TCP}, database = '${D}_cc', table = 'aaa';
+CREATE DATABASE ${D}_cc;
+CREATE TABLE ${D}_cc.base (id UInt64, v UInt64) ENGINE = Memory;
+CREATE DICTIONARY ${D}_cc.aaa (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_base_nc))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
+CREATE DICTIONARY ${D}_cc.zzz (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(NAME ${D}_aaa_nc))
+LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0)"
+$CLICKHOUSE_CLIENT --dump-schema="${D}_cc" 2>&1 > /dev/null | normalize
+drop "${D}_cc"
+run "DROP NAMED COLLECTION ${D}_base_nc; DROP NAMED COLLECTION ${D}_aaa_nc"
+
 rm -rf "$WORK"

@@ -8,6 +8,7 @@ Warning: d_a.eng uses named collection d_nc, which the dump does not create; cre
 Warning: d_a.query_nc uses named collection d_rnc, which the dump does not create; create it before replaying.
 Warning: d_a.settings_nc uses named collection d_rnc, which the dump does not create; create it before replaying.
 Warning: d_a.tf uses named collection d_nc, which the dump does not create; create it before replaying.
+Warning: d_a.query_nc, d_a.settings_nc read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.
 Warning: d_a.definer runs as definer user d_user, which the dump does not create; create it before replaying.
 Warning: d_a.udf_dict calls user-defined function d_udf, which the dump does not create; create it before replaying.
 Warning: d_a.udf_query calls user-defined function d_udf, which the dump does not create; create it before replaying.

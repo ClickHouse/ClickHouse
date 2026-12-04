@@ -99,6 +99,8 @@ using NamesByDatabase = std::map<String, std::set<String>>;
 /// Setting values by name.
 using SettingValues = std::map<String, String>;
 using NameMatcher = std::function<bool(const String &)>;
+/// The values of the keys of each named collection that name what it reads, `nullopt` for a value this session cannot see.
+using CollectionValues = std::map<String, std::map<String, std::optional<String>>>;
 
 String fullName(const QualifiedName & name)
 {
@@ -540,15 +542,16 @@ struct NamedObjects
 
 /// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
 /// each dumped `Overlay` database, `inner_owner` the owner of each hidden helper table and `collections` the named
-/// collections, unless this session cannot list them.
+/// collections, unless this session cannot list them, with `collection_values`.
 class NameCollector
 {
 public:
     NameCollector(
         const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & overlay_sources_,
-        const std::map<QualifiedName, InnerOwner> & inner_owner_, const std::optional<std::set<String>> & collections_)
+        const std::map<QualifiedName, InnerOwner> & inner_owner_, const std::optional<std::set<String>> & collections_,
+        const CollectionValues & collection_values_)
         : database(database_), emitted(emitted_), overlay_sources(overlay_sources_), inner_owner(inner_owner_)
-        , collections(collections_), binding(database_)
+        , collections(collections_), collection_values(collection_values_), binding(database_)
     {
     }
 
@@ -560,6 +563,7 @@ private:
     const std::map<String, std::set<String>> & overlay_sources;
     const std::map<QualifiedName, InnerOwner> & inner_owner;
     const std::optional<std::set<String>> & collections;
+    const CollectionValues & collection_values;
     const NameMatcher any_name = [](const String &) { return true; };
     NamedObjects result;
     /// Where a name goes and the database of a name without one, which a string the server parses later changes.
@@ -586,6 +590,39 @@ private:
     }
 
     bool isCollection(const String & name) const { return collections && collections->contains(name); }
+
+    /// The values of `collection` with the `key = value` overrides among `arguments`, where a computed one is unknown.
+    std::map<String, std::optional<String>> collectionValues(const String & collection, const ASTs & arguments) const
+    {
+        std::map<String, std::optional<String>> values;
+        if (auto it = collection_values.find(collection); it != collection_values.end())
+            values = it->second;
+        for (const auto & argument : arguments)
+        {
+            const auto * equals = argument->as<ASTFunction>();
+            if (equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2)
+                if (const auto key = plainName(*equals->arguments->children[0]))
+                    values[*key] = plainName(*equals->arguments->children[1]);
+        }
+        return values;
+    }
+
+    /// `remote` reads the table that its named collection names, which is any when this session cannot see it.
+    void addRemoteCollection(const String & collection, const ASTs & arguments)
+    {
+        const auto values = collectionValues(collection, arguments);
+        const auto value = [&](const String & key, const String & default_value)
+        {
+            auto it = values.find(key);
+            return it == values.end() ? std::optional<String>(default_value) : it->second;
+        };
+        const auto database_name = values.contains("db") ? value("db", "") : value("database", "default");
+        const auto table_name = value("table", "");
+        if (!database_name || !table_name)
+            result.reads_collection = true;
+        else if (!table_name->empty())
+            result.uncertain.emplace(database_name->empty() ? "default" : *database_name, *table_name);
+    }
 
     void addGuess(const IAST & node)
     {
@@ -750,7 +787,10 @@ private:
         if (const auto * identifier = arguments.empty() ? nullptr : arguments[0]->as<ASTIdentifier>();
             identifier && isCollection(identifier->name()))
         {
-            result.reads_collection = true;
+            if (function.name == "remote" || function.name == "remoteSecure")
+                addRemoteCollection(identifier->name(), arguments);
+            else
+                result.reads_collection = true;
             return;
         }
         /// `loop` reads a table function, or the table of a database and a table name, which it can compute.
@@ -901,6 +941,9 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
         binding = "default";
         std::optional<String> source_database;
         std::optional<String> source_table;
+        /// The source's own values override those of its named collection.
+        std::map<String, std::optional<String>> source;
+        std::optional<String> collection;
         for (const auto & element : create.dictionary->source->elements->children)
         {
             const auto * pair = element->as<ASTPair>();
@@ -908,14 +951,25 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
             if (!text)
                 continue;
             if (pair->first == "name" && isCollection(*text))
+                collection = text;
+            else
+                source.emplace(pair->first, text);
+        }
+        if (collection)
+            for (const auto & [key, value] : collectionValues(*collection, {}))
+                if (key != "database" || !source.contains("db"))
+                    source.emplace(key == "database" ? "db" : key, value);
+        for (const auto & [key, text] : source)
+        {
+            if (!text)
                 result.reads_collection = true;
-            else if (pair->first == "db")
+            else if (key == "db")
                 source_database = text;
-            else if (pair->first == "table")
+            else if (key == "table")
                 source_table = text;
-            else if (pair->first == "where")
+            else if (key == "where")
                 addText(ParserExpression(), *text);
-            else if (pair->first == "query")
+            else if (key == "query")
                 addText(ParserSelectWithUnionQuery(), removeWhereConditionPlaceholder(*text));
         }
         for (const auto * expression : source_expressions)
@@ -1527,13 +1581,24 @@ void dumpDatabaseSchema(
         return it == inner_owner.end() ? name : it->second.owner;
     };
 
-    /// The named collections, whose tables can be any.
+    /// The named collections, whose tables can be any, and their values that name a table.
     std::optional<std::set<String>> collections;
+    CollectionValues collection_values;
     try
     {
         std::set<String> names;
-        for (const auto & row : fetch("SELECT name FROM system.named_collections"))
-            names.insert(row[0].safeGet<String>());
+        for (const auto & row : fetch("SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where'), collection) "
+                 "FROM system.named_collections"))
+        {
+            const auto & name = row[0].safeGet<String>();
+            names.insert(name);
+            for (const auto & entry : row[1].safeGet<Map>())
+            {
+                const auto & pair = entry.safeGet<Tuple>();
+                const auto & value = pair[1].safeGet<String>();
+                collection_values[name][pair[0].safeGet<String>()] = value == "[HIDDEN]" ? std::nullopt : std::optional<String>(value);
+            }
+        }
         collections = std::move(names);
     }
     catch (const Exception & e)
@@ -1552,7 +1617,8 @@ void dumpDatabaseSchema(
     std::set<QualifiedName> collection_readers;
     for (const auto & object : objects)
     {
-        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner, collections).collect(object.create());
+        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner, collections, collection_values)
+            .collect(object.create());
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
         std::set<QualifiedName> & names = named.names;
@@ -1786,6 +1852,14 @@ void dumpDatabaseSchema(
                 err << "Warning: " << fullName(object.key()) << " uses named collection " << backQuoteIfNeed(collection)
                     << ", which the dump does not create; create it before replaying.\n";
         }
+    }
+    if (collection_readers.size() > 1)
+    {
+        String readers;
+        for (const auto & reader : collection_readers)
+            readers += (readers.empty() ? "" : ", ") + fullName(reader);
+        err << "Warning: " << readers << " read named collections whose values this session cannot see, so their order among "
+            << "themselves is a guess; re-run with a session allowed to see secrets to order them.\n";
     }
 
     for (const auto & object : objects)
