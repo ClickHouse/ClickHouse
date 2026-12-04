@@ -7086,9 +7086,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
-    auto implicit_statistics = getNewImplicitStatisticsSettings(new_metadata, *settings_from_storage);
-    addImplicitStatistics(
-        new_metadata.columns, implicit_statistics.auto_statistics_types, implicit_statistics.auto_statistics_assume_floats_distinct);
+    addImplicitStatistics(new_metadata, *settings_from_storage);
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Only the state after all commands can decide, because one command can
@@ -8331,31 +8329,28 @@ void MergeTreeData::changeSettings(
     }
 }
 
-MergeTreeData::ImplicitStatisticsSettings MergeTreeData::getNewImplicitStatisticsSettings(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
+bool MergeTreeData::addImplicitStatistics(StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
 {
     if (getStorageID().database_name == DatabaseCatalog::SYSTEM_DATABASE)
-        return {};
+        return false;
 
-    ImplicitStatisticsSettings result;
     const auto default_settings = getDefaultSettings();
 
     /// A setting not in the table definition, either never or since a reset, takes the engine default.
-    Field new_statistics_types = new_metadata.getSettingChange("auto_statistics_types");
-    if (new_statistics_types.isNull())
-        result.auto_statistics_types = (*default_settings)[MergeTreeSetting::auto_statistics_types];
-    else
-        result.auto_statistics_types = new_statistics_types.safeGet<String>();
+    const Field statistics_types_change = new_metadata.getSettingChange("auto_statistics_types");
+    const String statistics_types = statistics_types_change.isNull()
+        ? (*default_settings)[MergeTreeSetting::auto_statistics_types].value
+        : statistics_types_change.safeGet<String>();
 
-    Field new_assume_floats_distinct = new_metadata.getSettingChange("auto_statistics_assume_floats_distinct");
-    if (new_assume_floats_distinct.isNull())
-        result.auto_statistics_assume_floats_distinct = (*default_settings)[MergeTreeSetting::auto_statistics_assume_floats_distinct];
-    else
-        result.auto_statistics_assume_floats_distinct = SettingFieldBool{new_assume_floats_distinct}.value;
+    const Field assume_floats_distinct_change = new_metadata.getSettingChange("auto_statistics_assume_floats_distinct");
+    const bool assume_floats_distinct = assume_floats_distinct_change.isNull()
+        ? (*default_settings)[MergeTreeSetting::auto_statistics_assume_floats_distinct].value
+        : SettingFieldBool{assume_floats_distinct_change}.value;
 
-    result.differs_from_old_settings = result.auto_statistics_types != old_settings[MergeTreeSetting::auto_statistics_types].value
-        || result.auto_statistics_assume_floats_distinct != old_settings[MergeTreeSetting::auto_statistics_assume_floats_distinct];
+    DB::addImplicitStatistics(new_metadata.columns, statistics_types, assume_floats_distinct);
 
-    return result;
+    return statistics_types != old_settings[MergeTreeSetting::auto_statistics_types].value
+        || assume_floats_distinct != old_settings[MergeTreeSetting::auto_statistics_assume_floats_distinct];
 }
 
 void MergeTreeData::PartsTemporaryRename::addPart(const String & part_name, const String & old_dir, const String & new_dir, const DiskPtr & disk)
