@@ -43,7 +43,6 @@ public:
         for (Int64 day_of_week : weekend_days)
             is_weekend[day_of_week - 1] = true;
 
-        workdays_in_week_prefix[0] = 0;
         for (size_t i = 0; i < 7; ++i)
             workdays_in_week_prefix[i + 1] = workdays_in_week_prefix[i] + !is_weekend[i];
 
@@ -55,7 +54,7 @@ public:
     }
 
     /// The number of workdays in [from, to). Negative if `from` is after `to`.
-    Int64 workdaysBetween(Int64 from, Int64 to) const
+    [[nodiscard]] Int64 workdaysBetween(Int64 from, Int64 to) const
     {
         return workdaysBefore(to) - workdaysBefore(from);
     }
@@ -76,14 +75,14 @@ private:
         return {weeks, day_of_week};
     }
 
-    bool isWorkdayOfWeek(Int64 day) const
+    [[nodiscard]] bool isWorkdayOfWeek(Int64 day) const
     {
         Int64 day_of_week = splitToWeeks(day).second;
         return workdays_in_week_prefix[day_of_week + 1] != workdays_in_week_prefix[day_of_week];
     }
 
     /// The number of workdays between Monday 1969-12-29 and `day`, not counting `day`. Only differences of it are meaningful.
-    Int64 workdaysBefore(Int64 day) const
+    [[nodiscard]] Int64 workdaysBefore(Int64 day) const
     {
         auto [weeks, day_of_week] = splitToWeeks(day);
         Int64 holidays_before = std::lower_bound(holidays.begin(), holidays.end(), day) - holidays.begin();
@@ -91,7 +90,7 @@ private:
     }
 
     /// workdays_in_week_prefix[i] is the number of workdays among the first i days of a week that starts on Monday.
-    std::array<Int64, 8> workdays_in_week_prefix;
+    std::array<Int64, 8> workdays_in_week_prefix{};
 
     /// Sorted, unique, without weekend days.
     VectorWithMemoryTracking<Int64> holidays;
@@ -104,14 +103,14 @@ public:
     static constexpr auto name = "workdaysBetween";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionWorkdaysBetween>(); }
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2, 3}; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2, 3}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() < 2 || arguments.size() > 4)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -145,7 +144,7 @@ public:
         return std::make_shared<DataTypeInt64>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         VectorWithMemoryTracking<Int64> holidays;
         if (arguments.size() > 2)
@@ -180,7 +179,7 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<Int64> getConstantArray(const ColumnWithTypeAndName & argument, size_t argument_number) const
+    [[nodiscard]] VectorWithMemoryTracking<Int64> getConstantArray(const ColumnWithTypeAndName & argument, size_t argument_number) const
     {
         const auto * col_const = checkAndGetColumnConst<ColumnArray>(argument.column.get());
         if (!col_const)
