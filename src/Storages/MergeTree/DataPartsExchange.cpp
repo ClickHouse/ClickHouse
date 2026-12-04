@@ -26,7 +26,6 @@
 #include <boost/algorithm/string/join.hpp>
 #include <Poco/Net/HTTPRequest.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/Jemalloc.h>
@@ -42,11 +41,6 @@ namespace CurrentMetrics
 {
     extern const Metric ReplicatedSend;
     extern const Metric ReplicatedFetch;
-}
-
-namespace ProfileEvents
-{
-    extern const Event ReplicatedPartFailedFetches;
 }
 
 namespace DB
@@ -583,15 +577,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> Fetcher::fetchSelected
     /// Send the request and read the first chunk of the response body. `nextImpl` runs the callback
     /// before the connection and each blocking refill, so the whole transfer is cancellable.
     /// The response is needed just below for the cookies.
-    try
-    {
-        in->next();
-    }
-    catch (const HTTPException &)
-    {
-        ProfileEvents::increment(ProfileEvents::ReplicatedPartFailedFetches);
-        throw;
-    }
+    in->next();
 
     int server_protocol_version = parse<int>(in->getResponseCookie("server_protocol_version", "0"));
     String remote_fs_metadata = parse<String>(in->getResponseCookie("remote_fs_metadata", ""));
