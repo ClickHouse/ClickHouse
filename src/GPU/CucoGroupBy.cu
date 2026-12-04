@@ -5,11 +5,7 @@
 #include <cuco/static_set.cuh>
 
 #include <rmm/device_buffer.hpp>
-#include <rmm/exec_policy.hpp>
 #include <rmm/mr/polymorphic_allocator.hpp>
-
-#include <thrust/copy.h>
-#include <thrust/iterator/counting_iterator.h>
 
 #include <cuda/std/bit>
 #include <cuda/std/inplace_vector>
@@ -24,10 +20,9 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
-#include <variant>
 #include <vector>
 
-/// The keys are packed into one integer of 4 or 8 bytes, the key of a slot of a cuco set, and the index of the slot is the row
+/// The keys are packed into one integer of 8 bytes, the key of a slot of a cuco set, and the index of the slot is the row
 /// of its states in an array beside the set. A key with the bits of the empty slot has a row of its own after the slots.
 /// The first row of a key among the 32 of a warp adds them all. A key past the load of the table is kept aside, and the host
 /// grows the table and adds it at the next batch of its stream.
@@ -51,6 +46,11 @@ constexpr size_t min_growth = 2;
 /// A slice of the groups that a bucket emits has at least this many rows, so that what comes after takes them at once: 54M
 /// groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
 constexpr size_t min_rows_per_slice = 1UL << 20;
+
+/// The keys packed together. Of 4 bytes where they fit, the slots took 4 bytes less, but no query was faster.
+using Key = uint64_t;
+/// Of the empty slots of the table: a key of these bits has a row of its own.
+constexpr Key empty_slot = std::numeric_limits<Key>::max();
 
 constexpr unsigned threads_per_block = 256;
 constexpr size_t max_blocks = 65535;
@@ -130,12 +130,6 @@ enum Counter : uint32_t
 __host__ inline unsigned grid(size_t rows)
 {
     return static_cast<unsigned>(std::min<size_t>(std::max<size_t>((rows + threads_per_block - 1) / threads_per_block, 1), max_blocks));
-}
-
-template <typename Key>
-__host__ __device__ constexpr Key emptyKey()
-{
-    return std::numeric_limits<Key>::max();
 }
 
 __device__ inline uint64_t rawBits(const Column & column, size_t row)
@@ -249,7 +243,6 @@ __device__ inline void apply(Op op, unsigned long long * word, unsigned long lon
     }
 }
 
-template <typename Key>
 __device__ inline Key packKey(const Batch & batch, size_t row)
 {
     Key key = 0;
@@ -271,7 +264,7 @@ __global__ void initAggregatesKernel(unsigned long long * aggregates, size_t row
 }
 
 /// Rows whose key finds no slot within the limit go to `kept_aside`.
-template <typename Key, typename Ref>
+template <typename Ref>
 __global__ void addRowsKernel(
     Ref ref,
     const Key * slots,
@@ -296,7 +289,7 @@ __global__ void addRowsKernel(
         const size_t row = valid ? (indices ? indices[i] : i) : 0;
         if (valid && batch.kept)
             valid = (batch.kept[row >> 5] >> (row & 31)) & 1u;
-        const Key key = valid ? packKey<Key>(batch, row) : Key(0);
+        const Key key = valid ? packKey(batch, row) : Key(0);
 
         const unsigned valid_lanes = __ballot_sync(full_warp, valid);
         const unsigned peers = __match_any_sync(full_warp, key) & (valid ? valid_lanes : ~valid_lanes);
@@ -306,7 +299,7 @@ __global__ void addRowsKernel(
         long long target = -1;
         if (valid && static_cast<int>(lane) == leader)
         {
-            if (key == emptyKey<Key>())
+            if (key == empty_slot)
             {
                 atomicMax(&counters[HasEmptyKey], 1ULL);
                 target = static_cast<long long>(empty_key_row);
@@ -356,7 +349,7 @@ __global__ void addRowsKernel(
     }
 }
 
-template <typename Key, typename Ref>
+template <typename Ref>
 __global__ void rehashKernel(
     Ref ref, const Key * slots, const Key * old_slots, size_t old_capacity, const unsigned long long * old_aggregates,
     unsigned long long * aggregates, uint32_t words)
@@ -364,19 +357,13 @@ __global__ void rehashKernel(
     for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < old_capacity; i += size_t(gridDim.x) * blockDim.x)
     {
         const Key key = old_slots[i];
-        if (key == emptyKey<Key>())
+        if (key == empty_slot)
             continue;
         const size_t row = static_cast<size_t>(&*ref.insert_and_find(key).first - slots);
         for (uint32_t w = 0; w < words; ++w)
             aggregates[row * words + w] = old_aggregates[i * words + w];
     }
 }
-
-template <typename Key>
-struct IsOccupied
-{
-    __device__ bool operator()(Key key) const { return key != emptyKey<Key>(); }
-};
 
 __device__ inline void store(char * column, uint32_t bytes, size_t row, unsigned long long value)
 {
@@ -389,30 +376,31 @@ __device__ inline void store(char * column, uint32_t bytes, size_t row, unsigned
     }
 }
 
-/// A group per occupied slot, in the order of the slots, then that of the empty key, at row `capacity` of the aggregates.
-template <typename Key>
+/// The slots, then the row of the empty key.
 __global__ void finalizeKernel(
-    const Key * slots, const uint32_t * occupied, size_t num_occupied, size_t capacity, size_t num_groups,
-    const unsigned long long * aggregates, uint32_t words, Output output)
+    const Key * slots, size_t capacity, const unsigned long long * aggregates, uint32_t words, bool has_empty_key, Output output,
+    unsigned long long * position)
 {
-    for (size_t row = blockIdx.x * size_t(blockDim.x) + threadIdx.x; row < num_groups; row += size_t(gridDim.x) * blockDim.x)
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i <= capacity; i += size_t(gridDim.x) * blockDim.x)
     {
-        const size_t slot = row < num_occupied ? occupied[row] : capacity;
-        const unsigned long long packed = row < num_occupied ? static_cast<unsigned long long>(slots[slot]) : emptyKey<Key>();
+        const Key key = i < capacity ? slots[i] : empty_slot;
+        if (i < capacity ? key == empty_slot : !has_empty_key)
+            continue;
+        const size_t row = atomicAdd(position, 1ULL);
 
         uint32_t shift = 0;
         for (uint32_t k = 0; k < output.keys.size(); ++k)
         {
-            const OutputKey key = output.keys[k];
-            const unsigned long long mask = key.bytes == 8 ? ~0ULL : ((1ULL << (8 * key.bytes)) - 1);
-            store(key.data, key.bytes, row, (packed >> shift) & mask);
-            shift += 8 * key.bytes;
+            const OutputKey & column = output.keys[k];
+            const unsigned long long mask = column.bytes == 8 ? ~0ULL : ((1ULL << (8 * column.bytes)) - 1);
+            store(column.data, column.bytes, row, (static_cast<unsigned long long>(key) >> shift) & mask);
+            shift += 8 * column.bytes;
         }
 
-        const unsigned long long * aggregate = aggregates + slot * words;
+        const unsigned long long * aggregate = aggregates + i * words;
         for (uint32_t r = 0; r < output.results.size(); ++r)
         {
-            const Result result = output.results[r];
+            const Result & result = output.results[r];
             const unsigned long long word = aggregate[result.word];
             switch (result.kind)
             {
@@ -449,38 +437,20 @@ __host__ void checkLaunch(const char * what)
     checkCuda(cudaGetLastError(), what);
 }
 
-/// Counters the host reads, a page of them per `cudaMallocHost`, which synchronizes the device. Freed once the device is done.
-class PinnedCounters
+struct FreeHost
 {
-public:
-    PinnedCounters() = default;
-    PinnedCounters(const PinnedCounters &) = delete;
-    PinnedCounters & operator=(const PinnedCounters &) = delete;
-
-    ~PinnedCounters()
-    {
-        for (unsigned long long * page : pages)
-            cudaFreeHost(page);
-    }
-
-    unsigned long long * allocate()
-    {
-        if (used == per_page)
-        {
-            pages.reserve(pages.size() + 1);
-            void * page = nullptr;
-            checkCuda(cudaMallocHost(&page, per_page * sizeof(unsigned long long)), "Cannot allocate pinned memory for a `GROUP BY`");
-            pages.push_back(static_cast<unsigned long long *>(page));
-            used = 0;
-        }
-        return pages.back() + used++;
-    }
-
-private:
-    static constexpr size_t per_page = 512;
-    std::vector<unsigned long long *> pages;
-    size_t used = per_page;
+    void operator()(unsigned long long * count) const { cudaFreeHost(count); }
 };
+
+/// A count that the device copies for the host.
+using PinnedCount = std::unique_ptr<unsigned long long, FreeHost>;
+
+PinnedCount allocatePinnedCount()
+{
+    void * count = nullptr;
+    checkCuda(cudaMallocHost(&count, sizeof(unsigned long long)), "Cannot allocate pinned memory for a `GROUP BY`");
+    return PinnedCount(static_cast<unsigned long long *>(count));
+}
 
 }
 
@@ -504,14 +474,6 @@ struct Layout
     std::vector<uint32_t> words_of;
 
     uint32_t words() const { return 1 + static_cast<uint32_t>(states.size()); }
-
-    size_t keyBytes() const
-    {
-        size_t bytes = 0;
-        for (const GPUElementType key : keys)
-            bytes += sizeOf(key);
-        return bytes;
-    }
 
     AggregatesRow initialAggregates() const
     {
@@ -553,15 +515,17 @@ Layout layoutOf(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GP
     return layout;
 }
 
-/** The table, and a state per stream that fills it. Its mutex guards the table and the map of the states. A state is only
-  * used by the thread of its stream, which waits for its last batch without the mutex, so that the other streams go on.
+/** The table, the last batch of each stream that fills it, and then the groups, all under one mutex. The batch of a stream is
+  * resolved when its next batch comes, or when the stream is finished: only then are the rows it kept aside known, and its
+  * columns alive till then. The groups are finalized at the first bucket, and come out in slices, one per bucket, the last ones
+  * empty.
   */
-template <typename Key>
 class GroupBy
 {
 public:
-    GroupBy(Layout layout_, size_t expected_groups, cuda::stream_ref stream_)
+    GroupBy(Layout layout_, size_t expected_groups, size_t num_buckets_, cuda::stream_ref stream_)
         : layout(std::move(layout_))
+        , num_buckets(num_buckets_)
         , stream(stream_)
         , counters(NumCounters * sizeof(unsigned long long), stream)
         , grown(stream)
@@ -575,6 +539,15 @@ public:
 
     ~GroupBy()
     {
+        /// The groups are freed on the stream of the table once the buckets are done with them on theirs.
+        try
+        {
+            for (const cuda::stream_ref bucket_stream : bucket_streams)
+                stream.wait(bucket_stream);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch): a destructor does not throw.
+        {
+        }
         /// Of a stream not finished, as on a cancel: freed on the stream of the table, as the stream may be gone.
         for (auto & [_, state] : streams)
         {
@@ -601,40 +574,54 @@ public:
             batch.states.push_back({.column = columnOf(values[state.column], layout.values[state.column], rows), .op = state.op});
         batch.kept = kept.words;
 
+        const std::lock_guard lock(mutex);
+        if (finalized)
+            throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
         BatchState & state = stateOf(batch_stream);
         resolve(state);
         if (rows == 0)
             return;
-
-        const std::lock_guard lock(mutex);
         state.batch = batch;
         launch(state, rows, nullptr);
     }
 
     void finishStream(cuda::stream_ref batch_stream)
     {
-        BatchState * state = nullptr;
-        {
-            const std::lock_guard lock(mutex);
-            const auto it = streams.find(batch_stream.get());
-            if (it == streams.end())
-                return;
-            state = it->second.get();
-        }
-        resolve(*state);
-
         const std::lock_guard lock(mutex);
+        const auto it = streams.find(batch_stream.get());
+        if (it == streams.end())
+            return;
+        BatchState & state = *it->second;
+        resolve(state);
         /// The stream may go before the table: what it allocated is freed on the stream of the table, after its work.
-        stream.wait(state->done);
-        state->kept_aside.set_stream(stream);
-        state->num_kept_aside.set_stream(stream);
+        stream.wait(state.done);
+        state.kept_aside.set_stream(stream);
+        state.num_kept_aside.set_stream(stream);
     }
 
-    size_t finalize()
+    size_t finalizeBucket(size_t bucket, cuda::stream_ref bucket_stream)
     {
         const std::lock_guard lock(mutex);
-        if (finalized)
-            throwGPUError("the groups of a `GROUP BY` were finalized twice");
+        if (!finalized)
+            finalize();
+        if (bucket_stream != stream)
+        {
+            bucket_stream.wait(stream);
+            bucket_streams.push_back(bucket_stream);
+        }
+        return end(bucket) - begin(bucket);
+    }
+
+    DeviceColumnView key(size_t bucket, size_t index) const { return slice(layout.keys[index], outputs[index], bucket); }
+
+    DeviceColumnView value(size_t bucket, size_t index) const
+    {
+        return slice(layout.aggregates[index].result_type, outputs[layout.keys.size() + index], bucket);
+    }
+
+private:
+    void finalize()
+    {
         for (auto & [_, state] : streams)
         {
             if (state->batch)
@@ -646,22 +633,22 @@ public:
         checkCuda(cudaMemcpyAsync(host_counters, counters.data(), sizeof(host_counters), cudaMemcpyDeviceToHost, stream.get()),
             "Cannot copy the counters of a `GROUP BY`");
         checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the groups of a `GROUP BY`");
-        const auto num_occupied = static_cast<size_t>(host_counters[Inserted]);
-        num_groups = num_occupied + (host_counters[HasEmptyKey] != 0 ? 1 : 0);
+        const bool has_empty_key = host_counters[HasEmptyKey] != 0;
+        num_groups = static_cast<size_t>(host_counters[Inserted]) + (has_empty_key ? 1 : 0);
         finalized = true;
 
         Output output;
         for (const GPUElementType key : layout.keys)
         {
             const auto bytes = static_cast<uint32_t>(sizeOf(key));
-            outputs.push_back(allocate(num_groups * bytes, "allocating the keys of a `GROUP BY`"));
+            outputs.emplace_back(num_groups * bytes, stream);
             output.keys.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = bytes});
         }
         for (size_t r = 0; r < layout.aggregates.size(); ++r)
         {
             const auto bytes = static_cast<uint32_t>(sizeOf(layout.aggregates[r].result_type));
             const uint32_t word = layout.words_of[r];
-            outputs.push_back(allocate(num_groups * bytes, "allocating the results of a `GROUP BY`"));
+            outputs.emplace_back(num_groups * bytes, stream);
             output.results.push_back({
                 .data = static_cast<char *>(outputs.back().data()),
                 .kind = layout.aggregates[r].aggregation,
@@ -673,41 +660,27 @@ public:
 
         if (num_groups != 0)
         {
-            rmm::device_buffer occupied = allocate(num_occupied * sizeof(uint32_t), "allocating the slots of the groups of a `GROUP BY`");
-            guarded("finding the groups of a `GROUP BY`", [&]
-            {
-                thrust::copy_if(
-                    rmm::exec_policy_nosync(stream),
-                    thrust::counting_iterator<uint32_t>(0),
-                    thrust::counting_iterator<uint32_t>(static_cast<uint32_t>(table->capacity)),
-                    table->set.data(),
-                    static_cast<uint32_t *>(occupied.data()),
-                    IsOccupied<Key>{});
-            });
-            finalizeKernel<Key><<<grid(num_groups), threads_per_block, 0, stream.get()>>>(
-                table->set.data(), static_cast<const uint32_t *>(occupied.data()), num_occupied, table->capacity, num_groups,
-                aggregatesOf(*table), layout.words(), output);
+            rmm::device_buffer position(sizeof(unsigned long long), stream);
+            checkCuda(cudaMemsetAsync(position.data(), 0, position.size(), stream.get()), "Cannot clear a counter of a `GROUP BY`");
+            finalizeKernel<<<grid(table->capacity + 1), threads_per_block, 0, stream.get()>>>(
+                table->set.data(), table->capacity, aggregatesOf(*table), layout.words(), has_empty_key, output,
+                static_cast<unsigned long long *>(position.data()));
             checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
         }
         table.reset();
-        return num_groups;
+        num_slices = std::clamp<size_t>(num_groups / min_rows_per_slice, 1, num_buckets);
     }
 
-    DeviceColumnView key(size_t index) const
+    size_t begin(size_t bucket) const { return bucket < num_slices ? num_groups * bucket / num_slices : num_groups; }
+    size_t end(size_t bucket) const { return bucket < num_slices ? num_groups * (bucket + 1) / num_slices : num_groups; }
+
+    DeviceColumnView slice(GPUElementType type, const rmm::device_buffer & column, size_t bucket) const
     {
+        const size_t first = begin(bucket);
         return DeviceFixedColumn{
-            .element_type = layout.keys[index], .data = static_cast<const char *>(outputs[index].data()), .rows = num_groups};
+            .element_type = type, .data = static_cast<const char *>(column.data()) + first * sizeOf(type), .rows = end(bucket) - first};
     }
 
-    DeviceColumnView value(size_t index) const
-    {
-        return DeviceFixedColumn{
-            .element_type = layout.aggregates[index].result_type,
-            .data = static_cast<const char *>(outputs[layout.keys.size() + index].data()),
-            .rows = num_groups};
-    }
-
-private:
     using Set = cuco::static_set<
         Key,
         cuco::extent<size_t>,
@@ -726,24 +699,24 @@ private:
         unsigned long long limit;
     };
 
-    /// Its last batch, whose rows kept aside are added before the stream's next batch, or its end.
     struct BatchState
     {
-        BatchState(cuda::stream_ref batch_stream_, unsigned long long * host_kept_aside_)
+        explicit BatchState(cuda::stream_ref batch_stream_)
             : batch_stream(batch_stream_)
             , num_kept_aside(sizeof(unsigned long long), batch_stream_)
-            , host_kept_aside(host_kept_aside_)
+            , host_kept_aside(allocatePinnedCount())
             , done(batch_stream_)
         {
         }
 
         const cuda::stream_ref batch_stream;
+        /// The last batch, until it is resolved.
         std::optional<Batch> batch;
         /// Of the table its last pass went into: if the table grew since, the rows kept aside go into it as it is.
         size_t generation = 0;
         rmm::device_buffer kept_aside;
         rmm::device_buffer num_kept_aside;
-        unsigned long long * const host_kept_aside;
+        PinnedCount host_kept_aside;
         cuda::event done;
     };
 
@@ -762,60 +735,44 @@ private:
 
     static unsigned long long * aggregatesOf(Table & table) { return static_cast<unsigned long long *>(table.aggregates.data()); }
 
-    rmm::device_buffer allocate(size_t bytes, const char * doing, cuda::stream_ref on) const
-    {
-        return guarded(doing, [&] { return rmm::device_buffer(bytes, on); });
-    }
-
-    rmm::device_buffer allocate(size_t bytes, const char * doing) const { return allocate(bytes, doing, stream); }
-
     std::unique_ptr<Table> makeTable(size_t requested)
     {
-        return guarded("making the hash table of a `GROUP BY`", [&]
-        {
-            Set set(requested, cuco::empty_key<Key>{emptyKey<Key>()}, {}, {}, {}, {}, rmm::mr::polymorphic_allocator<char>{}, stream);
-            const size_t capacity = set.capacity();
-            /// The slots of the groups are found as `uint32_t`.
-            if (capacity >= std::numeric_limits<uint32_t>::max())
-                throwGPUError(("a hash table of " + std::to_string(capacity) + " slots for a `GROUP BY`").c_str());
-            rmm::device_buffer aggregates((capacity + 1) * layout.words() * sizeof(unsigned long long), stream);
-            auto made = std::make_unique<Table>(Table{
-                .set = std::move(set),
-                .capacity = capacity,
-                .aggregates = std::move(aggregates),
-                .limit = static_cast<unsigned long long>(static_cast<double>(capacity) * max_load),
-            });
-            initAggregatesKernel<<<grid((capacity + 1) * layout.words()), threads_per_block, 0, stream.get()>>>(
-                aggregatesOf(*made), capacity + 1, layout.initialAggregates());
-            checkLaunch("Cannot launch the kernel that clears the aggregates of a `GROUP BY`");
-            return made;
+        Set set(requested, cuco::empty_key<Key>{empty_slot}, {}, {}, {}, {}, rmm::mr::polymorphic_allocator<char>{}, stream);
+        const size_t capacity = set.capacity();
+        rmm::device_buffer aggregates((capacity + 1) * layout.words() * sizeof(unsigned long long), stream);
+        auto made = std::make_unique<Table>(Table{
+            .set = std::move(set),
+            .capacity = capacity,
+            .aggregates = std::move(aggregates),
+            .limit = static_cast<unsigned long long>(static_cast<double>(capacity) * max_load),
         });
+        initAggregatesKernel<<<grid((capacity + 1) * layout.words()), threads_per_block, 0, stream.get()>>>(
+            aggregatesOf(*made), capacity + 1, layout.initialAggregates());
+        checkLaunch("Cannot launch the kernel that clears the aggregates of a `GROUP BY`");
+        return made;
     }
 
     BatchState & stateOf(cuda::stream_ref batch_stream)
     {
-        const std::lock_guard lock(mutex);
-        if (finalized)
-            throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
         if (auto it = streams.find(batch_stream.get()); it != streams.end())
             return *it->second;
         /// Into `streams` only once made, since the destructor waits for each state there.
-        auto state = std::make_unique<BatchState>(batch_stream, pinned.allocate());
+        auto state = std::make_unique<BatchState>(batch_stream);
         return *streams.emplace(batch_stream.get(), std::move(state)).first->second;
     }
 
-    /// Of the batch of `state`, all its rows or those of `indices`, under the mutex.
+    /// Of the batch of `state`, all its rows or those of `indices`.
     void launch(BatchState & state, size_t rows, const uint32_t * indices)
     {
         const cuda::stream_ref batch_stream = state.batch_stream;
-        rmm::device_buffer kept_aside = allocate(rows * sizeof(uint32_t), "allocating the rows a `GROUP BY` keeps aside", batch_stream);
+        rmm::device_buffer kept_aside(rows * sizeof(uint32_t), batch_stream);
         checkCuda(
             cudaMemsetAsync(state.num_kept_aside.data(), 0, sizeof(unsigned long long), batch_stream.get()),
             "Cannot clear a counter of a `GROUP BY`");
         batch_stream.wait(grown);
 
         Table & current = *table;
-        addRowsKernel<Key><<<grid(rows), threads_per_block, 0, batch_stream.get()>>>(
+        addRowsKernel<<<grid(rows), threads_per_block, 0, batch_stream.get()>>>(
             current.set.ref(cuco::find, cuco::insert_and_find),
             current.set.data(),
             aggregatesOf(current),
@@ -830,7 +787,8 @@ private:
         checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
         checkCuda(
             cudaMemcpyAsync(
-                state.host_kept_aside, state.num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost, batch_stream.get()),
+                state.host_kept_aside.get(), state.num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
+                batch_stream.get()),
             "Cannot copy the count of the rows a `GROUP BY` keeps aside");
         /// Read by the next pass of the stream, freed after it.
         state.kept_aside = std::move(kept_aside);
@@ -838,7 +796,7 @@ private:
         state.done.record(batch_stream);
     }
 
-    /// Adds the rows the last batch of the stream kept aside, after which its columns may go. Without the mutex.
+    /// Adds the rows the last batch of the stream kept aside, after which its columns may go.
     void resolve(BatchState & state)
     {
         while (state.batch)
@@ -850,8 +808,6 @@ private:
                 state.batch.reset();
                 return;
             }
-
-            const std::lock_guard lock(mutex);
             if (state.generation == generation)
                 grow(rows);
             /// Freed on the stream after the pass that reads it.
@@ -860,7 +816,7 @@ private:
         }
     }
 
-    /// Under the mutex, once every stream's batches so far are in: room for at least `rows` more keys than the limit.
+    /// Once every stream's batches so far are in: room for at least `rows` more keys than the limit.
     void grow(size_t rows)
     {
         for (auto & [_, state] : streams)
@@ -870,7 +826,7 @@ private:
         const auto needed = static_cast<size_t>(static_cast<double>(old.limit + rows) / max_load) + 1;
         auto grown_table = makeTable(std::max(min_growth * old.capacity, needed));
 
-        rehashKernel<Key><<<grid(old.capacity), threads_per_block, 0, stream.get()>>>(
+        rehashKernel<<<grid(old.capacity), threads_per_block, 0, stream.get()>>>(
             grown_table->set.ref(cuco::insert_and_find), grown_table->set.data(), old.set.data(), old.capacity, aggregatesOf(old),
             aggregatesOf(*grown_table), layout.words());
         checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
@@ -896,6 +852,7 @@ private:
     }
 
     const Layout layout;
+    const size_t num_buckets;
     const cuda::stream_ref stream;
     std::mutex mutex;
     rmm::device_buffer counters;
@@ -903,65 +860,20 @@ private:
     size_t generation = 0;
     /// Recorded once the table is made or grown: every batch waits for it.
     cuda::event grown;
-    /// Before `streams`, which point to it.
-    PinnedCounters pinned;
     std::unordered_map<cudaStream_t, std::unique_ptr<BatchState>> streams;
     bool finalized = false;
     size_t num_groups = 0;
+    size_t num_slices = 0;
     std::vector<rmm::device_buffer> outputs;
+    /// The streams of the buckets other than that of the table.
+    std::vector<cuda::stream_ref> bucket_streams;
 };
 
 }
 
-/// The groups, finalized at the first bucket, in slices of them, one per bucket, the last ones empty.
-struct CucoGroupBy::Impl
+struct CucoGroupBy::Impl : cuco_group_by::GroupBy
 {
-    Impl(cuco_group_by::Layout layout, size_t expected_groups, size_t num_buckets_, cuda::stream_ref stream_)
-        : num_buckets(num_buckets_)
-        , stream(stream_)
-        , done(stream_)
-    {
-        if (layout.keyBytes() <= sizeof(uint32_t))
-            group_by = std::make_unique<cuco_group_by::GroupBy<uint32_t>>(std::move(layout), expected_groups, stream);
-        else
-            group_by = std::make_unique<cuco_group_by::GroupBy<uint64_t>>(std::move(layout), expected_groups, stream);
-    }
-
-    /// The groups are freed on the stream of the table once the buckets are done with them on theirs.
-    ~Impl()
-    {
-        for (const cuda::stream_ref bucket_stream : bucket_streams)
-            stream.wait(bucket_stream);
-    }
-
-    template <typename F>
-    decltype(auto) visit(F && f) const
-    {
-        return std::visit([&](const auto & group_by_of) -> decltype(auto) { return f(*group_by_of); }, group_by);
-    }
-
-    size_t begin(size_t bucket) const { return bucket < num_slices ? num_groups * bucket / num_slices : num_groups; }
-    size_t end(size_t bucket) const { return bucket < num_slices ? num_groups * (bucket + 1) / num_slices : num_groups; }
-
-    DeviceColumnView slice(const DeviceColumnView & column, size_t bucket) const
-    {
-        const size_t first = begin(bucket);
-        return DeviceFixedColumn{
-            .element_type = column.fixed.element_type,
-            .data = column.fixed.data + first * sizeOf(column.fixed.element_type),
-            .rows = end(bucket) - first};
-    }
-
-    std::variant<std::unique_ptr<cuco_group_by::GroupBy<uint32_t>>, std::unique_ptr<cuco_group_by::GroupBy<uint64_t>>> group_by;
-    const size_t num_buckets;
-    const cuda::stream_ref stream;
-    std::once_flag finalized;
-    size_t num_groups = 0;
-    size_t num_slices = 0;
-    /// Recorded once the groups are finalized.
-    cuda::event done;
-    std::mutex mutex;
-    std::vector<cuda::stream_ref> bucket_streams;
+    using GroupBy::GroupBy;
 };
 
 bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
@@ -1010,6 +922,8 @@ bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType>
     return cuco_group_by::layoutOf(keys, values, aggregates).states.size() <= max_states;
 }
 
+/// Each of the calls below is `guarded`: CCCL, cuco and rmm throw exceptions of libstdc++.
+
 CucoGroupBy::CucoGroupBy(
     GPUSpan<GPUElementType> keys,
     GPUSpan<GPUElementType> values,
@@ -1024,46 +938,43 @@ CucoGroupBy::CucoGroupBy(
         throwGPUError("a `GROUP BY` in a hash table on the device's default stream, which every other stream waits for");
     if (num_buckets == 0)
         throwGPUError("a `GROUP BY` in a hash table of no buckets");
-    impl = std::make_unique<Impl>(cuco_group_by::layoutOf(keys, values, aggregates), expected_groups, num_buckets, stream);
+    impl = guarded("making a `GROUP BY` in a hash table", [&]
+    {
+        return std::make_unique<Impl>(cuco_group_by::layoutOf(keys, values, aggregates), expected_groups, num_buckets, stream);
+    });
 }
 
 CucoGroupBy::~CucoGroupBy() = default;
 
 void CucoGroupBy::addBatch(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
 {
-    impl->visit([&](auto & group_by) { group_by.addBatch(keys, values, kept, stream); });
+    guarded("adding a batch to a `GROUP BY` in a hash table", [&]
+    {
+        impl->addBatch(keys, values, kept, stream);
+    });
 }
 
 void CucoGroupBy::finishStream(cuda::stream_ref stream)
 {
-    impl->visit([&](auto & group_by) { group_by.finishStream(stream); });
+    guarded("finishing a stream of a `GROUP BY` in a hash table", [&]
+    {
+        impl->finishStream(stream);
+    });
 }
 
 size_t CucoGroupBy::finalizeBucket(size_t bucket, cuda::stream_ref stream)
 {
-    std::call_once(impl->finalized, [&]
-    {
-        impl->num_groups = impl->visit([](auto & group_by) { return group_by.finalize(); });
-        impl->num_slices = std::clamp<size_t>(impl->num_groups / min_rows_per_slice, 1, impl->num_buckets);
-        impl->done.record(impl->stream);
-    });
-    stream.wait(impl->done);
-    if (stream != impl->stream)
-    {
-        const std::lock_guard lock(impl->mutex);
-        impl->bucket_streams.push_back(stream);
-    }
-    return impl->end(bucket) - impl->begin(bucket);
+    return guarded("finalizing a `GROUP BY` in a hash table", [&] { return impl->finalizeBucket(bucket, stream); });
 }
 
 DeviceColumnView CucoGroupBy::key(size_t bucket, size_t index) const
 {
-    return impl->slice(impl->visit([&](const auto & group_by) { return group_by.key(index); }), bucket);
+    return impl->key(bucket, index);
 }
 
 DeviceColumnView CucoGroupBy::value(size_t bucket, size_t index) const
 {
-    return impl->slice(impl->visit([&](const auto & group_by) { return group_by.value(index); }), bucket);
+    return impl->value(bucket, index);
 }
 
 }
