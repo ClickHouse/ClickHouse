@@ -735,6 +735,32 @@ TEST(KafkaClientTopicProducer, RecordsDoNotDependOnTheBrokersTellingThePartition
     EXPECT_EQ(acks[0].base_offset, 101);
 }
 
+TEST(KafkaClientTopicProducer, ABrokerThatDoesNotTellThePartitionsAgainIsWaitedForAsForAConnection)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2, 1)},
+            {apiVersionsFrame(), metadataFrame(2, 1), produceAckFrame(3, 0, 100)},
+            /// The broker that is asked about the partitions again takes the connection and is silent.
+            {},
+        },
+        configWithoutMetadataCache());
+
+    TopicProducer producer(rig.cluster, "t", {});
+    producer.send({recordForTheThirdPartition()}, short_timeout);
+
+    /// The record was on the wire before the broker was asked: APIVersions, Metadata and Produce.
+    EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 3u);
+    /// The request is not what the record waits for, so it is not given the time of a request (30 seconds).
+    ASSERT_EQ(rig.transports[2]->waits.size(), 1u);
+    EXPECT_GT(rig.transports[2]->waits[0], std::chrono::milliseconds::zero());
+    EXPECT_LE(rig.transports[2]->waits[0], Rig::makeConfig().connect_timeout);
+
+    const auto acks = producer.flush(long_timeout);
+    ASSERT_EQ(acks.size(), 1u);
+    EXPECT_EQ(acks[0].base_offset, 100);
+}
+
 TEST(KafkaClientTopicProducer, AnExcludedTopicIsRefused)
 {
     auto config = Rig::makeConfig();

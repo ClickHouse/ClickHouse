@@ -115,16 +115,21 @@ struct TopicProducer::Impl
     /// A topic can get more partitions while its producer lives, and the new ones have to get their part
     /// of the records. So the brokers are asked about the partitions again when their answer is older than
     /// `metadata_max_age` (`topic.metadata.refresh.interval.ms` and `metadata.max.age.ms` of librdkafka).
-    /// The records do not wait for the answer longer than for one request: while the brokers do not
-    /// give it, the records go to the partitions that are known, and the brokers are asked once more
-    /// after the same time.
-    void refreshPartitionCount(Clock::time_point now)
+    /// The records do not depend on the answer: while the brokers do not give it, the records go to the
+    /// partitions that are known, and the brokers are asked once more after the same time.
+    void refreshPartitionCount()
     {
+        /// Nothing has been sent yet: the first records find out the partitions themselves.
+        if (partition_count == 0)
+            return;
+        const auto now = Clock::now();
         if (now - partition_count_checked_at < cluster.getConfig().metadata_max_age)
             return;
         partition_count_checked_at = now;
 
-        auto timeout = cluster.getConfig().request_timeout;
+        /// The request is not what the records wait for, so it gets the time of one connection, not more:
+        /// a broker that does not answer in that time is not going to tell anything now.
+        auto timeout = std::min(cluster.getConfig().connect_timeout, cluster.getConfig().request_timeout);
         if (options.delivery_timeout)
             timeout = std::min(timeout, *options.delivery_timeout);
 
@@ -135,8 +140,8 @@ struct TopicProducer::Impl
         }
         catch (const Exception & e)
         {
-            /// An error that another attempt cannot fix (and a cancelled query) is not about the new
-            /// partitions only.
+            /// An error that another attempt cannot fix is not about the new partitions only,
+            /// and a cancelled query is not an error of the request.
             if (e.getKind() != ErrorKind::Timeout && !e.isRetriable())
                 throw;
             LOG_DEBUG(
@@ -423,13 +428,18 @@ struct TopicProducer::Impl
             unrouted.insert(unrouted.end(), std::make_move_iterator(records.begin()), std::make_move_iterator(records.end()));
         }
         else
-        {
-            /// The only error that it throws is the final one for the records of the topic.
-            refreshPartitionCount(accepted_at);
             route(std::move(records), accepted_at);
-        }
 
+        pump(deadline);
+    }
+
+    /// Puts the records that the producer has taken on the wire.
+    void pump(const Deadline & deadline)
+    {
         run(deadline, /* until_acknowledged = */ false);
+        /// It is the moment for a request that the records do not need: nothing waits to be sent,
+        /// so the request does not take the time of the delivery from a record that has not had an attempt.
+        refreshPartitionCount();
     }
 
     std::vector<Ack> poll()
@@ -486,7 +496,7 @@ void TopicProducer::send(std::vector<Record> records, std::chrono::milliseconds 
 
 void TopicProducer::pump(std::chrono::milliseconds timeout)
 {
-    impl->run(Deadline::after(timeout), /* until_acknowledged = */ false);
+    impl->pump(Deadline::after(timeout));
 }
 
 std::vector<TopicProducer::Ack> TopicProducer::poll()
