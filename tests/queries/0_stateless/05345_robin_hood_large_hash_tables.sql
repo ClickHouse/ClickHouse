@@ -64,3 +64,21 @@ SELECT
         AND type = 'QueryFinish' AND log_comment = '05345_join_no_robin_hood')
     > 1.2 * (SELECT max(memory_usage) FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase()
         AND type = 'QueryFinish' AND log_comment = '05345_join_robin_hood');
+
+SELECT 'JOIN with a spill threshold, with and without the Robin Hood mode';
+-- A join with a spill threshold sizes its buckets for the keys in a round, so the Robin Hood mode halves them there too.
+SET max_bytes_before_external_join = 100000000000, max_bytes_ratio_before_external_join = 0;
+SELECT count(), sum(r) FROM numbers(1000000) AS l
+INNER JOIN (SELECT number * 2 AS k, number AS r FROM numbers(9000000)) AS rt ON l.number = rt.k
+SETTINGS enable_robin_hood_hash_for_joins = 1, log_comment = '05345_spilling_join_robin_hood';
+SELECT count(), sum(r) FROM numbers(1000000) AS l
+INNER JOIN (SELECT number * 2 AS k, number AS r FROM numbers(9000000)) AS rt ON l.number = rt.k
+SETTINGS enable_robin_hood_hash_for_joins = 0, log_comment = '05345_spilling_join_no_robin_hood';
+SYSTEM FLUSH LOGS query_log;
+SELECT
+    (SELECT max(memory_usage) FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase()
+        AND type = 'QueryFinish' AND log_comment = '05345_spilling_join_no_robin_hood')
+    > 1.2 * (SELECT max(memory_usage) FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase()
+        AND type = 'QueryFinish' AND log_comment = '05345_spilling_join_robin_hood'),
+    (SELECT min(ProfileEvents['HashJoinRounds']) FROM system.query_log WHERE event_date >= yesterday()
+        AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '05345_spilling_join_%') > 0;

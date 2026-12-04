@@ -1027,7 +1027,8 @@ private:
     {
         /// The cells of each bucket; zero for a map that has all its cells.
         size_t bucket_cells = 0;
-        /// Whether the buckets take the Robin Hood mode to fit in a smaller budget, see `smallerPlan`.
+        /// Whether the buckets take the Robin Hood mode: for their size with `enable_robin_hood_hash_for_joins`, or to fit in a
+        /// smaller budget, see `smallerPlan`.
         bool robin_hood = false;
         /// Increase in hash table buffer bytes over the current buffers.
         size_t table_bytes_increase = 0;

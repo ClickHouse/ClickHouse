@@ -319,9 +319,13 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
         const double bucket_keys = std::max(
             bucket_share + (buckets > 1 ? 4 * std::sqrt(bucket_share) : 0), static_cast<double>(BuildSlots::min_keys_per_bucket));
         plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / round_target_fill)));
-        if (const size_t robin_hood_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / robin_hood_round_target_fill)));
-            table.robinHoodBucket(robin_hood_cells))
-            plan.bucket_cells = robin_hood_cells;
+        /// As `HashTableGrowerWithPrecalculationAndRobinHood::set` decides: by the size in the plain mode, so the Robin Hood size
+        /// can be below `robin_hood_min_buffer_size`.
+        if (table.robinHoodBucket(plan.bucket_cells))
+        {
+            plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / robin_hood_round_target_fill)));
+            plan.robin_hood = true;
+        }
         /// A bucket grows once it is half full, by 4 times while it is small: then it has fewer than 8 cells per key.
         if (grown)
             plan.bucket_cells = std::max(plan.bucket_cells, 2 * std::bit_ceil(static_cast<size_t>(std::ceil(2 * bucket_keys))));
@@ -1157,7 +1161,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     else if (plan.bucket_cells)
     {
         data->tables.front()->setRoundSize(plan.bucket_cells, plan.robin_hood, /*may_grow=*/!checked);
-        if (plan.robin_hood)
+        if (plan.robin_hood && table.robinHoodOnMemoryPressure())
             ProfileEvents::increment(ProfileEvents::JoinRobinHoodSwitchesOnMemoryPressure, buckets);
     }
 

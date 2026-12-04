@@ -16,3 +16,7 @@ JOIN with and without the Robin Hood mode
 500000	124999750000
 500000	124999750000
 1
+JOIN with a spill threshold, with and without the Robin Hood mode
+500000	124999750000
+500000	124999750000
+1	1
