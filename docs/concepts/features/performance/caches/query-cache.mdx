@@ -292,24 +292,39 @@ which its user was allowed to read when the query was executed. It is the result
 include any data written afterwards. Only the same query is served from the query cache: every other query, and the same query without
 the query cache, is checked against the current access rights.
 
-The following changes take effect immediately:
+The following changes take effect immediately, including in the sessions which are already open:
 
 - The set of current roles of the user changes, e.g. a role is revoked from the user or the user runs
   [SET ROLE](/reference/statements/set-role). Entries written with a different set of current roles are not served (they are served
   again if the user later runs the query with the original set of current roles).
 - The user is dropped. Entries are bound to the internal identifier of the user, so a new user with the same name cannot read them.
-- The user can no longer authenticate, or a [constraint](/concepts/features/configuration/settings/constraints-on-settings) forbids the
-  user to enable setting `use_query_cache`.
+
+In contrast, restrictions of authentication (e.g. a changed password or a changed list of allowed hosts) and
+[constraints on settings](/concepts/features/configuration/settings/constraints-on-settings) (e.g. a constraint which forbids the user
+to enable setting `use_query_cache`) only apply to the sessions which start after the change. An established connection of the native
+protocol is not authenticated again, and a session which is already open keeps the settings and the constraints it started with, so
+they can still receive cached results.
 
 If only a subquery of a query is served from the query cache (see [Subquery caching](#subquery-caching)), the rest of the query is
 analyzed and executed with the current access rights. Such a query fails if the user has lost all access to a table of the cached
 subquery, but column-level privileges and row policies are not applied again to the cached result of the subquery.
 
-If changes of access rights must take effect without a delay, there are the following options:
+To remove the cached results after changing access rights, run `SYSTEM CLEAR QUERY CACHE` (this requires privilege
+`SYSTEM DROP QUERY CACHE`). Note the following:
 
-- Run `SYSTEM CLEAR QUERY CACHE` after changing access rights (this requires privilege `SYSTEM DROP QUERY CACHE`). The statement
-  removes the entries of the [query cache on disk](#query-cache-on-disk) only from the filesystem cache selected by setting
-  `query_cache_on_disk_cache_name` of the session which runs the statement.
+- The statement removes the entries which exist at that moment. A query which was already running when the access rights changed
+  passed the access check when it started, and it can still store its result in the query cache after the statement. Therefore run
+  the statement when the queries of the user which started before the change have finished, or stop these queries with
+  [KILL QUERY](/reference/statements/kill#kill-query) with modifier `SYNC` first (the result of a cancelled query is not stored in the
+  query cache).
+- The statement removes the entries of the [query cache on disk](#query-cache-on-disk) only from the filesystem cache selected by
+  setting `query_cache_on_disk_cache_name` of the session which runs the statement.
+- Every server has its own query cache. In a cluster, run the statement on every server, e.g. with clause `ON CLUSTER`.
+
+The time during which a user can receive cached results after a change of access rights can also be limited in advance, with
+constraints on settings. Such a constraint has to be in place before the access rights change, because it only applies to the sessions
+which start after it was assigned (see above).
+
 - Limit the lifetime of cache entries. The default lifetime is 60 seconds, but a user can specify any other value of setting
   `query_cache_ttl` with a query, unless a constraint limits it:
 
@@ -332,7 +347,7 @@ An entry written with setting `query_cache_share_between_users = true` is served
 cache enabled. The access rights of these users are not checked at all: the entry is also served to users who never had access to the
 tables of the query. Enable this setting only for queries whose results every user of the server is allowed to see. To prevent a user
 from sharing query results, forbid changing the setting with a constraint, e.g. `query_cache_share_between_users = false CONST` in a
-settings profile.
+settings profile. Like every constraint, it applies to the sessions which start after it was assigned.
 
 ## Query cache on disk {#query-cache-on-disk}
 
