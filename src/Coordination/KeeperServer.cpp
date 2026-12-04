@@ -1680,7 +1680,7 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
             if (code == nuraft::cmd_result_code::CONFIG_CHANGING || code == nuraft::cmd_result_code::SERVER_IS_JOINING
                 || code == nuraft::cmd_result_code::SERVER_IS_LEAVING)
             {
-                /// Another membership change is pending, maybe this one: wait without using up a try
+                /// Another membership change is pending, possibly this one
                 const auto wait_time = cap_to_time_limit(
                     std::min<std::chrono::milliseconds>(sleep_time * (pending_waits + 1), max_pending_wait_time));
                 ++pending_waits;
