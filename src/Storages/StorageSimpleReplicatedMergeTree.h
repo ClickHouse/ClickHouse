@@ -93,6 +93,11 @@ namespace DB
   *                                    its first block number. The transaction updates the node with a check of its version.
   *                                    If the connection with Keeper is lost during the transaction, the replica finds out from the record
   *                                    whether the transaction was committed, see `commitWithBlockNumbers`.
+  *  {table_path}/replicas/{replica}/delay_start_time
+  *                                  - the time since which the replica does not have the rows of some part of the common set,
+  *                                    0 if it has the rows of all parts. The replica writes it when its delay reaches
+  *                                    the `min_relative_delay_to_measure` setting, and the other replicas compare their delays with it,
+  *                                    see `getReplicaDelays`. The node does not exist if the replica has never reported a delay.
   *
   * A replica assigns merges by its state in memory, which can be obsolete. Why it cannot break the common set of parts:
   * - a part gets into the set of common parts in memory only when its partition is listed from Keeper (the listing is a consistent
@@ -251,7 +256,10 @@ public:
     /// If the replica cannot synchronize with Keeper (there is no session, or the last synchronization has failed),
     /// it does not know what it has to obtain, and the delay is not less than the time since its last successful synchronization.
     time_t getAbsoluteDelay() const;
-    /// The replicas do not publish their delays, so the delay relative to the other replicas is not known: it is reported as zero.
+    /// The relative delay is how much the delay of this replica is greater than the least delay of the other active replicas,
+    /// as in `ReplicatedMergeTree`. It is calculated only if the absolute delay is not less than `min_relative_delay_to_measure`.
+    /// A replica knows only its own delay, so the replicas report their delays in Keeper, see `reportDelayStartTime`.
+    /// Throws if the replica has no session with Keeper.
     void getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay) const;
 
     /// The parts are checked against their checksums. A broken part is only reported: it is not removed and not fetched again.
@@ -470,6 +478,9 @@ private:
 
     /// Allows only one synchronization with Keeper at a time: it is done by the task and by queries.
     std::mutex sync_mutex;
+    /// The value of the `replicas/{replica}/delay_start_time` node, which is written only by this replica.
+    /// It is not known until the first synchronization. Protected by `sync_mutex`.
+    std::optional<time_t> reported_delay_start_time;
 
     /// Allows only one allocation of a block number from this replica at a time.
     /// The allocation is a compare-and-swap of the `block_number` node, so concurrent ones would only conflict with each other.
@@ -592,6 +603,13 @@ private:
     /// Compare the common set of parts with the local set of parts:
     /// find the parts that the replica has to obtain and remove the parts that were removed from the table.
     void reconcileParts(const zkutil::ZooKeeperPtr & zookeeper);
+    /// The time since which the replica does not have the rows of some part of the common set, 0 if it has the rows of all parts.
+    /// Requires `state_mutex`.
+    time_t getDelayStartTime() const;
+    /// Write that time to Keeper for the other replicas if it has changed, see `getReplicaDelays`.
+    /// A delay that is less than `min_relative_delay_to_measure` is reported as no delay: usually a replica obtains
+    /// a new part of the common set at once, and it does not write anything to Keeper for that. Requires `sync_mutex`.
+    void reportDelayStartTime(const zkutil::ZooKeeperPtr & zookeeper);
     /// Check the local parts after the start of the table.
     void checkPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper);
 

@@ -1,4 +1,6 @@
 SUPPORT_IS_DISABLED
 tables without the setting	0
+SUPPORT_IS_DISABLED
+tables with the replacement of the engines only	0
 tables with the setting	1	1
 tables that are attached again	1

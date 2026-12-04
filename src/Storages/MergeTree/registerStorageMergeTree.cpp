@@ -57,7 +57,6 @@ namespace Setting
     extern const SettingsBool allow_deprecated_syntax_for_merge_tree;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool enable_simple_replicated_merge_tree;
-    extern const SettingsBool replace_replicated_merge_tree_with_simple_replicated_merge_tree;
     extern const SettingsBool enable_unique_key;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -492,9 +491,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// Fresh definitions only, as for the other experimental features: a table that already exists is loaded without the setting.
     /// A refresh of a materialized view creates the target table again from its stored definition,
     /// and it does not run with the settings of the session that created the view.
+    /// A `CREATE` query that has replaced the engine of the table by the `replace_replicated_merge_tree_with_simple_replicated_merge_tree`
+    /// setting has enabled the setting for itself, see `InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery`.
     if (simple_replicated && isFreshDefinition(args.mode) && !isCreatedAgainByRefresh(args.getLocalContext())
-        && !local_settings[Setting::enable_simple_replicated_merge_tree]
-        && !local_settings[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
+        && !local_settings[Setting::enable_simple_replicated_merge_tree])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The table engine {} is experimental. Set `enable_simple_replicated_merge_tree` setting to enable it", args.engine_name);
 
@@ -4962,7 +4962,7 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 | `parts/{partition_id}/{part_name}` | The common set of data parts. The value tells how the part appeared, its checksums and the replicas that have it. |
 | `blocks/{block_id}` | The identifiers of the recently inserted blocks for deduplication. |
 | `mutations/{version}` | The mutations. The mutation of an `ALTER` of the structure also has the metadata that the `ALTER` has replaced. |
-| `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied, and the record of its last transaction that has allocated block numbers. |
+| `replicas/{replica}` | The address of the replica, the flag that it is active, the version of the metadata and the last mutation that it has applied, the record of its last transaction that has allocated block numbers, and the time since which the replica is behind (if it has reported a delay). |
 
 ## Supported features {#supported-features}
 
@@ -4983,6 +4983,9 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
   The delay of a replica is the time since it has learned about the oldest part whose rows it does not have.
   A replica that cannot synchronize with ClickHouse Keeper (it has no session, or its last synchronization has failed) does not know what it is missing,
   so its delay is not less than the time since its last successful synchronization, and it grows until the replica synchronizes again.
+  The relative delay, which the `/replicas_status` handler compares with `min_relative_delay_to_close`, is how much the delay of the replica
+  is greater than the least delay of the other active replicas. For that, a replica whose delay has reached `min_relative_delay_to_measure`
+  reports in ClickHouse Keeper the time since which it is behind, and a replica that has not reported a delay is considered up to date.
 - All merging modes of the `MergeTree` family: `SimpleReplicatedReplacingMergeTree`, `SimpleReplicatedSummingMergeTree`, etc.
 
 ## Shared storage {#shared-storage}
@@ -5066,7 +5069,9 @@ from ClickHouse Keeper when the new replica is created, so an `INSERT` with `ins
 ## Testing {#testing}
 
 With the `replace_replicated_merge_tree_with_simple_replicated_merge_tree` setting, a `CREATE` query creates the tables of the `Replicated*MergeTree` family
-with the corresponding `SimpleReplicated*MergeTree` table engine. It allows running the tests of `ReplicatedMergeTree` on the tables with this engine:
+with the corresponding `SimpleReplicated*MergeTree` table engine. Such a table is created without `enable_simple_replicated_merge_tree`,
+while a query that names a `SimpleReplicated*MergeTree` table engine itself still requires it.
+The setting allows running the tests of `ReplicatedMergeTree` on the tables with this engine:
 `clickhouse-test --simple-replicated-merge-tree` runs the tests that mention these engines against a server that has the setting in its profile,
 and skips the tests with the `no-simple-replicated-merge-tree` tag, which depend on what is listed in the limitations above
 or on the internals of `ReplicatedMergeTree`, such as its nodes in ClickHouse Keeper.

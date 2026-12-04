@@ -40,6 +40,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/StorageSimpleReplicatedMergeTree.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedMergeTree.h>
 #endif
@@ -545,18 +546,18 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
                     }
                 }
 
-                if (StorageReplicatedMergeTree * table_replicated_merge_tree = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                /// The tables of the `SimpleReplicatedMergeTree` family have no replication queue:
+                /// the parts that the replica has to obtain are reported in its place, see `StorageSimpleReplicatedMergeTree::getStatus`.
+                auto collect_replica_metrics = [&](auto & replicated_table, bool is_table_readonly)
                 {
-                    StorageReplicatedMergeTree::ReplicatedStatus status;
-                    table_replicated_merge_tree->getStatus(status, false);
+                    ReplicatedTableStatus status;
+                    replicated_table.getStatus(status, false);
 
                     calculateMaxAndSum(max_queue_size, sum_queue_size, status.queue.queue_size);
                     calculateMaxAndSum(max_inserts_in_queue, sum_inserts_in_queue, status.queue.inserts_in_queue);
                     calculateMaxAndSum(max_merges_in_queue, sum_merges_in_queue, status.queue.merges_in_queue);
 
-                    /// `status.is_readonly` is only the transient flag, while `getReplicaDelays`
-                    /// also rejects static storage; `isTableReadOnly()` covers both states.
-                    if (!table_replicated_merge_tree->isTableReadOnly())
+                    if (!is_table_readonly)
                     {
                         try
                         {
@@ -567,7 +568,7 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
                                 /// call, which then throws before doing any work. That race is not
                                 /// an error of this server, so it must not reach `system.errors`.
                                 Exception::SuppressErrorCodesScope suppress_error_codes;
-                                table_replicated_merge_tree->getReplicaDelays(absolute_delay, relative_delay);
+                                replicated_table.getReplicaDelays(absolute_delay, relative_delay);
                             }
 
                             calculateMax(max_absolute_delay, absolute_delay);
@@ -593,7 +594,16 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
                                 "Cannot get replica delay for table: " + backQuoteIfNeed(db.first) + "." + backQuoteIfNeed(iterator->name()));
                         }
                     }
-                }
+                };
+
+                /// `status.is_readonly` is only the transient flag, while `getReplicaDelays`
+                /// also rejects static storage; `isTableReadOnly()` covers both states.
+                /// A replica of `SimpleReplicatedMergeTree` on read-only disks follows the common set of parts,
+                /// so its delay is collected as well: only the lack of a session with Keeper makes it read-only here.
+                if (auto * table_replicated_merge_tree = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                    collect_replica_metrics(*table_replicated_merge_tree, table_replicated_merge_tree->isTableReadOnly());
+                else if (auto * table_simple_replicated_merge_tree = castStorage<StorageSimpleReplicatedMergeTree>(table, DeferredTable::Skip).get())
+                    collect_replica_metrics(*table_simple_replicated_merge_tree, table_simple_replicated_merge_tree->isReadonly());
             }
         }
 

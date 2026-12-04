@@ -11501,6 +11501,8 @@ The tables that already exist do not need the setting: they are loaded at the st
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(
 Create the tables of the `Replicated*MergeTree` family of table engines with the corresponding experimental `SimpleReplicated*MergeTree` table engine: `ReplicatedMergeTree` is replaced with `SimpleReplicatedMergeTree`, `ReplicatedReplacingMergeTree` is replaced with `SimpleReplicatedReplacingMergeTree`, and so on. The arguments of the table engine remain the same. The setting affects only `CREATE` queries, the existing tables are not changed. The engines of the inner tables of `TimeSeries` tables are not replaced.
 
+A table whose engine is replaced by the setting is created without the `enable_simple_replicated_merge_tree` setting. A query that names a `SimpleReplicated*MergeTree` table engine itself (`CREATE`, `RESTORE`, or `ATTACH` with a full definition of the table) still requires `enable_simple_replicated_merge_tree`.
+
 It is intended for testing the `SimpleReplicatedMergeTree` family of table engines with the tests of `ReplicatedMergeTree`.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to create `ReplicatedMergeTree` tables with the experimental `SimpleReplicatedMergeTree` table engines, for testing."}) \

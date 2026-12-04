@@ -23,6 +23,12 @@ $CLIENT -q "DROP TABLE IF EXISTS t SYNC"
 $CLIENT --enable_simple_replicated_merge_tree 0 -q "$QUERY" 2>&1 | grep -m 1 -o -F 'SUPPORT_IS_DISABLED'
 $CLIENT -q "SELECT 'tables without the setting', count() FROM system.tables WHERE database = currentDatabase() AND name = 't'"
 
+# The setting that replaces the engines of the `Replicated*MergeTree` tables allows the experimental engines
+# only for the tables whose engine it has replaced, and this query names the engine itself.
+$CLICKHOUSE_CLIENT --server_logs_file=/dev/null --enable_simple_replicated_merge_tree 0 --replace_replicated_merge_tree_with_simple_replicated_merge_tree 1 \
+    -q "$QUERY" 2>&1 | grep -m 1 -o -F 'SUPPORT_IS_DISABLED'
+$CLIENT -q "SELECT 'tables with the replacement of the engines only', count() FROM system.tables WHERE database = currentDatabase() AND name = 't'"
+
 $CLIENT --enable_simple_replicated_merge_tree 1 -q "$QUERY"
 # The usual tests of `ReplicatedMergeTree` can be run with this engine, and `SimpleReplicated` is replaced with `Replicated` in their output,
 # so the test does not print the name of the engine as is.

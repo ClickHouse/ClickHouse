@@ -232,17 +232,21 @@ namespace
 {
 
 /// The table engines of the `Replicated*MergeTree` family are replaced with the corresponding `SimpleReplicated*MergeTree` table engines.
-/// They have the same arguments.
-void replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & create)
+/// They have the same arguments. Returns whether an engine was replaced.
+bool replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & create)
 {
-    auto replace = [](ASTStorage * storage)
+    bool is_replaced = false;
+    auto replace = [&](ASTStorage * storage)
     {
         if (!storage || !storage->engine)
             return;
 
         String & engine_name = storage->engine->name;
         if (engine_name.starts_with("Replicated") && engine_name.ends_with("MergeTree"))
+        {
             engine_name = "Simple" + engine_name;
+            is_replaced = true;
+        }
     };
 
     replace(create.storage);
@@ -253,6 +257,8 @@ void replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(ASTCreateQuery & cr
     if (create.targets && !create.is_time_series_table)
         for (const auto & target : create.targets->targets)
             replace(target.inner_engine ? target.inner_engine->as<ASTStorage>() : nullptr);
+
+    return is_replaced;
 }
 
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
@@ -1220,7 +1226,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// so the engine of the target table is not replaced by it either.
     if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !getContext()->getParentTable()
         && getContext()->getSettingsRef()[Setting::replace_replicated_merge_tree_with_simple_replicated_merge_tree])
-        replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create);
+    {
+        /// The setting allows the experimental engines only for the tables whose engine it has replaced:
+        /// the rest of this query, including the queries that create the inner tables, runs with the experimental engines enabled.
+        /// A query that names such an engine itself needs `enable_simple_replicated_merge_tree`, see `registerStorageMergeTree`.
+        if (replaceReplicatedMergeTreeWithSimpleReplicatedMergeTree(create))
+            getContext()->setSetting("enable_simple_replicated_merge_tree", true);
+    }
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which

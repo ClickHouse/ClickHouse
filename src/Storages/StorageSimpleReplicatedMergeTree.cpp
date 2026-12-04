@@ -80,6 +80,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_replicated_merges_in_queue;
     extern const MergeTreeSettingsUInt64 max_replicated_mutations_in_queue;
     extern const MergeTreeSettingsUInt64 max_replicated_sends_network_bandwidth;
+    extern const MergeTreeSettingsUInt64 min_relative_delay_to_measure;
     extern const MergeTreeSettingsSeconds refresh_parts_interval;
     extern const MergeTreeSettingsBool replicated_can_become_leader;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
@@ -1279,6 +1280,7 @@ void StorageSimpleReplicatedMergeTree::syncWithKeeper(const zkutil::ZooKeeperPtr
     reconcileParts(zookeeper);
     registerReplicaForObtainedParts(zookeeper);
     updateMutationsState(zookeeper);
+    reportDelayStartTime(zookeeper);
 
     bool has_work = false;
     {
@@ -3467,15 +3469,7 @@ time_t StorageSimpleReplicatedMergeTree::getAbsoluteDelay() const
     bool last_sync_has_failed = false;
     {
         std::lock_guard lock(state_mutex);
-        for (const auto & [part_name, missing_part] : missing_parts)
-        {
-            if (missing_part.has_source_parts)
-                continue;
-
-            if (!oldest_time || missing_part.first_seen_time < oldest_time)
-                oldest_time = missing_part.first_seen_time;
-        }
-
+        oldest_time = getDelayStartTime();
         last_successful_sync_time = last_sync_time;
         last_sync_has_failed = !last_sync_exception.empty();
     }
@@ -3508,10 +3502,118 @@ time_t StorageSimpleReplicatedMergeTree::getAbsoluteDelay() const
     return now > oldest_time ? now - oldest_time : 0;
 }
 
+time_t StorageSimpleReplicatedMergeTree::getDelayStartTime() const
+{
+    time_t oldest_time = 0;
+    for (const auto & [part_name, missing_part] : missing_parts)
+    {
+        if (missing_part.has_source_parts)
+            continue;
+
+        if (!oldest_time || missing_part.first_seen_time < oldest_time)
+            oldest_time = missing_part.first_seen_time;
+    }
+
+    return oldest_time;
+}
+
+void StorageSimpleReplicatedMergeTree::reportDelayStartTime(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    time_t delay_start_time = 0;
+    {
+        std::lock_guard lock(state_mutex);
+        delay_start_time = getDelayStartTime();
+    }
+
+    const time_t now = time(nullptr);
+    const time_t min_delay_to_report = static_cast<time_t>((*getSettings())[MergeTreeSetting::min_relative_delay_to_measure]);
+    if (delay_start_time && (now < delay_start_time || now - delay_start_time < min_delay_to_report))
+        delay_start_time = 0;
+
+    const String path = fs::path(replica_path) / "delay_start_time";
+
+    /// The replica could report a delay before the server was restarted.
+    if (!reported_delay_start_time)
+    {
+        String value;
+        reported_delay_start_time = zookeeper->tryGet(path, value) && !value.empty() ? static_cast<time_t>(parse<Int64>(value)) : 0;
+    }
+
+    if (*reported_delay_start_time == delay_start_time)
+        return;
+
+    zookeeper->createOrUpdate(path, toString(delay_start_time), zkutil::CreateMode::Persistent);
+    reported_delay_start_time = delay_start_time;
+}
+
 void StorageSimpleReplicatedMergeTree::getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay) const
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::getReplicaDelays");
+    assertNotReadonly();
+
     out_absolute_delay = getAbsoluteDelay();
     out_relative_delay = 0;
+
+    if (out_absolute_delay < static_cast<time_t>((*getSettings())[MergeTreeSetting::min_relative_delay_to_measure]))
+        return;
+
+    auto zookeeper = getZooKeeper();
+    const String replicas_path = fs::path(zookeeper_path) / "replicas";
+
+    /// The table can be dropped at this moment: its nodes are removed after the replica has become read-only.
+    Strings replicas;
+    auto code = zookeeper->tryGetChildren(replicas_path, replicas);
+    if (code == Coordination::Error::ZNONODE)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is removed from Keeper (replica path: {})", replica_path);
+    if (code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(code, replicas_path);
+
+    std::vector<String> is_active_paths;
+    std::vector<String> delay_start_time_paths;
+    for (const auto & replica : replicas)
+    {
+        if (replica == replica_name)
+            continue;
+
+        is_active_paths.push_back(fs::path(replicas_path) / replica / "is_active");
+        delay_start_time_paths.push_back(fs::path(replicas_path) / replica / "delay_start_time");
+    }
+
+    if (is_active_paths.empty())
+        return;
+
+    auto is_active_responses = zookeeper->exists(is_active_paths);
+    auto delay_start_time_responses = zookeeper->tryGet(delay_start_time_paths);
+
+    const time_t now = time(nullptr);
+    std::optional<time_t> min_delay_of_other_replicas;
+
+    for (size_t i = 0; i < is_active_paths.size(); ++i)
+    {
+        /// A replica that is not working is not what this replica is compared with.
+        if (is_active_responses[i].error != Coordination::Error::ZOK)
+            continue;
+
+        /// A replica that has not reported a delay has the rows of all parts, or its delay is small.
+        time_t delay = 0;
+        const auto & response = delay_start_time_responses[i];
+        if (response.error == Coordination::Error::ZOK && !response.data.empty())
+        {
+            const time_t delay_start_time = static_cast<time_t>(parse<Int64>(response.data));
+            if (delay_start_time && delay_start_time < now)
+                delay = now - delay_start_time;
+        }
+
+        if (!min_delay_of_other_replicas || delay < *min_delay_of_other_replicas)
+            min_delay_of_other_replicas = delay;
+    }
+
+    /// There is no active replica to compare with.
+    if (!min_delay_of_other_replicas)
+        return;
+
+    if (out_absolute_delay > *min_delay_of_other_replicas)
+        out_relative_delay = out_absolute_delay - *min_delay_of_other_replicas;
 }
 
 IStorage::DataValidationTasksPtr StorageSimpleReplicatedMergeTree::getCheckTaskList(
