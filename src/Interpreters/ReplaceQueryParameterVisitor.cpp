@@ -10,6 +10,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -146,6 +147,13 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             }
             else
                 visitChildren(ast);
+        }
+        else if (auto * backup_query = ast->as<ASTBackupQuery>())
+        {
+            /// The settings are not children, see ASTBackupQuery::settings.
+            if (backup_query->settings)
+                visit(backup_query->settings);
+            visitChildren(ast);
         }
         else if (auto * create_row_policy_query = dynamic_cast<ASTCreateRowPolicyQuery *>(ast.get()))
         {
