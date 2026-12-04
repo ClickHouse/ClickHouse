@@ -1386,6 +1386,7 @@ def _finish_workflow(workflow, job_name):
             or f"Ready For Merge [{workflow.name}]",
             status=ready_for_merge_status,
             description=ready_for_merge_description,
+            url="",
         ):
             print("ERROR: failed to set ReadyForMerge status")
             env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
