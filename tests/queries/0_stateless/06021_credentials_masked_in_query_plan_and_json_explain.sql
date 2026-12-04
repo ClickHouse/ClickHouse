@@ -11,6 +11,11 @@ DROP VIEW IF EXISTS v_06021;
 CREATE VIEW v_06021 AS SELECT number FROM numbers(1) WHERE toString(number) != 'https://u:SECRET_06021_2@host/';
 SELECT * FROM v_06021 FORMAT Null SETTINGS log_queries = 1, log_query_plans = 1, log_query_plans_probability = 1, log_comment = 'mask_06021_view';
 SELECT 'x https://h/?token=SECRET_06021_3' FORMAT Null SETTINGS log_queries = 1, log_query_plans = 1, log_query_plans_probability = 1, log_comment = 'mask_06021_literal';
+-- The statistics of a join report the columns of its inputs.
+SELECT ignore(l.*, r.*)
+FROM (SELECT number, 'https://u:SECRET_06021_4@host/' FROM numbers(2)) AS l
+INNER JOIN (SELECT number FROM numbers(2)) AS r USING number
+FORMAT Null SETTINGS log_queries = 1, log_query_plans = 1, log_query_plans_probability = 1, query_plan_join_swap_table = 'false', log_comment = 'mask_06021_join';
 DROP VIEW v_06021;
 
 SYSTEM FLUSH LOGS query_log;
