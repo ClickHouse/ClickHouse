@@ -1435,16 +1435,22 @@ void AlterCommand::apply(
                 ASTPtr expression = declaration.getExpression();
                 rename_visitor.visit(expression);
 
-                /// The name of a named argument of the index type, such as `tokenizer` of a `text` index, is not a column.
+                /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
                 auto index_type = declaration.getType();
                 if (index_type && index_type->arguments)
                 {
                     for (auto argument : index_type->arguments->children)
                     {
                         const auto * function = argument->as<ASTFunction>();
-                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2
-                            && function->arguments->children[0]->as<ASTIdentifier>())
-                            argument = function->arguments->children[1];
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                        {
+                            if (const auto * key = function->arguments->children[0]->as<ASTIdentifier>())
+                            {
+                                if (key->name() != "preprocessor" && key->name() != "postprocessor")
+                                    continue;
+                                argument = function->arguments->children[1];
+                            }
+                        }
                         rename_visitor.visit(argument);
                     }
                 }

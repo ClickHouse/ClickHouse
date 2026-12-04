@@ -4,3 +4,5 @@ tokenizer	text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(tokenizer),
 1	a
 s	text(tokenizer = \'splitByNonAlpha\', preprocessor = p)
 1
+s	text(tokenizer = splitByNonAlpha)
+1	1
