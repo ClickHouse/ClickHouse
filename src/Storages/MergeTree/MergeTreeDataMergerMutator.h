@@ -34,10 +34,21 @@ class MergeTreeDataMergerMutator
 {
     void updateTTLMergeTimes(const MergeSelectorChoices & choices, const MergeTreeSettingsPtr & settings, time_t current_time);
 
+    /// Collect the parts ranges and the partition statistics, with the times of the TTL merges kept in memory.
+    /// Every selection must use it, so that the TTL merge selectors postpone the partitions correctly.
+    CollectedPartsRanges collectRangesAndStatistics(
+        const PartsCollectorPtr & parts_collector,
+        const StorageMetadataPtr & metadata_snapshot,
+        const StoragePolicyPtr & storage_policy,
+        const MergeTreeSettings & settings,
+        time_t current_time,
+        const std::optional<PartitionIdsHint> & partitions_hint,
+        LogSeriesLimiter & series_log) const;
+
 public:
-    /// Undo the due time that `updateTTLMergeTimes` advanced for a TTL merge that was selected but
+    /// Undo the TTL merge time that `updateTTLMergeTimes` advanced for a TTL merge that was selected but
     /// discarded before it could run (`StorageMergeTree::merge` does that when no executor slot is
-    /// free). Only restores the due time if it is still exactly the value that selection installed,
+    /// free). Only restores the time if it is still exactly the value that selection installed,
     /// so an advance made by a later selection is never overwritten.
     void rollbackTTLMergeTime(const String & partition_id, MergeType merge_type);
 
@@ -65,8 +76,8 @@ public:
         const std::optional<PartitionIdsHint> & partitions_hint);
 
     /** Select all the parts in the specified partition for merge, if possible.
-      * final - choose to merge even a single part - that is, allow to merge one part "with itself",
-      * but if setting optimize_skip_merged_partitions is true than single part with level > 0
+      * force_full_partition_merge - choose to merge even a single part - that is, allow to merge one part "with itself",
+      * but if skip_merged_partition is true than single part with level > 0
       * and without expired TTL won't be merged with itself.
       */
     std::expected<MergeSelectorChoices, SelectMergeFailure> selectAllPartsToMergeWithinPartition(
@@ -74,8 +85,8 @@ public:
         const PartsCollectorPtr & parts_collector,
         const MergePredicatePtr & merge_predicate,
         const String & partition_id,
-        bool final,
-        bool optimize_skip_merged_partitions);
+        bool force_full_partition_merge,
+        bool skip_merged_partition);
 
     /** Creates a task to merge parts.
       * If `reservation != nullptr`, now and then reduces the size of the reserved space
@@ -132,13 +143,13 @@ private:
 
     LoggerPtr log;
 
-    /// Stores the next TTL delete merge due time for each partition (used only by TTLDeleteMergeSelector)
-    PartitionIdToTTLs next_delete_ttl_merge_times_by_partition;
+    /// Time of the last TTL delete merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
+    PartitionIdToTTLs delete_ttl_merge_times_by_partition;
 
-    /// Stores the next TTL recompress merge due time for each partition (used only by TTLRecompressionMergeSelector)
-    PartitionIdToTTLs next_recompress_ttl_merge_times_by_partition;
+    /// Time of the last TTL recompress merge selected in each partition; lost on restart, see `persist_ttl_merge_times`.
+    PartitionIdToTTLs recompress_ttl_merge_times_by_partition;
 
-    /// The due time advance of the last TTL merge selection of a partition, kept so that a
+    /// The time advance of the last TTL merge selection of a partition, kept so that a
     /// discarded selection can be undone. See `rollbackTTLMergeTime`.
     struct TTLMergeTimeAdvance
     {
@@ -178,9 +189,6 @@ MergeSelectorChoices chooseMergesFrom(
     const PartitionsStatistics & partitions_stats,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettingsPtr & data_settings,
-    const MergeTreeData * data,
-    const PartitionIdToTTLs & next_delete_times,
-    const PartitionIdToTTLs & next_recompress_times,
     bool can_use_ttl_merges,
     time_t current_time,
     const LoggerPtr & log);

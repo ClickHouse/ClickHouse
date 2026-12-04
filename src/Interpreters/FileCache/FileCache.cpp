@@ -21,6 +21,7 @@
 #include <Common/FailPoint.h>
 #include <Common/randomSeed.h>
 #include <Common/ConcurrentBoundedQueue.h>
+#include <Common/saturatedDuration.h>
 #include <Core/ServerUUID.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/DimensionalMetrics.h>
@@ -64,7 +65,6 @@ namespace ProfileEvents
     extern const Event FilesystemCacheCheckCorrectness;
     extern const Event FilesystemCacheCheckCorrectnessMicroseconds;
     extern const Event FilesystemCacheIdleClientEvictions;
-    extern const Event FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds;
 }
 
 namespace CurrentMetrics
@@ -88,6 +88,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -114,13 +115,12 @@ namespace FileCacheSetting
     extern const FileCacheSettingsUInt64 background_download_threads;
     extern const FileCacheSettingsUInt64 background_download_queue_size_limit;
     extern const FileCacheSettingsUInt64 background_download_max_file_segment_size;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_threads;
+    extern const FileCacheSettingsNonZeroUInt64 background_cleanup_elements_per_thread;
     extern const FileCacheSettingsDouble keep_free_space_size_ratio;
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
     extern const FileCacheSettingsUInt64 keep_free_space_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
-    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
     extern const FileCacheSettingsBool enable_bypass_cache_with_threshold;
     extern const FileCacheSettingsUInt64 bypass_cache_threshold;
     extern const FileCacheSettingsUInt64 cache_hits_threshold;
@@ -134,6 +134,9 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool skip_cache_on_disk_failure;
     extern const FileCacheSettingsUInt64 idle_client_ttl_sec;
     extern const FileCacheSettingsUInt64 idle_client_check_interval_sec;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_threshold;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_interval_ms;
+    extern const FileCacheSettingsNonZeroUInt64 invalidated_entries_cleanup_remove_batch;
     extern const FileCacheSettingsNonZeroUInt64 idle_client_eviction_threads;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
@@ -311,9 +314,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
     , keep_up_free_space_eviction_threads(settings[FileCacheSetting::keep_free_space_eviction_threads])
     , drop_cache_threads(settings[FileCacheSetting::drop_cache_threads])
-    , invalidated_entries_cleanup_threshold(settings[FileCacheSetting::invalidated_entries_cleanup_threshold])
-    , invalidated_entries_cleanup_interval_ms(settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms])
-    , invalidated_entries_cleanup_remove_batch(settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
+    , maintenance_task(*Context::getGlobalContextInstance()->getSchedulePool(), "FileCacheBackgroundMaintenance")
     , idle_client_ttl_sec(settings[FileCacheSetting::idle_client_ttl_sec])
     , idle_client_check_interval_sec(settings[FileCacheSetting::idle_client_check_interval_sec])
     , idle_client_eviction_threads(settings[FileCacheSetting::idle_client_eviction_threads])
@@ -328,7 +329,9 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , metadata(settings[FileCacheSetting::path],
                settings[FileCacheSetting::background_download_queue_size_limit],
                settings[FileCacheSetting::background_download_threads],
-               write_cache_per_user_directory, settings[FileCacheSetting::use_real_disk_size])
+               write_cache_per_user_directory, settings[FileCacheSetting::use_real_disk_size],
+               settings[FileCacheSetting::background_cleanup_threads],
+               settings[FileCacheSetting::background_cleanup_elements_per_thread])
     , check_cache_probability(settings[FileCacheSetting::check_cache_probability])
 {
     CachePriorityCreatorFunction creator_function;
@@ -441,6 +444,13 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     if (settings[FileCacheSetting::idle_client_ttl_sec].changed && idle_client_ttl_sec.load() > 0 && !is_overcommit_policy)
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
+
+    /// The jobs are added here because `initializeImpl` is retried after a failure, and a job must be added only once.
+    main_priority->registerMaintenanceJobs(maintenance_task, settings);
+    if (client_tracking_possible)
+        idle_client_eviction_job = maintenance_task.addJob(
+            "evict idle clients",
+            [this](MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time) { runIdleClientEvictionJob(now, next_due_time); });
 
     CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
@@ -581,14 +591,6 @@ void FileCache::initializeImpl(bool load_metadata)
         if (client_tracking_possible)
             metadata.setClientAccessCallback([this](const std::string & user_id) { main_priority->touchClientAccess(user_id); });
 
-        /// The single maintenance task (invalidated-entries cleanup + idle eviction).
-        /// Publish the wake notifier before loadMetadata can invalidate entries.
-        background_cleanup_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(
-            StorageID::createEmpty(), "FileCacheBackgroundCleanup", [this] { backgroundCleanupTaskFunc(); });
-        main_priority->setInvalidateNotifier(
-            invalidated_entries_cleanup_threshold, [this] { background_cleanup_task->schedule(); });
-        background_cleanup_task->scheduleAfter(backgroundCleanupIntervalMs());
-
         if (load_metadata)
             loadMetadata();
 
@@ -596,10 +598,8 @@ void FileCache::initializeImpl(bool load_metadata)
     }
     catch (...)
     {
-        /// The cleanup task may already be scheduled; stop it so a retried
-        /// initialization does not leave an orphaned task rescheduling on `this`.
-        if (background_cleanup_task)
-            background_cleanup_task->deactivate();
+        /// The cleanup thread is not started, and a retried load would queue these directories again.
+        metadata.dropEmptyKeyDirectoriesFromStartup();
         init_exception = std::current_exception();
         tryLogCurrentException(__PRETTY_FUNCTION__);
         throw;
@@ -631,6 +631,18 @@ void FileCache::initializeImpl(bool load_metadata)
             /* max_threads */drop_cache_threads,
             /* max_free_threads */0,
             /* queue_size */drop_cache_threads);
+    }
+
+    try
+    {
+        /// Started after the metadata is loaded. No earlier `wake` is lost: the first run calls every job.
+        maintenance_task.start();
+    }
+    catch (...)
+    {
+        init_exception = std::current_exception();
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+        throw;
     }
 
     is_initialized = true;
@@ -739,7 +751,7 @@ FileSegments FileCache::getImpl(
     return result;
 }
 
-std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size)
+std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size)
 {
     chassert(size > 0);
     chassert(size <= aligned_size);
@@ -773,7 +785,6 @@ std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size
     size_t end_pos_non_included = offset + size;
     size_t remaining_size = aligned_size;
 
-    const size_t max_size = max_file_segment_size.load();
     while (current_pos < end_pos_non_included)
     {
         auto current_file_segment_size = std::min(remaining_size, max_size);
@@ -812,7 +823,8 @@ void FileCache::fillHolesWithEmptyFileSegments(
     size_t non_aligned_right_offset,
     size_t file_segments_limit,
     bool fill_with_detached_file_segments,
-    const CreateFileSegmentSettings & create_settings)
+    const CreateFileSegmentSettings & create_settings,
+    size_t max_size)
 {
     /// There are segments [segment1, ..., segmentN]
     /// (non-overlapping, non-empty, ascending-ordered) which (maybe partially)
@@ -876,7 +888,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, hole_size, hole_size);
+            const auto ranges = splitRange(current_pos, hole_size, hole_size, max_size);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
         }
@@ -923,7 +935,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size);
+            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size, max_size);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
 
@@ -960,7 +972,7 @@ FileSegmentsHolderPtr FileCache::trySet(
     }
     else
     {
-        const auto ranges = splitRange(offset, size, size);
+        const auto ranges = splitRange(offset, size, size, max_file_segment_size.load());
         size_t file_segments_count = 0;
         file_segments = createFileSegmentsFromRanges(*locked_key, ranges, file_segments_count, /* file_segments_limit */0, create_settings);
     }
@@ -1003,7 +1015,9 @@ FileCache::getOrSet(
     /// 2. max_file_segments_limit
     FileSegment::Range result_range = initial_range;
 
-    const size_t alignment = boundary_alignment_.value_or(boundary_alignment);
+    /// A file segment is at most `max_size` (reloadable, so read once), a wider window would leave `offset` outside the first segment.
+    const size_t max_size = max_file_segment_size.load();
+    const size_t alignment = std::min(boundary_alignment_.value_or(boundary_alignment), max_size);
     const auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
     auto aligned_end_offset = (file_size
         ? std::min(FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment), file_size)
@@ -1108,7 +1122,7 @@ FileCache::getOrSet(
 
     if (file_segments.empty())
     {
-        auto ranges = splitRange(result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size());
+        auto ranges = splitRange(result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size(), max_size);
         size_t file_segments_count = file_segments.size();
         file_segments.splice(
             file_segments.end(),
@@ -1120,7 +1134,7 @@ FileCache::getOrSet(
         chassert(file_segments.back()->range().left <= result_range.right);
 
         fillHolesWithEmptyFileSegments(
-            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false, create_settings);
+            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false, create_settings, max_size);
 
         if (!file_segments.front()->range().contains(result_range.left))
         {
@@ -1179,7 +1193,8 @@ FileSegmentsHolderPtr FileCache::get(
             }
 
             fillHolesWithEmptyFileSegments(
-                *locked_key, file_segments, range, offset + size - 1, file_segments_limit, /* fill_with_detached */true, CreateFileSegmentSettings{});
+                *locked_key, file_segments, range, offset + size - 1, file_segments_limit, /* fill_with_detached */true, CreateFileSegmentSettings{},
+                max_file_segment_size.load());
 
             chassert(!file_segments_limit || file_segments.size() <= file_segments_limit);
             holder = std::make_unique<FileSegmentsHolder>(std::move(file_segments));
@@ -1283,15 +1298,14 @@ KeyMetadata::iterator FileCache::addFileSegment(
     return file_segment_metadata_it;
 }
 
-bool FileCache::tryIncreasePriority(FileSegment & file_segment)
+bool FileCache::tryIncreasePriority(Priority::Iterator & iterator, bool is_space_reservation_complete)
 {
     /// Skipped while a dynamic resize holds `dynamic_resize_lock` exclusively
     /// (see the comment on `dynamic_resize_lock`). Policies which cannot resize never take it.
     std::shared_lock lock(dynamic_resize_lock, std::defer_lock);
     if (supports_dynamic_resize && !lock.try_lock())
         return false;
-    return main_priority->tryIncreasePriority(
-        *file_segment.getQueueIterator(), file_segment.isCompleted(), cache_state_guard);
+    return main_priority->tryIncreasePriority(iterator, is_space_reservation_complete, cache_state_guard);
 }
 
 bool FileCache::tryReserve(
@@ -1318,10 +1332,7 @@ bool FileCache::tryReserve(
         return false;
     }
 
-    cache_reserve_active_threads.fetch_add(1, std::memory_order_relaxed);
-    SCOPE_EXIT({
-        cache_reserve_active_threads.fetch_sub(1, std::memory_order_relaxed);
-    });
+    IFileCachePriority::SharedEvictionCursor::ActiveEvictor reserve_evictor(reserve_cursor);
 
     LOG_TEST(log, "Trying to reserve space ({} bytes) for {}:{}", size, file_segment.key(), file_segment.offset());
 
@@ -1521,22 +1532,12 @@ bool FileCache::doEviction(
                 CurrentMetrics::get(CurrentMetrics::FilesystemCacheDownloadQueueElements));
         };
 
-        /// Under sustained concurrency the `Reserve` eviction cursor is never reset, so eviction
-        /// degrades from strict LRU order to a clock-like sweep. This is a deliberate trade-off:
-        /// resuming from the cursor is cheaper than rescanning the queue head on every reservation.
-        const bool resume_reserve_cursor = cache_reserve_active_threads.load(std::memory_order_relaxed) > 1;
-        const auto eviction_cursor = resume_reserve_cursor
-            ? IFileCachePriority::EvictionCursor::Reserve
-            : IFileCachePriority::EvictionCursor::FromHead;
-        if (!resume_reserve_cursor)
-            main_priority->resetEvictionPos(IFileCachePriority::EvictionCursor::Reserve);
-
         if (!main_priority->collectCandidatesForEviction(
                 main_eviction_info,
                 reserve_stat,
                 eviction_candidates,
                 main_priority_iterator,
-                eviction_cursor,
+                reserve_cursor.getCursor(*main_priority),
                 /* max_candidates_size */0,
                 /* is_total_space_cleanup */false,
                 origin_info,
@@ -1600,8 +1601,11 @@ void FileCache::freeSpaceRatioKeepingThreadFunc()
     if (shutdown)
         return;
 
-    while (fiu_fail(FailPoints::file_cache_stall_free_space_ratio_keeping_thread))
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    fiu_do_on(FailPoints::file_cache_stall_free_space_ratio_keeping_thread,
+    {
+        while (fiu_fail(FailPoints::file_cache_stall_free_space_ratio_keeping_thread))
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    });
 
     Stopwatch watch;
     size_t reschedule_ms = free_space_keeping_reschedule_ms;
@@ -1877,82 +1881,27 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     assertCacheCorrectness();
 }
 
-UInt64 FileCache::backgroundCleanupIntervalMs() const
+void FileCache::runIdleClientEvictionJob(MaintenanceTimePoint now, MaintenanceTimePoint & next_due_time)
 {
-    /// Invalidated-entries interval, shrunk to the idle-client check cadence
-    /// (default `ttl/10`) while idle-client eviction is enabled.
+    /// A zero TTL disables the eviction. The TTL can be changed at runtime, see `applySettingsIfPossible`.
     const auto ttl_sec = idle_client_ttl_sec.load();
-    if (ttl_sec == 0)
-        return invalidated_entries_cleanup_interval_ms;
-    const auto check_sec = idle_client_check_interval_sec.load();
-    const auto interval_sec = check_sec > 0 ? check_sec : std::max<UInt64>(1, ttl_sec / 10);
-    return std::min<UInt64>(invalidated_entries_cleanup_interval_ms, interval_sec * 1000);
-}
-
-void FileCache::backgroundCleanupTaskFunc()
-{
-    size_t removed = 0;
+    if (shutdown || ttl_sec == 0)
     {
-        Stopwatch watch;
-        try
-        {
-            removed = main_priority->removeInvalidatedEntries(invalidated_entries_cleanup_remove_batch);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-        ProfileEvents::increment(
-            ProfileEvents::FilesystemCacheInvalidatedEntriesCleanupThreadWorkMilliseconds, watch.elapsedMilliseconds());
+        next_due_time = FileCacheMaintenanceTask::until_next_wake;
+        return;
     }
 
-    /// Idle-client eviction shares this thread; self-throttled to its own interval.
-    /// Possible only for client-tracking (overcommit) policies; the live TTL gates it.
-    if (client_tracking_possible)
-    {
-        try
-        {
-            evictIdleClients();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        }
-    }
+    const auto configured_check_interval_sec = idle_client_check_interval_sec.load();
+    /// Capped, so that adding the interval to a time point cannot overflow.
+    const auto check_interval = saturatedSeconds(
+        configured_check_interval_sec > 0 ? configured_check_interval_sec : std::max<UInt64>(1, ttl_sec / 10));
 
-    if (shutdown || !background_cleanup_task)
-        return;
-
-    /// A full batch likely means there is more to clean: come back immediately.
-    if (removed == invalidated_entries_cleanup_remove_batch)
-        background_cleanup_task->schedule();
-    else
-        background_cleanup_task->scheduleAfter(backgroundCleanupIntervalMs());
+    next_due_time = now + check_interval;
+    evictIdleClients(std::chrono::seconds(ttl_sec));
 }
 
-void FileCache::evictIdleClients()
+void FileCache::evictIdleClients(std::chrono::seconds ttl)
 {
-    /// Wait for `is_initialized`: the cleanup task is scheduled before loadMetadata,
-    /// and purging a client mid-load could race a key still being reconstructed.
-    if (!is_initialized || shutdown)
-        return;
-
-    /// TTL is reloadable: zero means eviction is currently disabled. Access tracking
-    /// keeps running, so last-access stays fresh if it is re-enabled later.
-    const auto ttl_sec = idle_client_ttl_sec.load();
-    if (ttl_sec == 0)
-        return;
-
-    /// Self-throttle to the check interval: the cleanup task can fire more often.
-    /// Runs only on the cleanup-task thread, so `last_idle_eviction` needs no sync.
-    const auto now = std::chrono::steady_clock::now();
-    const auto configured = idle_client_check_interval_sec.load();
-    const std::chrono::seconds check_interval(configured > 0 ? configured : std::max<UInt64>(1, ttl_sec / 10));
-    if (last_idle_eviction.time_since_epoch().count() != 0 && now - last_idle_eviction < check_interval)
-        return;
-    last_idle_eviction = now;
-
-    const std::chrono::seconds ttl(ttl_sec);
     const auto idle_clients = main_priority->collectIdleClients(ttl);
     if (idle_clients.empty())
         return;
@@ -1977,11 +1926,11 @@ void FileCache::evictIdleClients()
                 if (usage->total_size == 0)
                     continue;
 
-                /// Report success only on a full purge; held segments are retried next sweep.
+                /// Report success only on a full purge; held segments are retried by the next pass.
                 if (metadata.removeAllKeys(user_id))
                 {
                     ProfileEvents::increment(ProfileEvents::FilesystemCacheIdleClientEvictions);
-                    LOG_INFO(log, "Purged cache for idle client '{}' (idle for >= {} sec)", user_id, ttl_sec);
+                    LOG_INFO(log, "Purged cache for idle client '{}' (idle for >= {} sec)", user_id, ttl.count());
                 }
             }
             catch (...)
@@ -1991,7 +1940,7 @@ void FileCache::evictIdleClients()
         }
     };
 
-    /// The current (cleanup-task) thread participates, so spawn one fewer worker.
+    /// The current (maintenance task) thread participates, so spawn one fewer worker.
     const size_t num_extra_threads = std::min<size_t>(idle_clients.size(), idle_client_eviction_threads) - 1;
     std::vector<ThreadFromGlobalPool> threads;
     try
@@ -2082,6 +2031,42 @@ void FileCache::loadMetadata()
     /// as at startup all file_segment_metadatas have the same priority.
     main_priority->shuffle();
 }
+
+struct FileCache::LoadMetadataProgress
+{
+    std::atomic<size_t> listed_key_prefix_directories = 0;
+    std::atomic<size_t> empty_key_prefix_directories = 0;
+    std::atomic<size_t> loaded_keys = 0;
+    std::atomic<size_t> keys_without_file_segments = 0;
+    std::atomic<size_t> loaded_file_segments = 0;
+    std::atomic<size_t> failed_to_fit_file_segments = 0;
+    std::atomic<size_t> empty_key_directories = 0;
+    std::atomic<size_t> empty_key_directories_removed_over_memory_limit = 0;
+
+    void logIfDue(const LoggerPtr & logger)
+    {
+        if (since_last_log.compareAndRestart(log_period_sec))
+            logNow(logger, "Loading");
+    }
+
+    void logNow(const LoggerPtr & logger, std::string_view state) const
+    {
+        LOG_INFO(logger,
+            "{} filesystem cache: {} sec elapsed, {} key prefix directories listed, {} empty key prefix directories removed, "
+            "{} keys with {} file segments loaded, {} keys removed because no file segment was loaded for them, "
+            "{} file segments removed because they do not fit, {} empty key directories left for background cleanup, "
+            "{} empty key directories removed during the load because of the memory limit",
+            state, since_start.elapsedSeconds(), listed_key_prefix_directories.load(),
+            empty_key_prefix_directories.load(), loaded_keys.load(), loaded_file_segments.load(),
+            keys_without_file_segments.load(), failed_to_fit_file_segments.load(),
+            empty_key_directories.load(), empty_key_directories_removed_over_memory_limit.load());
+    }
+
+private:
+    static constexpr double log_period_sec = 30;
+    Stopwatch since_start;
+    AtomicStopwatch since_last_log;
+};
 
 void FileCache::loadMetadataImpl()
 {
@@ -2240,6 +2225,7 @@ void FileCache::loadMetadataImpl()
     /// so listing threads load all keys directly.
     ConcurrentBoundedQueue<std::pair<fs::path, OriginInfo>> key_dirs_queue(num_loading_threads == 0 ? 0 : 1000);
 
+    LoadMetadataProgress progress;
     std::exception_ptr first_exception;
     std::mutex exception_mutex;
     /// Tracks how many listing threads are still running.
@@ -2266,7 +2252,8 @@ void FileCache::loadMetadataImpl()
                 return;
             try
             {
-                loadMetadataForKey(item.first, item.second);
+                loadMetadataForKey(item.first, item.second, progress);
+                progress.logIfDue(log);
             }
             catch (...)
             {
@@ -2307,6 +2294,7 @@ void FileCache::loadMetadataImpl()
                         {
                             LOG_DEBUG(log, "Removing empty key prefix directory: {}", key_prefix_dir.string());
                             fs::remove(key_prefix_dir);
+                            ++progress.empty_key_prefix_directories;
                             continue;
                         }
 
@@ -2327,9 +2315,11 @@ void FileCache::loadMetadataImpl()
                             {
                                 if (stop_loading_metadata)
                                     break;
-                                loadMetadataForKey(key_dir_path, origin);
+                                loadMetadataForKey(key_dir_path, origin, progress);
                             }
+                            progress.logIfDue(log);
                         }
+                        ++progress.listed_key_prefix_directories;
                     }
                     catch (...)
                     {
@@ -2376,25 +2366,56 @@ void FileCache::loadMetadataImpl()
     if (first_exception)
         std::rethrow_exception(first_exception);
 
+    progress.logNow(log, "Loaded");
+
     main_priority->check(cache_state_guard.lock());
 
     assertCacheCorrectness();
 }
 
-void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginInfo & origin_info)
+void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginInfo & origin_info, LoadMetadataProgress & progress)
 {
+    const auto key_string = key_directory.filename().string();
+
     /// Open the directory once and reuse the iterator for the scan below.
     /// `fs::is_empty` would open the directory just to test for emptiness,
     /// which costs a redundant opendir/readdir per key directory.
     fs::directory_iterator offset_it{key_directory};
     if (offset_it == fs::directory_iterator())
     {
-        LOG_DEBUG(log, "Removing empty key directory: {}", key_directory.string());
-        fs::remove(key_directory);
+        /// The cleanup finds a queued directory by the name which `Key::toString` gives. An empty directory
+        /// with any other name, e.g. in upper case, would never be found, so it is removed here.
+        const bool named_by_key
+            = key_string.size() == Key::KEY_STRING_SIZE && Key::fromKeyString(key_string).toString() == key_string;
+        if (!named_by_key)
+        {
+            if (fs::remove(key_directory))
+                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+            return;
+        }
+
+        /// Not removed here: with many such directories the removal takes most of the load time.
+        try
+        {
+            metadata.addEmptyKeyDirectoryFromStartup(key_directory.parent_path().string(), Key::fromKeyString(key_string));
+            ++progress.empty_key_directories;
+        }
+        catch (const Exception & e)
+        {
+            /// The server is over its memory limit, so the queue cannot grow and the directory is removed
+            /// here: the load gets slower, but it does not fail and leaves no directory behind.
+            if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw;
+            if (fs::remove(key_directory))
+            {
+                LOG_DEBUG(log, "Removed empty key directory: {}", key_directory.string());
+                ++progress.empty_key_directories_removed_over_memory_limit;
+            }
+        }
         return;
     }
 
-    const auto key = Key::fromKeyString(key_directory.filename().string());
+    const auto key = Key::fromKeyString(key_string);
     auto key_metadata = metadata.getKeyMetadata(
         key,
         CacheMetadata::KeyNotFoundPolicy::CREATE_EMPTY,
@@ -2544,6 +2565,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
 
     /// Phase 3: construct FileSegment objects and emplace
     /// (no lock held, because a single key is loaded by a single thread).
+    size_t loaded_file_segments = 0;
     size_t failed_to_fit = 0;
     for (auto & segment : segments)
     {
@@ -2574,6 +2596,7 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
 
             if (inserted)
             {
+                ++loaded_file_segments;
                 LOG_TEST(log, "Added file segment {}:{} (size: {}) with path: {}", key, segment.offset, segment.size, segment.path.string());
             }
             else
@@ -2599,9 +2622,17 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
             size_limit, failed_to_fit, key);
     }
 
+    progress.loaded_file_segments += loaded_file_segments;
+    progress.failed_to_fit_file_segments += failed_to_fit;
+
     if (key_metadata->sizeUnlocked() == 0)
     {
+        ++progress.keys_without_file_segments;
         metadata.removeKey(key, /* if_exists */false, origin_info.user_id);
+    }
+    else
+    {
+        ++progress.loaded_keys;
     }
 }
 
@@ -2665,9 +2696,7 @@ void FileCache::deactivateBackgroundOperations()
 
     if (keep_up_free_space_ratio_task)
         keep_up_free_space_ratio_task->deactivate();
-    /// The single maintenance task: invalidated-entries cleanup + idle-client eviction.
-    if (background_cleanup_task)
-        background_cleanup_task->deactivate();
+    maintenance_task.stop();
 
     /// The task is stopped, so no new eviction jobs can be scheduled - drain the rest.
     if (eviction_pool)
@@ -2923,7 +2952,6 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
     if (new_settings[FileCacheSetting::idle_client_ttl_sec] != actual_settings[FileCacheSetting::idle_client_ttl_sec])
     {
         const UInt64 new_ttl = new_settings[FileCacheSetting::idle_client_ttl_sec];
-        const bool was_enabled = idle_client_ttl_sec.load() > 0;
         idle_client_ttl_sec.store(new_ttl);
 
         LOG_INFO(log, "Changed idle_client_ttl_sec from {} to {}",
@@ -2933,9 +2961,9 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
         if (new_ttl > 0 && !client_tracking_possible)
             LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                              "per-client usage; idle-client eviction is disabled");
-        /// Just enabled: wake the task so the first sweep does not wait a full interval.
-        else if (new_ttl > 0 && !was_enabled && client_tracking_possible && background_cleanup_task)
-            background_cleanup_task->schedule();
+        /// The idle client job computes its next run from the TTL, or asks for none while the TTL is 0.
+        else if (new_ttl > 0)
+            idle_client_eviction_job.wake();
     }
 
     if (new_settings[FileCacheSetting::idle_client_check_interval_sec] != actual_settings[FileCacheSetting::idle_client_check_interval_sec])
@@ -2946,6 +2974,24 @@ void FileCache::applySettingsIfPossible(const FileCacheSettings & new_settings, 
                  actual_settings[FileCacheSetting::idle_client_check_interval_sec].value,
                  new_settings[FileCacheSetting::idle_client_check_interval_sec].value);
         actual_settings[FileCacheSetting::idle_client_check_interval_sec] = new_settings[FileCacheSetting::idle_client_check_interval_sec];
+
+        /// The job waits for a time computed from the old interval; wake it so that the new interval applies now.
+        if (client_tracking_possible)
+            idle_client_eviction_job.wake();
+    }
+
+    if (new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold]
+        || new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms]
+        || new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] != actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch])
+    {
+        LOG_INFO(log, "Changed the cleanup of invalidated entries: threshold {}, interval_ms {}, remove_batch {}",
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold].value,
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms].value,
+                 new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch].value);
+        main_priority->reloadSettings(new_settings);
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_threshold] = new_settings[FileCacheSetting::invalidated_entries_cleanup_threshold];
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms] = new_settings[FileCacheSetting::invalidated_entries_cleanup_interval_ms];
+        actual_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch] = new_settings[FileCacheSetting::invalidated_entries_cleanup_remove_batch];
     }
 
     if (new_settings[FileCacheSetting::expose_prometheus_eviction_metrics] != actual_settings[FileCacheSetting::expose_prometheus_eviction_metrics])
