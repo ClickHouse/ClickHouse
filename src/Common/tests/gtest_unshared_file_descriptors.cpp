@@ -11,6 +11,11 @@
 #include <thread>
 #include <unistd.h>
 
+/// Older sysroots (e.g. the one of the FIPS builds) do not define it. The number is the same on all architectures.
+#ifndef SYS_close_range
+#    define SYS_close_range 436
+#endif
+
 /// A thread can get its own copy of the table of file descriptors, e.g. with the `CLOSE_RANGE_UNSHARE`
 /// flag of `close_range`: what it closes there remains open in the other threads. With the randomized
 /// file descriptors of the bundled musl (see `Common/KernelFileDescriptor.h`), libc tracks which

@@ -23,6 +23,11 @@
 #include <cerrno>
 #include <string_view>
 
+/// Older sysroots (e.g. the one of the FIPS builds) do not define it. The number is the same on all architectures.
+#ifndef SYS_close_range
+#    define SYS_close_range 436
+#endif
+
 
 namespace
 {
