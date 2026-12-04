@@ -1581,6 +1581,10 @@ try
         }
 #endif
     };
+    /// Released only after the global context is shut down and the background threads below are joined,
+    /// so no other process uses the same path while this one may still write to it.
+    std::optional<StatusFile> status;
+
     /// Wait for all threads to avoid possible use-after-free (for example logging objects can be already destroyed).
     SCOPE_EXIT_SAFE({
         Stopwatch watch;
@@ -1697,9 +1701,6 @@ try
         const auto & port_name = server.getPortName();
         return port_name == "keeper_server.tcp_port" || port_name == "keeper_server.tcp_port_secure";
     };
-
-    /// Destroyed after the global context below, so no other process uses the same path while it shuts down.
-    std::optional<StatusFile> status;
 
     /// NOTE: global context should be destroyed *before* GlobalThreadPool::shutdown()
     /// Otherwise GlobalThreadPool::shutdown() will hang, since Context holds some threads.
