@@ -2565,6 +2565,8 @@ void Context::setUser(const UUID & user_id_, const std::vector<UUID> & external_
     std::lock_guard lock(mutex);
 
     setUserIDWithLock(user_id_, lock);
+    /// The expressions in the data this context reads are checked against the access rights of the user now.
+    allow_expressions_in_input_data = true;
 
     setCurrentProfilesWithLock(*enabled_profiles, /* check_constraints= */ false, lock);
 

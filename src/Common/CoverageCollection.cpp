@@ -11,6 +11,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <base/coverage.h>
 
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -53,11 +54,15 @@ void collectAndInsertCoverage(
         "INSERT INTO system.coverage_log"
         " (time, test_name, file, line_start, line_end, min_depth, branch_flag)"
         " VALUES ", query_buf);
+    /// A literal, not `now()`: the query runs without a user, so only literals are accepted in its data.
+    const time_t now = time(nullptr);
     for (size_t i = 0; i < files.size(); ++i)
     {
         if (i > 0)
             writeChar(',', query_buf);
-        writeString("(now(),", query_buf);
+        writeChar('(', query_buf);
+        writeIntText(static_cast<UInt64>(now), query_buf);
+        writeChar(',', query_buf);
         writeQuotedString(test_name, query_buf);
         writeChar(',', query_buf);
         writeQuotedString(files[i], query_buf);
