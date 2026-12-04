@@ -500,12 +500,18 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
             writeRecord(record, *current_writer);
             existing_logs[current_log_number].entries_count++;
         }
-        /// Finalize the new log before the old logs are dropped.
-        rotate();
 
-        for (auto itr = existing_logs.begin(); itr != existing_logs.end() && itr->first < snapshot_log_number;)
+        /// Finalize the new log before the old logs are dropped. If it fails, the old logs are kept.
+        bool records_were_lost = std::exchange(records_may_be_lost, false);
+        rotate();
+        bool snapshot_written = !records_may_be_lost;
+        records_may_be_lost = records_may_be_lost || records_were_lost;
+
+        for (auto itr = existing_logs.begin(); snapshot_written && itr != existing_logs.end() && itr->first < snapshot_log_number;)
         {
             LOG_DEBUG(getLogger("MergeTreeDeduplicationLog"), "Dropping outdated deduplication log {}", itr->second.path);
+            /// A writer that was canceled instead of finalized never published its path on an
+            /// object-storage disk, so the log this entry names may not exist.
             disk->removeFileIfExists(itr->second.path);
             itr = existing_logs.erase(itr);
         }
