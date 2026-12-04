@@ -1222,7 +1222,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// must be inherited as is - otherwise the inherited keys would silently change their semantics, and
     /// `CLONE AS` would reject a source table with a `UUID` in its keys.
     const bool is_create_like_attach = create.attach && !create.attach_short_syntax && !internal;
-    if (((mode < LoadingStrictnessLevel::SECONDARY_CREATE && !internal) || is_create_like_attach)
+    if (((mode == LoadingStrictnessLevel::CREATE && !internal) || is_create_like_attach)
         && !getContext()->isDDLOrOnClusterInternal()
         && !is_restore_from_backup)
     {

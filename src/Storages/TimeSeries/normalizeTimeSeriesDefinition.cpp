@@ -85,7 +85,7 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
         /// inner columns - never a secondary CREATE (a replica or a DDL worker replaying an already-normalized query),
         /// an ATTACH or a restore from a backup: those must keep the types exactly as they are stored.
         /// Mirrors the gate of `InterpreterCreateQuery::getColumnsDescription`.
-        const bool normalize_on_create = (mode < LoadingStrictnessLevel::SECONDARY_CREATE)
+        const bool normalize_on_create = (mode == LoadingStrictnessLevel::CREATE)
             && !context->isDDLOrOnClusterInternal()
             && !is_restore_from_backup;
         if (normalize_on_create)
