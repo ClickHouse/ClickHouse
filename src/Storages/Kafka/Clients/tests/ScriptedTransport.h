@@ -79,6 +79,9 @@ public:
             waits.push_back(deadline.remainingClamped(std::chrono::hours{24}));
             throw Exception(ErrorKind::Timeout, "Scripted transport has no more data");
         }
+        /// As with a socket: a read that starts after its deadline fails, also when the data is there.
+        if (deadline.expired())
+            throw Exception(ErrorKind::Timeout, "Scripted transport: the deadline of the read has expired");
         if (std::holds_alternative<Eof>(actions.front()))
             throw Exception(ErrorKind::Connection, "Connection closed by broker");
         auto & chunk = std::get<Chunk>(actions.front());

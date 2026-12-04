@@ -403,6 +403,79 @@ TEST(KafkaClientProducer, WithoutADeliveryTimeoutABatchIsNotGivenUp)
     }
 }
 
+TEST(KafkaClientProducer, ABatchWhoseAcknowledgementHasArrivedIsNotGivenUp)
+{
+    /// The producer is not called for longer than a batch can wait, and the acknowledgement of the batch has
+    /// been in the connection all that time: an `INSERT` that writes to the partition rarely. The batch was
+    /// delivered in time, and the next call finds that out before it looks at the age of the batches.
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2)},
+        {apiVersionsFrame(), produceAckFrame(2, 40)},
+    });
+
+    const auto delivery_timeout = std::chrono::milliseconds{30};
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
+    producer.send(makeRecords(5), short_timeout);
+    ASSERT_EQ(producer.inFlight(), 1);
+
+    std::this_thread::sleep_for(delivery_timeout + std::chrono::milliseconds{5});
+    const auto acks = producer.flush(short_timeout);
+    ASSERT_EQ(acks.size(), 1);
+    EXPECT_EQ(acks[0].base_offset, 40);
+    EXPECT_EQ(producer.inFlight(), 0);
+}
+
+TEST(KafkaClientProducer, PollReadsTheAcknowledgementOfABatchThatCannotWaitAnyLonger)
+{
+    /// `poll` does not wait, but an acknowledgement that has arrived is read in whole: the time that is left
+    /// for the batch is not the time to read it.
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2)},
+        {apiVersionsFrame(), produceAckFrame(2, 40)},
+    });
+
+    const auto delivery_timeout = std::chrono::milliseconds{30};
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
+    producer.send(makeRecords(5), short_timeout);
+    ASSERT_EQ(producer.inFlight(), 1);
+
+    std::this_thread::sleep_for(delivery_timeout + std::chrono::milliseconds{5});
+    const auto acks = producer.poll();
+    ASSERT_EQ(acks.size(), 1);
+    EXPECT_EQ(acks[0].base_offset, 40);
+    EXPECT_EQ(producer.inFlight(), 0);
+}
+
+TEST(KafkaClientProducer, AnAcknowledgementIsNotWaitedForLongerThanTheBatchCanWait)
+{
+    Rig rig(
+        {
+            {apiVersionsFrame(), metadataFrame(2)},
+            {apiVersionsFrame()}, // the acknowledgement never comes
+        },
+        /*leader_readable=*/false);
+
+    const auto delivery_timeout = std::chrono::seconds{5};
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.delivery_timeout = delivery_timeout});
+    producer.send(makeRecords(5), short_timeout);
+    ASSERT_EQ(producer.inFlight(), 1);
+
+    /// The caller has more time than the batch.
+    try
+    {
+        producer.flush(long_timeout);
+        FAIL() << "expected a timeout";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.getKind(), ErrorKind::Timeout) << e.message();
+    }
+    ASSERT_FALSE(rig.transports[1]->waits.empty());
+    EXPECT_LE(rig.transports[1]->waits.back(), delivery_timeout);
+    EXPECT_GT(rig.transports[1]->waits.back(), delivery_timeout / 2);
+    EXPECT_EQ(producer.inFlight(), 1);
+}
+
 TEST(KafkaClientProducer, RecordsAreSplitIntoBatchesUnderMaxBatchBytes)
 {
     Rig rig(

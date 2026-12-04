@@ -104,6 +104,15 @@ struct PartitionProducer::Impl
     [[nodiscard]] Deadline connectDeadline() const { return Deadline::after(withinDeliveryTimeout(cluster.getConfig().connect_timeout)); }
     [[nodiscard]] Deadline requestDeadline() const { return Deadline::after(withinDeliveryTimeout(cluster.getConfig().request_timeout)); }
 
+    /// The time to read an answer of the broker that has already arrived. It tells what happened to a batch
+    /// while the batch could wait, however old the batches are by now, so the read has a moment also after
+    /// that: the 100 ms that librdkafka gives to a message that has timed out.
+    [[nodiscard]] Deadline arrivedAnswerDeadline() const
+    {
+        static constexpr std::chrono::milliseconds grace{100};
+        return Deadline::after(std::max(withinDeliveryTimeout(cluster.getConfig().request_timeout), grace));
+    }
+
     /// How long the broker may wait for the replicas before it answers with an error.
     [[nodiscard]] std::chrono::milliseconds brokerTimeout() const
     {
@@ -239,7 +248,7 @@ struct PartitionProducer::Impl
         const auto response_timeout = brokerTimeout() + cluster.getConfig().request_timeout;
         const auto response_deadline = front.sent_at + response_timeout;
 
-        auto receive_deadline = requestDeadline();
+        std::optional<Deadline> receive_deadline;
         if (!connection().responseAvailable())
         {
             const auto now = Clock::now();
@@ -270,7 +279,8 @@ struct PartitionProducer::Impl
         Protocol::ProduceResponse response;
         try
         {
-            response = connection().receiveResponse<Protocol::ProduceRequest>(front.response, receive_deadline);
+            response = connection().receiveResponse<Protocol::ProduceRequest>(
+                front.response, receive_deadline ? *receive_deadline : arrivedAnswerDeadline());
         }
         catch (const Exception & e)
         {
@@ -387,20 +397,45 @@ struct PartitionProducer::Impl
 
     [[nodiscard]] bool isDone(bool until_acknowledged) const { return unsent.empty() && (!until_acknowledged || in_flight.empty()); }
 
+    /// Reads the acknowledgements that have already arrived: it takes no waiting.
+    void collectArrived()
+    {
+        const auto no_wait = Deadline::after(std::chrono::milliseconds::zero());
+        while (lease && !in_flight.empty() && connection().responseAvailable())
+            if (!receiveOne(no_wait))
+                break;
+    }
+
     void run(const Deadline & deadline, bool until_acknowledged)
     {
         while (!isDone(until_acknowledged))
         {
-            checkLimits();
-            bool can_continue = true;
+            /// First the acknowledgements that have arrived, and only then the age of the batches: the
+            /// producer may have been called the last time long ago, and a batch that was acknowledged
+            /// since is not one that waits.
             try
             {
-                can_continue = step(deadline);
+                collectArrived();
             }
             catch (const Exception & e)
             {
                 if (handleFailure(e))
                     throw;
+            }
+
+            bool can_continue = true;
+            if (!isDone(until_acknowledged))
+            {
+                checkLimits();
+                try
+                {
+                    can_continue = step(deadline);
+                }
+                catch (const Exception & e)
+                {
+                    if (handleFailure(e))
+                        throw;
+                }
             }
 
             if (isDone(until_acknowledged))
@@ -493,11 +528,9 @@ struct PartitionProducer::Impl
 
     std::vector<Ack> poll()
     {
-        const auto no_wait = Deadline::after(std::chrono::milliseconds::zero());
         try
         {
-            while (lease && !in_flight.empty() && connection().responseAvailable())
-                receiveOne(no_wait);
+            collectArrived();
         }
         catch (const Exception & e)
         {
