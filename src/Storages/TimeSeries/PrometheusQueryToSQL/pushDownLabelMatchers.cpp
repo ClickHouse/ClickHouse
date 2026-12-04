@@ -214,7 +214,7 @@ namespace
 
         if (node->node_type == NodeType::InstantSelector)
         {
-            /// `pushDownLabelMatchers` gets the tree by a non-const reference, and its nodes are not const objects, so they can be changed.
+            /// The nodes belong to a copy of the tree made by pushDownLabelMatchers(), so they can be changed.
             const auto & selector = static_cast<const PrometheusQueryTree::InstantSelector &>(*node);
             appendMissingMatchers(const_cast<MatcherList &>(selector.matchers), matchers);
             return;
@@ -288,13 +288,14 @@ namespace
 }
 
 
-void pushDownLabelMatchers(PrometheusQueryTree & promql_tree)
+std::shared_ptr<const PrometheusQueryTree> pushDownLabelMatchers(std::shared_ptr<const PrometheusQueryTree> promql_tree)
 {
-    const auto * root = promql_tree.getRoot();
+    const auto * root = promql_tree->getRoot();
     if (!root || countBinaryOperators(root) > MAX_BINARY_OPERATORS)
-        return;
-
-    pushDownAcrossBinaryOperators(root);
+        return promql_tree;
+    auto res = std::make_shared<PrometheusQueryTree>(*promql_tree);
+    pushDownAcrossBinaryOperators(res->getRoot());
+    return res;
 }
 
 }

@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/alignTimestampWithStep.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/StepInvariantSubtreesFinder.h>
 
 
 namespace DB::ErrorCodes
@@ -94,24 +95,37 @@ NodeEvaluationRangeGetter::NodeEvaluationRangeGetter(std::shared_ptr<const Prome
         range.step = (has_range || is_query_range) ? *settings_.step : DurationType{0};
     }
 
-    query_start_time = range.start_time;
-    query_end_time = range.end_time;
+    query_range = range;
 
-    visitNode(root, range);
+    const StepInvariantSubtreesFinder step_invariant_subtrees_finder(*promql_tree);
+
+    visitNode(root, range, step_invariant_subtrees_finder);
     setWindows();
 }
 
 
-void NodeEvaluationRangeGetter::visitNode(const Node * node, const NodeEvaluationRange & range)
+void NodeEvaluationRangeGetter::visitNode(const Node * node,
+                                          const NodeEvaluationRange & range,
+                                          const StepInvariantSubtreesFinder & step_invariant_subtrees_finder)
 {
     checkStackSize();
 
-    map[node] = range;
-    visitChildren(node, range);
+    auto & node_evaluation_range = map[node];
+    node_evaluation_range = range;
+    if (step_invariant_subtrees_finder.isStepInvariantSubtreeRoot(node))
+    {
+        node_result_repeat_range_map[node] = node_evaluation_range;
+        if (!node_evaluation_range.empty())
+            node_evaluation_range.end_time = node_evaluation_range.start_time;
+    }
+
+    visitChildren(node, node_evaluation_range, step_invariant_subtrees_finder);
 }
 
 
-void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvaluationRange & range)
+void NodeEvaluationRangeGetter::visitChildren(const Node * node,
+                                              const NodeEvaluationRange & range,
+                                              const StepInvariantSubtreesFinder & step_invariant_subtrees_finder)
 {
     switch (node->node_type)
     {
@@ -130,12 +144,12 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvalu
                     expression_range.end_time = *offset_node->at_timestamp;
                     break;
                 case PrometheusQueryTree::Offset::AtModifier::Start:
-                    expression_range.start_time = query_start_time;
-                    expression_range.end_time = query_start_time;
+                    expression_range.start_time = query_range.start_time;
+                    expression_range.end_time = query_range.start_time;
                     break;
                 case PrometheusQueryTree::Offset::AtModifier::End:
-                    expression_range.start_time = query_end_time;
-                    expression_range.end_time = query_end_time;
+                    expression_range.start_time = query_range.end_time;
+                    expression_range.end_time = query_range.end_time;
                     break;
             }
             if (auto offset_value = offset_node->offset_value)
@@ -143,7 +157,7 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvalu
                 expression_range.start_time -= *offset_value;
                 expression_range.end_time -= *offset_value;
             }
-            visitNode(expression, expression_range);
+            visitNode(expression, expression_range, step_invariant_subtrees_finder);
             break;
         }
 
@@ -166,27 +180,14 @@ void NodeEvaluationRangeGetter::visitChildren(const Node * node, const NodeEvalu
             expression_range.end_time = alignTimestampWithStep(range.end_time, step);
             expression_range.step = step;
 
-            visitNode(expression, expression_range);
-            break;
-        }
-
-        case NodeType::StepInvariantWrapper:
-        {
-            NodeEvaluationRange expression_range = range;
-
-            /// The subtree is evaluated at the first step only, as in Prometheus. It shows in the parameter of a wrapped aggregation,
-            /// the one part of the subtree whose value may change from step to step.
-            if (!range.empty())
-                expression_range.end_time = range.start_time;
-
-            visitNode(node->children.at(0), expression_range);
+            visitNode(expression, expression_range, step_invariant_subtrees_finder);
             break;
         }
 
         default:
         {
             for (const auto * child : node->children)
-                visitNode(child, range);
+                visitNode(child, range, step_invariant_subtrees_finder);
         }
     }
 }
@@ -261,4 +262,9 @@ const NodeEvaluationRange & NodeEvaluationRangeGetter::get(const Node * node) co
     return it->second;
 }
 
+const NodeEvaluationRange * NodeEvaluationRangeGetter::tryGetNodeRepeatRange(const Node * node) const
+{
+    const auto it = node_result_repeat_range_map.find(node);
+    return it == node_result_repeat_range_map.end() ? nullptr : &it->second;
+}
 }

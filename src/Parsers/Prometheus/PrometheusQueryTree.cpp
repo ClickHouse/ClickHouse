@@ -212,11 +212,6 @@ Node * PrometheusQueryTree::AggregationOperator::clone(std::vector<std::unique_p
     return cloneNodeImpl(this, node_list_);
 }
 
-Node * PrometheusQueryTree::StepInvariantWrapper::clone(std::vector<std::unique_ptr<Node>> & node_list_) const
-{
-    return cloneNodeImpl(this, node_list_);
-}
-
 PrometheusQueryTree & PrometheusQueryTree::operator=(const PrometheusQueryTree & src)
 {
     if (this != &src)
@@ -276,14 +271,6 @@ String PrometheusQueryTree::dumpTree() const
     else
         return "\nPrometheusQueryTree(EMPTY)\n";
 }
-
-bool PrometheusQueryTree::isOurNode(const Node * node) const noexcept
-{
-    const auto node_it = std::find_if(node_list.begin(), node_list.end(), [node](const auto & n) { return n.get() == node; });
-
-    return node_it != node_list.end();
-}
-
 
 String PrometheusQueryTree::Scalar::dumpNode(const PrometheusQueryTree & /* tree */, size_t indent) const
 {
@@ -404,13 +391,6 @@ String PrometheusQueryTree::AggregationOperator::dumpNode(const PrometheusQueryT
     return str;
 }
 
-String PrometheusQueryTree::StepInvariantWrapper::dumpNode(const PrometheusQueryTree & tree, size_t indent) const
-{
-    String str = fmt::format("{}StepInvariantWrapper", makeIndent(indent));
-    str += fmt::format("\n{}", children.at(0)->dumpNode(tree, indent + 1));
-
-    return str;
-}
 
 void PrometheusQueryTree::parse(std::string_view promql_query_, UInt32 time_scale_)
 {
@@ -426,33 +406,6 @@ void PrometheusQueryTree::parse(std::string_view promql_query_, UInt32 time_scal
 bool PrometheusQueryTree::tryParse(std::string_view promql_query_, UInt32 time_scale_, String * error_message_, size_t * error_pos_)
 {
     return PrometheusQueryParsingUtil::tryParseQuery(promql_query_, time_scale_, *this, error_message_, error_pos_);
-}
-
-void PrometheusQueryTree::addStepInvariantWrapper(const Node * node)
-{
-    /// The check is linear in the number of nodes, so only debug builds run it.
-    chassert(isOurNode(node));
-
-    /// The nodes in `node_list` are not const objects, so casting away the constness of a pointer to one of them,
-    /// here and for the parent below, is defined behaviour.
-    Node * wrapped_node = const_cast<Node *>(node);
-
-    auto & wrapper = node_list.emplace_back(std::make_unique<StepInvariantWrapper>(node));
-
-    wrapper->parent = wrapped_node->parent;
-
-    if (Node * parent_node = const_cast<Node *>(wrapped_node->parent))
-    {
-        const auto child_it = std::find(parent_node->children.begin(), parent_node->children.end(), wrapped_node);
-        chassert(child_it != parent_node->children.end());
-        *child_it = wrapper.get();
-    }
-    else
-    {
-        root = wrapper.get();
-    }
-
-    wrapped_node->parent = wrapper.get();
 }
 
 
@@ -481,10 +434,6 @@ String PrometheusQueryTree::AggregationOperator::getTypeAndName() const
     return fmt::format("Aggregation operator '{}'", operator_name);
 }
 
-String PrometheusQueryTree::StepInvariantWrapper::getTypeAndName() const
-{
-    return children.at(0)->getTypeAndName();
-}
 
 String PrometheusQueryTree::Scalar::toString(const PrometheusQueryTree &) const
 {
@@ -828,13 +777,6 @@ String PrometheusQueryTree::AggregationOperator::toString(const PrometheusQueryT
     str += ")";
 
     return str;
-}
-
-String PrometheusQueryTree::StepInvariantWrapper::toString(const PrometheusQueryTree & tree) const
-{
-    checkStackSize();
-
-    return children.at(0)->toString(tree);
 }
 
 String PrometheusQueryTree::toString() const

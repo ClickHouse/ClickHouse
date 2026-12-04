@@ -1,4 +1,4 @@
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyStepInvariantWrapper.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/maybeRepeatNodeResult.h>
 
 #include <Common/Exception.h>
 #include <Parsers/ASTFunction.h>
@@ -16,17 +16,24 @@ namespace DB::ErrorCodes
 namespace DB::PrometheusQueryToSQL
 {
 
-SQLQueryPiece applyStepInvariantWrapper(
-    const PrometheusQueryTree::StepInvariantWrapper * wrapper_node, SQLQueryPiece && expression, ConverterContext & context)
+SQLQueryPiece maybeRepeatNodeResult(
+    const PrometheusQueryTree::Node * node, SQLQueryPiece && expression, ConverterContext & context)
 {
+    const auto * repeat_range = context.node_range_getter.tryGetNodeRepeatRange(node);
+    if (!repeat_range)
+        return std::move(expression);
+
     if (expression.type == ResultType::RANGE_VECTOR)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Range vector can't be step invariant. Wrapped node: {}", wrapper_node->getTypeAndName());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Range vector can't be step invariant. Node: {}", node->getTypeAndName());
 
-    const auto node_range = context.node_range_getter.get(wrapper_node);
-    if (node_range.empty())
-        return SQLQueryPiece{wrapper_node, wrapper_node->result_type, StoreMethod::EMPTY};
+    if (repeat_range->empty())
+        return SQLQueryPiece{node, node->result_type, StoreMethod::EMPTY};
 
-    /// The range getter gives the child of a wrapper only the first step of the wrapper's range.
+    /// An empty result has no time grid, so there is nothing to repeat.
+    if (expression.store_method == StoreMethod::EMPTY)
+        return std::move(expression);
+
+    /// The range getter gives the root of a step-invariant subtree only the first step of its repeat range.
     if (expression.start_time != expression.end_time)
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -34,22 +41,15 @@ SQLQueryPiece applyStepInvariantWrapper(
                         getPromQLText(expression, context));
     }
 
-    expression.node = wrapper_node;
-
     switch (expression.store_method)
     {
-        case StoreMethod::EMPTY:
-        {
-            return std::move(expression);
-        }
-
         case StoreMethod::CONST_SCALAR:
         case StoreMethod::SINGLE_SCALAR:
         {
             /// A single value already stands for every step of its range, so only the range changes.
-            expression.start_time = node_range.start_time;
-            expression.end_time = node_range.end_time;
-            expression.step = node_range.step;
+            expression.start_time = repeat_range->start_time;
+            expression.end_time = repeat_range->end_time;
+            expression.step = repeat_range->step;
             return std::move(expression);
         }
 
@@ -73,7 +73,7 @@ SQLQueryPiece applyStepInvariantWrapper(
                 "arrayResize",
                 make_intrusive<ASTLiteral>(Array{}),
                 make_intrusive<ASTLiteral>(
-                    stepsInTimeSeriesRange(node_range.start_time, node_range.end_time, node_range.step)),
+                    stepsInTimeSeriesRange(repeat_range->start_time, repeat_range->end_time, repeat_range->step)),
                 makeASTFunction("arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u)));
 
             new_values->setAlias(ColumnNames::Values);
@@ -85,17 +85,19 @@ SQLQueryPiece applyStepInvariantWrapper(
 
             expression.select_query = builder.getSelectQuery();
 
-            expression.start_time = node_range.start_time;
-            expression.end_time = node_range.end_time;
-            expression.step = node_range.step;
+            expression.start_time = repeat_range->start_time;
+            expression.end_time = repeat_range->end_time;
+            expression.step = repeat_range->step;
             return std::move(expression);
         }
 
+        case StoreMethod::EMPTY:
         case StoreMethod::CONST_STRING:
         case StoreMethod::SAMPLES:
         case StoreMethod::TIMESTAMP_AND_VALUE:
         {
-            /// Can't get in here: a string literal is never wrapped, and the other two are used only for range vectors, rejected above.
+            /// Can't get in here: an empty result is returned above, a string literal is never repeated, and the other two are
+            /// used only for range vectors, rejected above.
             throwUnexpectedStoreMethod(expression, context);
         }
     }

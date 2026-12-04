@@ -1,30 +1,20 @@
-#include <Storages/TimeSeries/PrometheusQueryToSQL/addStepInvariantWrapperNodes.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/StepInvariantSubtreesFinder.h>
 
 #include <Common/checkStackSize.h>
-#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 
-#include <vector>
-
-namespace DB::ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
+#include <algorithm>
 
 namespace DB::PrometheusQueryToSQL
 {
 namespace
 {
-using NodeType = PrometheusQueryTree::NodeType;
-using ResultType = PrometheusQueryTree::ResultType;
-using Node = PrometheusQueryTree::Node;
-
 bool isAtModifierUnsafe(std::string_view function_name)
 {
-    /// No `step` and `range`: `fromFunctionStepRange` computes them from the range of the whole query, so they are the same
-    /// at every step.
-    static const std::unordered_set<std::string_view> unsafe_functions = {
+    /// No query context functions (`step`, `range`, `start`, `end`): `fromQueryContextFunction` computes them from the range
+    /// of the whole query, so they are the same at every step.
+    static constexpr std::string_view unsafe_functions[] = {
         "time",
         "predict_linear",
         "timestamp",
@@ -35,8 +25,9 @@ bool isAtModifierUnsafe(std::string_view function_name)
         "day_of_year",
         "days_in_month",
         "month",
-        "year"};
-    return unsafe_functions.contains(function_name);
+        "year",
+    };
+    return std::ranges::contains(unsafe_functions, function_name);
 }
 
 bool isTimestampOfFixedSelector(const PrometheusQueryTree::Function & function)
@@ -84,8 +75,8 @@ bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & c
             return all_children_step_invariant();
 
         case NodeType::AggregationOperator:
-            /// The parameter doesn't count, as in Prometheus: it's evaluated with the rest of the wrapped subtree at the first step,
-            /// so `topk(scalar(k), v @ t)` reads `k` once. The converter checks the arguments later, so there may be none here.
+            /// The parameter doesn't count, as in Prometheus: it's evaluated with the rest of the step-invariant subtree at the first
+            /// step, so `topk(scalar(k), v @ t)` reads `k` once. The converter checks the arguments later, so there may be none here.
             return !children.empty() && children.back();
 
         case NodeType::Function:
@@ -94,33 +85,10 @@ bool isStepInvariant(const Node * node, const VectorWithMemoryTracking<bool> & c
             return isTimestampOfFixedSelector(function)
                 || (!isAtModifierUnsafe(function.function_name) && all_children_step_invariant());
         }
-
-        case NodeType::StepInvariantWrapper:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Step-invariant subtrees are already wrapped");
     }
 }
 
-bool visit(PrometheusQueryTree & tree, const Node * node);
-
-VectorWithMemoryTracking<bool> visitChildren(PrometheusQueryTree & tree, const Node * node)
-{
-    VectorWithMemoryTracking<bool> result;
-    result.reserve(node->children.size());
-
-    for (const auto * child : node->children)
-    {
-        result.emplace_back(visit(tree, child));
-    }
-
-    return result;
-}
-
-void addStepInvariantWrapperNodeImpl(PrometheusQueryTree & tree, const Node * child_node)
-{
-    tree.addStepInvariantWrapper(child_node);
-}
-
-bool canBeWrapped(const Node * node)
+bool canBeRepeated(const Node * node)
 {
     /// A literal is already a constant, and a range vector is read by its function, which handles the frozen window itself.
     const bool is_literal = (node->node_type == NodeType::Scalar) || (node->node_type == NodeType::StringLiteral);
@@ -128,11 +96,25 @@ bool canBeWrapped(const Node * node)
     return !is_literal && (node->result_type != ResultType::RANGE_VECTOR);
 }
 
-bool visit(PrometheusQueryTree & tree, const Node * node)
+}
+
+StepInvariantSubtreesFinder::StepInvariantSubtreesFinder(const PrometheusQueryTree & promql_tree)
+{
+    const auto * root = promql_tree.getRoot();
+    if (!root)
+        return;
+
+    const auto is_root_step_invariant = visit(root);
+
+    if (is_root_step_invariant && canBeRepeated(root))
+        step_invariant_roots.emplace(root);
+}
+
+bool StepInvariantSubtreesFinder::visit(const Node * node)
 {
     checkStackSize();
 
-    const auto is_child_step_invariant = visitChildren(tree, node);
+    const auto is_child_step_invariant = visitChildren(node);
 
     const bool is_step_invariant = isStepInvariant(node, is_child_step_invariant);
     if (!is_step_invariant)
@@ -140,26 +122,26 @@ bool visit(PrometheusQueryTree & tree, const Node * node)
         for (size_t i = 0; i < node->children.size(); ++i)
         {
             const auto * child = node->children[i];
-            if (is_child_step_invariant[i] && canBeWrapped(child))
+            if (is_child_step_invariant[i] && canBeRepeated(child))
             {
-                addStepInvariantWrapperNodeImpl(tree, child);
+                step_invariant_roots.emplace(child);
             }
         }
     }
 
     return is_step_invariant;
 }
-}
 
-void addStepInvariantWrapperNodes(PrometheusQueryTree & promql_tree)
+VectorWithMemoryTracking<bool> StepInvariantSubtreesFinder::visitChildren(const Node * node)
 {
-    const auto * root = promql_tree.getRoot();
-    if (!root)
-        return;
+    VectorWithMemoryTracking<bool> result;
+    result.reserve(node->children.size());
 
-    const auto is_root_step_invariant = visit(promql_tree, root);
+    for (const auto * child : node->children)
+    {
+        result.emplace_back(visit(child));
+    }
 
-    if (is_root_step_invariant && canBeWrapped(root))
-        addStepInvariantWrapperNodeImpl(promql_tree, root);
+    return result;
 }
 }

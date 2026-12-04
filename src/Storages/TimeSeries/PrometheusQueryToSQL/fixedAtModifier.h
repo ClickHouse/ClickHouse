@@ -15,8 +15,8 @@ struct ConverterContext;
 /// For example, `rate(v[5m] @ 1600000000)[1h:10m]` evaluated at 1700003600 is a
 /// subquery with six steps at 1700000600, 1700001200, ..., 1700003600, and each of them gets the rate calculated over
 /// the same window (1599999700, 1600000000], not over a window ending at the step's own timestamp.
-/// The functions below give the translators of the range functions that frozen window, and the `StepInvariantWrapper` above
-/// such a function repeats its result (see `addStepInvariantWrapperNodes`). The exception is `predict_linear`:
+/// The functions below give the translators of the range functions that frozen window, and `maybeRepeatNodeResult` repeats
+/// the result of such a function (see `StepInvariantSubtreesFinder`). The exception is `predict_linear`:
 /// its result depends on the evaluation time, so PromQL evaluates it at every step even with a fixed @ (see
 /// AtModifierUnsafeFunctions in Prometheus); its translator uses the frozen window but shifts the prediction per step.
 

@@ -50,7 +50,6 @@ public:
         UnaryOperator,
         BinaryOperator,
         AggregationOperator,
-        StepInvariantWrapper,
     };
 
     using ResultType = PrometheusQueryResultType;
@@ -241,26 +240,6 @@ public:
         [[nodiscard]] String getTypeAndName() const override;
     };
 
-    /// A subtree whose value is the same at every step: the converter evaluates it at the first step and repeats the result.
-    /// Inserted by `addStepInvariantWrapperNodes`, the parser never creates it.
-    class StepInvariantWrapper : public Node
-    {
-    public:
-        explicit StepInvariantWrapper(const Node * child)
-        {
-            children.emplace_back(child);
-            node_type = NodeType::StepInvariantWrapper;
-            result_type = child->result_type;
-        }
-
-        [[nodiscard]] const Node * getExpression() const { return children.at(0); }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        [[nodiscard]] int getPrecedence() const override { return children.at(0)->getPrecedence(); }
-        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
-        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
-        [[nodiscard]] String getTypeAndName() const override;
-    };
-
     PrometheusQueryTree() = default;
     PrometheusQueryTree(const PrometheusQueryTree & src) { *this = src; }
     PrometheusQueryTree(PrometheusQueryTree && src) noexcept { *this = std::move(src); }
@@ -282,9 +261,6 @@ public:
     /// If it isn't successful the function sets `error_pos` and `error_message` and returns false.
     bool tryParse(std::string_view promql_query_, UInt32 time_scale_ = 3, String * error_message_ = nullptr, size_t * error_pos_ = nullptr);
 
-    /// Inserts a `StepInvariantWrapper` node between `node` and its parent. `node` must belong to this tree.
-    void addStepInvariantWrapper(const Node * node);
-
     [[nodiscard]] bool empty() const { return node_list.empty(); }
     [[nodiscard]] size_t size() const { return node_list.size(); }
 
@@ -304,8 +280,6 @@ public:
     [[nodiscard]] String dumpTree() const;
 
 private:
-    [[nodiscard]] bool isOurNode(const Node * node) const noexcept;
-
     std::vector<std::unique_ptr<Node>> node_list;
     const Node * root = nullptr;
     UInt32 time_scale = 0;

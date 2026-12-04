@@ -31,7 +31,7 @@ SELECT '-- the parameter of a step-invariant aggregation is read at the first st
 SELECT tags, samples FROM prometheusQueryRange(ts, 'topk(scalar(k), x @ 600)', 60, 300, 60);
 SELECT tags, timestamp, value FROM prometheusQuery(ts, 'count_over_time(topk(scalar(k), x @ 600)[5m:1m])', 300);
 
--- The wrapped root must not hide `sort_desc` and `topk` from the ordering of the result.
+-- Repeating the result of the root must keep the order given by `sort_desc` and `topk`.
 SELECT '-- the order of an instant query whose root is step-invariant';
 SELECT tags, timestamp, value FROM prometheusQuery(ts, 'sort_desc(x @ 100)', 200);
 SELECT tags, timestamp, value FROM prometheusQuery(ts, 'topk(2, x @ 100)', 200);
@@ -44,6 +44,8 @@ SELECT tags, samples FROM prometheusQueryRange(ts, 'sum(y @ 100) or vector(0)', 
 SELECT '-- a step-invariant operand which is known to be empty';
 SELECT tags, samples FROM prometheusQueryRange(ts, 'x + clamp(x @ 100, 2, 1)', 60, 180, 60);
 SELECT tags, samples FROM prometheusQueryRange(ts, 'clamp(x @ 100, 2, 1)', 60, 180, 60);
+-- The comparison gets the empty operand, evaluated at the first step only, and `or` must still return `x` at every step.
+SELECT tags, samples FROM prometheusQueryRange(ts, '(clamp(x @ 100, 2, 1) > x) or x', 60, 180, 60) ORDER BY ALL;
 
 SELECT '-- a step-invariant expression of a subquery is repeated over the grid of the subquery';
 SELECT tags, timestamp, value FROM prometheusQuery(ts, 'count_over_time((x @ 100)[5m:1m])', 300) ORDER BY ALL;
