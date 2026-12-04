@@ -7,12 +7,14 @@ keywords: ['parallel replicas', 'automatic parallel replicas', 'automatic_parall
 doc_type: 'guide'
 ---
 
+<Tip>
+This page describes ClickHouse 26.10 and later.
+</Tip>
+
 With automatic parallel replicas, ClickHouse decides for each query whether to run it on all replicas
-of your service or on a single one. It looks at what earlier runs of the same query read and returned,
+of your service or on a single one. It looks at the statistics of earlier runs of the same query,
 and uses [parallel replicas](/deployment-guides/parallel-replicas) only where they are expected to make
 the query faster.
-
-This page describes ClickHouse 26.10 and later.
 
 ## Why automatic parallel replicas {#why-automatic-parallel-replicas}
 
@@ -24,9 +26,9 @@ result to the replica that received the query, which combines them.
 Whether that pays off depends on the query:
 
 - A query that reads a lot of data and **reduces it to a small result**, such as a query with very
-  selective filters or a low-cardinality aggregation, can run several times faster.
+  selective filters or a low-cardinality aggregation, can run several times faster with parallel replicas.
 - A query that reads little data, or whose replicas have to **send back almost as much as they read**,
-  such as a `GROUP BY` over a very high-cardinality column, gets slower: the extra network
+  such as a `GROUP BY` over a very high-cardinality column, usually gets slower: the extra network
   transfer and the final merge cost more than the parallel reading saves.
 
 Turning parallel replicas on with `enable_parallel_replicas = 1`, for a user, a profile, or the whole service, is
@@ -45,7 +47,7 @@ When automatic parallel replicas are enabled:
   parallel replicas unless the model predicts that it pays off.
 
 <Tip>
-  You don't change your queries. Queries that would get slower with parallel replicas keep running on one
+  You don't change your queries. The ones that would get slower with parallel replicas keep running on one
   replica, thus the name "automatic".
 </Tip>
 
@@ -64,9 +66,11 @@ When automatic parallel replicas are enabled:
 Automatic parallel replicas build on the regular parallel replicas setup, plus one setting:
 
 ```sql
+-- The usual parallel replicas setup
 SET enable_parallel_replicas = 1;
 SET cluster_for_parallel_replicas = 'default';
 SET max_parallel_replicas = 1000;
+-- Enables the automatic mode
 SET automatic_parallel_replicas_mode = 1;
 ```
 
@@ -94,9 +98,8 @@ TO analyst;
 | `2` | Statistics are collected, but queries never switch to parallel replicas. It exists for testing purposes, not meant for production use. |
 
 `enable_parallel_replicas = 2` forces parallel replicas for a query and turns the automatic decision off.
-Use it for a query that you know benefits from parallel replicas.
-
-To run one query on a single replica whatever the decision, add `SETTINGS enable_parallel_replicas = 0` to it.
+Use it to ensure that the query will use parallel replicas regardless of the automatic decision.
+To enforce the opposite (execution on a single replica), use `SETTINGS enable_parallel_replicas = 0`.
 `SETTINGS automatic_parallel_replicas_mode = 0` is not the same: it turns the automatic decision off, and with
 `enable_parallel_replicas = 1` the query then uses parallel replicas whenever it supports them.
 
@@ -119,7 +122,7 @@ directions. The difference is how much the replicas have to send back:
 </div>
 
 This simple observation became the foundation for the current version of the cost model. During the first execution ClickHouse measures how much data was read
-and how much data replicas would send to the replica that received the query if the query used parallel replicas. This information is enough to tell these two cases apart.
+and how much data replicas would send to the replica that received the query if parallel replicas were used. This information is enough to tell these two cases apart.
 
 ### A query that switches {#a-query-that-switches}
 
@@ -134,7 +137,7 @@ LIMIT 10;
 
 The query reads 428 MB, but the filter and the `GROUP BY` reduce that to about 0.5 MB of partial results.
 On a service with three replicas, splitting the reading three ways saves far more than sending 0.5 MB
-costs, so ClickHouse switches to parallel replicas: the query goes from 222 ms on one replica to 101 ms.
+costs, so ClickHouse switches to parallel replicas: the query goes from ~200 ms on one replica to ~100 ms.
 
 ### A query that stays on one replica {#a-query-that-stays-on-one-replica}
 
@@ -180,7 +183,7 @@ flowchart TD
    send back.
 3. **Decision.** If there are statistics, ClickHouse compares the time to read everything on one replica
    with the time to read a share on each replica plus sending the results back, and picks the faster one.
-   A query that would read most of its data on every replica in full stays on one replica too.
+   A query that was estimated to be faster with parallel replicas, but that would also read most of its data on every replica in full, stays on one replica.
 
 <div className="ch-image-lg">
 
@@ -195,7 +198,7 @@ flowchart TD
 Statistics are kept in memory on each replica, per query (see [Limitations](#limitations) for more details). If the amount of data a query reads changes a lot,
 for example because the table grew, the statistics are collected again before the next decision.
 
-Making the decision costs time, because ClickHouse plans the query a second time to compare the two ways to
+Making the decision costs time, because ClickHouse plans the query a second time (with parallel replicas enabled) to compare the two ways to
 run it. To keep this cheap for queries that end up on one replica, ClickHouse skips it for queries that are
 too small, and remembers queries that it already decided to keep on one replica.
 
@@ -266,11 +269,11 @@ the reason a query was skipped and the numbers the decision was based on. Run a 
 - **Only queries that parallel replicas support.** For example, queries with `FINAL` always run on one
   replica. See the [parallel replicas limitations](/deployment-guides/parallel-replicas#limitations).
 - **Some query shapes stay on one replica.** Queries with some steps, such as `UNION`, `DISTINCT` or
-  `ARRAY JOIN`, or with `GLOBAL IN` and `GLOBAL JOIN`, are not considered for parallel replicas yet.
+  `ARRAY JOIN`, or with `GLOBAL IN` and `GLOBAL JOIN`, are not considered by automatic parallel replicas yet.
   Support for more shapes will be added in new releases.
 - **Compute-heavy queries can be missed.** The decision is based on bytes read and sent back, not on
   processing time. A query that does heavy processing on little data can stay on one replica although it
-  would be faster on all of them. Setting `enable_parallel_replicas = 2` forces parallel replicas for such a query.
+  would be faster with parallel replicas. Setting `enable_parallel_replicas = 2` forces parallel replicas for such a query.
 
 ## What's next {#whats-next}
 
@@ -294,7 +297,7 @@ Run the query a few times, then look at its events with the [query above](#obser
 - `AutoParallelReplicasSkippedEarly` or `AutoParallelReplicasRejectedByThreshold`: the query is too small
   for parallel replicas.
 - `AutoParallelReplicasRejectedByCostModel` or `AutoParallelReplicasRejectedByDuplicatedReads`:
-  ClickHouse estimated that one replica is faster. To check, run the query once with
+  ClickHouse estimated that one replica is faster. To check, run the query with
   `SETTINGS enable_parallel_replicas = 2` and compare the time.
 - `AutoParallelReplicasSkippedDueToQuery` or `AutoParallelReplicasPlansNotComparable`: the query has a
   shape that isn't supported. See [Limitations](#limitations).
