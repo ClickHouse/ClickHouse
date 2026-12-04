@@ -2185,11 +2185,11 @@ void NO_INLINE Aggregator::executeImplBatch(
 
         static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
         ColumnsHashing::LookAheadKeysFor<prefetch_cells, KeyHolder> look_ahead_keys(key_start);
-        /// A found key starts a run of lookups in `findRunOfKnownKeys`: only for a single-level table that fits in
-        /// the cache (checked for each block below), without prefetching or top-K, and for a state that uses
-        /// `HashMethodBase::emplaceKey`, which `findKnownKey` repeats. The states with an `emplaceKey` of their own
-        /// are the `LowCardinality` one, which `low_cardinality_optimization` excludes, and the serialized and
-        /// hashed ones, which `has_cheap_key_holder` excludes.
+        /// A found key starts a run of lookups in `findRunOfKnownKeys`: only for a single-level table that
+        /// fits in the cache (checked for each block below), without prefetching or top-K, and for a state
+        /// that uses `HashMethodBase::emplaceKey`, which `findKnownKey` repeats. The states with an
+        /// `emplaceKey` of their own are the `LowCardinality` one, which `low_cardinality_optimization`
+        /// excludes, and the serialized and hashed ones, which `has_cheap_key_holder` excludes.
         static constexpr bool may_look_up_known_keys = !prefetch && !top_k && State::has_cheap_key_holder
             && !Method::low_cardinality_optimization && !requires { Method::Data::NUM_BUCKETS; };
         [[maybe_unused]] size_t known_keys_from = key_end;
@@ -2259,8 +2259,8 @@ void NO_INLINE Aggregator::executeImplBatch(
                         const size_t run_end = findRunOfKnownKeys(method.data, state, places.get(), i + 1, key_end, *aggregates_pool);
                         /// A short run does not pay for the failed lookup of the new key after it, which
                         /// `emplaceKey` repeats, so after a run of at most 8 rows the next 1, 3, ..., 63 rows
-                        /// skip the run lookup: measurements showed that this keeps keys that repeat on two rows
-                        /// at the cost of the loop without runs.
+                        /// skip the run lookup: measurements showed that this keeps keys that repeat on two
+                        /// rows at the cost of the loop without runs.
                         if (run_end - i <= 8)
                         {
                             known_keys_gap = std::min<size_t>(2 * known_keys_gap + 1, 63);
