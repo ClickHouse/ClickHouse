@@ -20,6 +20,7 @@
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StackTrace.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
@@ -1749,6 +1750,8 @@ HashJoin::~HashJoin()
 
     if (two_phase)
     {
+        /// Releasing the maps allocates, and an exception must not leave a destructor.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         releaseJoinMaps();
         spill_budget->release(data->allocated_size.exchange(0, std::memory_order_relaxed));
     }
