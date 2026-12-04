@@ -225,6 +225,34 @@ void KeeperContext::initializeDisks(const Poco::Util::AbstractConfiguration & co
 
     state_file_storage = getStatePathFromConfig(config);
 
+    /// Keeper knows a disk only by its object, so two disk objects on one directory are two disks for it, but
+    /// one set of files: startup would find every changelog and snapshot twice and retire one of them, which
+    /// is the file in use. The same disk used for several roles is one object and is fine. The state file disk is
+    /// not checked: no scan reads its fixed-name files, and it is the snapshot directory itself when
+    /// `snapshot_storage_path` ends with `/`.
+    std::vector<DiskPtr> disks = getOldLogDisks();
+    disks.insert(disks.end(), {getLogDisk(), getLatestLogDisk(), getSnapshotDisk(), getLatestSnapshotDisk()});
+    const auto old_snapshot_disks = getOldSnapshotDisks();
+    disks.insert(disks.end(), old_snapshot_disks.begin(), old_snapshot_disks.end());
+
+    for (size_t i = 0; i < disks.size(); ++i)
+    {
+        for (size_t j = i + 1; j < disks.size(); ++j)
+        {
+            const auto first_path = localDiskPath(disks[i]);
+            const auto second_path = localDiskPath(disks[j]);
+            std::error_code ec;
+            if (disks[i] != disks[j] && first_path && second_path && (*first_path == *second_path || fs::equivalent(*first_path, *second_path, ec)))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Disks '{}' and '{}' used by Keeper store their files in the same directory '{}'. "
+                    "Use one disk for both purposes instead",
+                    disks[i]->getName(),
+                    disks[j]->getName(),
+                    first_path->string());
+        }
+    }
+
     initializeDataDisk("keeper_server", config);
 }
 
@@ -355,6 +383,11 @@ DiskPtr KeeperContext::getLatestLogDisk() const
 void KeeperContext::setLogDisk(DiskPtr disk)
 {
     log_storage = disk;
+    latest_log_storage = std::move(disk);
+}
+
+void KeeperContext::setLatestLogDisk(DiskPtr disk)
+{
     latest_log_storage = std::move(disk);
 }
 

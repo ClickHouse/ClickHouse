@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -100,6 +101,25 @@ struct ChangelogFileDescription
     DiskPtr disk;
     std::string path;
 
+    /// Unknown-version move marker retained with an unselected startup recovery copy.
+    std::optional<std::string> recovery_marker_path;
+
+    /// Sources of background moves of this changelog that published the destination but could not
+    /// remove the source, guarded by file_mutex. They are stale copies of the range that are retired
+    /// with it.
+    std::vector<std::pair<DiskPtr, std::string>> leftover_move_sources;
+
+    /// True for a recovery copy made for the source of a move that published its destination but
+    /// failed to remove the source. The failure may have happened after the file was unlinked, while
+    /// synchronizing its parent directory, so the removal of this copy must tolerate a missing file.
+    bool may_be_absent = false;
+
+    /// Set for a retained recovery copy that was renamed to this path in the detached directory of
+    /// its disk, until the parent directories of both paths are synchronized. The copy is no longer
+    /// at `path`, but the rename is not durable yet: after a power loss the copy can reappear there,
+    /// so the descriptor must not be forgotten before the synchronization is retried and succeeds.
+    std::optional<std::string> unsynchronized_detached_path;
+
     bool broken_at_end = false;
 
     /// Guards disk/path/removed_from_disk. Readers take the shared lock and run concurrently;
@@ -171,7 +191,19 @@ struct ChangelogFileDescription
         return path;
     }
 
+    /// Waits for the background operations on this file and rethrows the first error of a move,
+    /// including the error of a move whose operation already expired. A failed `writeAt` terminates
+    /// Keeper, see `KeeperLogStore::write_at`.
     void waitAllAsyncOperations();
+
+    /// Records the failure of a background move of this file. `file_operations` holds weak pointers,
+    /// so the operation that failed can expire once the background thread proceeds to the next one,
+    /// before `waitAllAsyncOperations` observes it. The error stays here until then, and it is not
+    /// cleared afterwards: the unpublished copy that failed to be removed remains on the destination.
+    void setMoveError(std::exception_ptr e);
+
+    std::mutex move_error_mutex;
+    std::exception_ptr move_error;
 };
 
 using ChangelogFileDescriptionPtr = std::shared_ptr<ChangelogFileDescription>;
@@ -688,28 +720,39 @@ private:
 
     /// Currently existing changelogs
     std::map<uint64_t, ChangelogFileDescriptionPtr> existing_changelogs;
+    /// Same-range recovery copies retained at startup and removed with the registered range.
+    std::unordered_map<uint64_t, std::vector<ChangelogFileDescriptionPtr>> retained_duplicate_changelogs;
+
+    /// The state of `retained_duplicate_changelogs` at the last scan for the copies superseded by the
+    /// writer, to skip the scan on appends that cannot find anything new.
+    std::optional<uint64_t> retained_copies_checked_for_writer_start;
+    size_t retained_copies_checked_count = 0;
 
     using ChangelogIter = decltype(existing_changelogs)::iterator;
 
-    void removeExistingLogs(ChangelogIter begin, ChangelogIter end);
+    /// Detaches the changelogs in [begin, end) and forgets them. Throws if one cannot be detached: a
+    /// changelog that stays at its path while forgotten is found again on restart.
+    void removeExistingLogs(ChangelogIter begin, ChangelogIter end, bool remove_recovery_copies);
 
     /// Remove all changelogs from disk with start_index bigger than remove_after_log_start_index
     void removeAllLogsAfter(uint64_t remove_after_log_start_index);
     /// Remove all changelogs from disk with start index smaller than remove_before_log_start_index
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
-    void removeAllLogs();
+    void removeAllLogs(bool remove_recovery_copies);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);
 
     /// Serial startup read: files streamed one by one, each record inserted via addEntryWithLocation.
     /// Fallback for compression, a single in-scope file, streams=0, or forced testing.
-    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from) TSA_REQUIRES(writer_mutex);
+    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from)
+        TSA_REQUIRES(writer_mutex);
 
     /// Parallel metadata read (all in-scope files concurrently) + serial stitch.
     void readChangelogAndInitWriterParallelLocked(
-        uint64_t last_commited_log_index, uint64_t start_to_read_from, std::vector<ChangelogFileDescriptionPtr> in_scope_files)
-        TSA_REQUIRES(writer_mutex);
+        uint64_t last_commited_log_index,
+        uint64_t start_to_read_from,
+        std::vector<ChangelogFileDescriptionPtr> in_scope_files) TSA_REQUIRES(writer_mutex);
 
     /// Outcome of reading the last in-scope changelog file, as needed by finalizeChangelogsAfterRead.
     /// A trimmed-down, header-visible stand-in for the serial/parallel readers' own (.cpp-local)
@@ -737,7 +780,52 @@ private:
 
     void modifyChangelogAsync(ChangelogFileOperationPtr changelog_operation);
     /// Queues asynchronous removal; returns the operation so callers can wait for completion.
-    ChangelogFileOperationPtr removeChangelogAsync(ChangelogFileDescriptionPtr changelog);
+    /// `registered` is set when `changelog` is a retained recovery copy of the range.
+    ChangelogFileOperationPtr removeChangelogAsync(ChangelogFileDescriptionPtr changelog, ChangelogFileDescriptionPtr registered = nullptr);
+    /// Queues removal of the registered changelog and all retained recovery copies for its range.
+    std::vector<ChangelogFileOperationPtr> removeChangelogAndRecoveryCopiesAsync(
+        uint64_t from_log_index, ChangelogFileDescriptionPtr changelog);
+    /// Moves `description` to the latest log disk before appending to it, and retires every other copy
+    /// of its range, including a move source that could not be removed. A recovery copy that startup
+    /// retained at the destination of the move is detached before the move. Throws if a copy cannot
+    /// be removed.
+    void prepareChangelogForAppend(const ChangelogFileDescriptionPtr & description);
+    /// Waits for removals of changelogs superseded by `writeAt` at `index`. Terminates if one failed:
+    /// appending the rewrite while a superseded changelog may remain would make the changelog inconsistent.
+    void waitSupersededChangelogRemovals(const std::vector<ChangelogFileOperationPtr> & removes, uint64_t index);
+    /// Retires retained recovery copies synchronously: during startup cleanup, before `writeAt`
+    /// rewrites the registered changelog of the range, and before the write thread appends to it. A rewritten changelog can be renamed by a later
+    /// rotation, and a stale copy under the old name would compete with it on restart.
+    /// The leftover source of a move is removed. A copy that startup inventoried is detached instead,
+    /// see `detachChangelogFile`.
+    void removeRetainedChangelogCopies(uint64_t from_log_index, ChangelogFileDescription & registered);
+    /// Retires one recovery copy of the range of `registered`, whoever retires it (synchronously or in
+    /// the background removal of a superseded or compacted range). The copy is skipped if it is the
+    /// registered file itself. A file that Keeper wrote for the range, a leftover move source, is removed.
+    /// A copy that startup inventoried is detached.
+    void retireRetainedChangelogCopy(ChangelogFileDescription & copy, ChangelogFileDescription & registered);
+    /// Moves a changelog file into the detached directory of its disk, where restart does not look for
+    /// changelogs: a changelog that startup cleanup retires, or a recovery copy that startup inventoried.
+    /// The contents of such a copy were never compared with the selected changelog, so it can hold
+    /// entries that the selected one lacks, and is kept for manual recovery. Throws if the file stays
+    /// at its path. If the rename succeeds but its synchronization fails, the description remembers it,
+    /// and the next call only retries the synchronization.
+    void detachChangelogFile(ChangelogFileDescription & copy);
+    /// Makes the rename of a detached recovery copy durable and forgets that it was pending.
+    static void synchronizeDetachedChangelogCopy(ChangelogFileDescription & copy);
+    /// Detaches the recovery copy of the range that startup retained at `path` on `disk`, if any, and
+    /// forgets it. Called before a move of the registered changelog of the range overwrites that
+    /// location. Throws if the copy cannot be detached durably.
+    void detachRetainedChangelogCopyAt(uint64_t from_log_index, const DiskPtr & disk, const std::string & path);
+    /// Removes the retained recovery copies that the entries appended by the current writer supersede:
+    /// those of its range and of every later range, and those of the ranges that startup detached,
+    /// which are no longer registered in `existing_changelogs`. Called by the write thread before it
+    /// appends. Throws if a copy cannot be removed.
+    void removeRetainedChangelogCopiesSupersededByWriter();
+    /// Whether a retained recovery copy of the range occupies `path` on `disk`. A move there would
+    /// overwrite it, and it may be the only complete copy of the range: for example, when the
+    /// selected copy has a torn tail.
+    bool isOccupiedByRetainedCopy(uint64_t from_log_index, const DiskPtr & disk, const std::string & path) const;
     void moveChangelogAsync(ChangelogFileDescriptionPtr changelog, std::string new_path, DiskPtr new_disk);
 
     const String changelogs_detached_dir;

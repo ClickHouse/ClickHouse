@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <chrono>
 #include <exception>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <Coordination/CoordinationSettings.h>
@@ -203,11 +204,17 @@ void KeeperStateMachine::init()
         }
         catch (...)
         {
+            /// The info is null if the file is missing, which can be the cause of the failure itself.
+            const auto failed_snapshot_info = snapshot_manager.getLatestSnapshotInfo();
+            const auto location = failed_snapshot_info
+                ? fmt::format(" ({} on disk {})", failed_snapshot_info->path, failed_snapshot_info->disk->getName())
+                : std::string{};
             throw Exception(
                 ErrorCodes::CORRUPTED_DATA,
-                "Failure to load from latest snapshot with index {}: {}. Manual intervention is necessary for recovery. Problematic "
-                "snapshot can be removed but it will lead to data loss",
+                "Failure to load from latest snapshot with index {}{}: {}. Manual intervention is necessary for recovery. "
+                "Problematic snapshot can be removed but it will lead to data loss",
                 latest_log_index,
+                location,
                 getCurrentExceptionMessage(/* with_stacktrace= */ false, /* check_embedded_stacktrace= */ true));
             }
     }
@@ -221,6 +228,13 @@ void KeeperStateMachine::init()
     if (!storage)
         storage = KeeperStorage::create(
             keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(), superdigest, keeper_context);
+}
+
+void KeeperStateMachine::finishSnapshotRecovery()
+{
+    std::lock_guard lock(snapshots_lock);
+    if (latest_snapshot_meta)
+        snapshot_manager.runMaintenanceInline(latest_snapshot_meta->get_last_log_idx());
 }
 
 void KeeperStateMachine::preprocessUncommittedLogEntries(uint64_t start_idx, uint64_t end_idx, bool lock_mutex)
@@ -2912,6 +2926,7 @@ void KeeperStateMachine::runSnapshotMaintenance(SnapshotMaintenanceTasks && task
         /// May overlap save-path inline maintenance: each candidate holds an extra pin, so
         /// concurrent selection skips it; publication stays serialized by `snapshots_lock`.
         tasks.retired_snapshots.clear();
+        snapshot_manager.retryPendingMoveTargetCleanups();
 
         for (const auto & candidate : tasks.move_candidates)
         {
