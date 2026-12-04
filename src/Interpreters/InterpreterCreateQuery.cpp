@@ -230,15 +230,6 @@ namespace fs = std::filesystem;
 namespace
 {
 
-
-/// Whether the source of a dictionary makes the server connect to a network address, or log in to this server as another user
-/// (the `clickhouse` source does that even without a connection). The other sources read local files or run local programs.
-bool isRemoteDictionarySource(const String & source_name)
-{
-    const String name = Poco::toLower(source_name);
-    return name != "file" && name != "null" && name != "executable" && name != "executable_pool";
-}
-
 /// How many tables a single `CREATE` adds to the database. Usually one, but the engines with
 /// hidden inner tables (`MaterializedView`, `TimeSeries`) issue nested internal `CREATE`s from
 /// their constructors, before the outer object itself is attached. The whole group must be
@@ -1121,6 +1112,12 @@ void throwIfEngineIsUnknownAndNotGranted(
                     engine_name, StorageFactory::instance().getHintsMessage(engine_name));
 }
 
+}
+
+bool InterpreterCreateQuery::isRemoteDictionarySource(const String & source_name)
+{
+    const String name = Poco::toLower(source_name);
+    return name != "file" && name != "null" && name != "executable" && name != "executable_pool";
 }
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)

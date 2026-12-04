@@ -8,4 +8,8 @@
 
     <!-- For a local disk defined in a query. -->
     <custom_local_disks_base_directory>/var/lib/clickhouse/disks/</custom_local_disks_base_directory>
+
+    <backups>
+        <allowed_path>/backups/</allowed_path>
+    </backups>
 </clickhouse>

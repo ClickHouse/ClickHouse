@@ -188,3 +188,28 @@ def test_interserver_interface_without_credentials():
 def test_keeper_without_password():
     check_allowed()
     check_restricted(KEEPER_WITHOUT_PASSWORD, instance=node_keeper_without_password)
+
+
+def test_restore_dictionary_with_remote_source():
+    # A restored dictionary is created by an internal query, so its source is checked by `RESTORE` itself.
+    backup = "File('/backups/remote_source_dictionary/')"
+    node.query(REMOTE_QUERIES[3], **ALICE)
+    node.query(f"BACKUP DICTIONARY remote_source_dictionary TO {backup}", **ALICE)
+    cleanup(node)
+
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error(
+            f"RESTORE DICTIONARY remote_source_dictionary FROM {backup}", **ALICE
+        )
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+        assert (
+            node.query("EXISTS DICTIONARY remote_source_dictionary", **DEFAULT).strip()
+            == "0"
+        )
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+
+    node.query(f"RESTORE DICTIONARY remote_source_dictionary FROM {backup}", **ALICE)
+    cleanup(node)

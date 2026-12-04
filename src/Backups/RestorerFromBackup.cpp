@@ -376,6 +376,8 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 {
     AccessRightsElements required_access;
     AccessRights required_access_rights;
+    /// Not controlled by a grant, see `ContextAccess::checkRemoteSourcesAllowed`.
+    bool dictionaries_with_remote_sources = false;
 
     {
         std::lock_guard lock{mutex};
@@ -545,8 +547,14 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         && create.dictionary && create.dictionary->source
                         && Poco::toLower(create.dictionary->source->name) != "clickhouse";
                     if (!source_replaced_to_null)
+                    {
                         if (auto collection_name = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create))
                             required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+                        /// The restored `CREATE` is internal and skips the check of a remote source, so it is done here.
+                        if (create.dictionary && create.dictionary->source
+                            && InterpreterCreateQuery::isRemoteDictionarySource(create.dictionary->source->name))
+                            dictionaries_with_remote_sources = true;
+                    }
                 }
                 else if (create.is_ordinary_view || create.is_materialized_view)
                     flags |= AccessType::CREATE_VIEW;
@@ -616,6 +624,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (access_restorer)
             required_access_rights.makeUnion(access_restorer->getRequiredAccess());
     }
+
+    if (dictionaries_with_remote_sources)
+        context->getAccess()->checkRemoteSourcesAllowed();
 
     const auto & current_user_access_rights = context->getAccess()->getAccessRightsWithImplicit();
     if (current_user_access_rights->contains(required_access_rights))
