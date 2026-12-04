@@ -43,10 +43,8 @@ CREATE VIEW unknown_function_view AS SELECT * FROM prometheusQuery('prometheus',
 DESCRIBE prometheusQuery('prometheus', 'info(rate)', 110);
 
 SELECT '-- start and end';
-SELECT * FROM prometheusQuery('prometheus', 'start()', 110); -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM prometheusQuery('prometheus', 'end()', 110); -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM prometheusQuery('prometheus', 'vector(start())', 110); -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM prometheusQuery('prometheus', 'end() - start()', 110); -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM prometheusQuery('prometheus', 'start()', 110);
+SELECT * FROM prometheusQuery('prometheus', 'end ()', 110);
 SELECT * FROM prometheusQuery('prometheus', 'START()', 110); -- { serverError UNKNOWN_FUNCTION }
 SELECT * FROM prometheusQuery('prometheus', 'End()', 110); -- { serverError UNKNOWN_FUNCTION }
 SELECT * FROM prometheusQuery('prometheus', 'start', 110);

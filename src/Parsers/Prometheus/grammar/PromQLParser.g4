@@ -112,7 +112,7 @@ parens
 
 // The function is `start()` or `end()` in any letter case, the C++ code checks the name.
 timestamp
-    : NUMBER
+    : (ADD | SUB)? NUMBER
     | FUNCTION LEFT_PAREN RIGHT_PAREN
     ;
 

@@ -2318,7 +2318,7 @@ TEST(PromQLParser, StandaloneStepRangeFunctions)
 
 TEST(PromQLParser, InvalidStandaloneStepRangeFunctions)
 {
-    for (const auto * query : {"step(1)", "range(1)", "step(1, 2)"})
+    for (const auto * query : {"step(1)", "range(1)", "step(1, 2)", "start(1)", "end(1)"})
     {
         PrometheusQueryTree tree;
         String error_message;
