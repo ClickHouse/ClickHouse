@@ -1,6 +1,9 @@
+import os
+
 import pytest
 
-from helpers.cluster import ClickHouseCluster, is_arm
+from helpers.cluster import CLICKHOUSE_ROOT_DIR, ClickHouseCluster, is_arm
+from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance("node1", main_configs=["configs/config_with_hosts.xml"])
@@ -474,6 +477,85 @@ def test_mysql_dictionary_replica_inherited_port_host_filter(start_cluster):
     )
     assert "not allowed" not in error, f"Filter rejected an allowed replica: {error}"
     node8.query("DROP DICTIONARY IF EXISTS default.test_mysql_own_port")
+
+
+def test_mongodb_discovered_member_host_filter(start_cluster):
+    """The members of a MongoDB replica set that the client learns about from the given server
+    are checked with the host filter before the client connects to them."""
+    # A fake replica set of a primary and a secondary runs in the container of the node,
+    # which allows only 127.0.0.1:3306 and 127.0.0.1:3308.
+    script = "/tmp/fake_mongodb_server.py"
+    node8.copy_file_to_container(
+        os.path.join(
+            CLICKHOUSE_ROOT_DIR,
+            "tests/queries/0_stateless/helpers/fake_mongodb_server.py",
+        ),
+        script,
+    )
+
+    def start(name, ports):
+        prefix = f"/tmp/{name}"
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"rm -f {prefix}.ports {prefix}.log; "
+                f"python3 {script} --topology replica_set --ports {ports} --log-connections"
+                f" --port-file {prefix}.ports --log {prefix}.log"
+                f" > /var/log/clickhouse-server/{name}.out 2>&1 & echo $! > {prefix}.pid",
+            ],
+            detach=True,
+        )
+        # The port file appears when both servers listen.
+        wait_condition(
+            lambda: node8.exec_in_container(
+                ["bash", "-c", f"cat {prefix}.ports 2>/dev/null"], nothrow=True
+            ).split(),
+            lambda listening: len(listening) == 2,
+            max_attempts=40,
+            delay=0.5,
+        )
+
+    def stop(name):
+        # Waits for the process to exit, so that its ports are free for the next one.
+        node8.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"kill $(cat /tmp/{name}.pid) && tail --pid=$(cat /tmp/{name}.pid) -f /dev/null",
+            ],
+            nothrow=True,
+        )
+
+    def log(name):
+        return node8.exec_in_container(["bash", "-c", f"cat /tmp/{name}.log"])
+
+    def select(read_preference):
+        return (
+            "SELECT count() FROM mongodb("
+            f"'mongodb://127.0.0.1:3306/db?replicaSet=rs&readPreference={read_preference}',"
+            " 'numbers', 'x Int32')"
+        )
+
+    try:
+        # Both members are allowed: the secondary is learned from the primary, and it serves the query.
+        start("mongodb_allowed", "3306,3308")
+        assert node8.query(select("secondary")) == "10\n"
+        assert '"server": "secondary", "command": {"find"' in log("mongodb_allowed")
+    finally:
+        stop("mongodb_allowed")
+
+    try:
+        # The secondary listens on a port that is not allowed: nothing connects to it.
+        start("mongodb_not_allowed", "3306,3307")
+        error = node8.query_and_get_error(select("secondary"))
+        assert "127.0.0.1:3307" in error and "not allowed" in error, error
+        assert node8.query(select("secondaryPreferred")) == "10\n"
+        received = log("mongodb_not_allowed")
+        assert '"server": "primary", "command": {"find"' in received
+        assert '"server": "secondary"' not in received
+    finally:
+        stop("mongodb_not_allowed")
 
 
 def test_table_function_remote(start_cluster):

@@ -1340,6 +1340,58 @@ Number of reset connections for disk
 
 Number of reused connections for disk
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Number of GCS API RewriteObject calls for a GCS disk.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Number of GCS API DeleteObject calls for a GCS disk.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Number of GCS API ReadObject calls for a GCS disk.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Number of GCS API GetObjectMetadata calls for a GCS disk.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Number of native GCS disk GET requests blocked by throttler.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Number of native GCS disk GET requests passed through throttler: blocked and not blocked.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS disk GET request throttling.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Number of GCS API single-request upload (InsertObject) calls for a GCS disk.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Number of GCS API ListObjects calls for a GCS disk.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Number of native GCS disk PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH request throttling.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Time spent waiting for pending blob removal after committing metadata transaction
@@ -2494,7 +2546,7 @@ Time spent waiting for completion in Fetch executor.
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Number of bytes allocated for fiber stacks, including guard pages (guard pages are only used in debug and sanitizer builds).
+Number of bytes allocated for fiber stacks, including guard pages.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2578,7 +2630,7 @@ Number of file segments evicted by background thread
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Number of invalidated (lazily-removed) priority queue entries purged by the background cleanup thread
+Number of invalidated (lazily-removed) priority queue entries purged by the background maintenance task
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2696,6 +2748,10 @@ Lock filesystem cache metadata time
 
 Lock filesystem cache shared origin pool time
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Number of times the background maintenance task of a filesystem cache was started ahead of its schedule, because enough invalidated priority queue entries accumulated or because a setting of the invalidated entries cleanup or of idle client eviction was changed
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Number of outer iterations the overcommit eviction loop ran beyond its first pass to satisfy a reservation's deficit
@@ -2771,6 +2827,58 @@ Number of columns gathered during the vertical stage of merges.
 ### GatheringColumnMilliseconds {#gatheringcolumnmilliseconds}
 
 Total time spent while gathering columns for vertical merge
+
+### GCSCopyObject {#gcscopyobject}
+
+Number of GCS API RewriteObject calls.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Number of GCS API DeleteObject calls.
+
+### GCSGetObject {#gcsgetobject}
+
+Number of GCS API ReadObject calls (native google-cloud-cpp backend).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Number of GCS API GetObjectMetadata calls.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Number of native GCS GET requests blocked by throttler.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Number of native GCS GET requests passed through throttler: blocked and not blocked.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS GET request throttling.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Number of GCS API single-request upload (InsertObject) calls, used for objects not larger than `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Number of GCS API ListObjects calls.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Number of native GCS PUT, POST and PATCH requests (uploads, copies) blocked by throttler.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Number of native GCS PUT, POST and PATCH requests (uploads, copies) passed through throttler: blocked and not blocked.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Total time a query was sleeping to conform native GCS PUT, POST and PATCH request throttling.
+
+### GCSWriteObject {#gcswriteobject}
+
+Number of GCS API resumable upload (WriteObject) calls.
 
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
@@ -3231,6 +3339,14 @@ Total time spent executing JOIN reordering algorithm.
 ### JoinResultRowCount {#joinresultrowcount}
 
 Total number of rows in the result of a JOIN operation.
+
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.
 
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
@@ -5384,6 +5500,22 @@ Number of bytes read from file descriptors. If the file is compressed, this will
 
 Number of times the read (read/pread) from a file descriptor have failed.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Bytes read from GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Time spent opening a GCS object read stream, which includes connecting.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Time spent on reading from GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Number of exceptions while reading from GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Bytes read from S3.
@@ -7374,7 +7506,7 @@ Total time spent while version collapsing sorted columns
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-Time spent turning the Arrow arrays a Vortex scan delivers into ClickHouse columns
+Time spent exporting decoded Vortex splits into ClickHouse chunks
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7447,6 +7579,18 @@ Number of bytes written to file descriptors. If the file is compressed, this wil
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Number of times the write (write/pwrite) to a file descriptor have failed.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Bytes written to GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Time spent on writing to GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Number of exceptions while writing to GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 
