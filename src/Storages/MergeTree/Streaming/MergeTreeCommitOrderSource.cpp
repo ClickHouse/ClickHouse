@@ -33,7 +33,6 @@
 
 #include <base/defines.h>
 
-#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -54,20 +53,17 @@ std::string explainPipeline(const Pipe & pipe)
 
 MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     SharedHeader header_,
-    const MergeTreeData & storage_,
-    const SelectQueryInfo & query_info_,
-    ContextPtr context_,
-    Names user_requested_columns_,
-    size_t requested_num_streams_,
-    UInt64 max_block_size_,
+    ReadRoundContextPtr context_,
+    ReadBudgetPtr budget_,
     MergeTreeBoundsSubscriptionPtr subscription_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
-    , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
-    , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
+    , stream_settings(context_->stream_settings)
+    , reading_context(std::move(context_))
     , log(getLogger(fmt::format("MergeTreeCommitOrderSource::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
+    , read_manager(reading_context, std::move(budget_))
 {
 }
 
@@ -169,6 +165,25 @@ IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(cons
     return result;
 }
 
+IProcessor::Status MergeTreeCommitOrderSource::handleUnboundedReconfiguration(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers, bool subscription_updated)
+{
+    const auto result = handleReconfiguration(partitions, subscription_updated);
+    if (result != Status::Ready)
+        return result;
+
+    const auto exhausted_partitions = read_manager.findExhaustedPartitions(read_state, partitions, safe_block_numbers);
+    const bool is_all_pending_exhausted = !exhausted_partitions.empty() && exhausted_partitions == partitions.pending_partitions;
+    if (!is_all_pending_exhausted)
+        return Status::Ready;
+
+    const bool is_waiting_for_data = !partitions.caught_up_partitions.empty();
+    if (is_waiting_for_data)
+        return finished_round.has_value() ? Status::UpdatePipeline : Status::Async;
+
+    outputs.front().finish();
+    return Status::Finished;
+}
+
 void MergeTreeCommitOrderSource::startRound()
 {
     current_round = std::exchange(pending_round, std::nullopt);
@@ -177,7 +192,7 @@ void MergeTreeCommitOrderSource::startRound()
 
 void MergeTreeCommitOrderSource::finishRound()
 {
-    read_state.finishReadRound(current_round->partitions, current_round->safe_block_numbers);
+    read_state.finishReadRound(current_round->end_block_numbers);
     finished_rounds += 1;
 
     LOG_TEST(log, "Finished read round #{}", finished_rounds);
@@ -190,7 +205,7 @@ void MergeTreeCommitOrderSource::finishRound()
 
 void MergeTreeCommitOrderSource::surfaceFinalCursor()
 {
-    auto cursor = reading_context.context->getStreamingCursor();
+    auto cursor = reading_context->context->getStreamingCursor();
     if (!cursor)
         return;
 
@@ -212,7 +227,7 @@ bool MergeTreeCommitOrderSource::needToEmitGlobalIdle(const ClassifiedPartitions
     if (read_state.hasWork(partitions) || pending_round.has_value())
         return false;
 
-    const bool all_non_idle_empty = partitions.changed_partitions.empty() && partitions.unchanged_partitions.empty();
+    const bool all_non_idle_empty = partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty();
     return !read_state.isSourceMarkedIdle() && all_non_idle_empty;
 }
 
@@ -259,7 +274,7 @@ IProcessor::Status MergeTreeCommitOrderSource::prepare()
     if (is_bounded_subscription)
         return handleBoundedReconfiguration(classification, subscription_updated);
 
-    return handleReconfiguration(classification, subscription_updated);
+    return handleUnboundedReconfiguration(classification, safe_block_numbers, subscription_updated);
 }
 
 void MergeTreeCommitOrderSource::work()
@@ -276,11 +291,7 @@ void MergeTreeCommitOrderSource::work()
     auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
 
     read_state.updatePartitionSet(classification);
-    pending_round = {
-        .pipeline = buildReadRoundPipeline(reading_context, read_state, safe_block_numbers),
-        .safe_block_numbers = std::move(safe_block_numbers),
-        .partitions = std::move(classification),
-    };
+    pending_round = read_manager.build(read_state, std::move(classification), std::move(safe_block_numbers));
 
     if (!pending_round->pipeline.has_value())
     {
