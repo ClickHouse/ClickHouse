@@ -763,6 +763,32 @@ WITH
      SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof stateful join condition', with_pass = without_pass;
 
+-- And when the reader filters the rows by their numbers
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT * FROM prop_asof_sr PREWHERE rowNumberInAllBlocks() >= 7) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN (SELECT * FROM prop_asof_sr PREWHERE rowNumberInAllBlocks() >= 7) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE q.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful prewhere', with_pass = without_pass;
+
+DROP ROW POLICY IF EXISTS prop_asof_sr_policy ON prop_asof_sr;
+CREATE ROW POLICY prop_asof_sr_policy ON prop_asof_sr USING rowNumberInAllBlocks() >= 7 TO ALL;
+WITH
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, force_primary_key_reverse_order = 0) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_sl AS t ASOF JOIN prop_asof_sr AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1, force_primary_key_reverse_order = 0, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful row policy', with_pass = without_pass;
+DROP ROW POLICY prop_asof_sr_policy ON prop_asof_sr;
+
 -- And when the reader numbers the rows to fill a column the part does not have
 ALTER TABLE prop_asof_sr ADD COLUMN ts UInt64 DEFAULT rowNumberInAllBlocks();
 WITH

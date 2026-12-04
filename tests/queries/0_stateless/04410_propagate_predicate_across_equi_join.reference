@@ -62,4 +62,6 @@ asof rhs stateful filter	1
 asof stateful input rhs where	1
 asof stateful input lhs where	1
 asof stateful join condition	1
+asof stateful prewhere	1
+asof stateful row policy	1
 asof stateful default	1
