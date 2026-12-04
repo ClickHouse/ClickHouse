@@ -114,12 +114,11 @@ void MaterializedPostgreSQLSettings::applyDefaultsForNewOrExistingObject(ASTStor
             settings_ast->is_standalone = false;
             storage_def.set(storage_def.settings, settings_ast);
         }
+        /// A setting may occur in the definition several times, and the last occurrence wins when the definition is loaded.
+        /// Remove every occurrence, so that the stored definition contains only the value that is actually used.
         auto & changes = storage_def.settings->changes;
-        if (auto it = std::find_if(changes.begin(), changes.end(), [&](const auto & change) { return change.name == name; });
-            it != changes.end())
-            it->value = std::move(value);
-        else
-            changes.emplace_back(name, std::move(value));
+        std::erase_if(changes, [&](const auto & change) { return change.name == name; });
+        changes.emplace_back(name, std::move(value));
     };
 
     /// The setting changes the names of the replication slot and the publication on the PostgreSQL side.
