@@ -302,8 +302,9 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 
 # 23. A `CREATE TABLE ... AS <data lake table function>(...)` definition is replayed with the same
-#     exemption, for the `compression_method` and the `format` check: by a full-definition `ATTACH`
-#     and by the reload of its database, which takes the server startup path.
+#     exemption, for the `compression_method` and the `format` check: by a full-definition `ATTACH`,
+#     by the reload of its database, which takes the server startup path, and by `RESTORE`, also
+#     `ON CLUSTER`, whose initiator parses the table function before the hosts create the table.
 TF_REPLAY_DB="${CLICKHOUSE_DATABASE}_tf_replay"
 TF_REPLAY_PATH="${USER_FILES_PATH}/${TABLE_PREFIX}_tf_replay"
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${TF_REPLAY_DB}"
@@ -324,6 +325,22 @@ ${CLICKHOUSE_CLIENT} --query "DETACH DATABASE ${TF_REPLAY_DB}"
 ${CLICKHOUSE_CLIENT} --query "ATTACH DATABASE ${TF_REPLAY_DB}"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'reload', count(), sum(c0) FROM ${TF_REPLAY_DB}.tf_none"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'reload', count() FROM (SELECT * FROM ${TF_REPLAY_DB}.tf_csv LIMIT 0)"
+TF_BACKUP="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_tf_replay')"
+${CLICKHOUSE_CLIENT} --query "BACKUP TABLE ${TF_REPLAY_DB}.tf_none, TABLE ${TF_REPLAY_DB}.tf_csv TO ${TF_BACKUP} FORMAT Null"
+${CLICKHOUSE_CLIENT} --query "
+    RESTORE TABLE ${TF_REPLAY_DB}.tf_none AS ${TF_REPLAY_DB}.tf_none_restored,
+            TABLE ${TF_REPLAY_DB}.tf_csv AS ${TF_REPLAY_DB}.tf_csv_restored
+    FROM ${TF_BACKUP} FORMAT Null
+"
+${CLICKHOUSE_CLIENT} --query "
+    RESTORE TABLE ${TF_REPLAY_DB}.tf_none AS ${TF_REPLAY_DB}.tf_none_on_cluster,
+            TABLE ${TF_REPLAY_DB}.tf_csv AS ${TF_REPLAY_DB}.tf_csv_on_cluster
+    ON CLUSTER test_shard_localhost FROM ${TF_BACKUP} FORMAT Null
+"
+${CLICKHOUSE_CLIENT} --query "SELECT 'restore', count(), sum(c0) FROM ${TF_REPLAY_DB}.tf_none_restored"
+${CLICKHOUSE_CLIENT} --query "SELECT 'restore', count() FROM (SELECT * FROM ${TF_REPLAY_DB}.tf_csv_restored LIMIT 0)"
+${CLICKHOUSE_CLIENT} --query "SELECT 'restore on cluster', count(), sum(c0) FROM ${TF_REPLAY_DB}.tf_none_on_cluster"
+${CLICKHOUSE_CLIENT} --query "SELECT 'restore on cluster', count() FROM (SELECT * FROM ${TF_REPLAY_DB}.tf_csv_on_cluster LIMIT 0)"
 ${CLICKHOUSE_CLIENT} --query "DROP DATABASE ${TF_REPLAY_DB}"
 
 # Cleanup.

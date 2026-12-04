@@ -26,3 +26,7 @@ attach	3	6
 attach	0
 reload	3	6
 reload	0
+restore	3	6
+restore	0
+restore on cluster	3	6
+restore on cluster	0
