@@ -715,7 +715,7 @@ FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWi
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
-/// the header of the expression has the filter column, and the step may remove it: the positions after it differ by one
+/// the dag header still has the filter column, so positions after it are off by one when the step removes it
 
 static size_t getFilterColumnPosition(const ActionsDAG & dag, const String & filter_column_name)
 {
@@ -723,7 +723,7 @@ static size_t getFilterColumnPosition(const ActionsDAG & dag, const String & fil
     return std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
 }
 
-/// `needed` by the positions in the header of the expression, without the filter column: the filter reads it whole
+/// needed in dag header positions, minus the filter column since the filter reads it whole
 static IQueryPlanStep::ColumnsToSubcolumns
 getSubcolumnsNeededOfExpression(const IQueryPlanStep::ColumnsToSubcolumns & needed, size_t filter_column, bool remove_filter_column)
 {

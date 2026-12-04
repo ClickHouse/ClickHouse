@@ -7831,13 +7831,13 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
             needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
     }
 
-    /// a column is read once: the read may return the subcolumn already, or another needed column may have it
+    /// read each name once, two columns can ask for the same subcolumn
     NameSet read(all_column_names.begin(), all_column_names.end());
     ReplacedColumns replaced;
     Names column_names;
     for (const auto & column : all_column_names)
     {
-        /// a column that is read as the subcolumn of another one stays whole
+        /// a column reused as another one's subcolumn stays whole
         const auto it = needed_columns.find(column);
         if (it == needed_columns.end() || needed_subcolumns.contains(column) || !can_read(column, it->second->second))
         {

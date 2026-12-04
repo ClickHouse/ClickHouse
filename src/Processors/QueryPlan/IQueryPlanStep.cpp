@@ -166,7 +166,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
             needed_whole.insert_range(node.children | std::views::transform(&ActionsDAG::Node::getWithoutAlias));
     }
 
-    /// the output header is the outputs, then the columns that pass by the expression
+    /// the output header is the dag outputs, then the columns that pass by
     ColumnsToSubcolumns result;
     const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
     size_t output_position = outputs.size();
@@ -193,7 +193,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
     if (replaced.empty())
         return {};
 
-    /// the outputs with their positions in the output header, and the names of its columns
+    /// outputs with their positions in the output header, and the names taken in it
     VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, size_t>> outputs;
     NameSet names;
     for (const auto * output : dag.getOutputs())
@@ -202,7 +202,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         names.insert(output->result_name);
     }
 
-    /// the inputs that stay, and the columns that passed by and that the expression reads now
+    /// inputs that stay, and passing columns the dag has to read now
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
     ActionsDAG::NodeRawConstPtrs read_now;
     MapWithMemoryTracking<std::pair<const ActionsDAG::Node *, String>, const ActionsDAG::Node *> subcolumn_inputs;
@@ -226,7 +226,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
             continue;
         }
 
-        /// a replaced column that passes by is as an input that is an output
+        /// treat a replaced passing column as an input that is also an output
         if (passes_by)
         {
             input = &dag.addInput(column.name, column.type);
@@ -263,7 +263,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
             continue;
         }
 
-        /// getSubcolumnsNeededOfInputs asked for the input, so the output is one of the needed
+        /// we asked for this input ourselves, so the output is in needed
         for (const auto & subcolumn : needed.at(position))
         {
             const auto & input = *subcolumn_inputs.at({source, subcolumn});
@@ -276,7 +276,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         }
     }
 
-    /// a column that passed by stays in the output header
+    /// a column that used to pass by must stay in the header
     new_outputs.append_range(read_now);
     dag.getOutputs() = std::move(new_outputs);
     dag.removeUnusedActions(inputs);
