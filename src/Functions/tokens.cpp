@@ -158,6 +158,10 @@ private:
         auto & offsets_data = column_offsets_input.getData();
         offsets_data.resize(input_rows_count);
 
+        /// Tokens that are disjoint substrings of the rows fit into the input chars; n-grams may need more.
+        if constexpr (TokensTraits::mode == TokensMode::Plain && std::is_same_v<StringColumnType, ColumnString>)
+            column_result.getChars().reserve_exact(column_input.getChars().size());
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             std::string_view input = column_input.getDataAt(i);

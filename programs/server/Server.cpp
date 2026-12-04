@@ -25,6 +25,7 @@
 #include <Common/ErrorHandlers.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <base/getMemoryAmount.h>
+#include <base/getPageSize.h>
 #include <base/errnoToString.h>
 #include <base/coverage.h>
 #include <base/getFQDNOrHostName.h>
@@ -548,6 +549,7 @@ namespace ServerSetting
     extern const ServerSettingsString distributed_ddl_replicas_path;
     extern const ServerSettingsInt32 distributed_ddl_pool_size;
     extern const ServerSettingsBool prometheus_keeper_metrics_only;
+    extern const ServerSettingsBool enable_iceberg_rest_catalog;
     extern const ServerSettingsBool startup_scripts_throw_on_error;
     extern const ServerSettingsUInt64 keeper_server_socket_receive_timeout_sec;
     extern const ServerSettingsUInt64 keeper_server_socket_send_timeout_sec;
@@ -1189,6 +1191,15 @@ try
         getNumberOfCPUCoresToUse() // on ARM processors it can show only enabled at current moment cores
     );
 
+#if USE_JEMALLOC
+    /// The two can differ: the jemalloc page size is fixed at build time.
+    LOG_INFO(
+        log,
+        "jemalloc page size: {}; OS page size: {}.",
+        ReadableSize(Jemalloc::getValue<size_t>("arenas.page")),
+        ReadableSize(getPageSize()));
+#endif
+
     /// Log the CPU instruction sets detected at runtime.
     String cpu_info;
 #define COLLECT_FLAG(X) \
@@ -1718,8 +1729,8 @@ try
 
         /// Stop accepting connections on the regular servers. In the normal shutdown path they are
         /// already stopped, but on startup failure some of them can still be running: the Prometheus
-        /// endpoint is started before tables are loaded. Otherwise `server_pool.wait()` below
-        /// would wait forever for their connections.
+        /// endpoint and the Iceberg REST catalog are started before tables are loaded. Otherwise
+        /// `server_pool.wait()` below would wait forever for their connections.
         {
             std::lock_guard lock(servers_lock);
             for (auto & server : servers)
@@ -3793,6 +3804,23 @@ try
             servers,
             /* start_servers= */ true,
             ServerType(ServerType::Type::PROMETHEUS));
+    }
+
+    /// Start the Iceberg REST catalog before loading tables, like Prometheus above: it needs no tables, but a refreshable view
+    /// or a startup script can query a `DataLakeCatalog` database that points to it before the regular servers start.
+    if (config().has("iceberg_rest_catalog") && server_settings[ServerSetting::enable_iceberg_rest_catalog])
+    {
+        std::lock_guard lock(servers_lock);
+        createServers(
+            config(),
+            server_settings,
+            listen_hosts,
+            listen_try,
+            server_pool,
+            *async_metrics,
+            servers,
+            /* start_servers= */ true,
+            ServerType(ServerType::Type::ICEBERG_REST_CATALOG));
     }
 
     LOG_INFO(log, "Loading metadata from {}", path_str);

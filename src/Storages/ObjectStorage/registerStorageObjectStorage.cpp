@@ -16,6 +16,9 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+#include <Storages/ObjectStorage/GCS/Configuration.h>
+#endif
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
@@ -817,6 +820,9 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
     factory.registerStorage(name, [=](const StorageFactory::Arguments & args)
     {
         checkStorageSettingNames(args);
+        /// `use_native_gcs` is a session setting, whereas table metadata must describe a stable
+        /// backend across `ATTACH` and server restart. Keep the table engine on the established
+        /// S3-compatible implementation until native backend selection is persisted in metadata.
         auto configuration = std::make_shared<StorageS3Configuration>();
         return createStorageObjectStorage(args, configuration);
     },
@@ -1181,12 +1187,18 @@ void registerStorageIceberg(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
                     case ObjectStorageType::S3:
                         configuration = std::make_shared<StorageS3IcebergConfiguration>(storage_settings);
+                        break;
+#endif
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+                    case ObjectStorageType::GCS:
+                        configuration = std::make_shared<StorageGCSIcebergConfiguration>(storage_settings);
                         break;
 #endif
 #if USE_AZURE_BLOB_STORAGE
@@ -1233,7 +1245,7 @@ The Iceberg Table Engine is available but may have limitations. ClickHouse wasn'
 
 </Warning>
 
-This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, HDFS and locally stored tables.
+This engine provides a *data* integration with Apache [Iceberg](https://iceberg.apache.org/) tables in Amazon S3, Azure, Google Cloud Storage, HDFS and locally stored tables.
 
 ## Create table {#create-table}
 
@@ -1289,7 +1301,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Aliases {#aliases}
 
-The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
+The `Iceberg` table engine auto-detects the storage backend from the `disk` setting and dispatches to `IcebergS3`, `IcebergAzure`, or `IcebergLocal` accordingly. A native [Google Cloud Storage](/operations/storing-data#native-gcs-storage) disk is also supported, and is only reachable this way: there is no backend-named `IcebergGCS`, and `IcebergS3` uses the S3-compatible XML API instead. When no `disk` is specified, it defaults to the `IcebergS3` implementation.
 
 ## Data types {#data-types}
 
@@ -1583,6 +1595,7 @@ After identifying candidate files using the above rules, the system determines w
 * Otherwise:
   * The file with the highest version number is selected
   * (Version appears as `V` in filenames formatted as `V.metadata.json` or `V-uuid.metadata.json`)
+  * When reading, a file whose name has no version number (a name other than `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`) is skipped
 
 **Note**: All mentioned settings (unless explicitly specified otherwise) are engine-level settings and must be specified during table creation as shown below:
 
@@ -1601,6 +1614,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## Metadata cache {#metadata-cache}
 
 `Iceberg` table engine and table function support metadata cache storing the information of manifest files, manifest list and metadata json. The cache is stored in memory. This feature is controlled by setting `use_iceberg_metadata_files_cache`, which is enabled by default.
+
+## Truncate {#truncate}
+
+ClickHouse supports `TRUNCATE TABLE` for Iceberg tables. The table schema is preserved, and all visible rows are cleared. No files are removed from object storage. Instead we create an empty metadata file preserving the table schema. For a catalog-backed table the new metadata file is committed atomically through the catalog; for a table read directly from object storage it is written together with the version hint.
+
+This requires `allow_insert_into_iceberg = 1`. The setting was named `allow_experimental_insert_into_iceberg` before it moved to Beta in 26.2, and that name still works as an alias.
+
+`TRUNCATE` is refused in two cases. In both of them the new metadata file would not be the one readers resolve, so the truncate would be invisible:
+
+- The table is not backed by a catalog and pins a metadata file with `iceberg_metadata_file_path`. Such a table is frozen at that metadata file for time travel and reproducible reads.
+- The table root was derived as a proper descendant of the queried path, that is, the real table directory sits below the path the table was created with. Create the table against the table directory itself instead.
 
 ## Asynchronous metadata prefetching {#async-metadata-prefetch}
 
@@ -1665,7 +1689,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -1705,7 +1730,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::Azure:
@@ -1766,7 +1792,8 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -1799,7 +1826,7 @@ void registerStoragePaimon(StorageFactory & factory)
 {
     auto check_paimon_storage_engine_enabled = [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE
+        if (isFreshDefinition(args.mode)
             && !args.getLocalContext()->getSettingsRef()[Setting::enable_paimon_storage_engine])
         {
             throw Exception(
@@ -1822,7 +1849,8 @@ void registerStoragePaimon(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
 #if USE_AWS_S3
@@ -2239,7 +2267,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2287,7 +2316,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2360,7 +2390,8 @@ Data types supported in Paimon partition keys:
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
@@ -2413,7 +2444,8 @@ void registerStorageDeltaLake(StorageFactory & factory)
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::S3:
@@ -2628,7 +2660,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                 case ObjectStorageType::S3:
@@ -2670,7 +2703,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Azure:
@@ -2709,7 +2743,8 @@ The `DeltaLake` table engine and table function support data caching, the same a
             StorageObjectStorageConfigurationPtr configuration;
             if (!disk_name.empty())
             {
-                auto disk = Context::getGlobalContextInstance()->getDisk(disk_name);
+                auto disk = getDiskForDataLake(
+                    disk_name, args.getLocalContext(), isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
                 switch (disk->getObjectStorage()->getType())
                 {
                     case ObjectStorageType::Local:
