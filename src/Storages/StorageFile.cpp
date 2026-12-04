@@ -3459,7 +3459,8 @@ bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_
 bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
 {
     const auto settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
-    return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column);
+    return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column)
+        && !info.defaultsDependOnTheirBlock(getContext());
 }
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const

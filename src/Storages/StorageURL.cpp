@@ -2175,7 +2175,8 @@ bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_c
 bool ReadFromURL::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const
 {
     const auto settings = storage->format_settings ? *storage->format_settings : getFormatSettings(getContext());
-    return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column);
+    return formatSkipsDataByStatistics(storage->format_name, settings) && info.canSkipDataByStatisticsOf(column)
+        && !info.defaultsDependOnTheirBlock(getContext());
 }
 
 void ReadFromURL::applyFilters(ActionDAGNodes added_filter_nodes)

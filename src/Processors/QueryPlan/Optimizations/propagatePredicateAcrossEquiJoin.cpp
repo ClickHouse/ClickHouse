@@ -108,6 +108,13 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
     if (!read)
         return {};
 
+    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
+    /// The read's own filters also run only on the rows the copy keeps
+    if (const auto prewhere = source.getPrewhereInfo(); prewhere && hasRowDependentFunctions(prewhere->prewhere_actions))
+        return {};
+    if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
+        return {};
+
     if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(read->step.get()))
     {
         /// Without `use_primary_key` the copy would just be a full scan filter
@@ -120,7 +127,6 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
         return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
     }
 
-    const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
     const auto & header = *source.getOutputHeader();
     NameSet result;
     for (const auto & [_, target_column] : substitution)

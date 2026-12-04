@@ -553,6 +553,32 @@ WITH
      SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
 SELECT 'asof stateful default', with_pass = without_pass;
 
+-- And for a filter the read evaluates itself
+WITH
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, z FROM prop_asof_str PREWHERE rowNumberInAllBlocks() >= 2) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN (SELECT k, z FROM prop_asof_str PREWHERE rowNumberInAllBlocks() >= 2) AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful prewhere', with_pass = without_pass;
+
+DROP ROW POLICY IF EXISTS prop_asof_policy ON prop_asof_str;
+CREATE ROW POLICY prop_asof_policy ON prop_asof_str USING rowNumberInAllBlocks() >= 2 TO ALL;
+WITH
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1) AS with_pass,
+    (SELECT count()
+     FROM prop_asof_stl AS t ASOF JOIN prop_asof_str AS q ON t.k = q.k AND t.ts >= q.z
+     WHERE t.k = 7
+     SETTINGS join_algorithm = 'hash', max_threads = 1, query_plan_propagate_predicate_across_join = 0) AS without_pass
+SELECT 'asof stateful row policy', with_pass = without_pass;
+DROP ROW POLICY prop_asof_policy ON prop_asof_str;
+
 DROP TABLE prop_asof_stl;
 DROP TABLE prop_asof_str;
 

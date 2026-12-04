@@ -17,6 +17,7 @@ nan	1
 nan result	500
 default	1
 default result	500
+asof stateful default	1
 hive	1
 hive only	1
 UInt8	2
