@@ -158,13 +158,13 @@ CREATE TABLE tab_null
 (
     id UInt32,
     text Nullable(String),
-    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'pfor')
 )
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1;
 INSERT INTO tab_null SELECT number, if(number % 3 = 0, NULL, if(number % 2 = 0, 'alpha beta', 'beta alpha')) FROM numbers(1000);
--- The selectivity pin keeps the reader on positions: its evaluation of `hasPhrase` on a Nullable column throws.
+-- The codec and the selectivity pins keep the reader on positions: its evaluation of `hasPhrase` on a Nullable column throws.
 SELECT count() FROM tab_null WHERE hasPhrase(text, 'alpha beta') SETTINGS text_index_hint_max_selectivity = 1;
 SELECT count() FROM tab_null WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0, text_index_hint_max_selectivity = 1;
 SELECT count() FROM tab_null WHERE hasPhrase(text, 'alpha beta') SETTINGS use_skip_indexes = 0, query_plan_direct_read_from_text_index = 0;
