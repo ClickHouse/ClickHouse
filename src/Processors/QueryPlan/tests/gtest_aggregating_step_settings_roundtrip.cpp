@@ -150,7 +150,8 @@ std::unique_ptr<AggregatingStep> makeAggregatingStepWithOverflowRow(bool overflo
         /*max_block_size=*/65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
         /*serialize_string_with_zero_byte=*/false,
-        /*enable_packed_string_keys=*/true);
+        /*enable_packed_string_keys=*/true,
+        /*enable_fixed_and_packed_string_keys=*/true);
 
     SortDescription sort_description;
     if (in_order)
