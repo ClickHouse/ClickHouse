@@ -1751,7 +1751,6 @@ void NO_INLINE Aggregator::executeImplBatchNoAggregates(
 
     static constexpr bool prefetch_cells = prefetch && HasPrefetchMemberFunc<decltype(method.data), KeyHolder>;
 
-    /// A single `LowCardinality` key: only the rows of the positions new to the batch reach `emplaceKey`.
     if constexpr (Method::low_cardinality_optimization && !top_k && !prefetch_cells)
     {
         if (!all_keys_are_const)
