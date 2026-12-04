@@ -71,7 +71,8 @@ public:
 
 private:
     void setIndexGranule(MergeTreeIndexGranulePtr index_granule);
-    void initializeFallbackReader(const IMergeTreeReader * main_reader);
+    /// Builds the fallback path on the first call, when a virtual column first needs it.
+    void initializeFallbackReader();
     void createEmptyColumns(MutableColumns & columns, size_t max_rows_to_read) const;
     /// Opens the postings stream of one token, with the buffer sized to the token's largest segment.
     [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> makePostingsStream(const TokenPostingsInfo & token_info) const;
@@ -154,6 +155,11 @@ private:
     /// Fallback reader for the physical columns required by the fallback expressions.
     /// Used when the pattern dictionary scan is cut short.
     MergeTreeReaderPtr fallback_reader;
+    bool fallback_initialized = false;
+    /// Caches of the main reader, which `fallback_reader` reads through.
+    UncompressedCache * main_uncompressed_cache = nullptr;
+    ColumnsCache * main_columns_cache = nullptr;
+    MarkCache * main_mark_cache = nullptr;
     /// Physical columns that fallback_reader reads (union across all fallback expressions).
     NamesAndTypesList fallback_columns_list;
     /// Per-virtual-column compiled expression of the original search predicate.
