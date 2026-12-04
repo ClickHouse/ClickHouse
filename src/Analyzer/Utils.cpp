@@ -1574,9 +1574,9 @@ namespace
 /// unambiguous across DST overlaps: the shard reads the number back through the leaf's declared type
 /// (`JSONExtractTree`'s `DateTime64Node`/`Time64Node`). The two types read a bare
 /// number differently - a DateTime64 path reads a Unix timestamp in seconds, a Time64 path reads the
-/// raw scaled ticks - so each leaf is written in the form its own parser expects. Reading a DateTime64
-/// number as ticks again is only possible under the legacy `input_format_read_datetime_number_as_raw_value`
-/// (`compatibility` of `26.7` or below), where the JSON leaf of such a constant is off by the scale.
+/// raw scaled ticks - so each leaf is written in the form its own parser expects. A DateTime64 of a positive
+/// scale keeps its fractional digits, which the legacy `input_format_read_datetime_number_as_raw_value`
+/// reading takes as seconds too (it reads only an integer as ticks).
 /// This must not leak into dynamic JSON paths or Variant/Dynamic, where the value's type is inferred
 /// from the JSON token and a bare number would be read as a number, not a date-time.
 ///
@@ -1608,13 +1608,19 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// them as a bare number so the typed path parses them back losslessly (see above). The two
             /// types read a bare number differently: a typed Time64 path reads an integer as the raw ticks,
             /// while a typed DateTime64 path reads the number as a Unix timestamp in seconds and parses its
-            /// fractional part exactly (`readDateTime64AsNumber`), which is what the scaled decimal value
-            /// already spells out.
+            /// fractional part exactly (`readDateTime64AsNumber`), which the scaled decimal value written
+            /// with all its fractional digits spells out.
             if (datetime64_as_numbers)
             {
                 if (data_type->getTypeId() == TypeIndex::Time64)
                     return Field(static_cast<Int64>((*column)[row].safeGet<DecimalField<Decimal64>>().getValue()));
-                return (*column)[row];
+                const Field field = (*column)[row];
+                const auto & value = field.safeGet<DecimalField<Decimal64>>();
+                if (value.getScale() == 0)
+                    return field;
+                WriteBufferFromOwnString buf;
+                writeText(value.getValue(), value.getScale(), buf, /*trailing_zeros=*/ true);
+                return Field(NumberLiteral(buf.str()));
             }
             if (data_type->getTypeId() == TypeIndex::Time64)
                 return (*column)[row];

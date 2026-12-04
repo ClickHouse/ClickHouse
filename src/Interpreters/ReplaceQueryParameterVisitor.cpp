@@ -245,7 +245,7 @@ ASTPtr makeASTForQueryParameter(const Field & literal, const String & type_name,
 
 }
 
-Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name)
+Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & name, const String & type_name, ColumnPtr * value_not_read_back)
 {
     const auto data_type = DataTypeFactory::instance().get(type_name);
 
@@ -295,7 +295,18 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     {
         WriteBufferFromOwnString value_buf;
         serialization->serializeText(temp_column, 0, value_buf, format_settings);
-        literal = value_buf.str();
+        const String & text = value_buf.str();
+        literal = text;
+
+        /// The text of a `DateTime` / `DateTime64` is local time, so an instant in a repeated DST hour reads back as the other one.
+        if (value_not_read_back && anyInTypeTree(*data_type, [](const IDataType & t) { return WhichDataType(t).isDateTimeOrDateTime64(); }))
+        {
+            auto reread_column = data_type->createColumn();
+            ReadBufferFromString reread_buffer{text};
+            if (!serialization->tryDeserializeWholeText(*reread_column, reread_buffer, format_settings) || !reread_buffer.eof()
+                || reread_column->compareAt(0, 0, temp_column, /*nan_direction_hint=*/ 1) != 0)
+                *value_not_read_back = std::move(temp_column_ptr);
+        }
     }
     else
     {
@@ -313,9 +324,14 @@ void ReplaceQueryParameterVisitor::visitQueryParameter(ASTPtr & ast)
     String alias = ast_param.alias;
 
     const auto data_type = DataTypeFactory::instance().get(type_name);
-    Field literal = resolveParameterValueAsField(ast_param.name, type_name);
+    ColumnPtr value_not_read_back;
+    Field literal = resolveParameterValueAsField(ast_param.name, type_name, &value_not_read_back);
 
-    ast = makeASTForQueryParameter(literal, type_name, data_type);
+    if (value_not_read_back)
+        ast = makeCastToTypeNameAST(
+            columnConstantToExactLiteralAST(value_not_read_back, 0, data_type, /*date_time_as_numbers=*/ true), type_name);
+    else
+        ast = makeASTForQueryParameter(literal, type_name, data_type);
 
     /// Keep the original alias.
     ast->setAlias(alias);
