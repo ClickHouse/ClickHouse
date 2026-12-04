@@ -128,8 +128,9 @@ struct RuntimeHashStatisticsContext
         if (auto cache_key = getCachedKey(node))
         {
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
+            /// Runtime filters are added after reordering, so the order needs the size of the input itself.
             if (auto hint = hash_table_stats.getSizeHint(params.setKey(cache_key)))
-                return hint->source_rows;
+                return hint->rowsForInput(/*input_filtered_from_outside=*/false);
         }
         return {};
     }

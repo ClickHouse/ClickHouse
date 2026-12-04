@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <fmt/format.h>
@@ -771,6 +772,23 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 {
     Stack stack;
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+}
+
+bool appliesJoinRuntimeFilterBuiltOutside(const QueryPlan::Node & subtree)
+{
+    VectorWithMemoryTracking<RuntimeFilterApplication> applied;
+    NameSet built;
+    VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{&subtree};
+    while (!nodes_to_visit.empty())
+    {
+        const auto * node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        collectStepApplications(*node->step, applied);
+        if (const auto * build_step = typeid_cast<const BuildRuntimeFilterStep *>(node->step.get()))
+            built.insert(build_step->getFilterKey());
+        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+    }
+    return std::ranges::any_of(applied, [&](const auto & application) { return !built.contains(application.filter_key); });
 }
 
 }

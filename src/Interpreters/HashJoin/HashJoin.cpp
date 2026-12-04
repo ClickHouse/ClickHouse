@@ -1591,8 +1591,15 @@ HashJoin::~HashJoin()
                 && keyType() != Type::two_level_key16)
             {
                 if (const auto ht_size = getTotalRowCount())
+                {
+                    const size_t source_rows = data->rows_to_join;
                     getHashTablesStatistics<HashJoinEntry>().update(
-                        {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
+                        {.ht_size = ht_size,
+                         .source_rows = source_rows,
+                         .unfiltered_source_rows
+                         = stats_collecting_params.build_input_filtered_from_outside ? std::nullopt : std::optional<size_t>(source_rows)},
+                        stats_collecting_params.build);
+                }
             }
 
             if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())

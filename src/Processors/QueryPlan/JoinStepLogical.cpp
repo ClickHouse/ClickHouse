@@ -2802,6 +2802,8 @@ void JoinStepLogical::buildPhysicalJoin(
 
     UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
     UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
+    const bool build_input_filtered_from_outside
+        = hash_table_key_hash && QueryPlanOptimizations::appliesJoinRuntimeFilterBuiltOutside(*node.children.back());
 
     if (!join_step->join_algorithm_params)
     {
@@ -2845,9 +2847,11 @@ void JoinStepLogical::buildPhysicalJoin(
                 optimization_settings.max_size_to_preallocate_for_joins};
             auto & hash_table_stats = getHashTablesStatistics<HashJoinEntry>();
             if (auto hint = hash_table_stats.getSizeHint(params))
-                join_step->join_algorithm_params->rhs_size_estimation = hint->source_rows;
+                if (auto rows = hint->rowsForInput(build_input_filtered_from_outside))
+                    join_step->join_algorithm_params->rhs_size_estimation = *rows;
         }
     }
+    join_step->join_algorithm_params->build_input_filtered_from_outside = build_input_filtered_from_outside;
 
     LogicalJoinInfo logical_join_info{
         .readable_relation_name = join_step->getReadableRelationName(),

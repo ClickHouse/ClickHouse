@@ -1,0 +1,9 @@
+400
+after a run with runtime filters: no size below the 250 rows of b
+0
+400
+after a run without runtime filters: the measured size of b
+1
+400
+after another run with runtime filters: still the measured size of b
+1	0
