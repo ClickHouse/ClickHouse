@@ -32,7 +32,7 @@ public:
     ~CucoGroupBy() override;
 
     void addBatch(GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream) override;
-    /// Adds what the last batch of `stream` kept aside.
+    /// Nothing: `addBatch` returns once its rows are in.
     void finishStream(cuda::stream_ref stream) override;
     /// The first call finalizes the groups.
     size_t finalizeBucket(size_t bucket, cuda::stream_ref stream) override;
