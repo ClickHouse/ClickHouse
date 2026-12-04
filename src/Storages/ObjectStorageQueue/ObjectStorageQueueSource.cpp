@@ -1782,10 +1782,18 @@ void ObjectStorageQueueSource::prepareCommitRequests(
         std::map<std::string, int32_t> pointer_versions;
         if (has_partitioning)
         {
-            /// Partitioned mode hides a file only via its own partition child node, so only
-            /// those nodes are checked; a bucket-node advance hides no file of this batch.
+            /// A file with a partition entry is hidden only by its partition child node; a file
+            /// without one (the regex did not match) is hidden only by its bucket pointer, so
+            /// both node kinds must be checked.
             for (const auto & [partition_processed_path, info] : file_map)
                 pointer_versions[partition_processed_path] = info.version;
+            for (const auto & file : processed_files)
+            {
+                if (file_map.contains(file.metadata->getProcessedNodePath()))
+                    continue;
+                pointer_versions[file.metadata->getProcessedBucketPath()] =
+                    processed_pointer_per_bucket[file.metadata->getBucket()].bucket_version.value_or(-1);
+            }
         }
         else
         {
