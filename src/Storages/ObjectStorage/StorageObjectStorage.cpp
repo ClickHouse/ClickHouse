@@ -16,6 +16,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Storages/AlterCommands.h>
@@ -1462,6 +1463,10 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     params.apply(new_metadata, context);
 
     /// The stored definition of a data lake table gets its `PARTITION BY` and `ORDER BY` with the renamed columns.
+    /// As `AlterCommand::apply` does, a rename that changes what a name inside a lambda refers to is refused, but not by
+    /// a replica of a `Replicated` database that runs the query again.
+    const auto metadata_transaction = context->getZooKeeperMetadataTransaction();
+    const bool is_replay_on_another_replica = metadata_transaction && !metadata_transaction->isInitialQuery();
     auto rename_columns = [&](const ASTPtr & ast) -> ASTPtr
     {
         if (!ast)
@@ -1472,7 +1477,10 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
             if (command.type != AlterCommand::RENAME_COLUMN)
                 continue;
             RenameColumnData rename_data{command.column_name, command.rename_to, /*rename_subcolumns=*/true, &new_metadata.columns};
-            RenameColumnVisitor(rename_data).visit(renamed);
+            if (is_replay_on_another_replica)
+                RenameColumnVisitor(rename_data).visit(renamed);
+            else
+                renameColumnInStoredExpression(renamed, rename_data);
         }
         return renamed;
     };
