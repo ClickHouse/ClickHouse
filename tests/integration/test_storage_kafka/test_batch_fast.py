@@ -2739,6 +2739,13 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
         "key UInt64, value UInt64",
         topic_list=topic_name,
         consumer_group=topic_name,
+        settings={
+            # The block is flushed when both messages are in it; 10 empty polls of 5 s keep it open across EOF.
+            "kafka_max_block_size": 2,
+            "kafka_poll_max_batch_size": 1,
+            "kafka_poll_timeout_ms": 5000,
+            "kafka_flush_interval_ms": 120000,
+        },
     )
     instance.query(
         f"""
@@ -2785,11 +2792,11 @@ def test_premature_flush_on_eof(kafka_cluster, create_query_generator):
     instance.wait_for_log_line(f"{kafka_table}.*Polled batch of 1 messages")
     instance.wait_for_log_line(f"{kafka_table}.*Stalled")
 
+    # reaching EOF must not flush the block
+    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
+
     # produce more messages after delay
     k.kafka_produce(kafka_cluster, topic_name, messages)
-
-    # data was not flushed yet (it will be flushed 7.5 sec after creating MV)
-    assert int(instance.query(f"SELECT count() FROM test.{kafka_table}_destination")) == 0
 
     instance.wait_for_log_line(f"{kafka_table}.*Committed offset 2")
 
