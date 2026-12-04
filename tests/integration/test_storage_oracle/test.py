@@ -285,6 +285,11 @@ def test_pushdown(started_cluster):
         # A floating point constant and `true` are compared by ClickHouse.
         ("ID = 29991.0 OR ID < 0.1 + 0.2", "number = 29991"),
         ("GRP = true AND ID <= 100", "number % 7 = 1 AND number <= 100"),
+        # A number with more significant digits than a `NUMBER` holds is rounded by Oracle, so it is compared by ClickHouse.
+        (
+            "ID < toDecimal256('29990.00000000000000000000000000000000000000000000000001', 50) AND ID > 29980",
+            "number <= 29990 AND number > 29980",
+        ),
         # The constant on the left, and a number written as a string.
         ("29990 < ID AND 3 >= GRP", "number > 29990 AND number % 7 <= 3"),
         ("ID = '29991' OR GRP = '5'", "number = 29991 OR number % 7 = 5"),

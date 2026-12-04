@@ -6,6 +6,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Common/DateLUT.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
@@ -132,6 +133,10 @@ struct ComparedConstants
     /// A number. Oracle does not compare a date with a number, and ClickHouse compares it with the number of seconds.
     bool has_number = false;
 
+    /// An integer or a decimal number with more significant digits than a `NUMBER` of Oracle holds.
+    /// Oracle rounds the literal, and compares the column with another number.
+    bool has_inexact_number = false;
+
     /// A date or a date and time. It is sent as a text, which Oracle does not compare with a number.
     bool has_time = false;
 
@@ -220,6 +225,26 @@ struct ComparedConstants
         has_other_text = true;
     }
 
+    /// The text of an integer or a decimal number. A `NUMBER` of Oracle holds 38 significant decimal digits,
+    /// and its exponent is wide enough for every integer and decimal type of ClickHouse,
+    /// so only the significant digits matter: the leading and the trailing zeros do not.
+    void addExactNumber(std::string_view text)
+    {
+        static constexpr size_t max_significant_digits = 38;
+
+        String digits;
+        for (const char c : text)
+            if (isNumericASCII(c))
+                digits += c;
+
+        const size_t first = digits.find_first_not_of('0');
+        if (first == String::npos)
+            return;
+        const size_t last = digits.find_last_not_of('0');
+        if (last - first + 1 > max_significant_digits)
+            has_inexact_number = true;
+    }
+
     void addValue(const Field & value)
     {
         switch (value.getType())
@@ -229,6 +254,16 @@ struct ComparedConstants
                 break;
             case Field::Types::Float64:
                 has_float = true;
+                break;
+            case Field::Types::Int128:
+            case Field::Types::UInt128:
+            case Field::Types::Int256:
+            case Field::Types::UInt256:
+            case Field::Types::Decimal32:
+            case Field::Types::Decimal64:
+            case Field::Types::Decimal128:
+            case Field::Types::Decimal256:
+                addExactNumber(applyVisitor(FieldVisitorToString(), value));
                 break;
             case Field::Types::Tuple:
                 for (const auto & element : value.safeGet<Tuple>())
@@ -572,7 +607,9 @@ private:
                     /// A condition is sent only if every constant that the column is compared with is exact in Oracle.
                     /// A floating point constant is written in its shortest decimal form, which is another number
                     /// for the exact `NUMBER` of Oracle, so it is never sent, for a column of any type.
-                    if (constants->second.has_float || constants->second.has_bool || constants->second.has_other)
+                    /// An integer or a decimal constant is exact unless it has more significant digits than a `NUMBER`.
+                    if (constants->second.has_float || constants->second.has_inexact_number || constants->second.has_bool
+                        || constants->second.has_other)
                         safe = false;
                     if (!is_time && (constants->second.has_text || constants->second.has_time))
                         safe = false;
@@ -1192,6 +1229,8 @@ Simple conditions of the `WHERE` clause (`=`, `!=`, `>`, `>=`, `<`, `<=`, `IN`, 
 - `NUMBER` in Oracle and an integer in ClickHouse;
 - `NUMBER(p, s)` in Oracle and `Decimal` with a scale of at least `s` in ClickHouse, if there are no floating point constants in the `WHERE` clause;
 - `DATE` or `TIMESTAMP(n)` in Oracle and `DateTime64` with a scale of at least `n` in ClickHouse (or `DateTime` for `DATE`), if the time zone of the column is the time zone of the session, it has no clock changes (for example, `UTC`), and all the date and time constants of the `WHERE` clause are in the same time zone.
+
+A condition is not sent to Oracle either if the column is compared with a number of more than 38 significant digits, such as a `Decimal256` or an `Int256` constant, because Oracle rounds it to the precision of `NUMBER`.
 
 The column must be either `Nullable` in ClickHouse or `NOT NULL` in Oracle. `IN` with more than 1000 elements, and `IN` with the `transform_null_in` setting are not sent to Oracle.
 
