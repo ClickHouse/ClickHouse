@@ -1,15 +1,3 @@
-#include "config.h"
-
-#if USE_MYSQL
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
-/// NB: <mysql.h> must be included before the unit's header, otherwise the build breaks because of the
-/// forward declaration of `enum_field_types` in mysqlxx/Types.h. See a similar case in mysqlxx/Row.cpp.
-#endif
-
 #include <DataTypes/convertMySQLDataType.h>
 
 #include <Core/Field.h>
@@ -187,43 +175,43 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support,
 }
 
 #if USE_MYSQL
-DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, MYSQL_FIELD & field, bool use_nulls)
+DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, const mysqlxx::Field & field, bool use_nulls)
 {
-    const bool is_nullable = use_nulls && !(field.flags & NOT_NULL_FLAG);
-    const bool is_unsigned = (field.flags & UNSIGNED_FLAG);
+    const bool is_nullable = use_nulls && !(field.flags & mysqlxx::FieldFlag::NOT_NULL);
+    const bool is_unsigned = (field.flags & mysqlxx::FieldFlag::UNSIGNED);
 
     DataTypePtr res;
 
     switch (field.type)
     {
-        case enum_field_types::MYSQL_TYPE_TINY:
+        case mysqlxx::FieldType::Tiny:
             if (is_unsigned)
                 res = std::make_shared<DataTypeUInt8>();
             else
                 res = std::make_shared<DataTypeInt8>();
             break;
-        case enum_field_types::MYSQL_TYPE_SHORT:
+        case mysqlxx::FieldType::Short:
             if (is_unsigned)
                 res = std::make_shared<DataTypeUInt16>();
             else
                 res = std::make_shared<DataTypeInt16>();
             break;
-        case enum_field_types::MYSQL_TYPE_INT24: /// Treat int24 as int32.
-        case enum_field_types::MYSQL_TYPE_LONG:
+        case mysqlxx::FieldType::Int24: /// Treat int24 as int32.
+        case mysqlxx::FieldType::Long:
             if (is_unsigned)
                 res = std::make_shared<DataTypeUInt32>();
             else
                 res = std::make_shared<DataTypeInt32>();
             break;
-        case enum_field_types::MYSQL_TYPE_LONGLONG:
+        case mysqlxx::FieldType::LongLong:
             if (is_unsigned)
                 res = std::make_shared<DataTypeUInt64>();
             else
                 res = std::make_shared<DataTypeInt64>();
             break;
 
-        case enum_field_types::MYSQL_TYPE_DECIMAL:
-        case enum_field_types::MYSQL_TYPE_NEWDECIMAL:
+        case mysqlxx::FieldType::Decimal:
+        case mysqlxx::FieldType::NewDecimal:
             if (type_support.isSet(MySQLDataTypesSupport::DECIMAL))
             {
                 /// MySQL includes the room for the sign and the decimal point in the declared length.
@@ -237,29 +225,29 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
             }
             break;
 
-        case enum_field_types::MYSQL_TYPE_FLOAT:
+        case mysqlxx::FieldType::Float:
             res = std::make_shared<DataTypeFloat32>();
             break;
-        case enum_field_types::MYSQL_TYPE_DOUBLE:
+        case mysqlxx::FieldType::Double:
             res = std::make_shared<DataTypeFloat64>();
             break;
 
-        case enum_field_types::MYSQL_TYPE_BIT:
+        case mysqlxx::FieldType::Bit:
             res = std::make_shared<DataTypeUInt64>();
             break;
 
-        case enum_field_types::MYSQL_TYPE_DATETIME:
-        case enum_field_types::MYSQL_TYPE_TIMESTAMP:
+        case mysqlxx::FieldType::DateTime:
+        case mysqlxx::FieldType::Timestamp:
             if (!type_support.isSet(MySQLDataTypesSupport::DATETIME64))
                 res = std::make_shared<DataTypeDateTime>();
-            else if (field.type == enum_field_types::MYSQL_TYPE_TIMESTAMP && field.decimals == 0)
+            else if (field.type == mysqlxx::FieldType::Timestamp && field.decimals == 0)
                 res = std::make_shared<DataTypeDateTime>();
             else
                 res = std::make_shared<DataTypeDateTime64>(field.decimals);
             break;
 
-        case enum_field_types::MYSQL_TYPE_DATE:
-        case enum_field_types::MYSQL_TYPE_NEWDATE:
+        case mysqlxx::FieldType::Date:
+        case mysqlxx::FieldType::NewDate:
             if (type_support.isSet(MySQLDataTypesSupport::DATE2DATE32))
                 res = std::make_shared<DataTypeDate32>();
             else if (type_support.isSet(MySQLDataTypesSupport::DATE2STRING))
@@ -268,8 +256,8 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
                 res = std::make_shared<DataTypeDate>();
             break;
 
-        case enum_field_types::MYSQL_TYPE_GEOMETRY:
-            /// A query result set reports `MYSQL_TYPE_GEOMETRY` for a value of any spatial subtype
+        case mysqlxx::FieldType::Geometry:
+            /// A query result set reports the `Geometry` type for a value of any spatial subtype
             /// (`POINT`, `LINESTRING`, `POLYGON`, ...) without exposing which one it is, so the concrete
             /// ClickHouse geometric type cannot be inferred here. Guessing `Point` makes reading any
             /// non-`Point` value throw at read time (`Only Point data type is supported`), so the value is
@@ -278,7 +266,7 @@ DataTypePtr convertMySQLDataType(MultiEnum<MySQLDataTypesSupport> type_support, 
             /// (the table-name path, via the string overload above).
             break;
 
-        case enum_field_types::MYSQL_TYPE_NULL:
+        case mysqlxx::FieldType::Null:
             res = std::make_shared<DataTypeNothing>();
             break;
 

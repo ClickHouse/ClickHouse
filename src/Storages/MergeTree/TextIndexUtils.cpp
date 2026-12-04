@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -44,6 +45,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int CORRUPTED_DATA;
+}
+
+namespace FailPoints
+{
+    extern const char merge_text_indexes_task_pause_before_reading_headers[];
 }
 
 namespace MergeTreeSetting
@@ -547,6 +553,8 @@ MergeTextIndexesTask::MergeTextIndexesTask(
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         for (const auto & substream : substreams)
         {
             /// The merge reads the dictionary and the postings of a source part sequentially,
@@ -563,11 +571,15 @@ MergeTextIndexesTask::MergeTextIndexesTask(
         }
     }
 
+    FailPointInjection::pauseFailPoint(FailPoints::merge_text_indexes_task_pause_before_reading_headers);
+
     /// Resolve each source part's codecs (postings + positions) from its own header.
     source_postings_serializations.reserve(segments.size());
 
     for (size_t i = 0; i < segments.size(); ++i)
     {
+        CurrentThread::checkIfNotCancelled();
+
         auto * stream = input_streams[i].at(MergeTreeIndexSubstream::Type::Regular);
         stream->seekToStart();
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
@@ -601,6 +613,8 @@ void MergeTextIndexesTask::initializeTokensQueue()
 
 void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 {
+    CurrentThread::checkIfNotCancelled();
+
     auto * stream = input_streams[source_num].at(MergeTreeIndexSubstream::Type::TextIndexDictionary);
     auto * data_buffer = stream->getDataBuffer();
 
