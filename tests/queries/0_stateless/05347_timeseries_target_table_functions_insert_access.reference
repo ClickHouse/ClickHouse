@@ -31,13 +31,15 @@ external target without grants, DESCRIBE: grant SHOW COLUMNS ON db.ext_tags (ACC
 external target with SELECT on other columns: grant SELECT ON db.ext_tags (ACCESS_DENIED)
 external target with SELECT: OK
 external target with SELECT, DESCRIBE: OK
--- the selector needs SHOW COLUMNS on the TimeSeries table to be described and SELECT to be read, the PromQL table functions need SELECT:
+-- the selector and the PromQL table functions need SHOW COLUMNS on the TimeSeries table to be described and SELECT to be read:
 timeSeriesSelector with SELECT on the targets only: grant SHOW COLUMNS ON db.ts (ACCESS_DENIED)
-prometheusQuery with SELECT on the targets only: grant SELECT ON db.ts (ACCESS_DENIED)
-prometheusQueryRange with SELECT on the targets only: grant SELECT ON db.ts (ACCESS_DENIED)
+prometheusQuery with SELECT on the targets only: grant SHOW COLUMNS ON db.ts (ACCESS_DENIED)
+prometheusQueryRange with SELECT on the targets only: grant SHOW COLUMNS ON db.ts (ACCESS_DENIED)
 timeSeriesSelector with SELECT on the targets only, reading: grant SHOW COLUMNS ON db.ts (ACCESS_DENIED)
 timeSeriesSelector with SHOW COLUMNS: OK
 timeSeriesSelector with SHOW COLUMNS, reading: grant SELECT ON db.ts (ACCESS_DENIED)
+prometheusQuery with SHOW COLUMNS: OK
+prometheusQuery with SHOW COLUMNS, reading: grant SELECT ON db.ts (ACCESS_DENIED)
 timeSeriesSelector with SELECT: OK
 prometheusQuery with SELECT: OK
 prometheusQueryRange with SELECT: OK

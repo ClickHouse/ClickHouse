@@ -87,8 +87,8 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ext_tags TO ${user}"
 try_read "external target with SELECT" "SELECT tags FROM timeSeriesTags(${db}.ts_ext)"
 try_read "external target with SELECT, DESCRIBE" "DESCRIBE timeSeriesTags(${db}.ts_ext)"
 
-# The PromQL table functions need SELECT on the TimeSeries table to find it, even with SELECT on its targets only.
-# The selector needs SHOW COLUMNS on it to be described, as `DESCRIBE TABLE` of that table does, and SELECT to be read.
+# The selector and the PromQL table functions need SHOW COLUMNS on the TimeSeries table to be described, as `DESCRIBE TABLE`
+# of that table does, and SELECT on it to be read, even with SELECT on its targets.
 select_args="${db}.ts, 'm', 0, 1, 'samples'"
 ${CLICKHOUSE_CLIENT} -q "
     REVOKE ALL ON ${db}.* FROM ${user};
@@ -97,7 +97,7 @@ ${CLICKHOUSE_CLIENT} -q "
 for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
     ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
 done
-echo "-- the selector needs SHOW COLUMNS on the TimeSeries table to be described and SELECT to be read, the PromQL table functions need SELECT:"
+echo "-- the selector and the PromQL table functions need SHOW COLUMNS on the TimeSeries table to be described and SELECT to be read:"
 try_read "timeSeriesSelector with SELECT on the targets only" "DESCRIBE timeSeriesSelector(${select_args})"
 try_read "prometheusQuery with SELECT on the targets only" "DESCRIBE prometheusQuery(${db}.ts, 'm', 0)"
 try_read "prometheusQueryRange with SELECT on the targets only" "DESCRIBE prometheusQueryRange(${db}.ts, 'm', 0, 1, 1)"
@@ -105,6 +105,8 @@ try_read "timeSeriesSelector with SELECT on the targets only, reading" "SELECT c
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW COLUMNS ON ${db}.ts TO ${user}"
 try_read "timeSeriesSelector with SHOW COLUMNS" "DESCRIBE timeSeriesSelector(${select_args}) FORMAT Null"
 try_read "timeSeriesSelector with SHOW COLUMNS, reading" "SELECT count() FROM timeSeriesSelector(${select_args})"
+try_read "prometheusQuery with SHOW COLUMNS" "DESCRIBE prometheusQuery(${db}.ts, 'm', 0) FORMAT Null"
+try_read "prometheusQuery with SHOW COLUMNS, reading" "SELECT count() FROM prometheusQuery(${db}.ts, 'm', 0)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts TO ${user}"
 try_read "timeSeriesSelector with SELECT" "SELECT count() FROM timeSeriesSelector(${select_args})"
 try_read "prometheusQuery with SELECT" "DESCRIBE prometheusQuery(${db}.ts, 'm', 0)"
