@@ -100,6 +100,12 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type);
 /// default value of a NULL row or of the dictionary of a `LowCardinality`.
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
+/// The type that a value of `lhs_type` is parsed to when it is compared with a value of `member_type`: a `String` that faces a
+/// `FixedString(N, 'representation')`, also nested in an `Array`, a `Tuple` or a `Map`, is replaced by this `FixedString`, so that the values
+/// are matched by their bytes and not by the canonical text of the bytes (`'ABCD'` and `'abcd'` in Hex). Returns `lhs_type` if there is none.
+/// Throws if two `FixedString` types are not comparable.
+DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs_type, const DataTypePtr & member_type);
+
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);
 

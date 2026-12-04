@@ -507,6 +507,13 @@ WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2,
 WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a, CAST('7a7a' AS FixedString(2, 'Hex')) AS b SELECT transform(a, [b], [1], 0); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 WITH CAST('AKb' AS FixedString(2, 'Base58')) AS a SELECT map(a, 7)[a], transform(a, [a], [1], 0), map(a, 7)['AKb'], transform('AKb', [a], [1], 0);
 
+SELECT '-- transform with composite probes holding a String that faces a represented FixedString';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform(tuple('ABCD'), [tuple(x)], [1], 0), transform(tuple(x), [tuple('ABCD')], [1], 0), tuple('ABCD') = tuple(x);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform(['ABCD'], [[x]], [1], 0), transform([x], [['ABCD']], [1], 0), ['ABCD'] = [x];
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform(map('ABCD', 1), [map(x, 1)], [1], 0), transform(map(x, 1), [map('ABCD', 1)], [1], 0), map('ABCD', 1) = map(x, 1);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform(s, [tuple(x)], [1], 0) FROM (SELECT arrayJoin([tuple('ABCD'), tuple('abcd'), tuple('6364')]) AS s);
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT transform(s, [[x]], [1], 0) FROM (SELECT arrayJoin([['ABCD'], ['abcd'], ['6364']]) AS s);
+
 SELECT '-- Conjunction of comparisons with nested Strings';
 WITH [CAST('abcd' AS FixedString(2, 'Hex'))] AS x SELECT s = ['ABCD'], s = x, s = ['ABCD'] AND s = x FROM (SELECT arrayJoin([['ABCD'], ['abcd']]) AS s);
 WITH [CAST('abcd' AS FixedString(2, 'Hex'))] AS x SELECT s FROM (SELECT arrayJoin([['ABCD'], ['abcd']]) AS s) WHERE s = ['ABCD'] AND s = x;

@@ -865,13 +865,14 @@ namespace
         const DataTypePtr & from_array_nested_type
             = typeid_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();
 
-        if (WhichDataType(removeLowCardinalityAndNullable(from_type)).isString())
+        /// A `String` of `x`, also nested in an `Array`, a `Tuple` or a `Map`, that faces a `FixedString(N, 'representation')`
+        /// of the source values is parsed to it.
+        if (isStringFacingTextRepresentation(from_type, from_array_nested_type))
         {
-            const DataTypePtr element_type = removeLowCardinalityAndNullable(from_array_nested_type);
-            if (const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(element_type.get());
-                fixed_string && fixed_string->hasCustomTextRepresentation())
+            DataTypePtr parsed_type = adaptStringToRepresentedFixedString(from_type, from_array_nested_type);
+            if (parsed_type != from_type)
             {
-                from_type = isNullableOrLowCardinalityNullable(from_type) ? makeNullable(element_type) : element_type;
+                from_type = std::move(parsed_type);
                 cache->parsed_x_type = from_type;
             }
         }
@@ -948,8 +949,11 @@ namespace
         /// produces NULL instead of throwing, so only successful (non-NULL) conversions are exempted below.
         /// A conversion that acquired NULL falls through to `accurateEquals`, which rejects it exactly as
         /// before; a genuine NULL entry is still admitted by that same comparison.
-        const bool cast_is_string_family_conversion = isStringOrFixedString(removeNullable(from_type))
-            && isStringOrFixedString(removeNullable(from_array_nested_type));
+        /// A composite value that holds a `String` facing a `FixedString(N, 'representation')` is converted the same way: the cast
+        /// parses the text to bytes, which are not Field-accurate equal to the text, and the lookup needs the bytes.
+        const bool cast_is_string_family_conversion = (isStringOrFixedString(removeNullable(from_type))
+            && isStringOrFixedString(removeNullable(from_array_nested_type)))
+            || isStringFacingTextRepresentation(from_type, from_array_nested_type);
 
         /// Field may be of Float type, but for the purpose of bitwise equality we can treat them as UInt64
         if (isNativeNumber(which) || which.isDecimal32() || which.isDecimal64() || which.isEnum())
