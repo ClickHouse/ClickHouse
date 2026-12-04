@@ -101,10 +101,38 @@ SelectivityEstimate computeSelectivity(
     const PlanMemo & dp_table,
     SelectivityCache & expression_selectivity,
     const VectorWithMemoryTracking<JoinActionRef *> & edges,
-    const BitSet & left,
-    const BitSet & right)
+    const DPJoinEntryPtr & left_entry,
+    const DPJoinEntryPtr & right_entry)
 {
-    auto estimate = DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+    const BitSet & left = left_entry->relations;
+    const BitSet & right = right_entry->relations;
+
+    /// The rows of the input that has all of `relations`, if one of the two has.
+    auto input_rows = [&](const BitSet & relations) -> std::optional<UInt64>
+    {
+        if (!relations.count())
+            return {};
+        if (isSubsetOf(relations, left))
+            return left_entry->estimated_rows;
+        if (isSubsetOf(relations, right))
+            return right_entry->estimated_rows;
+        return {};
+    };
+
+    SelectivityEstimate estimate;
+    for (const auto * edge : edges)
+    {
+        auto [it, inserted] = expression_selectivity.try_emplace(*edge);
+        if (inserted)
+            it->second = getEquiConditionKeys(query_graph, dp_table, *edge);
+        const auto & keys = it->second;
+        if (!keys.is_equality)
+            continue;
+        const auto lhs = distinctValuesInJoinInput(keys.lhs, input_rows(keys.lhs_relations));
+        const auto rhs = distinctValuesInJoinInput(keys.rhs, input_rows(keys.rhs_relations));
+        applyEquiKeyDistinctValues(
+            estimate, std::max(lhs.ndv.value_or(0), rhs.ndv.value_or(0)), std::max(lhs.upper_bound, rhs.upper_bound));
+    }
 
     /// Also account for transitively-equivalent columns spanning both sides.
     using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
@@ -133,13 +161,21 @@ SelectivityEstimate computeSelectivity(
             auto relation = equiv_member.getSourceRelations().getSingleBit();
             if (!relation)
                 continue;
+            std::optional<UInt64> rows;
             if (left.test(*relation))
+            {
                 has_left = true;
+                rows = left_entry->estimated_rows;
+            }
             else if (right.test(*relation))
+            {
                 has_right = true;
+                rows = right_entry->estimated_rows;
+            }
             else
                 continue;
-            auto ndv = getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName());
+            auto ndv = distinctValuesInJoinInput(
+                getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName()), rows);
             max_ndv = std::max(max_ndv, ndv.ndv.value_or(0));
             max_ndv_upper_bound = std::max(max_ndv_upper_bound, ndv.upper_bound);
         }

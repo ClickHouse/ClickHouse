@@ -1,0 +1,16 @@
+dim is reduced by a filter
+Join: fact[100000] ⋈ dim[90]
+ResultRows: 100000
+100000
+dim is reduced by a join
+Join: fact[100000] ⋈ (dim[10000] ⋈ sel[10])
+ResultRows: 100000
+Join: dim[10000] ⋈ sel[10]
+ResultRows: 100
+100000
+fact is reduced by a join
+Join: fact[100000] ⋈ pick[10] ⋈ dim[10]
+ResultRows: 2
+Join: fact[100000] ⋈ pick[10]
+ResultRows: 10
+5
