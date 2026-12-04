@@ -175,7 +175,7 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
 
         /// isEqualImpl implementations downcast rhs to their own exact class, so the gate must compare
         /// dynamic types: getNodeType is coarser, all column transformer kinds report TRANSFORMER.
-        if (typeid(*lhs_node_to_compare) != typeid(*rhs_node_to_compare) ||
+        if (!typeidEquals(typeid(*lhs_node_to_compare), typeid(*rhs_node_to_compare)) ||
             !lhs_node_to_compare->isEqualImpl(*rhs_node_to_compare, compare_options))
             return false;
 
