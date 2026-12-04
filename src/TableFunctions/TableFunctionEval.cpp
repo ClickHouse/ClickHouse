@@ -5,7 +5,6 @@
 #include <Interpreters/ApplyWithGlobalVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
@@ -16,7 +15,9 @@
 #include <Interpreters/normalizeDivision.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/StorageView.h>
@@ -198,9 +199,16 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
 
     /// A private copy of the whole query's context, for the same reason and because the generated query's
     /// `SETTINGS` scope only itself. Resolved here, ahead of the visitors below, which can move or drop the
-    /// `SETTINGS` clause.
+    /// `SETTINGS` clause. The clause is clamped to the settings constraints, same as `QueryTreeBuilder` does
+    /// for the query it builds, so these prechecks see the values the analysis applies.
     auto limits_context = Context::createCopy(query_context);
-    InterpreterSetQuery::applySettingsFromQuery(query, limits_context);
+    const auto & selects = query->as<ASTSelectWithUnionQuery &>().list_of_selects->children;
+    const auto * last_select = selects.empty() ? nullptr : selects.back()->as<ASTSelectQuery>();
+    if (last_select && last_select->settings())
+    {
+        const auto & set_query = last_select->settings()->as<ASTSetQuery &>();
+        limits_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    }
     const auto & inner_settings = limits_context->getSettingsRef();
 
     /// The generated query does not go through `executeQuery`, so materialize the query-construction
