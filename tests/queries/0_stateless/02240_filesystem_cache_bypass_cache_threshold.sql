@@ -1,4 +1,6 @@
 -- Tags: no-parallel, no-fasttest, no-object-storage, no-random-settings
+-- min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
+-- and on object storage a small part is in packed storage by default.
 
 -- { echo }
 
@@ -10,6 +12,7 @@ CREATE TABLE test (key UInt32, value String)
 Engine=MergeTree()
 ORDER BY key
 SETTINGS min_bytes_for_wide_part = 10485760,
+         min_bytes_for_full_part_storage = 0,
          compress_marks=false,
          compress_primary_key=false,
          serialization_info_version='basic',
