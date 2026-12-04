@@ -460,7 +460,7 @@ class JobConfigs:
             # Timeout safety net only: a timed-out command is killed before its
             # teardown runs, so drop any leaked aliases here (best-effort: a hook
             # cannot fail the job, and a timed-out job already fails).
-            'for i in $(seq 2 16); do sudo ifconfig lo0 -alias 127.0.0.$i 2>/dev/null || true; done',
+            "./ci/jobs/scripts/fast_test_darwin.sh --remove-aliases || true",
             "python3 ./ci/jobs/scripts/job_hooks/clickhouse_test_cleanup_hook.py",
             "sudo rm -rf ./ci/tmp/run* /System/Volumes/Data/System/Library/Caches/com.apple.coresymbolicationd/data /System/Volumes/Data/private/var/db/diagnostics/*",
         ],
