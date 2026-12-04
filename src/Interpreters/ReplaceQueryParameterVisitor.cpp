@@ -313,8 +313,7 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     const ColumnWithTypeAndName * argument = arguments ? arguments->findByName(name) : nullptr;
-    /// The text of a date-time is its local time, which another time zone reads as another instant,
-    /// and which is ambiguous in the hour repeated when daylight saving time ends.
+    /// Date-time text is local time: another time zone reads it as another instant, and a repeated DST hour is ambiguous.
     if (argument && isValueOfParameterType(argument->type, data_type))
     {
         temp_column.insertFrom(*castColumn(*argument, data_type), 0);
