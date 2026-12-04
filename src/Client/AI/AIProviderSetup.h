@@ -53,7 +53,9 @@ public:
 ///   of the Claude Console, billed as API usage. The client keeps the command that prints a
 ///   short-lived access token, never a token. If nobody is signed in, it offers to run
 ///   `ant auth login`.
-/// - A local model server, when one answers: Ollama or LM Studio, through the OpenAI-compatible API.
+/// - A model server of the user's own, through the OpenAI-compatible API: Ollama or LM Studio on
+///   this machine, when one answers, and Ollama on another machine, when `OLLAMA_HOST` names one.
+///   Only a server on this machine is asked anything before it is chosen.
 /// - An API key of Anthropic or OpenAI, typed with a bullet echoed for every character.
 ///
 /// The choices are menus in the terminal (see `chooseInTerminal`): the arrow keys move the
@@ -82,13 +84,15 @@ public:
 
     using ModelList = VectorWithMemoryTracking<String>;
 
-    /// A model server found on this machine.
+    /// A model server of the user's own.
     struct ModelServer
     {
         String name;
         /// The base URL of its OpenAI-compatible API, such as `http://127.0.0.1:11434/v1`.
         String base_url;
-        ModelList models;
+        /// Nothing while the server has not been asked for them: a server on another machine is
+        /// asked only once the user chooses it.
+        std::optional<ModelList> models;
     };
 
     /// The model ids of the answer of `GET /v1/models`, or nothing if the text is not such an
@@ -100,6 +104,12 @@ public:
     /// takes it (`host`, `host:port`, `scheme://host:port`; an unspecified address means this
     /// machine), `127.0.0.1:11434` by default. Exposed for tests.
     static String getOllamaURL(const char * ollama_host);
+
+    /// Whether the server at `url` is on this machine, as far as its address tells without a
+    /// name being looked up: a loopback address, or `localhost`. Only such a server is asked for
+    /// its models while the choices are put together: a request to another machine is not sent
+    /// before the user chooses that server. Exposed for tests.
+    static bool isOnThisMachine(const String & url);
 
     /// Quote a string so that `/bin/sh` takes it as one word. Exposed for tests.
     static String quoteForShell(std::string_view text);

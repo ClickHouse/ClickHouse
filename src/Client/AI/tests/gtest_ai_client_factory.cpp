@@ -752,6 +752,26 @@ TEST(AIProviderSetup, OllamaURL)
     EXPECT_EQ("", AIProviderSetup::getOllamaURL("https://ollama.example.com"));
 }
 
+/// Only a server on this machine is asked for its models before the user chooses it, and whether
+/// it is on this machine is told from the address alone: a name is not looked up for it.
+TEST(AIProviderSetup, OnThisMachine)
+{
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL(nullptr)));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("0.0.0.0:8080")));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("127.0.0.2")));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("localhost:8080")));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("LocalHost")));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("[::1]:8080")));
+    EXPECT_TRUE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("[::]:8080")));
+
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("gpu-box")));
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("http://example.com:11434")));
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("192.168.1.10:11434")));
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("[2001:db8::1]:11434")));
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine(AIProviderSetup::getOllamaURL("localhost.example.com")));
+    EXPECT_FALSE(AIProviderSetup::isOnThisMachine("not an address"));
+}
+
 TEST(AIProviderSetup, QuoteForShell)
 {
     EXPECT_EQ("'/usr/local/bin/ant'", AIProviderSetup::quoteForShell("/usr/local/bin/ant"));

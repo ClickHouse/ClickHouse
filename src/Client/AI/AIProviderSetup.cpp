@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/XDGBaseDirectories.h>
+#include <Common/getRandomASCIIString.h>
 #include <IO/Ask.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromFile.h>
@@ -22,6 +23,8 @@
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/IPAddress.h>
+#include <Poco/String.h>
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -63,8 +66,10 @@ constexpr auto OLLAMA_DEFAULT_HOST = "127.0.0.1";
 constexpr UInt16 OLLAMA_DEFAULT_PORT = 11434;
 constexpr auto LM_STUDIO_URL = "http://127.0.0.1:1234";
 
-/// A local server answers at once, and a menu must not wait for one that does not.
-constexpr Poco::Timespan::TimeDiff MODEL_SERVER_TIMEOUT_MICROSECONDS = 1'000'000;
+/// A server on this machine answers at once, and a menu must not wait for one that does not.
+constexpr Poco::Timespan::TimeDiff LOCAL_MODEL_SERVER_TIMEOUT_MICROSECONDS = 1'000'000;
+/// A server on another machine is asked when the user has chosen it, so it is given more time.
+constexpr Poco::Timespan::TimeDiff CHOSEN_MODEL_SERVER_TIMEOUT_MICROSECONDS = 5'000'000;
 constexpr size_t MAX_MODEL_LIST_BYTES = 1 << 20;
 constexpr size_t MAX_MODEL_NAME_BYTES = 200;
 constexpr size_t MAX_ANT_SCRIPT_BYTES_READ = 1 << 16;
@@ -93,16 +98,17 @@ void writeXMLElement(WriteBuffer & out, std::string_view name, const String & va
     writeString(">\n", out);
 }
 
-/// The models of the server at `url`, or nothing if no model server answers there.
-std::optional<AIProviderSetup::ModelList> listModelsOfServer(const String & url)
+/// The models of the server with the OpenAI-compatible API at `base_url`, or nothing if no model
+/// server answers there.
+std::optional<AIProviderSetup::ModelList> listModelsOfServer(const String & base_url, Poco::Timespan::TimeDiff timeout_microseconds)
 {
     try
     {
-        Poco::URI uri(url);
+        Poco::URI uri(base_url);
         Poco::Net::HTTPClientSession session(uri.getHost(), uri.getPort());
-        session.setTimeout(Poco::Timespan(MODEL_SERVER_TIMEOUT_MICROSECONDS));
+        session.setTimeout(Poco::Timespan(timeout_microseconds));
 
-        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/v1/models", Poco::Net::HTTPRequest::HTTP_1_1);
+        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, uri.getPath() + "/models", Poco::Net::HTTPRequest::HTTP_1_1);
         session.sendRequest(request);
 
         Poco::Net::HTTPResponse response;
@@ -318,13 +324,15 @@ void AISavedProvider::save(const AIConfiguration & provider)
 
     /// The file is written beside the final one and moved over it: the saved provider is either
     /// the old one or the new one, and the file is created with its final permissions, so its
-    /// contents are never readable by other users.
+    /// contents are never readable by other users. The name of the temporary file is of this
+    /// save alone: another session of the client may save at the same time, and neither of the
+    /// two touches the file of the other. The one that moves its file last is the one saved.
     auto temporary_path = path;
-    temporary_path += ".tmp";
-    fs::remove(temporary_path);
+    temporary_path += ".tmp." + getRandomASCIIString(16);
 
+    WriteBufferFromFile file(temporary_path.string(), 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
+    try
     {
-        WriteBufferFromFile file(temporary_path.string(), 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
         writeString(
             "<!-- The AI provider of the `?` command of clickhouse-client, set up with `? login`.\n"
             "     `? logout` removes this file. The settings are those of the `ai` section of the\n"
@@ -344,9 +352,17 @@ void AISavedProvider::save(const AIConfiguration & provider)
             "</clickhouse>\n",
             file);
         file.finalize();
-    }
 
-    fs::rename(temporary_path, path);
+        fs::rename(temporary_path, path);
+    }
+    catch (...)
+    {
+        /// The file that this save has created is not left behind: it may hold a key.
+        file.cancel();
+        std::error_code error;
+        fs::remove(temporary_path, error);
+        throw;
+    }
 }
 
 bool AISavedProvider::saveModel(const AIConfiguration & provider, const String & model)
@@ -469,6 +485,26 @@ String AIProviderSetup::getOllamaURL(const char * ollama_host)
     return result.toString();
 }
 
+bool AIProviderSetup::isOnThisMachine(const String & url)
+{
+    String host;
+    try
+    {
+        host = Poco::toLower(Poco::URI(url).getHost());
+    }
+    catch (const Poco::Exception &)
+    {
+        /// Not an address, so not one of this machine.
+        return false;
+    }
+
+    if (host == "localhost")
+        return true;
+
+    Poco::Net::IPAddress address;
+    return Poco::Net::IPAddress::tryParse(host, address) && address.isLoopback();
+}
+
 String AIProviderSetup::quoteForShell(std::string_view text)
 {
     String result = "'";
@@ -502,20 +538,33 @@ VectorWithMemoryTracking<AIProviderSetup::Option> AIProviderSetup::findOptions()
 
     for (const auto & [name, url] : servers)
     {
-        auto models = listModelsOfServer(url);
-        if (!models)
-            continue;
+        const String base_url = url + "/v1";
 
-        const String models_note = models->empty()
-            ? "no models yet"
-            : fmt::format("{} model{}", models->size(), models->size() == 1 ? "" : "s");
+        std::optional<ModelList> models;
+        String description;
+        if (isOnThisMachine(url))
+        {
+            models = listModelsOfServer(base_url, LOCAL_MODEL_SERVER_TIMEOUT_MICROSECONDS);
+            if (!models)
+                continue;
+
+            description = fmt::format(
+                "A model server of your own, with {}",
+                models->empty() ? "no models yet" : fmt::format("{} model{}", models->size(), models->size() == 1 ? "" : "s"));
+        }
+        else
+        {
+            /// The address is of another machine, and nothing is sent there before the user
+            /// chooses it: it is offered as it is named, whether a server answers there or not.
+            description = "A model server of your own on another machine. It is asked for its models once you choose it";
+        }
 
         options.push_back(Option{
             .kind = Option::Kind::ModelServer,
             .label = fmt::format("{} at {}", name, toLineOfMenu(url)),
-            .description = fmt::format("A model server of your own, with {}", models_note),
+            .description = std::move(description),
             .path = {},
-            .server = ModelServer{.name = name, .base_url = url + "/v1", .models = std::move(*models)}});
+            .server = ModelServer{.name = name, .base_url = base_url, .models = std::move(models)}});
     }
 
     options.push_back(Option{
@@ -640,19 +689,29 @@ std::optional<AIConfiguration> AIProviderSetup::setUpAnthropicCLI(const String &
 
 std::optional<AIConfiguration> AIProviderSetup::setUpModelServer(const ModelServer & server)
 {
-    if (server.models.empty())
+    /// A server on another machine has not been asked for its models yet: it is chosen now.
+    std::optional<ModelList> models_asked_now;
+    if (!server.models)
+    {
+        models_asked_now = listModelsOfServer(server.base_url, CHOSEN_MODEL_SERVER_TIMEOUT_MICROSECONDS);
+        if (!models_asked_now)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} does not answer at {}", server.name, toLineOfMenu(server.base_url));
+    }
+    const ModelList & models = server.models ? *server.models : *models_asked_now;
+
+    if (models.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "{} has no models yet. Add a model to it and type `? login` again", server.name);
 
-    String model = server.models.front();
-    if (server.models.size() > 1)
+    String model = models.front();
+    if (models.size() > 1)
     {
         writeString(fmt::format("\nThe models of {} (the agent needs one that can call tools):\n\n", server.name), out);
 
-        const auto chosen = chooseAmongModels(server.models, /*current=*/ {});
+        const auto chosen = chooseAmongModels(models, /*current=*/ {});
         if (!chosen)
             return {};
-        model = server.models[*chosen];
+        model = models[*chosen];
     }
 
     AIConfiguration provider;

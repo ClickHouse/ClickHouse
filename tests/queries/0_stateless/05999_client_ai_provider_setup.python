@@ -11,6 +11,9 @@
 # - A model server of the user's own (Ollama here) is offered when it answers, with its models, and
 #   the question that started the setup is answered through it. The saved choice is used by the
 #   next session without any question.
+# - When `OLLAMA_HOST` names another machine, Ollama there is offered without a request to it, and
+#   it is asked for its models only when it is chosen. If it does not answer then, the client says
+#   so and shows the choices again.
 # - The `ant` command-line tool of Anthropic is offered when it is installed. If nobody is signed
 #   in, the client offers to run `ant auth login`. What is kept is the command that prints a token,
 #   never a token. Apache Ant, a build tool with the same name, is not offered. No `ant` is run
@@ -29,6 +32,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import struct
 import termios
@@ -83,18 +87,37 @@ SECRET_KEY = "sk-test-0123456789"
 
 requests = []
 
+# The requests for the list of the models.
+model_list_requests = []
+
 # The address of the mock model server. Its port is different in every run, so it is not printed.
 mock_address = ""
 
+# An address of this machine that is not a loopback one, and the address of the mock model server
+# that listens there. Going by the address, a server there is on another machine.
+other_machine = ""
+other_machine_mock_address = ""
+
 
 def show(text):
+    if other_machine:
+        text = text.replace(other_machine_mock_address, "OTHER-MACHINE-MOCK").replace(other_machine, "OTHER-MACHINE")
     print(text.replace(mock_address, "MOCK").replace(WORK_DIR, "WORK"))
+
+
+def address_of_this_machine():
+    """The address that this machine sends from to other machines. No packet is sent to find it
+    out: connecting a datagram socket only chooses the route."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 9))
+        return s.getsockname()[0]
 
 
 class Handler(BaseHTTPRequestHandler):
     """A model server with the OpenAI-compatible API, as Ollama and LM Studio have."""
 
     def do_GET(self):
+        model_list_requests.append(self.path)
         if self.path == "/v1/models":
             self.reply({"object": "list", "data": [{"id": "model-a"}, {"id": "model-b"}]})
         else:
@@ -468,6 +491,9 @@ def model_server(base):
             text = session.expect("to choose another one")
             show(f"  model saved: {'yes' if 'It is saved in' in text else 'no'}")
             show(f"  saved: {session.saved()}")
+
+        # A save leaves nothing but the file: what it writes at first is moved to be the file.
+        show(f"  files after the saves: {' '.join(sorted(os.listdir(os.path.dirname(session.saved_path))))}")
     finally:
         session.close()
 
@@ -481,6 +507,66 @@ def model_server(base):
         show(f"  asked anything: {'yes' if MENU_HINT in text or '[Y/n]' in text else 'no'}")
         for request in requests:
             show(f"  request: {request['path']} authorization={request['authorization']} model={request['model']}")
+    finally:
+        session.close()
+
+
+def model_server_on_another_machine(base):
+    """`OLLAMA_HOST` names a server that is not on this machine, as far as its address tells. It
+    is offered without a request to it, and it is asked for its models once it is chosen."""
+    session = Session("model_server_on_another_machine", base, ollama_host=other_machine_mock_address)
+    try:
+        requests.clear()
+        model_list_requests.clear()
+        session.send("? say hello")
+        items, selected, description = session.menu()
+        for item in items:
+            if "Ollama" in item:
+                show(f"  offered: {item}")
+        show(f"  selected: {selected}")
+        show(f"  description: {description}")
+        show(f"  requests before the choice: {len(model_list_requests)}")
+        session.choose(items, "Ollama")
+
+        models, _, _ = session.menu(after=session.pointer + " Ollama")
+        for request in model_list_requests:
+            show(f"  request after the choice: {request}")
+        for model in models:
+            show(f"  model: {model}")
+        session.choose(models, "model-a")
+
+        session.expect("Remember this for future sessions in")
+        session.send("n")
+
+        text = session.expect(ANSWER)
+        uses = re.search(r"The AI agent uses (.*?)\.\r?\n", text)
+        show(f"  uses: {uses.group(1) if uses else 'NOT SEEN'}")
+        show(f"  answered: {'yes' if ANSWER in text else 'no'}")
+        for request in requests:
+            show(f"  request: {request['path']} authorization={request['authorization']} model={request['model']}")
+        show(f"  saved: {session.saved()}")
+    finally:
+        session.close()
+
+    # A server that is not there is offered as well, because it is not asked. Choosing it does not
+    # work, so the client says why and shows the choices again, with the same one selected.
+    session = Session("model_server_on_another_machine_does_not_answer", base, ollama_host=f"{other_machine}:9")
+    try:
+        session.send("? login")
+        items, _, _ = session.menu()
+        for item in items:
+            if "Ollama" in item:
+                show(f"  offered: {item}")
+        session.choose(items, "Ollama")
+
+        refusal = "Ollama does not answer at"
+        _, selected, _ = session.menu(after=refusal)
+        said = re.search(refusal + r" (\S+)", ESCAPE_SEQUENCE.sub("", session.output))
+        show(f"  refused: {refusal + ' ' + said.group(1) if said else 'NOT SEEN'}")
+        show(f"  selected again: {selected}")
+        session.press(ESC)
+        session.expect(":?", ":)")
+        show(f"  saved: {session.saved()}")
     finally:
         session.close()
 
@@ -589,6 +675,13 @@ def main():
     global mock_address
     mock_address = f"127.0.0.1:{server.server_port}"
 
+    # The same model server at the address of this machine that is not a loopback one.
+    global other_machine, other_machine_mock_address
+    other_machine = address_of_this_machine()
+    other_server = HTTPServer((other_machine, 0), Handler)
+    threading.Thread(target=other_server.serve_forever, daemon=True).start()
+    other_machine_mock_address = f"{other_machine}:{other_server.server_port}"
+
     base = shlex.split(os.environ["CLICKHOUSE_LOCAL"])
 
     try:
@@ -597,12 +690,14 @@ def main():
         # In a locale without UTF-8 the menus and the echo are drawn with the characters of ASCII.
         api_key(base, "openai_key_not_saved", "OpenAI: an API key", "n", utf8=False)
         model_server(base)
+        model_server_on_another_machine(base)
         ant_sign_in(base)
         apache_ant(base)
         ant_not_run_before_chosen(base)
         configured_provider(base)
     finally:
         server.shutdown()
+        other_server.shutdown()
         shutil.rmtree(WORK_DIR, ignore_errors=True)
 
 

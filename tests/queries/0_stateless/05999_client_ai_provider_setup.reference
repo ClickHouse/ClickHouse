@@ -46,10 +46,28 @@ model_server:
   saved: mode 600: provider=openai api_key=not-needed base_url=http://MOCK/v1 model=model-a
   model saved: yes
   saved: mode 600: provider=openai api_key=not-needed base_url=http://MOCK/v1 model=model-b
+  files after the saves: ai.xml
 model_server_next_session:
   answered: yes
   asked anything: no
   request: /v1/chat/completions authorization=Bearer not-needed model=model-b
+model_server_on_another_machine:
+  offered: Ollama at http://OTHER-MACHINE-MOCK
+  selected: Ollama at http://OTHER-MACHINE-MOCK
+  description: A model server of your own on another machine. It is asked for its models once you choose it
+  requests before the choice: 0
+  request after the choice: /v1/models
+  model: model-a
+  model: model-b
+  uses: openai (model-a) at http://OTHER-MACHINE-MOCK
+  answered: yes
+  request: /v1/chat/completions authorization=Bearer not-needed model=model-a
+  saved: no file
+model_server_on_another_machine_does_not_answer:
+  offered: Ollama at http://OTHER-MACHINE:9
+  refused: Ollama does not answer at http://OTHER-MACHINE:9/v1
+  selected again: Ollama at http://OTHER-MACHINE:9
+  saved: no file
 ant_sign_in:
   offered: Anthropic: the sign-in of the `ant` command-line tool
   selected: Anthropic: the sign-in of the `ant` command-line tool
