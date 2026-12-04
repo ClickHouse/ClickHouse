@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/LogsLevel.h>
+#include <Core/Types.h>
 #include <IO/Progress.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/IThrottler.h>
