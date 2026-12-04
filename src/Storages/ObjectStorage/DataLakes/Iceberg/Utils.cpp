@@ -693,7 +693,7 @@ bool commitMetadataFile(
 
             committed = hasSnapshot(
                 getMetadataJSONObject(
-                    attempted_path, object_storage, nullptr, context, log, metadata_file_info.compression_method, std::nullopt),
+                    attempted_path, object_storage, nullptr, context, log, std::nullopt),
                 snapshot_id);
             if (committed)
                 LOG_INFO(log, "Commit of snapshot {} reported a failure, but {} holds it", snapshot_id, attempted_path);
@@ -1191,13 +1191,13 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
     bool validate)
 {
     auto read_fn = [&]()
     {
-        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log, compression_method);
+        /// The codec is a property of the file being opened, not of the table.
+        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log, getCompressionMethodFromMetadataFile(metadata_file_path));
     };
 
     if (!metadata_cache || !table_uuid.has_value())
@@ -1235,11 +1235,10 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ true);
 }
 
 /// Returns type and required
@@ -2208,7 +2207,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
-                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
+                    metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ false);
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
                 {
                     if (metadata_file_object->has(Iceberg::f_table_uuid))
