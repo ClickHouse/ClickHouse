@@ -2925,26 +2925,26 @@ This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 
 `MinLZ` is a codec of the same kind as `LZ4`, byte-aligned LZ without entropy coding, made for fast compression. The levels are three compressors: level -1 is the fastest one, and level 2 makes the smallest data. ClickHouse has its own implementation of the block format of MinLZ, so the compressed data is blocks that the MinLZ libraries read. The other levels of those libraries are not available: level 3, which compresses tens of times slower, and levels 4 to 7, which add entropy coding.
 
-The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, on AWS Graviton4, with the speed in MB of uncompressed data per second on one CPU core:
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, with the speed in MB of uncompressed data per second on one CPU core, on two machines of AWS: Graviton4 (aarch64) and Intel Xeon Platinum 8488C (x86-64):
 
-| Codec | Compression ratio | Compression speed | Decompression speed |
-|---|---:|---:|---:|
-| `LZ4` | 3.10 | 1108 | 3939 |
-| `LZ4HC` | 4.16 | 43.3 | 4294 |
-| `ZXC(1)` | 2.51 | 1328 | 11998 |
-| `ZXC(3)` | 3.21 | 402 | 9497 |
-| `ZXC(7)` | 5.28 | 11.5 | 5664 |
-| `ZSTD(1)` | 5.16 | 648 | 2037 |
-| `ZSTD(3)` | 5.44 | 542 | 2269 |
-| `ZSTD(9)` | 5.74 | 93.6 | 2418 |
-| `MinLZ(-1)` | 2.79 | 1993 | 5975 |
-| `MinLZ(1)` | 3.48 | 1205 | 4435 |
-| `MinLZ(2)` | 3.92 | 665 | 4223 |
+| Codec | Compression ratio | Compression speed, Graviton4 | Decompression speed, Graviton4 | Compression speed, Xeon | Decompression speed, Xeon |
+|---|---:|---:|---:|---:|---:|
+| `LZ4` | 3.10 | 1108 | 3939 | 1214 | 4173 |
+| `LZ4HC` | 4.16 | 43.3 | 4294 | 40.7 | 4698 |
+| `ZXC(1)` | 2.51 | 1328 | 11998 | 1333 | 10315 |
+| `ZXC(3)` | 3.21 | 402 | 9497 | 377 | 8315 |
+| `ZXC(7)` | 5.28 | 11.5 | 5664 | 12.1 | 6125 |
+| `ZSTD(1)` | 5.16 | 648 | 2037 | 719 | 2207 |
+| `ZSTD(3)` | 5.44 | 542 | 2269 | 590 | 2581 |
+| `ZSTD(9)` | 5.74 | 93.6 | 2418 | 116 | 2739 |
+| `MinLZ(-1)` | 2.79 | 1993 | 5975 | 2029 | 5198 |
+| `MinLZ(1)` | 3.48 | 1205 | 4435 | 1258 | 4125 |
+| `MinLZ(2)` | 3.92 | 665 | 4223 | 682 | 3949 |
 
-- `MinLZ(1)`, the default, is ahead of `LZ4` in all three numbers on average: the data is 11% smaller, it is compressed 1.09 times faster and decompressed 1.13 times faster. It depends on the table: the data is from 24% smaller to 2% larger, the compression speed is 0.9 to 1.2 of the speed of `LZ4`, and the decompression speed is 0.8 of it (on text) to 1.9 of it (on columns of numbers with many repeated values).
-- `MinLZ(-1)` is the fastest to compress: 1.8 times faster than `LZ4` (1.3 to 2.3 times, depending on the table), with 11% larger data. It is decompressed 1.5 times faster than `LZ4`.
-- `MinLZ(2)` makes the data 21% smaller than `LZ4`, at 0.6 of its compression speed and with about the same decompression speed. `ZSTD(1)` compresses as fast as `MinLZ(2)` and makes the data 24% smaller still, so `MinLZ(2)` is a choice only for its decompression, which is two times faster than the decompression of `ZSTD(1)`.
-- At the same compression ratio (`MinLZ(-1)`, `MinLZ(1)` and `MinLZ(2)` against `ZXC(2)`, `ZXC(4)` and `ZXC(5)`), `MinLZ` compresses 2.4 to 4.3 times faster than `ZXC`, and `ZXC` decompresses 1.7 to 2.2 times faster than `MinLZ`. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data whose compression speed matters as much as the decompression speed.
+- `MinLZ(1)`, the default, makes the data 11% smaller than `LZ4` and compresses it somewhat faster: 1.09 times on Graviton4 and 1.04 times on the Xeon. It is decompressed 1.13 times faster than `LZ4` on Graviton4 and at the same speed on the Xeon. It depends on the table: the data is from 24% smaller to 2% larger, the compression speed is 0.9 to 1.2 of the speed of `LZ4`, and the decompression speed is 0.7 to 0.8 of it on text and 1.5 to 1.9 of it on columns of numbers with many repeated values.
+- `MinLZ(-1)` is the fastest to compress: 1.7 to 1.8 times faster than `LZ4` (1.25 to 2.3 times, depending on the table), with 11% larger data. It is decompressed 1.5 times faster than `LZ4` on Graviton4 and 1.25 times faster on the Xeon.
+- `MinLZ(2)` makes the data 21% smaller than `LZ4`, at 0.6 of its compression speed and with about the same decompression speed (1.07 of it on Graviton4, 0.95 on the Xeon). `ZSTD(1)` compresses as fast as `MinLZ(2)` and makes the data 24% smaller still, so `MinLZ(2)` is a choice only for its decompression, which is 1.8 to 2.1 times faster than the decompression of `ZSTD(1)`.
+- At the same compression ratio (`MinLZ(-1)`, `MinLZ(1)` and `MinLZ(2)` against `ZXC(2)`, `ZXC(4)` and `ZXC(5)`), `MinLZ` compresses 2.4 to 4.5 times faster than `ZXC`, and `ZXC` decompresses 1.7 to 2.2 times faster than `MinLZ`. `ZXC` suits data that is written once and read many times, and `MinLZ` suits data whose compression speed matters as much as the decompression speed.
 
 The codec keeps no memory between blocks. The tables of the compressor are allocated for the time of one block: 32 KiB, 128 KiB and 576 KiB for levels -1, 1 and 2, and less for a block of 64 KiB or smaller.
 
