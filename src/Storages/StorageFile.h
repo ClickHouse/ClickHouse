@@ -209,6 +209,9 @@ private:
 
     Strings getPathsSnapshot() const;
 
+    /// The table reads the files that `paths` names. Not a file descriptor, an archive, or files that the initiator hands out.
+    bool readsFilesByPath() const { return !use_table_fd && !archive_info && !distributed_processing; }
+
     std::string format_name;
     // We use format settings from global context + CREATE query for File table
     // function -- in this case, format_settings is set.
