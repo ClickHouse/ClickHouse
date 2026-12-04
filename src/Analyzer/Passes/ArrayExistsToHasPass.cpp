@@ -67,8 +67,10 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
 
 bool tupleHasNullElement(const Field & field)
 {
-    return field.getType() == Field::Types::Tuple
-        && std::ranges::any_of(field.safeGet<Tuple>(), [](const Field & element) { return element.isNull() || tupleHasNullElement(element); });
+    if (field.getType() != Field::Types::Tuple)
+        return false;
+
+    return std::ranges::any_of(field.safeGet<Tuple>(), [](const Field & element) { return element.isNull() || tupleHasNullElement(element); });
 }
 
 class RewriteArrayExistsToHasVisitor : public InDepthQueryTreeVisitorWithContext<RewriteArrayExistsToHasVisitor>
@@ -162,7 +164,7 @@ public:
         /// and arrayExists treats non-true values as false.
         /// But has([NULL], NULL) returns 1, so the rewrite would change semantics.
         /// This also applies to typed NULLs like CAST(NULL AS Nullable(Int8)), and to a NULL
-        /// element of a tuple, since equals((NULL), (NULL)) is NULL as well.
+        /// element of a tuple, since equals(tuple(NULL), tuple(NULL)) is NULL as well.
         if (isNothing(constant_type))
             return;
 

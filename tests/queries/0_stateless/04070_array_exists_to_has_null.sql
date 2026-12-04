@@ -16,7 +16,7 @@ SELECT arrayExists(x -> x = CAST(NULL AS Nullable(Int8)), [1, 2, NULL]);
 SELECT arrayExists(x -> x = CAST(NULL AS Nullable(String)), [NULL]);
 SELECT arrayExists(x -> x = CAST(NULL AS Nullable(String)), ['a', 'b', NULL]);
 
--- A NULL element of a tuple: equals((NULL), (NULL)) is NULL as well
+-- A NULL element of a tuple: tuple(NULL) = tuple(NULL) is NULL as well
 SELECT arrayExists(x -> x = tuple(NULL), [(NULL,)]);
 SELECT arrayExists(x -> tuple(NULL) = x, [(NULL,)]);
 SELECT arrayExists(x -> x = (1, NULL), [(1, NULL)]);
