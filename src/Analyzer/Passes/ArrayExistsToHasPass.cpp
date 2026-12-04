@@ -30,7 +30,7 @@ namespace
 /// still matches a narrower element. `has` compares either the String supertype, which strips
 /// trailing NULs, or raw Fields, which are not padded. The two therefore agree only when the
 /// element and needle types are identical, and a container agrees only when its members do.
-/// `has` over a constant array also compares raw Fields, which can not compare `IPv4` with a number.
+/// `has` over a constant array also compares raw Fields, which cannot compare `IPv4` with a number.
 bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
 {
     auto element = removeNullable(removeLowCardinality(element_type));
@@ -167,7 +167,7 @@ public:
         if (constant_node && constant_node->getValue().isNull())
             return;
 
-        /// Such a pair has a supertype, so the check below admits it, but the two spellings
+        /// Such a pair has a supertype, so the check below admits it, but `has` and `equals`
         /// still disagree.
         if (pairIsNotEqualityEquivalent(nested_type, constant_type))
             return;
