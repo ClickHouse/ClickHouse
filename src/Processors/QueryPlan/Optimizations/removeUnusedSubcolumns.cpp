@@ -31,7 +31,7 @@ struct SubcolumnsFrame
     ColumnsToSubcolumns needed;
     VectorWithMemoryTracking<ColumnsToSubcolumns> needed_of_children;
     /// what the children visited so far replaced
-    VectorWithMemoryTracking<ColumnsToSubcolumns> replaced_in_children;
+    VectorWithMemoryTracking<IQueryPlanStep::ReplacedColumns> replaced_in_children;
 };
 
 }

@@ -7786,8 +7786,8 @@ ReadFromMergeTree::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & 
     return applyColumnPruning(pruneColumns(unneeded_output_positions));
 }
 
-IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & /*replaced*/)
+IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & /*replaced*/)
 {
     if (output_header == nullptr || (query_info.isFinal() && !data.supportsSubcolumnOptimizationWithFinal()))
         return {};
@@ -7820,23 +7820,39 @@ IQueryPlanStep::ColumnsToSubcolumns ReadFromMergeTree::replaceColumnsWithSubcolu
         });
     };
 
+    /// the needed columns by name, and the names of the needed subcolumns
+    MapWithMemoryTracking<String, ColumnsToSubcolumns::const_iterator> needed_columns;
+    NameSet needed_subcolumns;
+    for (auto it = needed.begin(); it != needed.end(); ++it)
+    {
+        const auto & column = output_header->getByPosition(it->first).name;
+        needed_columns.emplace(column, it);
+        for (const auto & subcolumn : it->second)
+            needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
+    }
+
     /// a column is read once: the read may return the subcolumn already, or another needed column may have it
     NameSet read(all_column_names.begin(), all_column_names.end());
-    ColumnsToSubcolumns replaced;
+    ReplacedColumns replaced;
     Names column_names;
     for (const auto & column : all_column_names)
     {
-        const auto it = needed.find(column);
-        if (it == needed.end() || !can_read(column, it->second))
+        /// a column that is read as the subcolumn of another one stays whole
+        const auto it = needed_columns.find(column);
+        if (it == needed_columns.end() || needed_subcolumns.contains(column) || !can_read(column, it->second->second))
         {
             column_names.push_back(column);
             continue;
         }
 
-        for (const auto & subcolumn : it->second)
-            if (auto subcolumn_name = Nested::concatenateName(column, subcolumn); read.insert(subcolumn_name).second)
-                column_names.push_back(std::move(subcolumn_name));
-        replaced.insert(*it);
+        const auto & [position, subcolumns] = *it->second;
+        for (const auto & subcolumn : subcolumns)
+        {
+            auto subcolumn_name = Nested::concatenateName(column, subcolumn);
+            if (read.insert(subcolumn_name).second)
+                column_names.push_back(subcolumn_name);
+            replaced[position].emplace(subcolumn, std::move(subcolumn_name));
+        }
     }
 
     if (replaced.empty())

@@ -310,10 +310,10 @@ VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> ExpressionStep::ge
     return {getSubcolumnsNeededOfInputs(actions_dag, *input_headers.front(), needed)};
 }
 
-IQueryPlanStep::ColumnsToSubcolumns ExpressionStep::replaceColumnsWithSubcolumns(
-    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & replaced)
+IQueryPlanStep::ReplacedColumns ExpressionStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
 {
-    return readSubcolumnsOfInputs(actions_dag, needed, replaced.front());
+    return readSubcolumnsOfInputs(actions_dag, *input_headers.front(), needed, replaced.front());
 }
 
 QueryPlanStepPtr ExpressionStep::clone() const

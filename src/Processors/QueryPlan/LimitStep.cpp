@@ -81,9 +81,10 @@ LimitStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneed
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> LimitStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
     auto needed_of_input = needed;
-    for (const auto & column : description)
-        needed_of_input.erase(column.column_name);
-
+    std::erase_if(needed_of_input, [&](const auto & column)
+    {
+        return std::ranges::contains(description, output_header->getByPosition(column.first).name, &SortColumnDescription::column_name);
+    });
     return {needed_of_input};
 }
 

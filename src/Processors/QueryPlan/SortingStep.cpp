@@ -261,14 +261,13 @@ void SortingStep::updateOutputHeader()
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
-    auto needed_of_input = needed;
+    NameSet read(limit_by_columns.begin(), limit_by_columns.end());
     for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
         for (const auto & column : *description)
-            needed_of_input.erase(column.column_name);
+            read.insert(column.column_name);
 
-    for (const auto & column : limit_by_columns)
-        needed_of_input.erase(column);
-
+    auto needed_of_input = needed;
+    std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
     return {needed_of_input};
 }
 
