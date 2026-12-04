@@ -136,4 +136,22 @@ ${CLICKHOUSE_CLIENT} -m --query "
     FROM system.query_log
     WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = '${name}_8'"
 
+# Case 9: a member of a downloaded pack is read through a buffer of the query's read buffer size, not of the member's
+# size, so a 24 MiB member restores under an 8 MiB memory limit.
+${CLICKHOUSE_CLIENT} -m --query "DROP TABLE IF EXISTS t; CREATE TABLE t (s String) ENGINE=Log"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT randomString(1048576) FROM numbers(24)"
+before=$(checksum t)
+${CLICKHOUSE_CLIENT} --query "BACKUP TABLE t TO Disk('disk_s3_plain_rewritable_03517', '${name}_9')
+    SETTINGS backup_use_packed_format=1, backup_pack_min_size=33554432, backup_pack_size=33554432" | grep -o BACKUP_CREATED
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
+${CLICKHOUSE_CLIENT} --query_id "${name}_9" --query "RESTORE TABLE t FROM Disk('disk_s3_plain_rewritable_03517', '${name}_9')
+    SETTINGS max_memory_usage=8388608, max_read_buffer_size=1048576" | grep -o RESTORED
+after=$(checksum t)
+if [ "$before" = "$after" ]; then echo "large member identical"; else echo "large member MISMATCH $before != $after"; fi
+${CLICKHOUSE_CLIENT} -m --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT 'large member downloads packs', ProfileEvents['BackupPackDownloads'] > 0
+    FROM system.query_log
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = '${name}_9'"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t"
