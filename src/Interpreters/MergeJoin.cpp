@@ -943,6 +943,11 @@ JoinResultPtr MergeJoin::joinBlock(Block block)
     return std::make_unique<MergeJoinResult>(std::move(block), *this);
 }
 
+bool MergeJoin::alwaysReturnsEmptySet() const
+{
+    return isEmptyForEmptyRightSide(table_join->kind(), table_join->strictness()) && min_max_right_blocks.empty();
+}
+
 bool MergeJoin::canPreserveLeftBlockOrder() const
 {
     /// The order-preserving probe covers what the read-in-order-through-join optimization can

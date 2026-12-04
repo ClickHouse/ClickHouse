@@ -193,7 +193,7 @@ if (OS_LINUX)
         # `all` also folds the functions whose address is taken (`safe` keeps them distinct, as C and C++ require).
         # This only matters for code that compares the addresses of two different functions with identical bodies.
         # zlib-ng did so (`zfree == zcfree`, and gRPC's `zfree_gpr` is folded with `zcfree`), which corrupted the heap
-        # in gRPC compression; our fork of zlib-ng no longer compares the allocation callbacks.
+        # in gRPC compression; the implementation of zlib in `src/IO/Deflate` never compares the allocation callbacks.
         # Most of what `all` adds are instances of one template whose address is stored and called, never compared
         # (`IAggregateFunctionHelper<T>::addFree`, the type-erased thunks of `std::function`), and the whole Rust
         # library, whose address-significance table is lost when its symbols are stripped. Data is not affected:
@@ -204,7 +204,8 @@ if (OS_LINUX)
 
     # In Release builds, strip residual debug sections that may come from contrib
     # libraries or Rust crates compiled with debug info by their own build systems.
-    if (CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS)
+    option (STRIP_DEBUG_SYMBOLS_AT_LINK "Strip debug symbols at link time, without changing the compile commands" OFF)
+    if ((CMAKE_BUILD_TYPE_UC STREQUAL "RELEASE" AND NOT SPLIT_DEBUG_SYMBOLS) OR STRIP_DEBUG_SYMBOLS_AT_LINK)
         set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--strip-debug")
     endif ()
 endif ()
@@ -454,7 +455,31 @@ if (OS_LINUX AND ARCH_AARCH64 AND NOT SANITIZE)
     # cores; the compatibility check guards against it.
     # Sanitizer builds are excluded, because the sanitizer runtimes do not strip the signature
     # when they unwind, so their reports would show garbage frames.
-    set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=pac-ret")
+    #
+    # With `ENABLE_BTI`, indirect branches may also land only on BTI landing pads (also hint instructions).
+    # The linker enables BTI for the executable only if every linked object carries the BTI property and
+    # silently drops it otherwise, so it reports the objects that lack it (an error with `--fatal-warnings`).
+    # Supported with musl, whose startup objects and assembly in our fork carry the property, and with glibc
+    # with `GLIBC_COMPATIBILITY`, which replaces the startup objects of the sysroot that lack it (see
+    # base/glibc-compatibility/crt/aarch64/crt1.c).
+    if (USE_MUSL OR GLIBC_COMPATIBILITY)
+        set (ENABLE_BTI_DEFAULT ON)
+    else ()
+        set (ENABLE_BTI_DEFAULT OFF)
+    endif ()
+    option (ENABLE_BTI "Add branch target identification (BTI) to the return address signing on AArch64 Linux" ${ENABLE_BTI_DEFAULT})
+    if (ENABLE_BTI)
+        if (NOT (USE_MUSL OR GLIBC_COMPATIBILITY))
+            message (FATAL_ERROR "ENABLE_BTI requires musl or GLIBC_COMPATIBILITY")
+        endif ()
+        set (USE_BTI 1)
+        set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=standard")
+        set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,bti-report=warning")
+    else ()
+        set (COMPILER_FLAGS "${COMPILER_FLAGS} -mbranch-protection=pac-ret")
+    endif ()
+elseif (ENABLE_BTI)
+    message (FATAL_ERROR "ENABLE_BTI requires AArch64 Linux without sanitizers")
 endif()
 
 # Puts a canary between the locals and the return address and checks it before returning, so that an
@@ -576,8 +601,7 @@ endif ()
 option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
 
 if (COMPRESS_DEBUG_SECTIONS)
-    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other
-    # languages such as ASM_NASM (ISA-L on amd64), whose nasm assembler rejects the flag.
+    # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other languages.
     add_compile_options ($<$<COMPILE_LANGUAGE:C,CXX,ASM>:-gz=zlib>)
 endif ()
 
@@ -1102,8 +1126,7 @@ if (FUZZER)
     # Instrument all targets fuzzer and link with libfuzzer
     get_all_targets(all_targets)
     foreach(target ${all_targets})
-        # isa-l contrib uses the nasm compiler, which has no fsanitize options
-        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main" OR target MATCHES ".*isal.*"))
+        if (NOT(target STREQUAL "_fuzzer" OR target STREQUAL "_fuzzer_no_main"))
             get_target_property(target_type ${target} TYPE)
             if (NOT(target_type STREQUAL "INTERFACE_LIBRARY" OR target_type STREQUAL "UTILITY"))
                 # Targets compiled with -fno-sanitize=all must never be instrumented:

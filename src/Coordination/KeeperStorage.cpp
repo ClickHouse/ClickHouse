@@ -5,7 +5,6 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <boost/algorithm/string.hpp>
-#include <Poco/SHA1Engine.h>
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
@@ -16,6 +15,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/Hex.h>
+#include <Common/OpenSSLHelpers.h>
 #include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
@@ -79,14 +79,6 @@ namespace FailPoints
 
 namespace
 {
-String getSHA1(const String & userdata)
-{
-    Poco::SHA1Engine engine;
-    engine.update(userdata);
-    const auto & digest_id = engine.digest();
-    return String{digest_id.begin(), digest_id.end()};
-}
-
 void incrementTriggeredWatchProfileEvent(Coordination::Event event_type, size_t count)
 {
     if (count == 0)
@@ -1413,7 +1405,7 @@ String KeeperStorage::generateDigest(const String & userdata)
 {
     std::vector<String> user_password;
     boost::split(user_password, userdata, [](char character) { return character == ':'; });
-    return user_password[0] + ":" + base64Encode(getSHA1(userdata));
+    return user_password[0] + ":" + base64Encode(encodeSHA1(userdata));
 }
 
 bool KeeperStorage::containsWatch(const String & path, Coordination::CheckWatchRequest::CheckWatchType check_type, int64_t session_id) const
