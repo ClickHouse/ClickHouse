@@ -1650,6 +1650,20 @@ TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
         EXPECT_EQ(declaredStatistics(columns, "f64"), "TDigest(auto),basic(auto)");
         EXPECT_EQ(declaredStatistics(columns, "u64"), "TDigest(auto),Uniq(auto),basic(auto)");
     }
+
+    /// A second call replaces the implicit statistics of the first one and keeps the explicit ones.
+    {
+        auto columns = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns, "basic, uniq_v2", /*assume_floats_distinct=*/false);
+        addImplicitStatistics(columns, "basic, uniq_v2", /*assume_floats_distinct=*/true);
+        EXPECT_EQ(declaredStatistics(columns, "f64"), "basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "u64"), "basic(auto),uniq_v2(auto)");
+
+        addImplicitStatistics(columns, "", /*assume_floats_distinct=*/true);
+        EXPECT_EQ(declaredStatistics(columns, "f64"), "");
+        EXPECT_EQ(declaredStatistics(columns, "u64"), "");
+        EXPECT_EQ(declaredStatistics(columns, "f64_explicit"), "uniq_v2");
+    }
 }
 
 TEST(Statistics, AssumedDistinctCardinality)

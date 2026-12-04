@@ -323,7 +323,8 @@ private:
 };
 
 void removeImplicitStatistics(ColumnsDescription & columns);
-/// Expects `columns` without implicit statistics.
+/// Replaces the implicit statistics of `columns` with those derived from the arguments, so an empty `statistics_types_str`
+/// removes them.
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only

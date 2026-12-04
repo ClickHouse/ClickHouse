@@ -1222,6 +1222,10 @@ void removeImplicitStatistics(ColumnsDescription & columns)
         if (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral)
             continue;
 
+        const auto & column_stats = column.statistics.types_to_desc;
+        if (std::none_of(column_stats.begin(), column_stats.end(), [](const auto & desc) { return desc.second.is_implicit; }))
+            continue;
+
         columns.modify(
             column.name,
             [&](ColumnDescription & column_desc)
@@ -1241,6 +1245,7 @@ void removeImplicitStatistics(ColumnsDescription & columns)
 
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, bool assume_floats_distinct)
 {
+    removeImplicitStatistics(columns);
     if (statistics_types_str.empty())
         return;
 
