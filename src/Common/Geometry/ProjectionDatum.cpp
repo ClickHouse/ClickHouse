@@ -36,7 +36,11 @@ bool isWorld(const ProjectionExtent & area)
     return area.west == -180 && area.south == -90 && area.east == 180 && area.north == 90;
 }
 
-/// The longitude in degrees as PROJ brings it to [-180, 180] before it tests the areas.
+/// The longitude in degrees in [-180, 180], where the areas of the transformations are: the same place of the Earth
+/// for a longitude of any turn. PROJ brings it there before it tests the areas too, except a longitude that is
+/// more than a turn below the range: that one stays a turn below its place (-721 degrees, which is -1 degree,
+/// is -361 for it), no area has it, and the datum is not changed. And PROJ refuses a longitude beyond 10 radians,
+/// which is 573 degrees, where it has a transformation to apply.
 Float64 normalizeLongitude(Float64 lon)
 {
     if (lon > 180)
@@ -49,7 +53,7 @@ Float64 normalizeLongitude(Float64 lon)
     {
         lon += 360;
         if (lon < -180)
-            lon = std::fmod(lon + 180, 360.0) - 180;
+            lon = std::fmod(lon - 180, 360.0) + 180;
     }
     return lon;
 }
