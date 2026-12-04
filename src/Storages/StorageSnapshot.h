@@ -95,4 +95,12 @@ bool subcolumnDescendsFromColumn(
     const NameAndTypePair & target,
     const SerializationSubstreamPath & target_path);
 
+/// The substream path of the subcolumn that `subcolumn_name` resolves to, if that subcolumn has `expected_type` and
+/// descends from `source_column_name`. The name and the type alone do not say that it is a subcolumn of that column.
+std::optional<SerializationSubstreamPath> tryGetPathOfSubcolumnOfColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const String & subcolumn_name,
+    const DataTypePtr & expected_type);
+
 }

@@ -285,18 +285,8 @@ bool canOptimizeToExpectedSubcolumn(
     if (!storage_snapshot)
         return false;
 
-    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
-    if (!resolved || !resolved->isSubcolumn())
-        return false;
-
-    if (!resolved->type->equals(*expected_type))
-        return false;
-
-    auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
-    if (!info || !is_expected_subcolumn(info->substreams_path))
-        return false;
-
-    return subcolumnDescendsFromColumn(storage_snapshot, ctx.column.name, *resolved, info->substreams_path);
+    const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, ctx.column.name, subcolumn_name, expected_type);
+    return path && is_expected_subcolumn(*path);
 }
 
 /// The type of the `size` subcolumn of a String or Nullable(String) column.

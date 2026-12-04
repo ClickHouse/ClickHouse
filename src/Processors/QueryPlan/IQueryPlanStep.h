@@ -223,13 +223,18 @@ public:
     /// Can be used only if canRemoveUnusedColumns returns true, for a step with children.
     [[nodiscard]] virtual UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/) const;
 
-    /// subcolumns to read in place of whole columns: column name -> names of its subcolumns
+    /// column name -> names of its subcolumns: the columns <column>.<subcolumn> may take the place of the column
+    /// a column that is not in the map stays whole
     using ColumnsToSubcolumns = MapWithMemoryTracking<String, NameOrderedSet>;
 
-    /// per child, the columns the step needs only subcolumns of, when only `needed` is needed of its own output
-    [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const { return {}; }
+    /// what the step accepts of each child, one entry per child, when the step above accepts `needed` of its output
+    [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const
+    {
+        return VectorWithMemoryTracking<ColumnsToSubcolumns>(input_headers.size());
+    }
 
-    /// the children return <column>.<subcolumn> in place of the `replaced` columns now; returns what the step replaced in its own output
+    /// `replaced` is what each child did replace in its output, of what the step accepted
+    /// returns what the step did replace in its own output, of `needed`
     /// by default, what its child replaced: the output header is the input header
     virtual ColumnsToSubcolumns
     replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ColumnsToSubcolumns> & replaced);

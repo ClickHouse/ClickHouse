@@ -282,4 +282,21 @@ bool subcolumnDescendsFromColumn(
         && std::equal(source_path.begin(), source_path.end(), target_path.begin(), isSameSubstream);
 }
 
+std::optional<ISerialization::SubstreamPath> tryGetPathOfSubcolumnOfColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const String & subcolumn_name,
+    const DataTypePtr & expected_type)
+{
+    auto resolved = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), subcolumn_name);
+    if (!resolved || !resolved->isSubcolumn() || !resolved->type->equals(*expected_type))
+        return {};
+
+    auto info = resolved->getTypeInStorage()->tryGetSubcolumnInfo(resolved->getSubcolumnName());
+    if (!info || !subcolumnDescendsFromColumn(storage_snapshot, source_column_name, *resolved, info->substreams_path))
+        return {};
+
+    return std::move(info->substreams_path);
+}
+
 }

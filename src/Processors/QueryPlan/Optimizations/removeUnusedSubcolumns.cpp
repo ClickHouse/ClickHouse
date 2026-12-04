@@ -3,12 +3,18 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <Common/Exception.h>
 #include <Common/StackWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 namespace QueryPlanOptimizations
 {
@@ -36,11 +42,15 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
     const auto visit = [&](QueryPlan::Node & node, ColumnsToSubcolumns needed)
     {
         auto needed_of_children = node.step->getNeededSubcolumns(needed);
-        needed_of_children.resize(node.children.size());
+        if (needed_of_children.size() != node.children.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Step {} needs subcolumns of {} children, it has {}", node.step->getName(), needed_of_children.size(), node.children.size());
+
         stack.push({&node, std::move(needed), std::move(needed_of_children), {}});
     };
 
-    const auto header = root.step->getOutputHeader();
+    /// a sink has no output header
+    const auto header = root.step->hasOutputHeader() ? root.step->getOutputHeader() : nullptr;
     bool changed = false;
     visit(root, {});
     while (!stack.empty())
@@ -67,7 +77,8 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
     }
 
     /// nothing above the root reads subcolumns in place of its columns
-    assertBlocksHaveEqualStructure(*root.step->getOutputHeader(), *header, "removeUnusedSubcolumns");
+    if (header)
+        assertBlocksHaveEqualStructure(*root.step->getOutputHeader(), *header, "removeUnusedSubcolumns");
     return changed;
 }
 
