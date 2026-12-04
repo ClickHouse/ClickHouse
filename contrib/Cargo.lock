@@ -25,13 +25,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "_ch_rust_minlz"
-version = "0.1.0"
-dependencies = [
- "minio-minlz",
-]
-
-[[package]]
 name = "_ch_rust_pco"
 version = "0.1.0"
 dependencies = [
@@ -87,7 +80,6 @@ dependencies = [
  "_ch_rust_chdig",
  "_ch_rust_delta_kernel",
  "_ch_rust_dwarf",
- "_ch_rust_minlz",
  "_ch_rust_pco",
  "_ch_rust_polyglot",
  "_ch_rust_prql",
@@ -3133,10 +3125,6 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
-
-[[package]]
-name = "minio-minlz"
-version = "1.3.0"
 
 [[package]]
 name = "miniz_oxide"

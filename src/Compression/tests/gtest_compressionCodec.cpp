@@ -1834,13 +1834,12 @@ TEST(CompressionCodecMultipleTest, DecompressMalformedInputShortBlockHeader)
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
-#if USE_MINLZ
 /// A level of the `compression` section of the server configuration is an integer, and not a literal made by the
 /// parser, and the fastest level of `MinLZ` is negative.
 TEST(MinLZTest, LevelGivenAsInteger)
 {
     const auto & factory = CompressionCodecFactory::instance();
-    for (const int level : {-1, 1, 5, 7})
+    for (const int level : {-1, 1, 2})
     {
         const auto codec = factory.get("MinLZ", level);
         EXPECT_EQ(codec->getCodecDescription()->formatForErrorMessage(), "MinLZ(" + std::to_string(level) + ")");
@@ -1848,10 +1847,9 @@ TEST(MinLZTest, LevelGivenAsInteger)
         EXPECT_NO_THROW(factory.validateCodec("MinLZ", level, CodecValidationSettings::trusted()));
     }
 
-    for (const int level : {-2, 0, 8})
+    for (const int level : {-2, 0, 3})
         EXPECT_THROW((void)factory.get("MinLZ", level), Exception) << level;
 }
-#endif
 
 #if USE_SZ3
 TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)

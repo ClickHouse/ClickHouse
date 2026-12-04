@@ -397,9 +397,7 @@ CompressionCodecFactory::CompressionCodecFactory()
     registerCodecPco(*this);
 #endif
     registerCodecWallaby(*this);
-#if USE_MINLZ
     registerCodecMinLZ(*this);
-#endif
 
     default_codec = get("ZSTD", 3);
 }

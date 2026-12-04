@@ -694,11 +694,6 @@ if (TARGET ch_rust::pco)
     target_link_libraries(clickhouse_compression PUBLIC ch_rust::pco)
 endif()
 
-if (TARGET ch_rust::minlz)
-    target_include_directories(clickhouse_compression PRIVATE $<TARGET_PROPERTY:ch_rust::minlz,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_link_libraries(clickhouse_compression PUBLIC ch_rust::minlz)
-endif()
-
 target_link_libraries(clickhouse_common_io
         PUBLIC
             boost::program_options

@@ -14,7 +14,6 @@ members = [
     "polyglot-cmake",
     "vortex-cmake",
     "pcodec-cmake",
-    "minlz-rs-cmake",
     "wasmtime-cmake",
     "delta-kernel-rs-cmake",
     "chdig-cmake",
@@ -25,7 +24,6 @@ members = [
 exclude = [
     "chdig",
     "delta-kernel-rs",
-    "minlz-rs",
     "pcodec",
     "wasmtime",
 ]

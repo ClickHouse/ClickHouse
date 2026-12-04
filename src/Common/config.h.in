@@ -73,7 +73,6 @@
 #cmakedefine01 USE_POLYGLOT
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
-#cmakedefine01 USE_MINLZ
 #cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
 #cmakedefine01 USE_LIBARCHIVE

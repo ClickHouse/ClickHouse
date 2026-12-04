@@ -436,6 +436,3 @@
 	path = contrib/gdeflate
 	url = https://github.com/ClickHouse/libdeflate.git
 	branch = gdeflate
-[submodule "contrib/minlz-rs"]
-	path = contrib/minlz-rs
-	url = https://github.com/minio/minlz-rs

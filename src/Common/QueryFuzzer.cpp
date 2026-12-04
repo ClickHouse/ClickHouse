@@ -3051,8 +3051,8 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             return makeASTFunction("GDeflate", make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 12 + 1)));
         else if (chosen == "MinLZ" && fuzz_rand() % 2 == 0)
         {
-            /// Optional compression level: -1 or 1 to 7; default is 5.
-            const UInt64 level = fuzz_rand() % 8;
+            /// Optional compression level: -1, 1 or 2; default is 1.
+            const UInt64 level = fuzz_rand() % 3;
             return makeASTFunction("MinLZ", level == 0 ? make_intrusive<ASTLiteral>(Int64(-1)) : make_intrusive<ASTLiteral>(level));
         }
         else if ((chosen == "Delta" || chosen == "DoubleDelta" || chosen == "Gorilla") && fuzz_rand() % 2 == 0)
