@@ -34,6 +34,7 @@
 #include <tins/tcp.h>
 #include <tins/udp.h>
 #include <tins/dot1q.h>
+#include <tins/mpls.h>
 #include <tins/loopback.h>
 #include <tins/sll.h>
 #include <tins/ppi.h>
@@ -454,6 +455,32 @@ UInt32 appendCompleteVlanTags(Tins::PDU *& last, const uint8_t * data, UInt32 of
     return offset;
 }
 
+/// Appends to `last` the MPLS labels that follow a header ending at `offset` and were captured
+/// completely, when `ether_type`, the type field of that header, names MPLS: the labels up to the
+/// one with the bottom-of-stack bit, as `libtins` dissects them. Returns the offset after the last
+/// appended label; `last` is left pointing to it. At most `max_nested_layers` labels are appended:
+/// the labels after them are left to the caller, which keeps them raw.
+UInt32 appendCompleteMPLSLabels(Tins::PDU *& last, const uint8_t * data, UInt32 offset, UInt32 caplen, UInt16 ether_type)
+{
+    if (ether_type != Tins::Constants::Ethernet::MPLS)
+        return offset;
+
+    static constexpr UInt32 mpls_label_size = 4;
+    UInt32 labels = 0;
+    while (labels < max_nested_layers && offset + mpls_label_size <= caplen)
+    {
+        /// `Tins::MPLS` dissects nothing after a label given without the bytes that follow it.
+        auto * label = new Tins::MPLS(data + offset, mpls_label_size);
+        last->inner_pdu(label);
+        last = label;
+        offset += mpls_label_size;
+        ++labels;
+        if (label->bottom_of_stack())
+            break;
+    }
+    return offset;
+}
+
 /// Dissects an Ethernet frame whose 802.1Q tags are followed by the length of an IEEE 802.3 frame
 /// instead of an EtherType: the Ethernet header, the tags, and the LLC data (see `dissectDot3`).
 /// `Tins::Dot1Q` takes the length for an EtherType and keeps the LLC data raw. Returns `nullptr`
@@ -518,7 +545,8 @@ Tins::PDU * dissectFrameLayers(int dlt, const uint8_t * data, UInt32 caplen, UIn
 }
 
 /// Rebuilds the PDU chain of an Ethernet frame from its outer headers that were captured
-/// completely - the Ethernet II header and its 802.1Q tags, and the LLC header with `SNAP` of an
+/// completely - the Ethernet II header, its 802.1Q tags and the MPLS labels after them, and the
+/// LLC header with `SNAP` of an
 /// IEEE 802.3 frame, which can also follow 802.1Q tags - and keeps the rest of the frame as a raw
 /// PDU. Used when the snapshot length cut the frame inside a header that `libtins` requires to be
 /// complete.
@@ -541,6 +569,7 @@ Tins::PDU * dissectCompleteEthernetHeaders(const uint8_t * data, UInt32 caplen)
         last = root.get();
 
         offset = appendCompleteVlanTags(last, data, offset, caplen, type_or_length);
+        offset = appendCompleteMPLSLabels(last, data, offset, caplen, type_or_length);
     }
 
     /// An IEEE 802.3 frame, also behind 802.1Q tags.
@@ -566,8 +595,8 @@ Tins::PDU * dissectCompleteEthernetHeaders(const uint8_t * data, UInt32 caplen)
 
 /// Rebuilds the PDU chain of a frame that `libtins` rejected with `malformed_packet` from its outer
 /// headers that were captured completely, and keeps the rest of the frame as a raw PDU: the
-/// Ethernet headers (see `dissectCompleteEthernetHeaders`), the Linux cooked capture header and
-/// its 802.1Q tags, or the BSD loopback header. A PPI frame never gets here: the frame it carries
+/// Ethernet headers (see `dissectCompleteEthernetHeaders`), the Linux cooked capture header with
+/// its 802.1Q tags and MPLS labels, or the BSD loopback header. A PPI frame never gets here: the frame it carries
 /// is dissected by `dissectFrame` on its own (see `dissectPPI`). A frame cut inside its
 /// outermost header, a raw IP frame and a frame of another link type are kept raw as a whole.
 /// `libtins` offers no way to build a radiotap header without the 802.11 frame it carries, so a
@@ -583,7 +612,8 @@ Tins::PDU * dissectCompleteOuterHeaders(int dlt, const uint8_t * data, UInt32 ca
         auto sll = std::make_unique<Tins::SLL>(data, sll_header_size);
         Tins::PDU * last = sll.get();
         UInt16 protocol = sll->protocol();
-        const UInt32 offset = appendCompleteVlanTags(last, data, sll_header_size, caplen, protocol);
+        UInt32 offset = appendCompleteVlanTags(last, data, sll_header_size, caplen, protocol);
+        offset = appendCompleteMPLSLabels(last, data, offset, caplen, protocol);
         if (offset < caplen)
             last->inner_pdu(new Tins::RawPDU(data + offset, caplen - offset));
         return sll.release();
@@ -673,7 +703,8 @@ struct CutIPHeader
 /// Finds the outermost IP header cut by the snapshot length in a frame without a dissected IP
 /// layer: the raw tail of the frame (see `dissectCompleteOuterHeaders`) is such a header when the
 /// layer before it, the link type of a raw IP capture, or the link type named by a PPI header in
-/// front of it names IP, and its version nibble agrees.
+/// front of it names IP, and its version nibble agrees. An MPLS label names no protocol: after
+/// the bottom of the label stack, the version nibble alone tells IP, as in `Tins::MPLS`.
 std::optional<CutIPHeader> findCutIPHeader(int dlt, const uint8_t * data, UInt32 caplen, const Tins::PDU & root)
 {
     const Tins::PDU * carrier = nullptr;
@@ -694,6 +725,8 @@ std::optional<CutIPHeader> findCutIPHeader(int dlt, const uint8_t * data, UInt32
         expected = outerLayerType(dlt, data, caplen, root);
     else if (const auto * ppi = dynamic_cast<const Tins::PPI *>(carrier))
         expected = rawIPLayerType(pcapLinkTypeToDLT(ppi->dlt()), first_byte);
+    else if (const auto * mpls = dynamic_cast<const Tins::MPLS *>(carrier))
+        expected = mpls->bottom_of_stack() ? rawIPLayerType(DLT_RAW, first_byte) : Tins::PDU::UNKNOWN;
     else
         expected = carriedProtocol(*carrier);
     const UInt8 version = first_byte >> 4;

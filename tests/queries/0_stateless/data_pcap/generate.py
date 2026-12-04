@@ -446,3 +446,21 @@ jumbogram = ethernet(
     ether_type=0x86DD,
 )
 write_pcap(out_dir / "jumbogram.pcap", [(jumbogram, len(jumbogram))], snaplen=262144)
+
+# MPLS frames cut by the snapshot length: two labels (16 and 17, the second with
+# the bottom-of-stack bit) in front of an IPv4 packet cut inside its header,
+# the same behind an 802.1Q tag (VLAN 7) in front of an IPv6 packet, the label
+# stack cut inside its second label, and an IPv4 packet behind the labels in a
+# Linux cooked capture. The complete labels are kept, the rest is raw, and the
+# captured fields of the cut IP header are still filled.
+mpls_labels = struct.pack(">II", (16 << 12) | 64, (17 << 12) | 0x100 | 64)
+mpls_ipv4 = ethernet(mpls_labels + ipv4(6, tcp), ether_type=0x8847)
+mpls_ipv6 = ethernet(mpls_labels + ipv6(17, udp), vlan_id=7, ether_type=0x8847)
+truncated_mpls = [
+    (mpls_ipv4[:14 + 8 + 16], len(mpls_ipv4)),
+    (mpls_ipv6[:18 + 8 + 24], len(mpls_ipv6)),
+    (mpls_ipv4[:14 + 6], len(mpls_ipv4)),
+]
+write_pcap(out_dir / "truncated_mpls.pcap", truncated_mpls, snaplen=50)
+sll_mpls = struct.pack(">HHH", 0, 1, 6) + bytes.fromhex("0011223344550000") + struct.pack(">H", 0x8847) + mpls_labels + ipv4(17, udp)
+write_pcap(out_dir / "truncated_sll_mpls.pcap", [(sll_mpls[:16 + 8 + 16], len(sll_mpls))], snaplen=40, linktype=113)
