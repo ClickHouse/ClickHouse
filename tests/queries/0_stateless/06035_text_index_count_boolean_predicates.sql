@@ -206,3 +206,50 @@ SELECT count() FROM tab_lwd WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'gamm
 SELECT count() FROM tab_lwd WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'gamma') SETTINGS query_plan_optimize_count_from_text_index = 0;
 
 DROP TABLE tab_lwd;
+
+SELECT 'Far-apart matches in a large part';
+
+CREATE TABLE tab_sparse
+(
+    id UInt64,
+    s String,
+    INDEX idx s TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', posting_list_block_size = 128)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS add_minmax_index_for_numeric_columns = 0;
+
+-- 1000000 rows, about 15 count windows. `delta` is in 200 rows, so it has two posting segments; the other tokens are in a few rows.
+INSERT INTO tab_sparse SELECT number, multiIf(number IN (10, 900000), 'alpha', number = 300000, 'alpha gamma', number = 500150, 'alpha delta', number IN (20, 600000), 'beta', number = 999999, 'gamma', number BETWEEN 500000 AND 500199, 'delta', '') FROM numbers(1000000);
+
+SELECT countIf(hasToken(s, 'alpha') OR hasToken(s, 'beta')), countIf(hasToken(s, 'alpha') AND hasToken(s, 'gamma')), countIf(NOT hasToken(s, 'alpha')), countIf(hasToken(s, 'alpha') AND NOT hasToken(s, 'delta')), countIf(NOT (hasToken(s, 'alpha') OR hasToken(s, 'beta')) AND (hasToken(s, 'delta') OR hasToken(s, 'gamma'))), countIf(NOT (hasToken(s, 'alpha') OR hasToken(s, 'delta')) OR hasToken(s, 'beta')), countIf(hasAllTokens(s, ['alpha', 'delta']) OR hasAnyTokens(s, ['beta', 'gamma'])) FROM tab_sparse SETTINGS query_plan_direct_read_from_text_index = 0, use_skip_indexes = 0;
+
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta')) WHERE explain LIKE '%ReadFromTextIndexCount%';
+SELECT count() FROM (EXPLAIN SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'beta')) AND (hasToken(s, 'delta') OR hasToken(s, 'gamma'))) WHERE explain LIKE '%ReadFromTextIndexCount%';
+
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta');
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND hasToken(s, 'gamma');
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND hasToken(s, 'gamma') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE NOT hasToken(s, 'alpha');
+SELECT count() FROM tab_sparse WHERE NOT hasToken(s, 'alpha') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'delta');
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'delta') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'beta')) AND (hasToken(s, 'delta') OR hasToken(s, 'gamma'));
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'beta')) AND (hasToken(s, 'delta') OR hasToken(s, 'gamma')) SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'delta')) OR hasToken(s, 'beta');
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'delta')) OR hasToken(s, 'beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT count() FROM tab_sparse WHERE hasAllTokens(s, ['alpha', 'delta']) OR hasAnyTokens(s, ['beta', 'gamma']);
+SELECT count() FROM tab_sparse WHERE hasAllTokens(s, ['alpha', 'delta']) OR hasAnyTokens(s, ['beta', 'gamma']) SETTINGS query_plan_optimize_count_from_text_index = 0;
+
+SET text_index_posting_list_apply_mode = 'materialize';
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') OR hasToken(s, 'beta');
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND hasToken(s, 'gamma');
+SELECT count() FROM tab_sparse WHERE NOT hasToken(s, 'alpha');
+SELECT count() FROM tab_sparse WHERE hasToken(s, 'alpha') AND NOT hasToken(s, 'delta');
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'beta')) AND (hasToken(s, 'delta') OR hasToken(s, 'gamma'));
+SELECT count() FROM tab_sparse WHERE NOT (hasToken(s, 'alpha') OR hasToken(s, 'delta')) OR hasToken(s, 'beta');
+SELECT count() FROM tab_sparse WHERE hasAllTokens(s, ['alpha', 'delta']) OR hasAnyTokens(s, ['beta', 'gamma']);
+SET text_index_posting_list_apply_mode = 'lazy';
+
+DROP TABLE tab_sparse;

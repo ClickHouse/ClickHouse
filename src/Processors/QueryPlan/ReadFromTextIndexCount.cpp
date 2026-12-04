@@ -161,6 +161,9 @@ struct PredicateCursors
     Predicate::Type type = Predicate::Type::Query;
     /// The cursors whose union (`Any`) or intersection (`All`) are the rows of a query; none if the query matches no row.
     std::vector<PostingListCursor *> cursors; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the `PostingListCursor` functions take std::vector
+    /// The lists of the cursors: the unread ones, whose row ranges hold their postings, and the folded postings.
+    VectorWithMemoryTracking<const TokenPostingsInfo *> token_infos;
+    PaddedPODArrayPtr folded_postings;
     TextSearchMode search_mode = TextSearchMode::Any;
     TextIndexPostingsIntersectionAlgorithm intersection_algorithm = TextIndexPostingsIntersectionAlgorithm::Auto;
     VectorWithMemoryTracking<PredicateCursors> children;
@@ -243,7 +246,51 @@ void fillPredicateFilter(PredicateCursors & predicate, ColumnUInt8 & filter, siz
     }
 }
 
-/// Counts the rows of the part where `predicate` is true. `not` is true outside the postings, so every row of the part is evaluated.
+/// The value of `predicate` on the rows without a posting of any of its queries, where every query is false.
+bool valueWithoutPostings(const PredicateCursors & predicate)
+{
+    switch (predicate.type)
+    {
+        case Predicate::Type::Query:
+            return false;
+        case Predicate::Type::Not:
+            return !valueWithoutPostings(predicate.children.front());
+        case Predicate::Type::And:
+            return std::ranges::all_of(predicate.children, valueWithoutPostings);
+        case Predicate::Type::Or:
+            return std::ranges::any_of(predicate.children, valueWithoutPostings);
+    }
+}
+
+/// The first row at or after `row` that can hold a posting of a query of `predicate`, without moving the cursors.
+size_t nextPostingRow(const PredicateCursors & predicate, size_t row)
+{
+    size_t next_row = std::numeric_limits<size_t>::max();
+
+    for (const auto & child : predicate.children)
+        next_row = std::min(next_row, nextPostingRow(child, row));
+
+    for (const auto * token_info : predicate.token_infos)
+    {
+        const auto & ranges = token_info->ranges;
+        const auto * it = std::lower_bound(ranges.begin(), ranges.end(), row, [](const RowsRange & range, size_t r) { return range.end < r; });
+        if (it != ranges.end())
+            next_row = std::min(next_row, std::max(row, it->begin));
+    }
+
+    if (predicate.folded_postings)
+    {
+        const auto & postings = *predicate.folded_postings;
+        const auto * it = std::lower_bound(postings.begin(), postings.end(), row);
+        if (it != postings.end())
+            next_row = std::min(next_row, static_cast<size_t>(*it));
+    }
+
+    return next_row;
+}
+
+/// Counts the rows of the part where `predicate` is true. The windows start at the next posting of any query,
+/// and the rows before it all have the value of the predicate where every query is false.
 template <typename CheckCancelledCallback>
 UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows, const CheckCancelledCallback & check_cancelled)
 {
@@ -252,9 +299,21 @@ UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows,
     auto & filter_data = filter->getData();
     UInt64 count = 0;
 
-    for (size_t row_offset = 0; row_offset < part_rows; row_offset += count_window_size)
+    const bool value_without_postings = valueWithoutPostings(predicate);
+
+    for (size_t row_offset = 0; row_offset < part_rows;)
     {
         check_cancelled();
+
+        const size_t next_posting_row = std::min(nextPostingRow(predicate, row_offset), part_rows);
+        if (next_posting_row > row_offset)
+        {
+            if (value_without_postings)
+                count += next_posting_row - row_offset;
+
+            row_offset = next_posting_row;
+            continue;
+        }
 
         const size_t num_rows = std::min(count_window_size, part_rows - row_offset);
         filter_data.clear();
@@ -262,6 +321,7 @@ UInt64 countPredicateWithCursors(PredicateCursors & predicate, size_t part_rows,
 
         fillPredicateFilter(predicate, *filter, row_offset, num_rows, stats);
         count += countBytesInFilter(filter_data);
+        row_offset += num_rows;
     }
 
     return count;
@@ -423,8 +483,12 @@ UInt64 computeCountForPart(
             if (query_builder.is_failed)
                 return;
 
+            query_cursors.token_infos = getTokensToRead(analyzer, query_builder);
+            if (query_builder.postings && !query_builder.postings->isEmpty())
+                query_cursors.folded_postings = query_builder.getFlatPostings();
+
             const size_t first_cursor = cursors.size();
-            add_query_cursors(query_builder, getTokensToRead(analyzer, query_builder));
+            add_query_cursors(query_builder, query_cursors.token_infos);
             for (size_t i = first_cursor; i < cursors.size(); ++i)
                 query_cursors.cursors.push_back(cursors[i].get());
 
