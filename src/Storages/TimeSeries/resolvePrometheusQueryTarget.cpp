@@ -133,8 +133,11 @@ UInt64 outerSamplesVersion(const IStorage & storage, const StorageInMemoryMetada
 {
     if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         return time_series->getVersion();
-    /// A Distributed table is created `AS <TimeSeries table>` or declares the columns itself, so the name it
-    /// carries is the only statement it makes about the version, and a write to a shard naming the other is refused.
+    /// A Distributed table is created `AS <TimeSeries table>` or declares the columns itself, so its columns
+    /// are the only statement it makes about the version, and a write to a shard naming the other is refused.
+    /// With the `histograms` column the result has the columns of the histogram samples, as over its shard-local tables.
+    if (metadata.columns.has(TimeSeriesColumnNames::Histograms))
+        return TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS;
     return metadata.columns.has(TimeSeriesColumnNames::Samples) ? TimeSeriesVersion::MIN_WITH_SAMPLES_OUTER_COLUMN
                                                                 : TimeSeriesVersion::MIN_SUPPORTED;
 }

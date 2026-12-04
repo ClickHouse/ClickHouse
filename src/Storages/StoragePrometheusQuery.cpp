@@ -119,9 +119,6 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
     context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
 
-    /// Grant before existence: a caller without SELECT must not tell a hidden table from a
-    /// missing one, and the evaluation reads it through queries not attributed to this name.
-    context->checkAccess(AccessType::SELECT, time_series_storage_id);
     auto time_series_storage = DatabaseCatalog::instance().getTable(time_series_storage_id, context);
     auto distributed_target = resolvePrometheusQueryTarget(*time_series_storage);
     /// The shard-local tables' versions are checked by the selector on each shard.
