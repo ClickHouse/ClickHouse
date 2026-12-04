@@ -64,11 +64,6 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
-
-private:
-    /// Whether `parameters` are hidden as a whole: when the function `func_name` has secret arguments,
-    /// as for the parameters of a call of this function.
-    bool hasSecretParameters() const;
 };
 
 class ASTColumnsExceptTransformer : public IASTColumnsTransformer
