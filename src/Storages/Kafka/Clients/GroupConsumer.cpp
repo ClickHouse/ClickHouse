@@ -1073,6 +1073,22 @@ void GroupConsumer::sendFetches(Clock::time_point now)
                 request.topics.push_back(std::move(topic));
             }
 
+            /// A broker fills the partitions of a request in their order until the size of the fetch is used up,
+            /// and it returns a batch that is larger than the size for a partition only to the first partition
+            /// that has data. So a request starts with another topic and with another partition of a topic than
+            /// the previous one, as in librdkafka. Otherwise the partitions at the end of the order would wait
+            /// until the ones at the start have nothing to return, and under a constant load it is forever.
+            const size_t rotation = fetcher.rotation++;
+            std::rotate(
+                request.topics.begin(),
+                request.topics.begin() + static_cast<std::ptrdiff_t>(rotation % request.topics.size()),
+                request.topics.end());
+            for (auto & topic : request.topics)
+                std::rotate(
+                    topic.partitions.begin(),
+                    topic.partitions.begin() + static_cast<std::ptrdiff_t>(rotation % topic.partitions.size()),
+                    topic.partitions.end());
+
             fetcher.pending = connection.sendRequest(request, requestDeadline());
             fetcher.sent_at = Clock::now();
             fetcher.fetched = std::move(draft.fetched);

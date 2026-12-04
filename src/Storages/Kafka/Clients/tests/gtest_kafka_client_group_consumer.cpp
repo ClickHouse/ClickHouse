@@ -1090,6 +1090,47 @@ TEST(KafkaClientGroupConsumer, ReturnsBufferedRecordsInTurnsBetweenThePartitions
     EXPECT_EQ(fetches[1].request.topics[0].partitions[1].fetch_offset, 3);
 }
 
+TEST(KafkaClientGroupConsumer, AFetchStartsWithAnotherPartitionThanThePreviousOne)
+{
+    /// A broker fills the partitions in the order of the request until the size of the fetch is used up, and
+    /// only the first partition with data gets a batch that is larger than the size for a partition.
+    Rig rig;
+    rig.brokers.topics["t"] = {1, 1, 1};
+    rig.brokers.topics["u"] = {1, 1};
+    rig.expectJoin(1, {{"t", {0, 1, 2}}, {"u", {0, 1}}});
+
+    /// Three answers without data, and the fourth request stays without an answer.
+    const std::vector<FetchedData> nothing{
+        fetchError("t", 0, BrokerError::NONE),
+        fetchError("t", 1, BrokerError::NONE),
+        fetchError("t", 2, BrokerError::NONE),
+        fetchError("u", 0, BrokerError::NONE),
+        fetchError("u", 1, BrokerError::NONE)};
+    for (size_t i = 0; i < 3; ++i)
+        rig.brokers.replyFetch(nothing);
+    for (size_t i = 0; i < 8; ++i)
+        EXPECT_TRUE(rig.poll().empty());
+
+    auto order = [](const FetchRequest & request)
+    {
+        String res;
+        for (const auto & topic : request.topics)
+        {
+            const String name = !topic.name.empty() ? topic.name : (topic.topic_id == topicID("t") ? "t" : "u");
+            for (const auto & partition : topic.partitions)
+                res += fmt::format("{}{}[{}]", res.empty() ? "" : " ", name, partition.partition);
+        }
+        return res;
+    };
+    const auto fetches = rig.brokers.sent<FetchRequest>();
+    ASSERT_EQ(fetches.size(), 4);
+    EXPECT_EQ(order(fetches[0].request), "t[0] t[1] t[2] u[0] u[1]");
+    EXPECT_EQ(order(fetches[1].request), "u[1] u[0] t[1] t[2] t[0]");
+    EXPECT_EQ(order(fetches[2].request), "t[2] t[0] t[1] u[0] u[1]");
+    EXPECT_EQ(order(fetches[3].request), "u[1] u[0] t[0] t[1] t[2]");
+    EXPECT_TRUE(rig.errors.empty());
+}
+
 TEST(KafkaClientGroupConsumer, CommitIsSentAsAMemberOfTheGeneration)
 {
     Rig rig;

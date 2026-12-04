@@ -265,6 +265,8 @@ private:
         std::vector<FetchedPartition> fetched;
         /// Do not connect to the broker before this time (after an error).
         Clock::time_point retry_at{};
+        /// The number of the requests to the broker: it tells which partition a request starts with.
+        size_t rotation = 0;
     };
 
     /// Deadlines of the steps `poll` cannot abandon in the middle because its own timeout is
