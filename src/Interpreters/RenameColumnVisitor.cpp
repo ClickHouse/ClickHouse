@@ -71,7 +71,7 @@ struct LambdaArgumentsOfNamesCollector
                 argument = scope->find(identifier->name());
                 /// `x.y` is an element of the argument `x` inside a lambda with this argument.
                 if (!argument && identifier->compound())
-                    argument = scope->find(identifier->name_parts.front());
+                    argument = scope->find(identifier->name_parts.front().spelling);
             }
 
             result.push_back(argument);

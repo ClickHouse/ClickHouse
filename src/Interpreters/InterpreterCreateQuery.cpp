@@ -2843,7 +2843,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// A body stored with folded column spellings would break in sensitive-mode sessions; reject it.
-    if (create.select && create.isView() && !create.isParameterizedView() && mode <= LoadingStrictnessLevel::CREATE
+    if (create.select && create.isView() && !create.isParameterizedView() && mode == LoadingStrictnessLevel::CREATE
         && getContext()->getSettingsRef()[Setting::column_and_query_name_matching] == NameMatchMode::Standard)
         validateViewSelectColumnSpellings(create);
 

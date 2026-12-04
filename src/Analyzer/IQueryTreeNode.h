@@ -154,7 +154,7 @@ public:
       * Such column sources are different nodes in the two trees, and they are equal if they are
       * at the same position of the trees. The comparison does not go from a column to its column source.
       */
-    [[nodiscard]] bool isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] bool isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .compare_name_quotes = true }) const;
 
     using Hash = CityHash_v1_0_2::uint128;
     using HashState = SipHash;
@@ -181,7 +181,7 @@ public:
       * The column sources are not hashed, so it is cheaper than `getTreeHash`.
       * The hash must be used only together with `isEqualLocal`.
       */
-    [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .compare_name_quotes = true }) const;
 
     /// Get a deep copy of the query tree
     [[nodiscard]] QueryTreeNodePtr clone() const;
