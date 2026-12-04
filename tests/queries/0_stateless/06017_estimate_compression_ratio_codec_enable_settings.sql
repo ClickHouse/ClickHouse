@@ -11,12 +11,17 @@ SELECT estimateCompressionRatioIf('Wallaby')(toFloat64(number), number % 2 = 0) 
 SELECT estimateCompressionRatioState('Wallaby')(toFloat64(number)) FROM numbers(1000) FORMAT Null; -- { serverError BAD_ARGUMENTS }
 SELECT estimateCompressionRatio('Wallaby')(toFloat64(number)) OVER () FROM numbers(10) FORMAT Null; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE estimate_wallaby (s AggregateFunction(estimateCompressionRatio('Wallaby'), Float64)) ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
+SELECT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [toFloat64(1), toFloat64(2), toFloat64(3)]); -- { serverError BAD_ARGUMENTS }
+SELECT arrayReduceInRanges('estimateCompressionRatio(\'Wallaby\')', [(1, 3)], [toFloat64(1), toFloat64(2), toFloat64(3)]); -- { serverError BAD_ARGUMENTS }
+SELECT initializeAggregation('estimateCompressionRatioState(\'Wallaby\')', toFloat64(number)) FROM numbers(10) FORMAT Null; -- { serverError BAD_ARGUMENTS }
+DESC format(TSV, 's AggregateFunction(estimateCompressionRatio(\'Wallaby\'), Float64)', ''); -- { serverError BAD_ARGUMENTS }
 
 -- Codecs without an enable setting and the default codec are not affected.
 SELECT estimateCompressionRatio('ZSTD')(number) > 1, estimateCompressionRatio('Delta, LZ4')(number) > 1, estimateCompressionRatio(number) > 1 FROM numbers(1000);
 SELECT estimateCompressionRatio('FirstApplicable(FPC, ZSTD)')(toFloat64(number)) > 1 FROM numbers(1000);
 
 SELECT estimateCompressionRatio('Wallaby')(toFloat64(number)) > 1 FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
+SELECT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [toFloat64(1), toFloat64(2), toFloat64(3)]) > 0 SETTINGS enable_wallaby_codec = 1;
 SELECT estimateCompressionRatio('Delta, ZXC')(number) > 1 FROM numbers(1000) SETTINGS enable_zxc_codec = 1;
 SELECT estimateCompressionRatio('FirstApplicable(Wallaby, ZSTD)')(toFloat64(number)) > 1 FROM numbers(1000) SETTINGS enable_wallaby_codec = 1;
 

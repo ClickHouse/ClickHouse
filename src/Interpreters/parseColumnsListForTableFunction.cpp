@@ -202,7 +202,10 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
     auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
+    {
         validateDataType(type, validation_settings);
+        validateAggregateFunctionTypes(type, context->getSettingsRef());
+    }
     return columns;
 }
 
@@ -241,7 +244,10 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
+        {
             validateDataType(type, validation_settings);
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
+        }
         return true;
     }
     catch (...)
