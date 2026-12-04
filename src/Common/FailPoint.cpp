@@ -382,6 +382,7 @@ namespace DB
     PAUSEABLE(sc_inner_table_drop_pause) \
     PAUSEABLE(sc_drop_intention_pause) \
     REGULAR(sc_intentions_commit_fail) \
+    ONCE(sc_local_drop_fail) \
     REGULAR(sleep_in_logs_flush) \
     REGULAR(system_log_flush_throw) \
     ONCE(database_replicated_drop_before_removing_keeper_failed) \
