@@ -7898,7 +7898,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
 
     if (!is_join_or_array_join(join_tree_node))
     {
-        resolveQueryJoinTreeNodeImpl(join_tree_node, scope, expressions_visitor);
+        resolveSingleQueryJoinTreeNode(join_tree_node, scope, expressions_visitor);
         return;
     }
 
@@ -7927,7 +7927,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
     }
 
     for (auto it = nodes_to_resolve.rbegin(); it != nodes_to_resolve.rend(); ++it)
-        resolveQueryJoinTreeNodeImpl(**it, scope, expressions_visitor);
+        resolveSingleQueryJoinTreeNode(**it, scope, expressions_visitor);
 }
 
 /** Resolve a single node of the query join tree.
@@ -7935,7 +7935,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
   * If the node is a JOIN or an ARRAY JOIN, its left table expression (the table expression of an ARRAY JOIN)
   * must be already resolved, see `resolveQueryJoinTreeNode`.
   */
-void QueryAnalyzer::resolveQueryJoinTreeNodeImpl(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
+void QueryAnalyzer::resolveSingleQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope, QueryExpressionsAliasVisitor & expressions_visitor)
 {
     auto from_node_type = join_tree_node->getNodeType();
 
