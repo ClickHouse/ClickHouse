@@ -2369,7 +2369,8 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
     size_t row_end,
     AggregateFunctionInstruction * aggregate_instructions,
     Arena * arena,
-    bool use_compiled_functions [[maybe_unused]]) const
+    bool use_compiled_functions [[maybe_unused]],
+    const std::atomic<bool> * is_cancelled) const
 {
     if (row_begin == row_end)
         return;
@@ -2419,7 +2420,11 @@ void NO_INLINE Aggregator::executeWithoutKeyImpl(
         {
             const size_t rows = aggregate_functions[i]->ignoresRepeatedValues() ? 1 : row_end - row_begin;
             for (size_t added = 0; added < rows; added += inst->constant_argument_rows)
+            {
+                if (is_cancelled && is_cancelled->load(std::memory_order_seq_cst))
+                    return;
                 addBatchSinglePlace(0, std::min(inst->constant_argument_rows, rows - added), inst, res + inst->state_offset, arena);
+            }
         }
         else if (inst->has_low_cardinality_argument)
         {
@@ -2689,7 +2694,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
-    AdaptiveAggregationProducer * adaptive) const
+    AdaptiveAggregationProducer * adaptive,
+    const std::atomic<bool> * is_cancelled) const
 {
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
@@ -2828,7 +2834,8 @@ bool Aggregator::executeOnBlock(Columns columns,
             row_end,
             aggregate_functions_instructions.data(),
             result.aggregates_pool,
-            use_compiled_functions);
+            use_compiled_functions,
+            is_cancelled);
     }
     else if (adaptive && adaptive->isFrozen())
     {
