@@ -19,7 +19,6 @@ namespace fs = std::filesystem;
 namespace ProfileEvents
 {
     extern const Event RuntimeDataflowStatisticsCountedRanges;
-    extern const Event RuntimeDataflowStatisticsCountedRangesLimitReached;
     extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
@@ -353,18 +352,16 @@ ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatistics
     : block(std::move(block_))
     , duplicated(duplicated_)
 {
-    std::lock_guard lock(block->read_ranges_registries_mutex);
-    block->read_ranges_registries.push_back(this);
+    block->addReadRangesRegistry(this);
 }
 
 ReadRangesRegistry::~ReadRangesRegistry()
 {
     ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
-    /// Under the mutex, so that no sweep sees the charge of this registry while it can't be freed.
-    std::lock_guard lock(block->read_ranges_registries_mutex);
-    std::erase(block->read_ranges_registries, this);
-    /// Freed here rather than with the members, which are destroyed after the timer.
+    /// Freed here rather than with the members, which are destroyed after the timer. Before leaving the statistics, so
+    /// that a sweep meanwhile can free the ranges too rather than see a charge it can't free.
     countAndFree();
+    block->removeReadRangesRegistry(this);
 }
 
 void ReadRangesRegistry::countAndFree()
@@ -443,7 +440,7 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
                     }
                     if (!extended)
                     {
-                        if (ranges.size() == ranges.capacity() && overLimit())
+                        if (ranges.size() == ranges.capacity() && block->readRangesOverLimit())
                         {
                             over_limit = true;
                             break;
@@ -469,7 +466,7 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
                     merge(ranges, shard.merged);
             }
             if (over_limit)
-                countAllAndFree();
+                block->countAndFreeReadRanges();
         }
         file_ranges.clear();
     }
@@ -501,27 +498,6 @@ void ReadRangesRegistry::charge(size_t num_ranges)
 {
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRanges, num_ranges);
     block->read_ranges.fetch_add(num_ranges, std::memory_order_relaxed);
-}
-
-bool ReadRangesRegistry::overLimit() const
-{
-    const size_t limit = block->max_counted_ranges;
-    const size_t kept = block->read_ranges.load(std::memory_order_relaxed);
-    return limit && kept > limit && (!block->sweeping_read_ranges.load(std::memory_order_relaxed) || kept - limit > limit);
-}
-
-void ReadRangesRegistry::countAllAndFree()
-{
-    std::lock_guard lock(block->read_ranges_registries_mutex);
-    /// Another thread past the limit has freed the ranges meanwhile.
-    if (!overLimit())
-        return;
-
-    ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsCountedRangesLimitReached);
-    block->sweeping_read_ranges.store(true, std::memory_order_relaxed);
-    for (auto * registry : block->read_ranges_registries)
-        registry->countAndFree();
-    block->sweeping_read_ranges.store(false, std::memory_order_relaxed);
 }
 
 void MergeTreeReaderStream::setRangesReadSink(CompressedBlockRanges * ranges_read_)

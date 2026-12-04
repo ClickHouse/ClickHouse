@@ -179,18 +179,28 @@ struct RuntimeDataflowStatisticsBlock
 
     /// The ranges the registries keep, by the memory they take, see `ReadRangesRegistry`.
     std::atomic_size_t read_ranges{0};
-    /// A sweep is freeing them meanwhile, so the readers go on appending up to twice the limit rather than wait for it.
-    std::atomic_bool sweeping_read_ranges{false};
 
-    /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`, see
-    /// `ReadRangesRegistry`. Locked before the mutexes of a registry.
-    std::mutex read_ranges_registries_mutex;
-    VectorWithMemoryTracking<ReadRangesRegistry *> read_ranges_registries TSA_GUARDED_BY(read_ranges_registries_mutex);
+    /// The registries of the reads, whose ranges are all counted and freed past `max_counted_ranges`.
+    void addReadRangesRegistry(ReadRangesRegistry * registry);
+    void removeReadRangesRegistry(ReadRangesRegistry * registry);
+    [[nodiscard]] bool readRangesOverLimit() const;
+    /// Past the limit, counts the bytes of the ranges of every registry and frees them: also those of a registry whose
+    /// reads are done, which would not register again.
+    void countAndFreeReadRanges();
 
     /// The compressed bytes the readers loaded, see `ReadRangesRegistry`.
     std::atomic_size_t input_bytes_read{0};
     std::atomic_size_t duplicated_bytes_read{0};
     std::array<Statistics, MaxOutputType> output_bytes_statistics;
+
+private:
+    /// A sweep is freeing the ranges meanwhile, so the readers go on appending up to twice the limit rather than wait
+    /// for it.
+    std::atomic_bool sweeping_read_ranges{false};
+
+    /// Locked before the mutexes of a registry.
+    std::mutex read_ranges_registries_mutex;
+    VectorWithMemoryTracking<ReadRangesRegistry *> read_ranges_registries TSA_GUARDED_BY(read_ranges_registries_mutex);
 };
 
 class RuntimeDataflowStatisticsCacheUpdater

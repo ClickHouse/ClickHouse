@@ -184,7 +184,7 @@ protected:
     /// See `setReadRangesRegistry`.
     ReadRangesRegistryPtr read_ranges_registry;
 
-    /// The hash of the path of the part, for `read_ranges_registry`: every reader of the part makes the same one.
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
     [[nodiscard]] UInt64 getReadRangesPartHash();
     std::optional<UInt64> read_ranges_part_hash;
 

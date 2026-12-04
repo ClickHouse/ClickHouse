@@ -71,6 +71,9 @@ public:
     /// Adds what a reader loaded from `files` since its last call to the counted ranges, and clears it.
     void registerRanges(std::span<FileRanges * const> files);
 
+    /// Counts the bytes of the ranges of this registry into the statistics and frees them.
+    void countAndFree();
+
 private:
     /// The counted ranges of a shard, all in one vector: a file takes nothing besides its ranges, 24 bytes each. They
     /// are appended and merged in bulk, which is several times faster than keeping them in a tree.
@@ -94,13 +97,6 @@ private:
 
     /// Charges the memory of `num_ranges` more ranges to the limit.
     void charge(size_t num_ranges);
-    [[nodiscard]] bool overLimit() const;
-
-    /// Past the limit, counts the bytes of the ranges of every registry of the statistics and frees them: also those of
-    /// a registry whose reads are done, which would not register again.
-    void countAllAndFree();
-    /// Counts the bytes of the ranges of this registry into the statistics and frees them.
-    void countAndFree();
 
     const std::shared_ptr<RuntimeDataflowStatisticsBlock> block;
     const bool duplicated;
