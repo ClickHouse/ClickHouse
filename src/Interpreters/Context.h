@@ -279,7 +279,6 @@ struct NamedSession;
 struct BackgroundTaskSchedulingSettings;
 
 #if USE_NLP
-    class SynonymsExtensions;
     class Lemmatizers;
 #endif
 
@@ -680,6 +679,11 @@ protected:
     bool skip_forced_projection_check = false;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
+
+    /// Whether a compound table identifier `a.b` may also be read as table `a.b` of the current database.
+    /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
+    /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
+    bool allow_compound_table_identifier_qualification = true;
     /// Set for the query of a `SQL SECURITY DEFINER` / `NONE` view or materialized view. It must not hand its reads to parallel
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
@@ -953,6 +957,7 @@ public:
         SETTING_ZERO_COPY_REPLICATION_ENABLED,
         SKIPPING_CONDITION_QUERY,
         THREAD_FUZZER_IS_ENABLED,
+        USERS_WITHOUT_PASSWORD,
     };
 
     std::unordered_map<WarningType, PreformattedMessage> getWarnings() const;
@@ -1222,6 +1227,8 @@ public:
     /// Mapping between identifiers and time series tags collected in the context of the currently executed query.
     std::shared_ptr<const ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector() const;
     std::shared_ptr<ContextTimeSeriesTagsCollector> getTimeSeriesTagsCollector();
+    /// Whether a function of the query took the collector: the functions over time series tags do so when they are built.
+    bool hasTimeSeriesTagsCollector() const;
 
     const QueryAccessInfo & getQueryAccessInfo() const { return *getQueryAccessInfoPtr(); }
     QueryAccessInfoPtr getQueryAccessInfoPtr() const { return query_access_info; }
@@ -1464,7 +1471,6 @@ public:
     WasmModuleManager & getWasmModuleManager() const;
 
 #if USE_NLP
-    SynonymsExtensions & getSynonymsExtensions() const;
     Lemmatizers & getLemmatizers() const;
 #endif
 
@@ -2124,6 +2130,9 @@ public:
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
+
+    bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
+    void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
 
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }

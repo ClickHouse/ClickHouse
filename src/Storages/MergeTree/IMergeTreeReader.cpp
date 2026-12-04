@@ -8,6 +8,7 @@
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
@@ -145,12 +146,7 @@ IMergeTreeReader::IMergeTreeReader(
     const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes
         && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
 
-    /// Patches are applied to the rows matched by the sorting key values read from the part and from its patch parts,
-    /// so these values must not be substituted. Read the values in full then.
-    const bool applies_patches = (alter_conversions && alter_conversions->hasPatches()) || data_part_info_for_read->getPartInfo().isPatch();
-
-    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache
-        && !applies_patches)
+    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
     {
         /// Count how many requested columns read from each storage column
         /// (e.g. a column requested together with its subcolumn).
@@ -273,7 +269,7 @@ bool IMergeTreeReader::isSubcolumnMissingInPart(size_t pos) const
     /// the requested column's storage type in that case. Restricted to that specific serialization so it does
     /// not change presence decisions for ordinary subcolumns (e.g. of sparse columns).
     const auto * custom = column_to_read.getTypeInStorage()->getCustomSerialization();
-    const bool is_quantize = custom && typeid(*custom) == typeid(SerializationQuantizedVector);
+    const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
     /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
     /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
     if (is_quantize)
@@ -674,7 +670,9 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty())
+        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
+        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
+            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
             requested_type_in_part = name_pair.second.empty()
@@ -696,7 +694,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
     const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
-        custom && typeid(*custom) == typeid(SerializationQuantizedVector))
+        custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())
