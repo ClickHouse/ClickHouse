@@ -41,11 +41,11 @@ struct GeoMonotoneComponents
     template <typename Chain>
     bool insertDisjoint(const GeoMonotoneRingImpl<Chain> & incoming)
     {
-        const auto left_x = incoming.lower.front().template get<0>();
-        const auto right_x = incoming.lower.back().template get<0>();
+        const auto left_x = incoming.lower.front().x;
+        const auto right_x = incoming.lower.back().x;
         auto next = rings.lower_bound(left_x);
         if ((next != rings.end() && !geoSeparatedBy(right_x, next->first, margin))
-            || (next != rings.begin() && !geoSeparatedBy(std::prev(next)->second.lower.back().template get<0>(), left_x, margin)))
+            || (next != rings.begin() && !geoSeparatedBy(std::prev(next)->second.lower.back().x, left_x, margin)))
             return false;
         rings.emplace_hint(next, left_x, copyRing(incoming));
         total_points += incoming.points();
@@ -55,15 +55,15 @@ struct GeoMonotoneComponents
     template <typename Chain>
     bool insert(const GeoMonotoneRingImpl<Chain> & incoming)
     {
-        const auto left_x = incoming.lower.front().template get<0>();
-        const auto right_x = incoming.lower.back().template get<0>();
+        const auto left_x = incoming.lower.front().x;
+        const auto right_x = incoming.lower.back().x;
         /// Rings closer than `margin` count as neighbours: they must either be joined through a
         /// local certificate, or the caller falls back to the general overlay.
         auto first = rings.lower_bound(left_x);
         if (first != rings.begin())
         {
             auto previous = std::prev(first);
-            if (!geoSeparatedBy(previous->second.lower.back().template get<0>(), left_x, margin))
+            if (!geoSeparatedBy(previous->second.lower.back().x, left_x, margin))
                 first = previous;
         }
         auto end = first;
@@ -124,7 +124,7 @@ struct GeoMonotoneComponents
                 joined.append(second->second);
         }
         total_points = total_points - removed_points + joined.points();
-        const auto joined_left = joined.lower.front().get<0>();
+        const auto joined_left = joined.lower.front().x;
         rings.erase(first, end);
         rings.emplace_hint(end, joined_left, std::move(joined));
         return true;

@@ -15,7 +15,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <boost/geometry.hpp>
 
 #include <algorithm>
 #include <vector>
@@ -47,7 +46,6 @@ size_t convexHullCompressionThreshold(size_t size_after_compression)
     return std::max(CONVEX_HULL_COMPRESSION_THRESHOLD, size_after_compression);
 }
 
-using CartesianMultiPoint = boost::geometry::model::multi_point<CartesianPoint, std::vector, AllocatorWithMemoryTracking>;
 
 /// The hull comparator treats `+0.0` and `-0.0` as equal, so the sign of a zero coordinate in the
 /// result would depend on which of the equal points comes first. Adding `+0.0` maps `-0.0` to `+0.0`
@@ -57,8 +55,8 @@ void canonicalizeSignedZeros(Iterator begin, Iterator end)
 {
     for (auto it = begin; it != end; ++it)
     {
-        it->template set<0>(it->template get<0>() + 0.0);
-        it->template set<1>(it->template get<1>() + 0.0);
+        it->x = it->x + 0.0;
+        it->y = it->y + 0.0;
     }
 }
 
@@ -160,8 +158,8 @@ struct GroupConvexHullData
         /// endpoints are redundant. Dropping them keeps the stored point count
         /// from exceeding the state budget by one, which would otherwise let a self-produced
         /// state at the limit serialize but fail to deserialize (INCORRECT_DATA).
-        while (compressed_points.size() >= 2 && compressed_points.front().get<0>() == compressed_points.back().get<0>()
-            && compressed_points.front().get<1>() == compressed_points.back().get<1>())
+        while (compressed_points.size() >= 2 && compressed_points.front().x == compressed_points.back().x
+            && compressed_points.front().y == compressed_points.back().y)
             compressed_points.pop_back();
 
         points.swap(compressed_points);
@@ -175,8 +173,8 @@ struct GroupConvexHullData
     {
         CartesianMultiPoint merged_points;
         computeGeoConvexHull(points, other.points, merged_points);
-        while (merged_points.size() >= 2 && merged_points.front().get<0>() == merged_points.back().get<0>()
-            && merged_points.front().get<1>() == merged_points.back().get<1>())
+        while (merged_points.size() >= 2 && merged_points.front().x == merged_points.back().x
+            && merged_points.front().y == merged_points.back().y)
             merged_points.pop_back();
 
         if (merged_points.size() > MAX_POINTS_IN_CONVEX_HULL_STATE)
@@ -270,8 +268,8 @@ public:
             writeVarUInt(points.size(), buf);
             for (const auto & pt : points)
             {
-                writeBinaryLittleEndian(pt.template get<0>(), buf);
-                writeBinaryLittleEndian(pt.template get<1>(), buf);
+                writeBinaryLittleEndian(pt.x, buf);
+                writeBinaryLittleEndian(pt.y, buf);
             }
         };
 
@@ -284,7 +282,7 @@ public:
         /// Compact only the transmitted representation. Serialization must not mutate a const
         /// state, and a small wire payload must not require frequent all-convex recompression.
         auto hull = data.getResult();
-        while (hull.size() >= 2 && hull.front().get<0>() == hull.back().get<0>() && hull.front().get<1>() == hull.back().get<1>())
+        while (hull.size() >= 2 && hull.front().x == hull.back().x && hull.front().y == hull.back().y)
             hull.pop_back();
         write_points(hull);
     }
@@ -379,8 +377,8 @@ public:
 
         for (const auto & pt : result)
         {
-            x_col.getData().push_back(pt.get<0>());
-            y_col.getData().push_back(pt.get<1>());
+            x_col.getData().push_back(pt.x);
+            y_col.getData().push_back(pt.y);
         }
 
         arr_offsets.push_back(x_col.getData().size());

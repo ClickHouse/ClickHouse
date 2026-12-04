@@ -2,7 +2,6 @@
 
 #include <base/defines.h>
 
-#include <boost/geometry/core/access.hpp>
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include <algorithm>
@@ -17,8 +16,8 @@
 namespace DB
 {
 
-/// A filtered orientation predicate for finite binary64 coordinates. `Boost.Geometry`'s
-/// floating-point expansion can return zero before refinement when both products underflow.
+/// A filtered orientation predicate for finite binary64 coordinates. A floating-point
+/// expansion can return zero before refinement when both products underflow.
 /// Integer refinement also covers overflowing differences and mixed coordinate scales.
 struct GeoHullSide
 {
@@ -93,12 +92,12 @@ public:
     template <typename Point1, typename Point2, typename Point3>
     static int apply(const Point1 & first, const Point2 & second, const Point3 & third)
     {
-        const double ax = boost::geometry::get<0>(first);
-        const double ay = boost::geometry::get<1>(first);
-        const double bx = boost::geometry::get<0>(second);
-        const double by = boost::geometry::get<1>(second);
-        const double cx = boost::geometry::get<0>(third);
-        const double cy = boost::geometry::get<1>(third);
+        const double ax = first.x;
+        const double ay = first.y;
+        const double bx = second.x;
+        const double by = second.y;
+        const double cx = third.x;
+        const double cy = third.y;
 
         const double left = (ax - cx) * (by - cy);
         const double right = (ay - cy) * (bx - cx);
@@ -121,9 +120,9 @@ public:
     }
 };
 
-/// Graham-Andrew scan with the same clockwise closed-ring convention as `Boost.Geometry`.
+/// Graham-Andrew scan with the same clockwise closed-ring convention as `Geo::convexHull`.
 /// Partition buffers use the input's allocator and are compacted in place, so the hull's
-/// workspace follows the throwing memory tracker instead of Boost's default-allocated vectors.
+/// workspace follows the throwing memory tracker instead of default-allocated vectors.
 template <bool HasAdditional, typename MultiPoint, typename Ring>
 void computeGeoConvexHullImpl(const MultiPoint & points, const MultiPoint * additional, Ring & result)
 {
@@ -133,9 +132,9 @@ void computeGeoConvexHullImpl(const MultiPoint & points, const MultiPoint * addi
 
     auto less = [](const auto & first, const auto & second)
     {
-        const auto ax = boost::geometry::get<0>(first);
-        const auto bx = boost::geometry::get<0>(second);
-        return ax < bx || (ax == bx && boost::geometry::get<1>(first) < boost::geometry::get<1>(second));
+        const auto ax = first.x;
+        const auto bx = second.x;
+        return ax < bx || (ax == bx && first.y < second.y);
     };
     /// `bottom` and `top` are any points with the smallest and largest y. They are only used to
     /// discard points strictly inside the hull quadrilateral (Akl-Toussaint), so ties do not matter.
@@ -151,9 +150,9 @@ void computeGeoConvexHullImpl(const MultiPoint & points, const MultiPoint * addi
                 left = point;
             if (!less(point, right))
                 right = point;
-            if (boost::geometry::get<1>(point) < boost::geometry::get<1>(bottom))
+            if (point.y < bottom.y)
                 bottom = point;
-            if (boost::geometry::get<1>(point) > boost::geometry::get<1>(top))
+            if (point.y > top.y)
                 top = point;
         }
     };

@@ -257,7 +257,7 @@ public:
             restored_chunks[i] = deserializeGeoMultiPolygon(buf, getName().c_str(), budget);
             validateDeserializedMultiPolygon(restored_chunks[i], getName().c_str());
         }
-        /// `validateDeserializedMultiPolygon` runs `boost::geometry::correct`, which can append
+        /// `validateDeserializedMultiPolygon` runs `Geo::correct`, which can append
         /// closing points that were not charged against `budget.points`. Recount from the
         /// normalized geometry and re-enforce the cap so an accepted state never exceeds the
         /// limit that this same reader applies to serialized bytes.
@@ -375,7 +375,7 @@ MULTIPOLYGON(((1 2,1 3,3 3,3 1,2 1,2 0,0 0,0 2,1 2)))
     /// `AggregateFunctionNothingUInt64`, i.e. `groupPolygonUnion(NULL)` would return `0 :: UInt64` instead of `NULL`.
     /// The polygonal argument types are `Array`-based and cannot be wrapped in `Nullable`, so a literal NULL
     /// is the only way the `Null` combinator applies here.
-    /// `is_order_dependent` must stay true: the result is geometrically order-invariant, but `boost::geometry`
+    /// `is_order_dependent` must stay true: the result is geometrically order-invariant, but the overlay
     /// set operations on floating point are not exactly associative and the returned `MultiPolygon` is not
     /// canonicalized, so the observable array layout may differ across input orders.
     AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true};

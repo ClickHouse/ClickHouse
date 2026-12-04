@@ -9,11 +9,11 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/index/rtree.hpp>
+#include <Common/Geometry/Envelope.h>
 
 #include <algorithm>
 #include <bit>
+#include <span>
 #include <vector>
 
 
@@ -41,12 +41,12 @@ bool equalExteriorCycles(const CartesianRing & left, const CartesianRing & right
 
     auto equal = [](const auto & first, const auto & second)
     {
-        return first.template get<0>() == second.template get<0>() && first.template get<1>() == second.template get<1>();
+        return first.x == second.x && first.y == second.y;
     };
     if (std::equal(left.begin(), left.end(), right.begin(), equal))
         return true;
 
-    /// Boost may accept an approximately closed ring. Only an exact closing point is redundant.
+    /// The geometry kernel may accept an approximately closed ring. Only an exact closing point is redundant.
     if (!equal(left.front(), left.back()) || !equal(right.front(), right.back()))
         return false;
 
@@ -66,7 +66,7 @@ bool equalExteriorCycles(const CartesianRing & left, const CartesianRing & right
                 ++matched;
                 continue;
             }
-            if (a.get<0>() > b.get<0>() || (a.get<0>() == b.get<0>() && a.get<1>() > b.get<1>()))
+            if (a.x > b.x || (a.x == b.x && a.y > b.y))
             {
                 first += matched + 1;
                 if (first == second)
@@ -208,15 +208,64 @@ struct SharedExteriorRows
 };
 
 
+/// A set of boxes that grows, for the query "does any box intersect this one (including the borders)".
+/// The boxes are kept sorted by their left sides, so a query checks only the boxes that start not to the right of it
+/// and not further to the left of it than the widest box. New boxes are first collected unsorted and merged into
+/// the sorted ones when there are enough of them, so a sequence of insertions costs `O(n log n)` in total.
+class GeoBoxSet
+{
+public:
+    using Box = Geo::Box;
+
+    void insert(const Box & box)
+    {
+        pending.push_back(box);
+        max_width = std::max(max_width, box.max_corner.x - box.min_corner.x);
+        if (pending.size() > 64 && pending.size() * 8 > sorted.size())
+            mergePending();
+    }
+
+    [[nodiscard]] bool intersectsAny(const Box & box) const
+    {
+        for (const auto & other : pending)
+            if (intersects(box, other))
+                return true;
+        auto it = std::lower_bound(
+            sorted.begin(), sorted.end(), box.min_corner.x - max_width,
+            [](const Box & other, Float64 x) { return other.min_corner.x < x; });
+        for (; it != sorted.end() && it->min_corner.x <= box.max_corner.x; ++it)
+            if (intersects(box, *it))
+                return true;
+        return false;
+    }
+
+private:
+    Geo::Vector<Box> sorted;
+    Geo::Vector<Box> pending;
+    Float64 max_width = 0;
+
+    static bool intersects(const Box & a, const Box & b)
+    {
+        return a.min_corner.x <= b.max_corner.x && b.min_corner.x <= a.max_corner.x && a.min_corner.y <= b.max_corner.y
+            && b.min_corner.y <= a.max_corner.y;
+    }
+
+    void mergePending()
+    {
+        auto by_left_side = [](const Box & a, const Box & b) { return a.min_corner.x < b.min_corner.x; };
+        std::sort(pending.begin(), pending.end(), by_left_side);
+        const size_t middle = sorted.size();
+        sorted.insert(sorted.end(), pending.begin(), pending.end());
+        pending.clear();
+        std::inplace_merge(sorted.begin(), sorted.begin() + middle, sorted.end(), by_left_side);
+    }
+};
+
+
 struct GroupPolygonIntersectData
 {
-    using Box = boost::geometry::model::box<CartesianPoint>;
-    using HoleIndex = boost::geometry::index::rtree<
-        Box,
-        boost::geometry::index::quadratic<16>,
-        boost::geometry::index::indexable<Box>,
-        boost::geometry::index::equal_to<Box>,
-        AllocatorWithMemoryTracking<Box>>;
+    using Box = Geo::Box;
+    using HoleIndex = GeoBoxSet;
 
     IntersectMode mode = IntersectMode::Uninitialized;
     std::vector<CartesianMultiPolygon> chunks; // STYLE_CHECK_ALLOW_STD_CONTAINERS
@@ -238,7 +287,7 @@ struct GroupPolygonIntersectData
     /// Add a single polygon with the shared exterior. Returns false for any other shape.
     bool addToSharedRows(const CartesianMultiPolygon & incoming, const char * function_name)
     {
-        if (!shared_rows || incoming.size() != 1 || !equalExteriorCycles(shared_rows->exterior, incoming[0].outer()))
+        if (!shared_rows || incoming.size() != 1 || !equalExteriorCycles(shared_rows->exterior, incoming[0].outer))
             return false;
         if (shared_rows->add(incoming, function_name))
             total_points = shared_rows->points;
@@ -255,10 +304,10 @@ struct GroupPolygonIntersectData
     bool startSharedRows(const CartesianMultiPolygon & incoming, const char * function_name)
     {
         if (monotone_hole || total_points < SHARED_ROWS_MIN_POINTS || chunks.size() != 1 || chunks[0].size() != 1
-            || incoming.size() != 1 || !equalExteriorCycles(chunks[0][0].outer(), incoming[0].outer()))
+            || incoming.size() != 1 || !equalExteriorCycles(chunks[0][0].outer, incoming[0].outer))
             return false;
         auto state = std::make_unique<SharedExteriorRows>();
-        state->exterior = chunks[0][0].outer();
+        state->exterior = chunks[0][0].outer;
         if (!state->add(chunks[0], function_name) || !state->add(incoming, function_name))
         {
             setEmpty();
@@ -303,8 +352,8 @@ struct GroupPolygonIntersectData
         {
             auto inside = [&](const CartesianPoint & point)
             {
-                return bounds.min_x < point.get<0>() && point.get<0>() < bounds.max_x
-                    && bounds.min_y < point.get<1>() && point.get<1>() < bounds.max_y;
+                return bounds.min_x < point.x && point.x < bounds.max_x
+                    && bounds.min_y < point.y && point.y < bounds.max_y;
             };
             return std::all_of(ring.lower.begin(), ring.lower.end(), inside)
                 && std::all_of(ring.upper.begin(), ring.upper.end(), inside);
@@ -324,8 +373,8 @@ struct GroupPolygonIntersectData
             }
             /// Avoid copying an old ring just to discover an unsupported internal overlap.
             if (!(incoming.canAppend(hole, margin)
-                    || geoSeparatedBy(incoming.lower.back().template get<0>(), hole.lower.front().get<0>(), margin)
-                    || geoSeparatedBy(hole.lower.back().get<0>(), incoming.lower.front().template get<0>(), margin)))
+                    || geoSeparatedBy(incoming.lower.back().x, hole.lower.front().x, margin)
+                    || geoSeparatedBy(hole.lower.back().x, incoming.lower.front().x, margin)))
                 return false;
             auto promoted = std::make_unique<GeoMonotoneComponents>(margin);
             promoted->insertDisjoint(hole);
@@ -342,15 +391,15 @@ struct GroupPolygonIntersectData
     {
         CartesianMultiPolygon result;
         result.emplace_back();
-        result[0].outer() = monotone_hole->exterior;
+        result[0].outer = monotone_hole->exterior;
         if (monotone_hole->components)
         {
-            result[0].inners().reserve(monotone_hole->components->rings.size());
+            result[0].inners.reserve(monotone_hole->components->rings.size());
             for (const auto & [left_x, ring] : monotone_hole->components->rings)
-                result[0].inners().push_back(ring.materialize());
+                result[0].inners.push_back(ring.materialize());
         }
         else
-            result[0].inners().push_back(monotone_hole->hole.materialize());
+            result[0].inners.push_back(monotone_hole->hole.materialize());
         return result;
     }
 
@@ -365,18 +414,18 @@ struct GroupPolygonIntersectData
 
     [[nodiscard]] std::unique_ptr<MonotoneHoleState> makeMonotoneState() const
     {
-        if (chunks.size() != 1 || chunks[0].size() != 1 || chunks[0][0].inners().empty())
+        if (chunks.size() != 1 || chunks[0].size() != 1 || chunks[0][0].inners.empty())
             return {};
         const auto & polygon = chunks[0][0];
-        const auto bounds = tryGetGeoRectangle(polygon.outer());
+        const auto bounds = tryGetGeoRectangle(polygon.outer);
         if (!bounds)
             return {};
         auto state = std::make_unique<MonotoneHoleState>();
-        state->exterior = polygon.outer();
+        state->exterior = polygon.outer;
         state->bounds = *bounds;
-        if (polygon.inners().size() > 1)
+        if (polygon.inners.size() > 1)
             state->components = std::make_unique<GeoMonotoneComponents>(geoSeparationMargin(bounds->magnitude()));
-        for (const auto & ring : polygon.inners())
+        for (const auto & ring : polygon.inners)
         {
             auto parsed = GeoMonotoneRing::fromRing(ring);
             if (!parsed || !state->strictlyInside(*parsed))
@@ -414,15 +463,15 @@ struct GroupPolygonIntersectData
             return false;
         if (!monotone_hole && (chunks.size() != 1 || chunks[0].size() != 1))
             return false;
-        const auto & exterior = monotone_hole ? monotone_hole->exterior : chunks[0][0].outer();
-        if (!equalExteriorCycles(exterior, incoming[0].outer()))
+        const auto & exterior = monotone_hole ? monotone_hole->exterior : chunks[0][0].outer;
+        if (!equalExteriorCycles(exterior, incoming[0].outer))
             return false;
-        if (incoming[0].inners().empty())
+        if (incoming[0].inners.empty())
             return true;
-        for (size_t i = 0; i < incoming[0].inners().size(); ++i)
+        for (size_t i = 0; i < incoming[0].inners.size(); ++i)
         {
             std::unique_ptr<MonotoneHoleState> initial;
-            auto next = GeoMonotoneRing::fromRing(incoming[0].inners()[i]);
+            auto next = GeoMonotoneRing::fromRing(incoming[0].inners[i]);
             if (next && !monotone_hole)
                 initial = makeMonotoneState();
             auto * state = monotone_hole ? monotone_hole.get() : initial.get();
@@ -434,8 +483,8 @@ struct GroupPolygonIntersectData
                 /// suffix through the eager general path; do not reapply a partially consumed RHS.
                 CartesianMultiPolygon remaining;
                 remaining.resize(1);
-                remaining[0].outer() = incoming[0].outer();
-                remaining[0].inners().assign(incoming[0].inners().begin() + i, incoming[0].inners().end());
+                remaining[0].outer = incoming[0].outer;
+                remaining[0].inners.assign(incoming[0].inners.begin() + i, incoming[0].inners.end());
                 materializeMonotoneHole();
                 add(std::move(remaining), function_name);
                 return true;
@@ -454,7 +503,7 @@ struct GroupPolygonIntersectData
     {
         if (!monotone_hole && (chunks.size() != 1 || chunks[0].size() != 1))
             return false;
-        const auto & exterior = monotone_hole ? monotone_hole->exterior : chunks[0][0].outer();
+        const auto & exterior = monotone_hole ? monotone_hole->exterior : chunks[0][0].outer;
         if (!equalExteriorCycles(exterior, other.exterior))
             return false;
         auto initial = monotone_hole ? nullptr : makeMonotoneState();
@@ -479,9 +528,9 @@ struct GroupPolygonIntersectData
                         return false;
                     CartesianMultiPolygon remaining;
                     remaining.resize(1);
-                    remaining[0].outer() = other.exterior;
+                    remaining[0].outer = other.exterior;
                     for (; it != other.components->rings.end(); ++it)
-                        remaining[0].inners().push_back(it->second.materialize());
+                        remaining[0].inners.push_back(it->second.materialize());
                     materializeMonotoneHole();
                     add(std::move(remaining), function_name);
                     return true;
@@ -507,40 +556,40 @@ struct GroupPolygonIntersectData
 
         auto & current = chunks[0][0];
         const auto & next = incoming[0];
-        if (!equalExteriorCycles(current.outer(), next.outer()))
+        if (!equalExteriorCycles(current.outer, next.outer))
             return false;
         Float64 magnitude = 0;
-        for (const auto & point : current.outer())
+        for (const auto & point : current.outer)
         {
-            /// R-tree splitting uses box areas. Keep those products within `Float64`;
-            /// geometries outside this range use the existing wide overlay path.
-            if (std::abs(point.get<0>()) > 0x1p128 || std::abs(point.get<1>()) > 0x1p128)
+            /// Keep the margin and the widened boxes within `Float64`;
+            /// geometries outside this range use the existing scaled overlay path.
+            if (std::abs(point.x) > 0x1p128 || std::abs(point.y) > 0x1p128)
                 return false;
-            magnitude = std::max({magnitude, std::abs(point.get<0>()), std::abs(point.get<1>())});
+            magnitude = std::max({magnitude, std::abs(point.x), std::abs(point.y)});
         }
         /// Every hole lies inside the common exterior, so its magnitude bounds all hole coordinates.
         const auto margin = geoSeparationMargin(magnitude);
 
-        if (next.inners().empty())
+        if (next.inners.empty())
             return true;
 
         if (!hole_index)
         {
             hole_index = std::make_unique<HoleIndex>();
-            for (const auto & ring : current.inners())
-                hole_index->insert(boost::geometry::return_envelope<Box>(ring));
+            for (const auto & ring : current.inners)
+                hole_index->insert(Geo::envelope(Geo::PointsView(ring.data(), ring.size())));
         }
 
         size_t added_points = 0;
-        std::vector<Box, AllocatorWithMemoryTracking<Box>> boxes; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        boxes.reserve(next.inners().size());
-        for (const auto & ring : next.inners())
+        Geo::Vector<Box> boxes;
+        boxes.reserve(next.inners.size());
+        for (const auto & ring : next.inners)
         {
-            auto box = boost::geometry::return_envelope<Box>(ring);
+            auto box = Geo::envelope(Geo::PointsView(ring.data(), ring.size()));
             const Box widened{
-                {box.min_corner().get<0>() - margin, box.min_corner().get<1>() - margin},
-                {box.max_corner().get<0>() + margin, box.max_corner().get<1>() + margin}};
-            if (hole_index->qbegin(boost::geometry::index::intersects(widened)) != hole_index->qend())
+                {box.min_corner.x - margin, box.min_corner.y - margin},
+                {box.max_corner.x + margin, box.max_corner.y + margin}};
+            if (hole_index->intersectsAny(widened))
                 return false;
             boxes.push_back(box);
             added_points += ring.size();
@@ -554,7 +603,7 @@ struct GroupPolygonIntersectData
                 total_points + added_points,
                 MAX_POINTS_IN_POLYGONAL_STATE);
 
-        current.inners().insert(current.inners().end(), next.inners().begin(), next.inners().end());
+        current.inners.insert(current.inners.end(), next.inners.begin(), next.inners.end());
         for (const auto & box : boxes)
             hole_index->insert(box);
         total_points += added_points;
@@ -772,7 +821,7 @@ struct GroupPolygonIntersectData
         recountPoints(function_name);
     }
 
-    /// Boost intersection may add intersection vertices, so the post-reduction sum can grow.
+    /// The intersection may add intersection vertices, so the post-reduction sum can grow.
     /// Re-enforce the budget here so post-reduce state never exceeds what deserialize accepts.
     void recountPoints(const char * function_name)
     {
@@ -934,7 +983,7 @@ public:
             PolygonalStateBudget budget;
             data.chunks[0] = deserializeGeoMultiPolygon(buf, name, budget);
             validateDeserializedMultiPolygon(data.chunks[0], name);
-            /// `validateDeserializedMultiPolygon` runs `boost::geometry::correct`, which can
+            /// `validateDeserializedMultiPolygon` runs `Geo::correct`, which can
             /// append closing points not charged against `budget.points`. Recount from the
             /// normalized geometry and re-enforce the cap.
             data.total_points = recountPolygonalPointsAndCheck(data.chunks, name);
@@ -1040,7 +1089,7 @@ MULTIPOLYGON(((1 3,3 3,3 1,1 1,1 3)))
     /// `AggregateFunctionNothingUInt64`, i.e. `groupPolygonIntersection(NULL)` would return `0 :: UInt64` instead of `NULL`.
     /// The polygonal argument types are `Array`-based and cannot be wrapped in `Nullable`, so a literal NULL
     /// is the only way the `Null` combinator applies here.
-    /// `is_order_dependent` must stay true: the result is geometrically order-invariant, but `boost::geometry`
+    /// `is_order_dependent` must stay true: the result is geometrically order-invariant, but the overlay
     /// set operations on floating point are not exactly associative and the returned `MultiPolygon` is not
     /// canonicalized, so the observable array layout may differ across input orders.
     AggregateFunctionProperties properties = {.returns_default_when_only_null = false, .is_order_dependent = true};

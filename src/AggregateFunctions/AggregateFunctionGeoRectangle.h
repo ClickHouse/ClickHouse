@@ -12,7 +12,7 @@
 namespace DB
 {
 
-/// Boost.Geometry compares coordinates with an epsilon scaled by `max(1, |coordinate|)` (see
+/// The geometry kernel (as Boost.Geometry) compares coordinates with an epsilon scaled by `max(1, |coordinate|)` (see
 /// `math::scaled_epsilon`), and its sectionalization widens boxes by a multiple of it. Two valid
 /// boundaries a few ULPs apart can therefore still be reported as touching, and the validator then
 /// rejects their concatenation. Shortcuts that skip the general overlay must only rely on gaps that
@@ -50,7 +50,7 @@ struct GeoRectangle
     [[nodiscard]] CartesianPolygon polygon() const
     {
         CartesianPolygon result;
-        result.outer() = {{min_x, min_y}, {min_x, max_y}, {max_x, max_y}, {max_x, min_y}, {min_x, min_y}};
+        result.outer = {{min_x, min_y}, {min_x, max_y}, {max_x, max_y}, {max_x, min_y}, {min_x, min_y}};
         return result;
     }
 };
@@ -60,21 +60,21 @@ struct GeoRectangle
 /// corners, diagonal edges and nonfinite coordinates before granting any geometric shortcut.
 inline std::optional<GeoRectangle> tryGetGeoRectangle(const CartesianRing & ring)
 {
-    if (ring.size() != 5 || ring.front().get<0>() != ring.back().get<0>() || ring.front().get<1>() != ring.back().get<1>())
+    if (ring.size() != 5 || ring.front().x != ring.back().x || ring.front().y != ring.back().y)
         return std::nullopt;
 
-    GeoRectangle bounds{ring[0].get<0>(), ring[0].get<1>(), ring[0].get<0>(), ring[0].get<1>()};
+    GeoRectangle bounds{ring[0].x, ring[0].y, ring[0].x, ring[0].y};
     for (size_t i = 0; i < 4; ++i)
     {
         const auto & point = ring[i];
         const auto & next = ring[i + 1];
-        if (!std::isfinite(point.get<0>()) || !std::isfinite(point.get<1>())
-            || ((point.get<0>() == next.get<0>()) == (point.get<1>() == next.get<1>())))
+        if (!std::isfinite(point.x) || !std::isfinite(point.y)
+            || ((point.x == next.x) == (point.y == next.y)))
             return std::nullopt;
-        bounds.min_x = std::min(bounds.min_x, point.get<0>());
-        bounds.min_y = std::min(bounds.min_y, point.get<1>());
-        bounds.max_x = std::max(bounds.max_x, point.get<0>());
-        bounds.max_y = std::max(bounds.max_y, point.get<1>());
+        bounds.min_x = std::min(bounds.min_x, point.x);
+        bounds.min_y = std::min(bounds.min_y, point.y);
+        bounds.max_x = std::max(bounds.max_x, point.x);
+        bounds.max_y = std::max(bounds.max_y, point.y);
     }
 
     if (!(bounds.min_x < bounds.max_x && bounds.min_y < bounds.max_y))
@@ -84,10 +84,10 @@ inline std::optional<GeoRectangle> tryGetGeoRectangle(const CartesianRing & ring
     for (size_t i = 0; i < 4; ++i)
     {
         const auto & point = ring[i];
-        if ((point.get<0>() != bounds.min_x && point.get<0>() != bounds.max_x)
-            || (point.get<1>() != bounds.min_y && point.get<1>() != bounds.max_y))
+        if ((point.x != bounds.min_x && point.x != bounds.max_x)
+            || (point.y != bounds.min_y && point.y != bounds.max_y))
             return std::nullopt;
-        corners |= 1U << ((point.get<0>() == bounds.max_x ? 1 : 0) + (point.get<1>() == bounds.max_y ? 2 : 0));
+        corners |= 1U << ((point.x == bounds.max_x ? 1 : 0) + (point.y == bounds.max_y ? 2 : 0));
     }
     if (corners != 15)
         return std::nullopt;

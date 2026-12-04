@@ -1,5 +1,4 @@
 #include <AggregateFunctions/AggregateFunctionGeoUtils.h>
-#include <AggregateFunctions/AggregateFunctionGeoValidity.h>
 #include <AggregateFunctions/AggregateFunctionGeoRectangle.h>
 
 #include <Columns/ColumnArray.h>
@@ -13,25 +12,17 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/index/rtree.hpp>
-#include <boost/multiprecision/cpp_bin_float.hpp>
+#include <Common/Geometry/Envelope.h>
+#include <Common/Geometry/Math.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Overlay.h>
+#include <Common/Geometry/Validity.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
-#include <type_traits>
-
-
-/// Boost.Geometry keeps only default `cpp_bin_float` numbers as their own floating-point type and maps every
-/// other Boost.Multiprecision number to `double`. For the quad type used as `WideCoordinate` on some targets,
-/// `segment_ratio` would then overflow `double` and break the overlay for coordinates above about 1e154.
-template <>
-struct boost::geometry::detail::promoted_to_floating_point<boost::multiprecision::cpp_bin_float_quad>
-{
-    using type = boost::multiprecision::cpp_bin_float_quad;
-};
+#include <numeric>
 
 
 namespace DB
@@ -96,8 +87,8 @@ CartesianPoint getPointFromColumns(const PointColumns & columns, size_t row_num)
 
 void validateFinitePoint(const CartesianPoint & point, const char * function_name)
 {
-    const Float64 x = point.get<0>();
-    const Float64 y = point.get<1>();
+    const Float64 x = point.x;
+    const Float64 y = point.y;
 
     if (std::isnan(x) || std::isnan(y))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument of aggregate function {} must not contain NaN coordinates", function_name);
@@ -107,45 +98,12 @@ void validateFinitePoint(const CartesianPoint & point, const char * function_nam
 }
 
 
-/// The exponent range of `long double` is unchanged from `double` on some targets, including
-/// the IBM format on PPC64LE and the ARM64 Darwin ABI. Use a portable fixed-precision type there.
-using WideCoordinate = std::conditional_t<
-    std::numeric_limits<long double>::max_exponent >= 8 * std::numeric_limits<Float64>::max_exponent
-        && std::numeric_limits<long double>::min_exponent <= 8 * std::numeric_limits<Float64>::min_exponent
-        && std::numeric_limits<long double>::digits >= std::numeric_limits<Float64>::digits,
-    long double,
-    boost::multiprecision::cpp_bin_float_quad>;
-static_assert(std::is_same_v<boost::geometry::detail::promoted_to_floating_point<WideCoordinate>::type, WideCoordinate>);
-using WideCartesianPoint = boost::geometry::model::d2::point_xy<WideCoordinate>;
-using WideCartesianMultiPolygon = MultiPolygon<WideCartesianPoint>;
-
-/// `Boost.Geometry` computes determinants, products of determinants, and determinant * segment
+/// The overlay and the validation compute determinants, products of determinants, and determinant * segment
 /// differences before division. Keep half the `Float64` exponent range available for differences
-/// and accumulation in the ordinary path, and use wider coordinates beyond that range. Widening
-/// only the strategy's calculation type is insufficient: segment ratios still use the point type.
+/// and accumulation in the ordinary path. Beyond that range, the coordinates are scaled by a power of two
+/// (which is exact, unless a coordinate becomes subnormal) into it, and the results are scaled back.
 constexpr Float64 MAX_ORDINARY_POLYGONAL_COORDINATE = 0x1p128;
 static_assert(std::numeric_limits<Float64>::max_exponent == 1024);
-static_assert(std::numeric_limits<WideCoordinate>::max_exponent >= 8 * std::numeric_limits<Float64>::max_exponent);
-static_assert(std::numeric_limits<WideCoordinate>::min_exponent <= 8 * std::numeric_limits<Float64>::min_exponent);
-static_assert(std::numeric_limits<WideCoordinate>::digits >= std::numeric_limits<Float64>::digits);
-
-bool needsWideCoordinates(const CartesianMultiPolygon & geometry)
-{
-    auto is_large = [](const CartesianPoint & point)
-    {
-        return std::abs(point.get<0>()) > MAX_ORDINARY_POLYGONAL_COORDINATE
-            || std::abs(point.get<1>()) > MAX_ORDINARY_POLYGONAL_COORDINATE;
-    };
-    for (const auto & polygon : geometry)
-    {
-        if (std::ranges::any_of(polygon.outer(), is_large))
-            return true;
-        for (const auto & inner : polygon.inners())
-            if (std::ranges::any_of(inner, is_large))
-                return true;
-    }
-    return false;
-}
 
 template <typename Geometry>
 void checkPolygonalPointBudget(const Geometry & geometry, std::optional<size_t> max_result_points, const char * function_name)
@@ -156,8 +114,8 @@ void checkPolygonalPointBudget(const Geometry & geometry, std::optional<size_t> 
     size_t points = 0;
     for (const auto & polygon : geometry)
     {
-        points += polygon.outer().size();
-        for (const auto & inner : polygon.inners())
+        points += polygon.outer.size();
+        for (const auto & inner : polygon.inners)
             points += inner.size();
     }
     if (points > *max_result_points)
@@ -169,6 +127,140 @@ void checkPolygonalPointBudget(const Geometry & geometry, std::optional<size_t> 
             *max_result_points);
 }
 
+Float64 maxAbsCoordinate(const CartesianMultiPolygon & geometry)
+{
+    Float64 result = 0;
+    Geo::forEachPoint(geometry, [&](const CartesianPoint & point) { result = std::max({result, std::abs(point.x), std::abs(point.y)}); });
+    return result;
+}
+
+/// The binary exponent by which the coordinates are scaled down: the largest of them becomes less than 2^65.
+int wideScaleExponent(Float64 magnitude)
+{
+    return std::ilogb(magnitude) - 64;
+}
+
+void scaleMultiPolygon(const CartesianMultiPolygon & source, CartesianMultiPolygon & destination, int exponent)
+{
+    destination = source;
+    Geo::forEachPoint(destination, [exponent](CartesianPoint & point)
+    {
+        point.x = std::ldexp(point.x, exponent);
+        point.y = std::ldexp(point.y, exponent);
+    });
+}
+
+bool isValidMultiPolygon(const CartesianMultiPolygon & geometry, String & reason)
+{
+    const Geo::GeometryParts parts(geometry);
+    return Geo::isValid(parts.view(), Geo::RingOrder::Clockwise, &reason);
+}
+
+bool isValidPolygon(const CartesianPolygon & polygon)
+{
+    const Geo::GeometryParts parts(polygon);
+    return Geo::isValid(parts.view(), Geo::RingOrder::Clockwise);
+}
+
+void unionOfMultiPolygons(const CartesianMultiPolygon & left, const CartesianMultiPolygon & right, CartesianMultiPolygon & result)
+{
+    const Geo::GeometryParts left_parts(left);
+    const Geo::GeometryParts right_parts(right);
+    Geo::FlatMultiPolygon flat;
+    Geo::unionOf<Geo::Cartesian>(left_parts.view(), right_parts.view(), flat);
+    result = Geo::toMultiPolygon(flat);
+}
+
+void intersectionOfMultiPolygons(const CartesianMultiPolygon & left, const CartesianMultiPolygon & right, CartesianMultiPolygon & result)
+{
+    const Geo::GeometryParts left_parts(left);
+    const Geo::GeometryParts right_parts(right);
+    Geo::FlatMultiPolygon flat;
+    Geo::intersectionOf<Geo::Cartesian>(left_parts.view(), right_parts.view(), flat);
+    result = Geo::toMultiPolygon(flat);
+}
+
+/// Calls `callback(i, j)` for every pair of the boxes `first[i]` and `second[j]` that intersect (including their borders),
+/// in the order of `j`, then of `i`.
+template <typename Callback>
+void forEachIntersectingBoxPair(std::span<const Geo::Box> first, std::span<const Geo::Box> second, Callback && callback)
+{
+    /// A sweep over `x`: the boxes of both sets are visited in the order of their left sides, and every box is compared
+    /// with the boxes of the other set that it has not passed yet.
+    auto sorted_by_left_side = [](std::span<const Geo::Box> boxes)
+    {
+        Geo::Vector<UInt32> order(boxes.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](UInt32 a, UInt32 b) { return boxes[a].min_corner.x < boxes[b].min_corner.x; });
+        return order;
+    };
+    const auto first_order = sorted_by_left_side(first);
+    const auto second_order = sorted_by_left_side(second);
+
+    auto overlap_in_y = [](const Geo::Box & a, const Geo::Box & b)
+    {
+        return a.min_corner.y <= b.max_corner.y && b.min_corner.y <= a.max_corner.y;
+    };
+
+    Geo::Vector<std::pair<UInt32, UInt32>> pairs;
+    Geo::Vector<UInt32> first_active;
+    Geo::Vector<UInt32> second_active;
+    size_t first_position = 0;
+    size_t second_position = 0;
+    while (first_position < first_order.size() && second_position < second_order.size())
+    {
+        const UInt32 i = first_order[first_position];
+        const UInt32 j = second_order[second_position];
+        if (first[i].min_corner.x <= second[j].min_corner.x)
+        {
+            const Float64 left = first[i].min_corner.x;
+            std::erase_if(second_active, [&](UInt32 k) { return second[k].max_corner.x < left; });
+            for (UInt32 k : second_active)
+                if (overlap_in_y(first[i], second[k]))
+                    pairs.emplace_back(k, i);
+            first_active.push_back(i);
+            ++first_position;
+        }
+        else
+        {
+            const Float64 left = second[j].min_corner.x;
+            std::erase_if(first_active, [&](UInt32 k) { return first[k].max_corner.x < left; });
+            for (UInt32 k : first_active)
+                if (overlap_in_y(second[j], first[k]))
+                    pairs.emplace_back(j, k);
+            second_active.push_back(j);
+            ++second_position;
+        }
+    }
+    /// The rest of one set starts to the right of all boxes of the other set that are already visited,
+    /// so it is compared only with the active boxes of the other set.
+    for (; first_position < first_order.size(); ++first_position)
+    {
+        const UInt32 i = first_order[first_position];
+        for (UInt32 k : second_active)
+            if (second[k].max_corner.x >= first[i].min_corner.x && overlap_in_y(first[i], second[k]))
+                pairs.emplace_back(k, i);
+    }
+    for (; second_position < second_order.size(); ++second_position)
+    {
+        const UInt32 j = second_order[second_position];
+        for (UInt32 k : first_active)
+            if (first[k].max_corner.x >= second[j].min_corner.x && overlap_in_y(second[j], first[k]))
+                pairs.emplace_back(j, k);
+    }
+
+    std::sort(pairs.begin(), pairs.end());
+    for (const auto & [j, i] : pairs)
+        callback(static_cast<size_t>(i), static_cast<size_t>(j));
+}
+
+Geo::Box widenBox(const Geo::Box & box, Float64 margin)
+{
+    return Geo::Box{
+        {box.min_corner.x - margin, box.min_corner.y - margin},
+        {box.max_corner.x + margin, box.max_corner.y + margin}};
+}
+
 bool areValidSeparatedRectangles(const CartesianMultiPolygon & geometry)
 {
     if (geometry.size() < 2)
@@ -177,9 +269,9 @@ bool areValidSeparatedRectangles(const CartesianMultiPolygon & geometry)
     std::optional<GeoRectangle> previous;
     for (const auto & polygon : geometry)
     {
-        if (!polygon.inners().empty())
+        if (!polygon.inners.empty())
             return false;
-        const auto rectangle = tryGetGeoRectangle(polygon.outer());
+        const auto rectangle = tryGetGeoRectangle(polygon.outer);
         if (!rectangle)
             return false;
 
@@ -193,13 +285,13 @@ bool areValidSeparatedRectangles(const CartesianMultiPolygon & geometry)
                 if (std::max(previous->min_y, rectangle->min_y) < std::min(previous->max_y, rectangle->max_y))
                     return false;
             }
-            else if (boost::geometry::math::equals(previous->max_x, rectangle->min_x))
+            else if (Geo::Math::equals(previous->max_x, rectangle->min_x))
                 return false;
         }
 
         /// Preserve the ordinary numeric validity rules for each ring. The rectangle and interval
         /// certificates replace only the cross-component topology work, not individual validation.
-        if (!boost::geometry::is_valid(polygon))
+        if (!isValidPolygon(polygon))
             return false;
         previous = rectangle;
     }
@@ -209,43 +301,60 @@ bool areValidSeparatedRectangles(const CartesianMultiPolygon & geometry)
 bool correctAndValidatePolygonalGeometry(
     CartesianMultiPolygon & geometry, String & reason, std::optional<size_t> max_result_points = {}, const char * function_name = nullptr)
 {
-    if (needsWideCoordinates(geometry))
+    const Float64 magnitude = maxAbsCoordinate(geometry);
+    if (magnitude > MAX_ORDINARY_POLYGONAL_COORDINATE)
     {
-        WideCartesianMultiPolygon wide;
-        boost::geometry::convert(geometry, wide);
-        boost::geometry::correct(wide);
-        checkPolygonalPointBudget(wide, max_result_points, function_name);
-        if (!isValidGeoMultiPolygon<AllocatorWithMemoryTracking>(wide, reason))
-            return false;
-        boost::geometry::convert(wide, geometry);
-        return true;
+        /// Correct and validate the scaled geometry, and apply the same corrections to the original rings,
+        /// so that their coordinates stay exactly as they are.
+        CartesianMultiPolygon scaled;
+        scaleMultiPolygon(geometry, scaled, -wideScaleExponent(magnitude));
+        auto correct_ring = [](CartesianRing & ring, const CartesianRing & scaled_ring, bool is_exterior)
+        {
+            const auto correction = Geo::ringCorrection<Geo::Cartesian>(Geo::PointsView(scaled_ring.data(), scaled_ring.size()), is_exterior);
+            if (correction.append_first)
+                ring.push_back(ring.front());
+            if (correction.reverse)
+                std::reverse(ring.begin(), ring.end());
+        };
+        for (size_t i = 0; i < geometry.size(); ++i)
+        {
+            correct_ring(geometry[i].outer, scaled[i].outer, true);
+            for (size_t j = 0; j < geometry[i].inners.size(); ++j)
+                correct_ring(geometry[i].inners[j], scaled[i].inners[j], false);
+        }
+        Geo::correct<Geo::Cartesian>(scaled);
+        checkPolygonalPointBudget(geometry, max_result_points, function_name);
+        return isValidMultiPolygon(scaled, reason);
     }
 
-    boost::geometry::correct(geometry);
+    Geo::correct<Geo::Cartesian>(geometry);
     checkPolygonalPointBudget(geometry, max_result_points, function_name);
     if (areValidSeparatedRectangles(geometry))
         return true;
-    return isValidGeoMultiPolygon<AllocatorWithMemoryTracking>(geometry, reason);
+    return isValidMultiPolygon(geometry, reason);
 }
 
+/// Calls `operation(left, right, result, scaled)`. If the coordinates are too large for the ordinary arithmetic,
+/// the operation is applied to the scaled operands (then `scaled` is true), and its result is scaled back.
 template <typename Operation>
 void evaluatePolygonalOverlay(
     const CartesianMultiPolygon & left, const CartesianMultiPolygon & right, CartesianMultiPolygon & result, Operation operation)
 {
-    if (needsWideCoordinates(left) || needsWideCoordinates(right))
+    const Float64 magnitude = std::max(maxAbsCoordinate(left), maxAbsCoordinate(right));
+    if (magnitude > MAX_ORDINARY_POLYGONAL_COORDINATE)
     {
-        /// These containers retain the throwing `AllocatorWithMemoryTracking` used by ordinary
-        /// geometry. State coordinates and their serialized representation remain `Float64`.
-        WideCartesianMultiPolygon wide_left;
-        WideCartesianMultiPolygon wide_right;
-        WideCartesianMultiPolygon wide_result;
-        boost::geometry::convert(left, wide_left);
-        boost::geometry::convert(right, wide_right);
-        operation(wide_left, wide_right, wide_result);
-        boost::geometry::convert(wide_result, result);
+        /// The points of the result are within the envelope of the operands, so scaling them back does not overflow.
+        const int exponent = wideScaleExponent(magnitude);
+        CartesianMultiPolygon scaled_left;
+        CartesianMultiPolygon scaled_right;
+        CartesianMultiPolygon scaled_result;
+        scaleMultiPolygon(left, scaled_left, -exponent);
+        scaleMultiPolygon(right, scaled_right, -exponent);
+        operation(scaled_left, scaled_right, scaled_result, true);
+        scaleMultiPolygon(scaled_result, result, exponent);
     }
     else
-        operation(left, right, result);
+        operation(left, right, result, false);
 }
 
 void validateValidPolygonalGeometry(CartesianMultiPolygon & geometry, const char * function_name)
@@ -318,8 +427,8 @@ void chargePolygonalInputRing(const ArrayRange & range, size_t & normalized_poin
     const auto columns = getPointColumns(range.data);
     const bool is_closed = columns.x[range.begin] == columns.x[range.end - 1] && columns.y[range.begin] == columns.y[range.end - 1];
 
-    /// `boost::geometry::correct` closes an open ring by appending its first point. Account for
-    /// that point before allocating the Boost geometry so direct input cannot temporarily exceed
+    /// `Geo::correct` closes an open ring by appending its first point. Account for
+    /// that point before allocating the geometry so direct input cannot temporarily exceed
     /// the same point budget enforced on aggregate state.
     if (raw_points > MAX_POINTS_IN_POLYGONAL_STATE || (!is_closed && raw_points == MAX_POINTS_IN_POLYGONAL_STATE))
         throw Exception(
@@ -379,18 +488,18 @@ CartesianPolygon getPolygonFromColumn(const IColumn & column, size_t row_num, si
     if (rings.begin == rings.end)
         return polygon;
 
-    /// Validate every ring and charge its normalized point count before allocating any Boost
+    /// Validate every ring and charge its normalized point count before allocating any
     /// ring. In particular, a raw hole count containing empty rings must not drive `reserve` or
     /// append one empty `CartesianRing` object per hole before validity checking.
     validatePolygonForMaterialization(column, row_num, normalized_points, function_name);
 
-    polygon.outer() = getRingFromColumn(rings.data, rings.begin, function_name);
-    if (polygon.outer().empty())
+    polygon.outer = getRingFromColumn(rings.data, rings.begin, function_name);
+    if (polygon.outer.empty())
         return polygon;
 
-    polygon.inners().reserve(rings.end - rings.begin - 1);
+    polygon.inners.reserve(rings.end - rings.begin - 1);
     for (size_t i = rings.begin + 1; i < rings.end; ++i)
-        polygon.inners().push_back(getRingFromColumn(rings.data, i, function_name));
+        polygon.inners.push_back(getRingFromColumn(rings.data, i, function_name));
     return polygon;
 }
 
@@ -554,25 +663,25 @@ void normalizeAndValidatePolygonalResult(
 
     auto validate_result_point = [function_name](const CartesianPoint & point)
     {
-        if (!std::isfinite(point.get<0>()) || !std::isfinite(point.get<1>()))
+        if (!std::isfinite(point.x) || !std::isfinite(point.y))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function {} produced a non-finite coordinate ({}, {}) during reduction",
                 function_name,
-                point.get<0>(),
-                point.get<1>());
+                point.x,
+                point.y);
     };
 
     for (auto & polygon : geometry)
     {
-        if (polygon.outer().empty())
+        if (polygon.outer.empty())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function {} produced a polygon with an empty outer ring during reduction",
                 function_name);
-        for (const auto & point : polygon.outer())
+        for (const auto & point : polygon.outer)
             validate_result_point(point);
-        for (const auto & inner : polygon.inners())
+        for (const auto & inner : polygon.inners)
             for (const auto & point : inner)
                 validate_result_point(point);
     }
@@ -588,10 +697,10 @@ void normalizeAndValidatePolygonalResult(
 
 bool unionPolygonalGeometries(const CartesianMultiPolygon & left, const CartesianMultiPolygon & right, CartesianMultiPolygon & result)
 {
-    if (left.size() == 1 && right.size() == 1 && left[0].inners().empty() && right[0].inners().empty())
+    if (left.size() == 1 && right.size() == 1 && left[0].inners.empty() && right[0].inners.empty())
     {
-        const auto first = tryGetGeoRectangle(left[0].outer());
-        const auto second = tryGetGeoRectangle(right[0].outer());
+        const auto first = tryGetGeoRectangle(left[0].outer);
+        const auto second = tryGetGeoRectangle(right[0].outer);
         if (first && second)
         {
             const bool same_height = first->min_y == second->min_y && first->max_y == second->max_y
@@ -613,154 +722,125 @@ bool unionPolygonalGeometries(const CartesianMultiPolygon & left, const Cartesia
     }
 
     bool valid_by_construction = false;
-    evaluatePolygonalOverlay(left, right, result, [&valid_by_construction](const auto & first, const auto & second, auto & output)
+    evaluatePolygonalOverlay(
+        left,
+        right,
+        result,
+        [&valid_by_construction](
+            const CartesianMultiPolygon & first, const CartesianMultiPolygon & second, CartesianMultiPolygon & output, bool scaled)
     {
-        if constexpr (std::is_same_v<std::decay_t<decltype(first)>, CartesianMultiPolygon>)
+        if (!scaled && !first.empty() && !second.empty())
         {
-            if (!first.empty() && !second.empty())
+            const auto first_box = Geo::envelope(Geo::GeometryParts(first).view());
+            const auto second_box = Geo::envelope(Geo::GeometryParts(second).view());
+            const auto magnitude = std::max(
+                {std::abs(first_box.min_corner.x), std::abs(first_box.min_corner.y),
+                 std::abs(first_box.max_corner.x), std::abs(first_box.max_corner.y),
+                 std::abs(second_box.min_corner.x), std::abs(second_box.min_corner.y),
+                 std::abs(second_box.max_corner.x), std::abs(second_box.max_corner.y)});
+            /// The envelopes bound every coordinate of both operands.
+            const auto margin = geoSeparationMargin(magnitude);
+            auto separated = [margin](const Geo::Box & a, const Geo::Box & b)
             {
-                using Box = boost::geometry::model::box<CartesianPoint>;
-                const auto first_box = boost::geometry::return_envelope<Box>(first);
-                const auto second_box = boost::geometry::return_envelope<Box>(second);
-                const auto magnitude = std::max(
-                    {std::abs(first_box.min_corner().template get<0>()), std::abs(first_box.min_corner().template get<1>()),
-                     std::abs(first_box.max_corner().template get<0>()), std::abs(first_box.max_corner().template get<1>()),
-                     std::abs(second_box.min_corner().template get<0>()), std::abs(second_box.min_corner().template get<1>()),
-                     std::abs(second_box.max_corner().template get<0>()), std::abs(second_box.max_corner().template get<1>())});
-                /// The envelopes bound every coordinate of both operands.
-                const auto margin = geoSeparationMargin(magnitude);
-                auto separated = [&]<size_t Dimension>()
+                return geoSeparatedBy(a.max_corner.x, b.min_corner.x, margin) || geoSeparatedBy(b.max_corner.x, a.min_corner.x, margin)
+                    || geoSeparatedBy(a.max_corner.y, b.min_corner.y, margin) || geoSeparatedBy(b.max_corner.y, a.min_corner.y, margin);
+            };
+            auto component_boxes = [](const CartesianMultiPolygon & geometry)
+            {
+                Geo::Vector<Geo::Box> boxes;
+                boxes.reserve(geometry.size());
+                for (const auto & polygon : geometry)
+                    boxes.push_back(Geo::envelope(polygon));
+                return boxes;
+            };
+            /// Separation by more than the margin excludes boundary contacts and interior
+            /// intersections, also under the tolerances of the geometry validator; nearly
+            /// adjacent boundaries use the general overlay. Both operands are already valid,
+            /// so their concatenation is valid by construction and only its budget is checked.
+            bool disjoint = separated(first_box, second_box);
+            if (!disjoint && first.size() + second.size() < 64 && (first.size() > 1 || second.size() > 1))
+            {
+                /// For small operands, compare every pair of component envelopes. At most 32 * 32
+                /// box checks are far cheaper than the general overlay and its result validation.
+                const auto first_boxes = component_boxes(first);
+                const auto second_boxes = component_boxes(second);
+                disjoint = true;
+                for (size_t i = 0; i < first.size() && disjoint; ++i)
+                    for (size_t j = 0; j < second.size() && disjoint; ++j)
+                        disjoint = separated(first_boxes[i], second_boxes[j]);
+            }
+            else if (!disjoint && first.size() + second.size() >= 64)
+            {
+                /// A global envelope can hide gaps between components, and a single contact would send
+                /// every component through the overlay, whose cost grows with all of them. Overlay only
+                /// the components within the margin of the other operand and append the rest unchanged.
+                const bool first_is_smaller = first.size() <= second.size();
+                const auto & smaller = first_is_smaller ? first : second;
+                const auto & larger = first_is_smaller ? second : first;
+                const auto smaller_boxes = component_boxes(smaller);
+                auto larger_boxes = component_boxes(larger);
+                for (auto & box : larger_boxes)
+                    box = widenBox(box, margin);
+                Geo::Vector<UInt8> smaller_near(smaller.size());
+                Geo::Vector<UInt8> larger_near(larger.size());
+                size_t near_count = 0;
+                forEachIntersectingBoxPair(smaller_boxes, larger_boxes, [&](size_t i, size_t j)
                 {
-                    return geoSeparatedBy(
-                               boost::geometry::get<boost::geometry::max_corner, Dimension>(first_box),
-                               boost::geometry::get<boost::geometry::min_corner, Dimension>(second_box),
-                               margin)
-                        || geoSeparatedBy(
-                               boost::geometry::get<boost::geometry::max_corner, Dimension>(second_box),
-                               boost::geometry::get<boost::geometry::min_corner, Dimension>(first_box),
-                               margin);
-                };
-                /// Separation by more than the margin excludes boundary contacts and interior
-                /// intersections, also under the tolerances of the geometry validator; nearly
-                /// adjacent boundaries use the general overlay. Both operands are already valid,
-                /// so their concatenation is valid by construction and only its budget is checked.
-                bool disjoint = separated.template operator()<0>() || separated.template operator()<1>();
-                if (!disjoint && first.size() + second.size() < 64 && (first.size() > 1 || second.size() > 1))
-                {
-                    /// For small operands, compare every pair of component envelopes. At most 32 * 32
-                    /// box checks are far cheaper than the general overlay and its result validation.
-                    auto component_boxes = [](const auto & geometry)
-                    {
-                        std::array<Box, 64> boxes{};
-                        for (size_t i = 0; i < geometry.size(); ++i)
-                            boxes[i] = boost::geometry::return_envelope<Box>(geometry[i]);
-                        return boxes;
-                    };
-                    const auto first_boxes = component_boxes(first);
-                    const auto second_boxes = component_boxes(second);
+                    near_count += !smaller_near[i] + !larger_near[j];
+                    smaller_near[i] = 1;
+                    larger_near[j] = 1;
+                });
+                if (near_count == 0)
                     disjoint = true;
-                    for (size_t i = 0; i < first.size() && disjoint; ++i)
-                    {
-                        for (size_t j = 0; j < second.size() && disjoint; ++j)
-                        {
-                            const auto & a = first_boxes[i];
-                            const auto & b = second_boxes[j];
-                            disjoint = geoSeparatedBy(a.max_corner().template get<0>(), b.min_corner().template get<0>(), margin)
-                                || geoSeparatedBy(b.max_corner().template get<0>(), a.min_corner().template get<0>(), margin)
-                                || geoSeparatedBy(a.max_corner().template get<1>(), b.min_corner().template get<1>(), margin)
-                                || geoSeparatedBy(b.max_corner().template get<1>(), a.min_corner().template get<1>(), margin);
-                        }
-                    }
-                }
-                else if (!disjoint && first.size() + second.size() >= 64)
+                else if (near_count < first.size() + second.size())
                 {
-                    /// A global envelope can hide gaps between components, and a single contact would send
-                    /// every component through the overlay, whose cost grows with all of them. Overlay only
-                    /// the components within the margin of the other operand and append the rest unchanged.
-                    const bool first_is_smaller = first.size() <= second.size();
-                    const auto & smaller = first_is_smaller ? first : second;
-                    const auto & larger = first_is_smaller ? second : first;
-                    using Entry = std::pair<Box, size_t>;
-                    using Index = boost::geometry::index::rtree<
-                        Entry,
-                        boost::geometry::index::quadratic<16>,
-                        boost::geometry::index::indexable<Entry>,
-                        boost::geometry::index::equal_to<Entry>,
-                        AllocatorWithMemoryTracking<Entry>>;
-                    auto widen = [margin](const Box & box)
-                    {
-                        return Box{
-                            {box.min_corner().template get<0>() - margin, box.min_corner().template get<1>() - margin},
-                            {box.max_corner().template get<0>() + margin, box.max_corner().template get<1>() + margin}};
-                    };
-                    Index index;
-                    /// Incremental insertion keeps node allocation under memory tracking.
+                    CartesianMultiPolygon smaller_part;
+                    CartesianMultiPolygon larger_part;
+                    CartesianMultiPolygon far;
                     for (size_t i = 0; i < smaller.size(); ++i)
-                        index.insert({boost::geometry::return_envelope<Box>(smaller[i]), i});
-                    std::vector<UInt8, AllocatorWithMemoryTracking<UInt8>> smaller_near(smaller.size()); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-                    std::vector<UInt8, AllocatorWithMemoryTracking<UInt8>> larger_near(larger.size()); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-                    size_t near_count = 0;
+                        (smaller_near[i] ? smaller_part : far).push_back(smaller[i]);
                     for (size_t j = 0; j < larger.size(); ++j)
+                        (larger_near[j] ? larger_part : far).push_back(larger[j]);
+                    CartesianMultiPolygon overlay;
+                    unionOfMultiPolygons(smaller_part, larger_part, overlay);
+                    /// The far components are separated from the other operand and valid among themselves,
+                    /// so only the overlay and the far components within the margin of it need validation.
+                    String reason;
+                    bool valid = !overlay.empty() && correctAndValidatePolygonalGeometry(overlay, reason);
+                    if (valid)
                     {
-                        const auto widened = widen(boost::geometry::return_envelope<Box>(larger[j]));
-                        for (auto it = index.qbegin(boost::geometry::index::intersects(widened)); it != index.qend(); ++it)
-                        {
-                            near_count += !smaller_near[it->second] + !larger_near[j];
-                            smaller_near[it->second] = 1;
-                            larger_near[j] = 1;
-                        }
+                        const auto overlay_boxes = component_boxes(overlay);
+                        auto far_boxes = component_boxes(far);
+                        for (auto & box : far_boxes)
+                            box = widenBox(box, margin);
+                        Geo::Vector<UInt8> far_near(far.size());
+                        forEachIntersectingBoxPair(overlay_boxes, far_boxes, [&](size_t, size_t j) { far_near[j] = 1; });
+                        CartesianMultiPolygon neighbourhood = overlay;
+                        for (size_t j = 0; j < far.size(); ++j)
+                            if (far_near[j])
+                                neighbourhood.push_back(far[j]);
+                        valid = neighbourhood.size() == overlay.size() || isValidMultiPolygon(neighbourhood, reason);
                     }
-                    if (near_count == 0)
-                        disjoint = true;
-                    else if (near_count < first.size() + second.size())
+                    /// Otherwise keep the general overlay of the whole operands and its full validation.
+                    if (valid)
                     {
-                        CartesianMultiPolygon smaller_part;
-                        CartesianMultiPolygon larger_part;
-                        CartesianMultiPolygon far;
-                        for (size_t i = 0; i < smaller.size(); ++i)
-                            (smaller_near[i] ? smaller_part : far).push_back(smaller[i]);
-                        for (size_t j = 0; j < larger.size(); ++j)
-                            (larger_near[j] ? larger_part : far).push_back(larger[j]);
-                        CartesianMultiPolygon overlay;
-                        boost::geometry::union_(smaller_part, larger_part, overlay);
-                        /// The far components are separated from the other operand and valid among themselves,
-                        /// so only the overlay and the far components within the margin of it need validation.
-                        String reason;
-                        bool valid = !overlay.empty() && correctAndValidatePolygonalGeometry(overlay, reason);
-                        if (valid)
-                        {
-                            Index overlay_index;
-                            for (size_t i = 0; i < overlay.size(); ++i)
-                                overlay_index.insert({boost::geometry::return_envelope<Box>(overlay[i]), i});
-                            CartesianMultiPolygon neighbourhood = overlay;
-                            for (const auto & polygon : far)
-                                if (overlay_index.qbegin(boost::geometry::index::intersects(widen(boost::geometry::return_envelope<Box>(polygon))))
-                                    != overlay_index.qend())
-                                    neighbourhood.push_back(polygon);
-                            valid = neighbourhood.size() == overlay.size()
-                                || isValidGeoMultiPolygon<AllocatorWithMemoryTracking>(neighbourhood, reason);
-                        }
-                        /// Otherwise keep the general overlay of the whole operands and its full validation.
-                        if (valid)
-                        {
-                            output = std::move(overlay);
-                            output.insert(output.end(), far.begin(), far.end());
-                            valid_by_construction = true;
-                            return;
-                        }
+                        output = std::move(overlay);
+                        output.insert(output.end(), far.begin(), far.end());
+                        valid_by_construction = true;
+                        return;
                     }
-                }
-                if (disjoint)
-                {
-                    output.reserve(first.size() + second.size());
-                    output.insert(output.end(), first.begin(), first.end());
-                    output.insert(output.end(), second.begin(), second.end());
-                    valid_by_construction = true;
-                    return;
                 }
             }
+            if (disjoint)
+            {
+                output.reserve(first.size() + second.size());
+                output.insert(output.end(), first.begin(), first.end());
+                output.insert(output.end(), second.begin(), second.end());
+                valid_by_construction = true;
+                return;
+            }
         }
-        boost::geometry::union_(first, second, output);
+        unionOfMultiPolygons(first, second, output);
     });
     return valid_by_construction;
 }
@@ -776,9 +856,9 @@ void intersectPolygonalGeometries(const CartesianMultiPolygon & left, const Cart
             rectangles.reserve(geometry.size());
             for (const auto & polygon : geometry)
             {
-                if (!polygon.inners().empty())
+                if (!polygon.inners.empty())
                     return std::nullopt;
-                const auto rectangle = tryGetGeoRectangle(polygon.outer());
+                const auto rectangle = tryGetGeoRectangle(polygon.outer);
                 if (!rectangle || std::abs(rectangle->min_x) > MAX_ORDINARY_POLYGONAL_COORDINATE
                     || std::abs(rectangle->min_y) > MAX_ORDINARY_POLYGONAL_COORDINATE
                     || std::abs(rectangle->max_x) > MAX_ORDINARY_POLYGONAL_COORDINATE
@@ -792,52 +872,50 @@ void intersectPolygonalGeometries(const CartesianMultiPolygon & left, const Cart
         const auto second = first ? get_rectangles(right) : std::nullopt;
         if (first && second)
         {
-            using Box = boost::geometry::model::box<CartesianPoint>;
-            using Entry = std::pair<Box, size_t>;
-            using Index = boost::geometry::index::rtree<
-                Entry, boost::geometry::index::quadratic<16>, boost::geometry::index::indexable<Entry>,
-                boost::geometry::index::equal_to<Entry>, AllocatorWithMemoryTracking<Entry>>;
             const auto & smaller = first->size() <= second->size() ? *first : *second;
             const auto & larger = first->size() <= second->size() ? *second : *first;
             auto box = [](const GeoRectangle & rectangle)
             {
-                return Box{{rectangle.min_x, rectangle.min_y}, {rectangle.max_x, rectangle.max_y}};
+                return Geo::Box{{rectangle.min_x, rectangle.min_y}, {rectangle.max_x, rectangle.max_y}};
             };
-            Index index;
-            for (size_t i = 0; i < smaller.size(); ++i)
-                index.insert({box(smaller[i]), i});
-            CartesianMultiPolygon rectangles;
-            std::vector<GeoRectangle, AllocatorWithMemoryTracking<GeoRectangle>> clipped; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-            bool representable = true;
+            Geo::Vector<Geo::Box> smaller_boxes;
+            smaller_boxes.reserve(smaller.size());
+            for (const auto & rectangle : smaller)
+                smaller_boxes.push_back(box(rectangle));
+            Geo::Vector<Geo::Box> larger_boxes;
+            larger_boxes.reserve(larger.size());
             for (const auto & rectangle : larger)
+                larger_boxes.push_back(box(rectangle));
+            CartesianMultiPolygon rectangles;
+            Geo::Vector<GeoRectangle> clipped;
+            bool representable = true;
+            forEachIntersectingBoxPair(smaller_boxes, larger_boxes, [&](size_t i, size_t j)
             {
-                for (auto it = index.qbegin(boost::geometry::index::intersects(box(rectangle))); it != index.qend(); ++it)
-                {
-                    const auto & other = smaller[it->second];
-                    const GeoRectangle intersection{
-                        std::max(rectangle.min_x, other.min_x), std::max(rectangle.min_y, other.min_y),
-                        std::min(rectangle.max_x, other.max_x), std::min(rectangle.max_y, other.max_y)};
-                    /// A line or point has no polygonal area. Distinct output interiors cannot
-                    /// overlap because both input multi-polygons were validated. Keep the caller's
-                    /// full result validation, including boundary contacts and the point budget.
-                    if (intersection.min_x < intersection.max_x && intersection.min_y < intersection.max_y)
-                    {
-                        auto polygon = intersection.polygon();
-                        /// The ordinary numeric predicates can collapse a very narrow rectangle.
-                        /// Require a representable ring before selecting this kernel; the general
-                        /// overlay retains its existing treatment of such near-degenerate intersections.
-                        if (!boost::geometry::is_valid(polygon))
-                        {
-                            representable = false;
-                            break;
-                        }
-                        rectangles.push_back(std::move(polygon));
-                        clipped.push_back(intersection);
-                    }
-                }
                 if (!representable)
-                    break;
-            }
+                    return;
+                const auto & rectangle = larger[j];
+                const auto & other = smaller[i];
+                const GeoRectangle intersection{
+                    std::max(rectangle.min_x, other.min_x), std::max(rectangle.min_y, other.min_y),
+                    std::min(rectangle.max_x, other.max_x), std::min(rectangle.max_y, other.max_y)};
+                /// A line or point has no polygonal area. Distinct output interiors cannot
+                /// overlap because both input multi-polygons were validated. Keep the caller's
+                /// full result validation, including boundary contacts and the point budget.
+                if (intersection.min_x < intersection.max_x && intersection.min_y < intersection.max_y)
+                {
+                    auto polygon = intersection.polygon();
+                    /// The ordinary numeric predicates can collapse a very narrow rectangle.
+                    /// Require a representable ring before selecting this kernel; the general
+                    /// overlay retains its existing treatment of such near-degenerate intersections.
+                    if (!isValidPolygon(polygon))
+                    {
+                        representable = false;
+                        return;
+                    }
+                    rectangles.push_back(std::move(polygon));
+                    clipped.push_back(intersection);
+                }
+            });
             if (representable && clipped.size() > 1)
             {
                 /// Valid components do not make a valid multi-polygon: clipping can bring the pieces of
@@ -849,19 +927,20 @@ void intersectPolygonalGeometries(const CartesianMultiPolygon & left, const Cart
                 for (const auto & piece : clipped)
                     magnitude = std::max({magnitude, std::abs(piece.min_x), std::abs(piece.min_y), std::abs(piece.max_x), std::abs(piece.max_y)});
                 const auto margin = geoSeparationMargin(magnitude);
-                Index pieces;
+                Geo::Vector<Geo::Box> pieces;
+                pieces.reserve(clipped.size());
+                for (const auto & piece : clipped)
+                    pieces.push_back(box(piece));
+                Geo::Vector<Geo::Box> widened_pieces;
+                widened_pieces.reserve(clipped.size());
+                for (const auto & piece : pieces)
+                    widened_pieces.push_back(widenBox(piece, margin));
                 bool separated = true;
-                for (size_t i = 0; i < clipped.size() && separated; ++i)
-                {
-                    const auto & piece = clipped[i];
-                    const Box widened{{piece.min_x - margin, piece.min_y - margin}, {piece.max_x + margin, piece.max_y + margin}};
-                    separated = pieces.qbegin(boost::geometry::index::intersects(widened)) == pieces.qend();
-                    pieces.insert({box(piece), i});
-                }
+                forEachIntersectingBoxPair(pieces, widened_pieces, [&](size_t i, size_t j) { separated = separated && i == j; });
                 if (!separated)
                 {
                     String reason;
-                    representable = isValidGeoMultiPolygon<AllocatorWithMemoryTracking>(rectangles, reason);
+                    representable = isValidMultiPolygon(rectangles, reason);
                 }
             }
             if (representable)
@@ -872,10 +951,12 @@ void intersectPolygonalGeometries(const CartesianMultiPolygon & left, const Cart
         }
     }
 
-    evaluatePolygonalOverlay(left, right, result, [](const auto & first, const auto & second, auto & output)
-    {
-        boost::geometry::intersection(first, second, output);
-    });
+    evaluatePolygonalOverlay(
+        left,
+        right,
+        result,
+        [](const CartesianMultiPolygon & first, const CartesianMultiPolygon & second, CartesianMultiPolygon & output, bool)
+        { intersectionOfMultiPolygons(first, second, output); });
 }
 
 
@@ -884,8 +965,8 @@ size_t countMultiPolygonPoints(const CartesianMultiPolygon & mp)
     size_t total = 0;
     for (const auto & polygon : mp)
     {
-        total += polygon.outer().size();
-        for (const auto & inner : polygon.inners())
+        total += polygon.outer.size();
+        for (const auto & inner : polygon.inners)
             total += inner.size();
     }
     return total;
@@ -896,7 +977,7 @@ size_t recountPolygonalPointsAndCheck(
     const std::vector<CartesianMultiPolygon> & chunks, // STYLE_CHECK_ALLOW_STD_CONTAINERS
     const char * function_name)
 {
-    /// `boost::geometry::correct` can append closing points that were not
+    /// `Geo::correct` can append closing points that were not
     /// charged when the input was first accumulated. Derive the trusted count
     /// from the normalized geometry and re-enforce the state budget.
     size_t total = 0;
@@ -918,17 +999,17 @@ void serializeGeoRing(const CartesianRing & ring, WriteBuffer & buf)
     writeVarUInt(ring.size(), buf);
     for (const auto & point : ring)
     {
-        writeBinaryLittleEndian(point.get<0>(), buf);
-        writeBinaryLittleEndian(point.get<1>(), buf);
+        writeBinaryLittleEndian(point.x, buf);
+        writeBinaryLittleEndian(point.y, buf);
     }
 }
 
 
 void serializeGeoPolygon(const CartesianPolygon & polygon, WriteBuffer & buf)
 {
-    serializeGeoRing(polygon.outer(), buf);
-    writeVarUInt(polygon.inners().size(), buf);
-    for (const auto & inner : polygon.inners())
+    serializeGeoRing(polygon.outer, buf);
+    writeVarUInt(polygon.inners.size(), buf);
+    for (const auto & inner : polygon.inners)
         serializeGeoRing(inner, buf);
 }
 
@@ -1018,7 +1099,7 @@ void chargeRingBudget(UInt64 count, const char * function_name, PolygonalStateBu
 CartesianPolygon deserializeGeoPolygon(ReadBuffer & buf, const char * function_name, PolygonalStateBudget & budget)
 {
     CartesianPolygon polygon;
-    polygon.outer() = deserializeGeoRing(buf, function_name, budget);
+    polygon.outer = deserializeGeoRing(buf, function_name, budget);
 
     UInt64 inner_count = 0;
     readVarUInt(inner_count, buf);
@@ -1029,7 +1110,7 @@ CartesianPolygon deserializeGeoPolygon(ReadBuffer & buf, const char * function_n
     chargeRingBudget(inner_count, function_name, budget);
 
     static constexpr UInt64 deserialize_ring_batch = 4096;
-    auto & inners = polygon.inners();
+    auto & inners = polygon.inners;
     inners.reserve(inner_count < deserialize_ring_batch ? static_cast<size_t>(inner_count) : deserialize_ring_batch);
     for (UInt64 i = 0; i < inner_count; ++i)
         inners.push_back(deserializeGeoRing(buf, function_name, budget));
@@ -1085,19 +1166,19 @@ void insertMultiPolygonIntoColumn(const CartesianMultiPolygon & mp, IColumn & to
 
     for (const auto & polygon : mp)
     {
-        for (const auto & point : polygon.outer())
+        for (const auto & point : polygon.outer)
         {
-            x_column.getData().push_back(point.get<0>());
-            y_column.getData().push_back(point.get<1>());
+            x_column.getData().push_back(point.x);
+            y_column.getData().push_back(point.y);
         }
         ring_offsets.push_back(x_column.getData().size());
 
-        for (const auto & inner : polygon.inners())
+        for (const auto & inner : polygon.inners)
         {
             for (const auto & point : inner)
             {
-                x_column.getData().push_back(point.get<0>());
-                y_column.getData().push_back(point.get<1>());
+                x_column.getData().push_back(point.x);
+                y_column.getData().push_back(point.y);
             }
             ring_offsets.push_back(x_column.getData().size());
         }
@@ -1123,15 +1204,15 @@ CartesianMultiPolygon columnToMultiPolygon(const IColumn & column, size_t row_nu
             chargePolygonalInputRing(range, normalized_points, function_name);
             auto ring = getRingFromColumn(column, row_num, function_name);
             CartesianPolygon polygon;
-            polygon.outer() = std::move(ring);
+            polygon.outer = std::move(ring);
             result.push_back(std::move(polygon));
             break;
         }
         case GeometryColumnType::Polygon: {
             auto polygon = getPolygonFromColumn(column, row_num, normalized_points, function_name);
-            if (polygon.outer().empty())
+            if (polygon.outer.empty())
             {
-                if (!polygon.inners().empty())
+                if (!polygon.inners.empty())
                     throwEmptyOuterWithInner(function_name);
                 break;
             }
@@ -1146,9 +1227,9 @@ CartesianMultiPolygon columnToMultiPolygon(const IColumn & column, size_t row_nu
             for (size_t i = polygons.begin; i < polygons.end; ++i)
             {
                 auto polygon = getPolygonFromColumn(polygons.data, i, normalized_points, function_name);
-                if (polygon.outer().empty())
+                if (polygon.outer.empty())
                 {
-                    if (!polygon.inners().empty())
+                    if (!polygon.inners.empty())
                         throwEmptyOuterWithInner(function_name);
                     continue;
                 }

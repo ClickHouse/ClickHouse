@@ -22,21 +22,21 @@ struct GeoMonotoneRingImpl
 
     static std::optional<GeoMonotoneRingImpl> fromRing(const CartesianRing & ring)
     {
-        if (ring.size() < 5 || ring.front().template get<0>() != ring.back().template get<0>() || ring.front().template get<1>() != ring.back().template get<1>())
+        if (ring.size() < 5 || ring.front().x != ring.back().x || ring.front().y != ring.back().y)
             return std::nullopt;
 
         auto collinear = [](const CartesianPoint & a, const CartesianPoint & b, const CartesianPoint & c)
         {
-            return (a.template get<0>() == b.template get<0>() && b.template get<0>() == c.template get<0>())
-                || (a.template get<1>() == b.template get<1>() && b.template get<1>() == c.template get<1>());
+            return (a.x == b.x && b.x == c.x)
+                || (a.y == b.y && b.y == c.y);
         };
         CartesianRing vertices;
         for (size_t i = 0; i + 1 < ring.size(); ++i)
         {
             const auto & point = ring[i];
             const auto & next = ring[i + 1];
-            if (!std::isfinite(point.template get<0>()) || !std::isfinite(point.template get<1>())
-                || ((point.template get<0>() == next.template get<0>()) == (point.template get<1>() == next.template get<1>())))
+            if (!std::isfinite(point.x) || !std::isfinite(point.y)
+                || ((point.x == next.x) == (point.y == next.y)))
                 return std::nullopt;
             while (vertices.size() >= 2 && collinear(vertices[vertices.size() - 2], vertices.back(), point))
                 vertices.pop_back();
@@ -50,18 +50,18 @@ struct GeoMonotoneRingImpl
             return std::nullopt;
 
         size_t start = 0;
-        Float64 right_x = vertices[0].template get<0>();
+        Float64 right_x = vertices[0].x;
         for (size_t i = 1; i < vertices.size(); ++i)
         {
-            if (vertices[i].template get<0>() < vertices[start].template get<0>()
-                || (vertices[i].template get<0>() == vertices[start].template get<0>() && vertices[i].template get<1>() < vertices[start].template get<1>()))
+            if (vertices[i].x < vertices[start].x
+                || (vertices[i].x == vertices[start].x && vertices[i].y < vertices[start].y))
                 start = i;
-            right_x = std::max(right_x, vertices[i].template get<0>());
+            right_x = std::max(right_x, vertices[i].x);
         }
-        const Float64 left_x = vertices[start].template get<0>();
+        const Float64 left_x = vertices[start].x;
         if (!(left_x < right_x))
             return std::nullopt;
-        const bool forward = vertices[(start + 1) % vertices.size()].template get<0>() > left_x;
+        const bool forward = vertices[(start + 1) % vertices.size()].x > left_x;
         auto advance = [&](size_t i)
         {
             return (i + (forward ? 1 : vertices.size() - 1)) % vertices.size();
@@ -71,30 +71,30 @@ struct GeoMonotoneRingImpl
         size_t index = start;
         do
         {
-            if (!result.lower.empty() && vertices[index].template get<0>() < result.lower.back().template get<0>())
+            if (!result.lower.empty() && vertices[index].x < result.lower.back().x)
                 return std::nullopt;
             result.lower.push_back(vertices[index]);
-            if (vertices[index].template get<0>() == right_x)
+            if (vertices[index].x == right_x)
                 break;
             index = advance(index);
         } while (index != start);
-        if (result.lower.size() < 2 || result.lower.back().template get<0>() != right_x)
+        if (result.lower.size() < 2 || result.lower.back().x != right_x)
             return std::nullopt;
 
         index = advance(index);
-        if (vertices[index].template get<0>() != right_x || vertices[index].template get<1>() <= result.lower.back().template get<1>())
+        if (vertices[index].x != right_x || vertices[index].y <= result.lower.back().y)
             return std::nullopt;
         do
         {
-            if (!result.upper.empty() && vertices[index].template get<0>() > result.upper.back().template get<0>())
+            if (!result.upper.empty() && vertices[index].x > result.upper.back().x)
                 return std::nullopt;
             result.upper.push_back(vertices[index]);
-            if (vertices[index].template get<0>() == left_x)
+            if (vertices[index].x == left_x)
                 break;
             index = advance(index);
         } while (index != start);
-        if (result.upper.size() < 2 || result.upper.back().template get<0>() != left_x
-            || result.upper.back().template get<1>() <= result.lower.front().template get<1>() || advance(index) != start
+        if (result.upper.size() < 2 || result.upper.back().x != left_x
+            || result.upper.back().y <= result.lower.front().y || advance(index) != start
             || result.lower.size() + result.upper.size() != vertices.size())
             return std::nullopt;
         std::reverse(result.upper.begin(), result.upper.end());
@@ -105,16 +105,16 @@ struct GeoMonotoneRingImpl
     template <typename OtherChain>
     [[nodiscard]] bool canAppend(const GeoMonotoneRingImpl<OtherChain> & other, Float64 margin) const
     {
-        const auto left_x = other.lower.front().template get<0>();
-        const auto right_x = lower.back().template get<0>();
+        const auto left_x = other.lower.front().x;
+        const auto right_x = lower.back().x;
         /// The overlap is confined to the constant-width end slabs of the two valid rings.
         /// A positive vertical overlap keeps their union one simple, monotone ring. Every gap
         /// introduced by the junction must exceed the tolerance of the geometry validator: a
         /// nonzero gap within it would create a spike or a self-touching boundary.
-        if (!geoSeparatedBy(left_x, right_x, margin) || !geoSeparatedBy(right_x, other.lower.back().template get<0>(), margin)
+        if (!geoSeparatedBy(left_x, right_x, margin) || !geoSeparatedBy(right_x, other.lower.back().x, margin)
             || !geoSeparatedBy(
-                std::max(lower.back().template get<1>(), other.lower.front().template get<1>()),
-                std::min(upper.back().template get<1>(), other.upper.front().template get<1>()),
+                std::max(lower.back().y, other.lower.front().y),
+                std::min(upper.back().y, other.upper.front().y),
                 margin))
             return false;
 
@@ -129,19 +129,19 @@ struct GeoMonotoneRingImpl
         {
             const auto & previous = chain[chain.size() - 2];
             const auto & next = other_chain[1];
-            const auto old_y = chain.back().template get<1>();
-            const auto new_y = other_chain.front().template get<1>();
-            if (!equal_or_separated(old_y, new_y) || previous.template get<0>() > left_x || next.template get<0>() < right_x
-                || !equal_or_separated(previous.template get<0>(), left_x) || !equal_or_separated(right_x, next.template get<0>()))
+            const auto old_y = chain.back().y;
+            const auto new_y = other_chain.front().y;
+            if (!equal_or_separated(old_y, new_y) || previous.x > left_x || next.x < right_x
+                || !equal_or_separated(previous.x, left_x) || !equal_or_separated(right_x, next.x))
                 return false;
             if (new_y == old_y)
                 return true;
             const bool step_at_left = lower_chain ? new_y < old_y : new_y > old_y;
             if (step_at_left)
-                return previous.template get<0>() != left_x || chain.size() < 3
-                    || equal_or_separated(chain[chain.size() - 3].template get<1>(), new_y);
-            return next.template get<0>() != right_x || other_chain.size() < 3
-                || equal_or_separated(old_y, other_chain[2].template get<1>());
+                return previous.x != left_x || chain.size() < 3
+                    || equal_or_separated(chain[chain.size() - 3].y, new_y);
+            return next.x != right_x || other_chain.size() < 3
+                || equal_or_separated(old_y, other_chain[2].y);
         };
         return junction_fits(lower, other.lower, true) && junction_fits(upper, other.upper, false);
     }
@@ -177,8 +177,8 @@ private:
         };
         const auto & incoming_end = Prepend ? incoming.back() : incoming.front();
         auto endpoint = last(0);
-        const auto old_y = endpoint.template get<1>();
-        const auto new_y = incoming_end.template get<1>();
+        const auto old_y = endpoint.y;
+        const auto new_y = incoming_end.y;
         remove_last();
         auto append_point = [&](const CartesianPoint & point)
         {
@@ -187,12 +187,12 @@ private:
             {
                 const auto & a = last(1);
                 const auto & b = last(0);
-                if (!((a.template get<0>() == b.template get<0>() && b.template get<0>() == point.template get<0>())
-                        || (a.template get<1>() == b.template get<1>() && b.template get<1>() == point.template get<1>())))
+                if (!((a.x == b.x && b.x == point.x)
+                        || (a.y == b.y && b.y == point.y)))
                     break;
                 remove_last();
             }
-            if (chain.empty() || last(0).template get<0>() != point.template get<0>() || last(0).template get<1>() != point.template get<1>())
+            if (chain.empty() || last(0).x != point.x || last(0).y != point.y)
             {
                 if constexpr (Prepend)
                     chain.push_front(point);
@@ -203,9 +203,9 @@ private:
         if (new_y != old_y)
         {
             if ((lower_chain && new_y < old_y) || (!lower_chain && new_y > old_y))
-                endpoint.template set<0>(incoming_end.template get<0>());
+                endpoint.x = incoming_end.x;
             append_point(endpoint);
-            append_point({endpoint.template get<0>(), new_y});
+            append_point({endpoint.x, new_y});
         }
         for (size_t i = 1; i < incoming.size(); ++i)
             append_point(incoming[Prepend ? incoming.size() - 1 - i : i]);
