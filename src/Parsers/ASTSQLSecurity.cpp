@@ -5,7 +5,6 @@
 #include <base/EnumReflection.h>
 #include <Common/Exception.h>
 #include <IO/Operators.h>
-#include <Poco/String.h>
 
 namespace DB
 {
@@ -24,14 +23,7 @@ void ASTSQLSecurity::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     {
         ostr << "DEFINER";
         ostr << " = ";
-        if (definer && Poco::toUpper(definer->getBaseName()) == "CURRENT_USER")
-        {
-            /// Unquoted, a user named `CURRENT_USER` would be parsed back as the keyword.
-            FormatSettings quoted_settings = settings;
-            quoted_settings.identifier_quoting_rule = IdentifierQuotingRule::Always;
-            definer->format(ostr, quoted_settings, state, frame);
-        }
-        else if (definer)
+        if (definer)
             definer->format(ostr, settings, state, frame);
         else
             ostr << "CURRENT_USER";

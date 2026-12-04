@@ -27,9 +27,8 @@ class StorageTableFunctionProxy final : public StorageProxy
 {
 public:
     StorageTableFunctionProxy(const StorageID & table_id_, GetNestedStorageFunc get_nested_,
-            ColumnsDescription cached_columns, bool add_conversion_ = true, bool has_unreplicated_table_data_on_disk_ = false)
+            ColumnsDescription cached_columns, bool add_conversion_ = true)
     : StorageProxy(table_id_), get_nested(std::move(get_nested_)), add_conversion(add_conversion_)
-    , has_unreplicated_table_data_on_disk(has_unreplicated_table_data_on_disk_)
     {
         StorageInMemoryMetadata cached_metadata;
         cached_metadata.setColumns(std::move(cached_columns));
@@ -50,11 +49,8 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        {
-            std::lock_guard resolved_lock{resolved_nested_mutex};
-            nested_storage->renameInMemory(getStorageID());
-            nested = nested_storage;
-        }
+        nested_storage->renameInMemory(getStorageID());
+        nested = nested_storage;
         get_nested = {};
         return nested;
     }
@@ -72,8 +68,6 @@ public:
     /// Avoid loading nested table by returning nullptr/false for all table functions.
     StoragePolicyPtr getStoragePolicy() const override { return nullptr; }
     bool storesDataOnDisk() const override { return false; }
-    /// Reported by the table function itself, so that the check does not execute it.
-    bool hasUnreplicatedTableDataOnDisk() const override { return has_unreplicated_table_data_on_disk; }
     bool supportsReplication() const override { return false; }
 
     /// A table function that has not been resolved yet holds no data and has started no background
@@ -285,32 +279,13 @@ public:
         return storage->write(query, metadata_snapshot, context, async_insert);
     }
 
-    StorageWriteSessionPtr beginWrite(
-            const ASTPtr & query,
-            const StorageMetadataPtr & metadata_snapshot,
-            ContextPtr context,
-            bool async_insert) override
-    {
-        /// The same check as in `write`.
-        auto storage = getNested();
-        auto cached_structure = metadata_snapshot->getSampleBlock();
-        auto nested_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-        auto actual_structure = nested_metadata_snapshot->getSampleBlock();
-        if (!blocksHaveEqualStructure(actual_structure, cached_structure) && add_conversion)
-        {
-            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Source storage and table function have different structure");
-        }
-        return storage->beginWrite(query, metadata_snapshot, context, async_insert);
-    }
-
-    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`,
-    /// which `getNestedImpl` holds while the table function looks up tables.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{resolved_nested_mutex};
-        IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
+        std::lock_guard lock{nested_mutex};
         if (nested)
-            nested->renameInMemory(new_table_id);
+            StorageProxy::renameInMemory(new_table_id);
+        else
+            IStorage::renameInMemory(new_table_id); /// NOLINT
     }
 
     bool isView() const override { return false; }
@@ -331,12 +306,9 @@ private:
     }
 
     mutable std::recursive_mutex nested_mutex;
-    /// `nested` is written holding both mutexes and read holding either.
-    mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
     const bool add_conversion;
-    const bool has_unreplicated_table_data_on_disk;
 };
 
 }
