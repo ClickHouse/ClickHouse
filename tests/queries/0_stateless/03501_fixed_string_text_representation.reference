@@ -342,3 +342,11 @@ abcd
 1	1	0
 -- IN rejects the FixedString types that = rejects
 1
+-- A LowCardinality constant sent to a shard keeps its value
+AKb	target
+AKb	target
+-- IN a subquery that returns one tuple of several elements
+1	1	1	1
+-- IN a Set table with a composite key that holds a String
+-- ALTER a FixedString key to LowCardinality(FixedString)
+ab	LowCardinality(FixedString(2))

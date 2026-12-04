@@ -22,6 +22,9 @@
 #include <Core/Settings.h>
 #include <Interpreters/misc.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
 #include <Interpreters/Context.h>
@@ -48,6 +51,40 @@ namespace ErrorCodes
 namespace
 {
 
+/// Whether a `String` of the stored key faces a `FixedString(N, 'representation')` of the probe, at the same position of the nested
+/// `Array`, `Tuple` and `Map` types. The stored text cannot match the other spellings of the same bytes.
+bool storedStringFacesRepresentedFixedString(const DataTypePtr & probe_type, const DataTypePtr & stored_type)
+{
+    const DataTypePtr probe = removeLowCardinalityAndNullable(probe_type);
+    const DataTypePtr stored = removeLowCardinalityAndNullable(stored_type);
+
+    if (WhichDataType(stored).isString())
+        return hasFixedStringWithTextRepresentation(*probe);
+
+    const auto * probe_array = typeid_cast<const DataTypeArray *>(probe.get());
+    const auto * stored_array = typeid_cast<const DataTypeArray *>(stored.get());
+    if (probe_array && stored_array)
+        return storedStringFacesRepresentedFixedString(probe_array->getNestedType(), stored_array->getNestedType());
+
+    const auto * probe_tuple = typeid_cast<const DataTypeTuple *>(probe.get());
+    const auto * stored_tuple = typeid_cast<const DataTypeTuple *>(stored.get());
+    if (probe_tuple && stored_tuple && probe_tuple->getElements().size() == stored_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < probe_tuple->getElements().size(); ++i)
+            if (storedStringFacesRepresentedFixedString(probe_tuple->getElements()[i], stored_tuple->getElements()[i]))
+                return true;
+        return false;
+    }
+
+    const auto * probe_map = typeid_cast<const DataTypeMap *>(probe.get());
+    const auto * stored_map = typeid_cast<const DataTypeMap *>(stored.get());
+    if (probe_map && stored_map)
+        return storedStringFacesRepresentedFixedString(probe_map->getKeyType(), stored_map->getKeyType())
+            || storedStringFacesRepresentedFixedString(probe_map->getValueType(), stored_map->getValueType());
+
+    return false;
+}
+
 /// A `String` of a subquery that faces a `FixedString(N, 'representation')` on the left of `IN`, also nested in an `Array`, a `Tuple` or a
 /// `Map`, is parsed as the text representation, like a literal is. Otherwise the set would hold the texts, and the left side would be
 /// converted to its canonical text, which does not match the other spellings of the same bytes (`'ABCD'` and `'abcd'` in Hex).
@@ -68,8 +105,10 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
     else
         return subquery;
 
+    /// `(x, 1) IN (SELECT 'a', 1)` has a column for each element of the tuple, and `(x, 1) IN (SELECT ('a', 1))` has one column of type tuple.
     DataTypes lhs_types = {lhs_type};
-    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()); lhs_tuple && lhs_tuple->getElements().size() > 1)
+    if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get());
+        lhs_tuple && lhs_tuple->getElements().size() > 1 && lhs_tuple->getElements().size() == columns.size())
         lhs_types = lhs_tuple->getElements();
     if (columns.size() != lhs_types.size())
         return subquery;
@@ -159,12 +198,13 @@ public:
             /// have several spellings, so the lookup by the canonical text would miss them: do not compare silently.
             {
                 const auto lhs_type = in_first_argument->getResultType();
-                DataTypes lhs_types = {lhs_type};
-                if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get()); lhs_tuple && lhs_tuple->getElements().size() > 1)
-                    lhs_types = lhs_tuple->getElements();
                 const auto & set_types = storage_set->getSet()->getDataTypes();
+                DataTypes lhs_types = {lhs_type};
+                if (const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs_type.get());
+                    lhs_tuple && lhs_tuple->getElements().size() > 1 && lhs_tuple->getElements().size() == set_types.size())
+                    lhs_types = lhs_tuple->getElements();
                 for (size_t i = 0; i < lhs_types.size() && i < set_types.size(); ++i)
-                    if (isStringFacingTextRepresentation(lhs_types[i], set_types[i]) && !hasFixedStringWithTextRepresentation(*set_types[i]))
+                    if (storedStringFacesRepresentedFixedString(lhs_types[i], set_types[i]))
                         throw Exception(
                             ErrorCodes::UNSUPPORTED_METHOD,
                             "Function '{}' cannot compare {} with the column of type {} of the Set table {}: create the table with the type {}",

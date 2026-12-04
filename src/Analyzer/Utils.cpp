@@ -37,6 +37,7 @@
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/validateColumnType.h>
 
@@ -61,6 +62,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
@@ -1726,6 +1728,16 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             tmp_column->reserve(1);
             type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false);
+        }
+        case TypeIndex::LowCardinality:
+        {
+            /// The dictionary holds the bytes of a `FixedString(N, 'representation')`, which the `CAST` of the literal parses as a text.
+            /// So read the value through the full column, to emit the text, like for a plain `FixedString`.
+            const auto & dictionary_type = assert_cast<const DataTypeLowCardinality &>(*data_type).getDictionaryType();
+            if (!hasFixedStringWithTextRepresentation(*dictionary_type))
+                return (*column)[row];
+            return getFieldFromColumnForASTLiteralImpl(
+                column->convertToFullColumnIfLowCardinality(), row, dictionary_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers);
         }
         case TypeIndex::FixedString:
         {

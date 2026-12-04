@@ -6376,7 +6376,6 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
     {
         if (const auto * to_fixed_string = typeid_cast<const DataTypeFixedString *>(to))
             return from_fixed_string->getN() == to_fixed_string->getN();
-        return false;
     }
 
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from))

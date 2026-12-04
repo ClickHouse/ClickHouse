@@ -451,3 +451,29 @@ SELECT CAST('AKb' AS FixedString(2, 'Base58')) IN (CAST('7a7a' AS FixedString(2,
 SELECT CAST('AKb' AS FixedString(2, 'Base58')) IN (SELECT CAST('7a7a' AS FixedString(2, 'Hex'))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT [CAST('AKb' AS FixedString(2, 'Base58'))] IN ([CAST('7a7a' AS FixedString(2, 'Hex'))]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT CAST('7a7a' AS FixedString(2, 'Hex')) IN (CAST('7a7a' AS FixedString(2, 'Hex')), toFixedString('zz', 2));
+
+SELECT '-- A LowCardinality constant sent to a shard keeps its value';
+DROP TABLE IF EXISTS t_fs_remote_lc;
+CREATE TABLE t_fs_remote_lc (id FixedString(2, 'Base58'), label String) ENGINE = Memory;
+INSERT INTO t_fs_remote_lc VALUES ('AKb', 'target'), ('zz', 'other');
+SELECT id, label FROM t_fs_remote_lc WHERE id = CAST('AKb' AS LowCardinality(FixedString(2, 'Base58')));
+SELECT id, label FROM remote('127.0.0.2', currentDatabase(), t_fs_remote_lc) WHERE id = CAST('AKb' AS LowCardinality(FixedString(2, 'Base58')));
+DROP TABLE t_fs_remote_lc;
+
+SELECT '-- IN a subquery that returns one tuple of several elements';
+WITH CAST('abcd' AS FixedString(2, 'Hex')) AS x SELECT (x, 1) = ('ABCD', 1), (x, 1) IN (('ABCD', 1)), (x, 1) IN (SELECT ('ABCD', 1)), (x, 1) IN (SELECT 'ABCD', 1);
+
+SELECT '-- IN a Set table with a composite key that holds a String';
+DROP TABLE IF EXISTS t_fs_set_composite;
+CREATE TABLE t_fs_set_composite (id Array(Tuple(String, FixedString(2, 'Hex')))) ENGINE = Set;
+INSERT INTO t_fs_set_composite VALUES ([('ABCD', '6364')]);
+WITH [(CAST('abcd' AS FixedString(2, 'Hex')), '6364')] AS x SELECT x IN t_fs_set_composite; -- { serverError UNSUPPORTED_METHOD }
+DROP TABLE t_fs_set_composite;
+
+SELECT '-- ALTER a FixedString key to LowCardinality(FixedString)';
+DROP TABLE IF EXISTS t_fs_alter_lc;
+CREATE TABLE t_fs_alter_lc (id FixedString(2)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_fs_alter_lc VALUES ('ab');
+ALTER TABLE t_fs_alter_lc MODIFY COLUMN id LowCardinality(FixedString(2));
+SELECT id, toTypeName(id) FROM t_fs_alter_lc;
+DROP TABLE t_fs_alter_lc;
