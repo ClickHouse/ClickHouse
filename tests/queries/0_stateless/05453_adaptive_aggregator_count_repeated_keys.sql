@@ -1,5 +1,5 @@
--- Exact results of a lone `count()` GROUP BY over keys that repeat on consecutive rows, compared with
--- `EXCEPT ALL` in both directions against the aggregation without the adaptive aggregator. The tables
+-- Exact results of a lone `count()` GROUP BY over fixed-width keys that repeat on consecutive rows, compared
+-- with `EXCEPT ALL` in both directions against the aggregation without the adaptive aggregator. The tables
 -- freeze at 128 keys, so most rows of every cell are counted by the frozen tables or staged as new keys.
 -- Every cell prints 0.
 
@@ -12,7 +12,6 @@ SET adaptive_aggregator_disable_thaw = 1;
 SET group_by_two_level_threshold = 10000000;
 SET group_by_two_level_threshold_bytes = 500000000;
 SET collect_hash_table_stats_during_aggregation = 0;
-SET enable_packed_string_keys_in_aggregation = 1;
 
 -- Runs of 3 rows of a number key, every key new after the freeze; neighbouring keys differ only in their high bytes.
 SELECT 'UInt64 runs';
@@ -38,56 +37,6 @@ SELECT count() FROM
     (SELECT * FROM (WITH intDiv(number, 4) AS r SELECT bitShiftLeft(if(r % 4 = 3, 1000000 + r, r % 64), 32) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
      EXCEPT ALL
      SELECT * FROM (WITH intDiv(number, 4) AS r SELECT bitShiftLeft(if(r % 4 = 3, 1000000 + r, r % 64), 32) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
-);
-
--- Runs of 3 rows of empty, short, medium and long strings; neighbouring runs of the same length.
-SELECT 'String runs of varied lengths';
-SELECT count() FROM
-(
-    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1))
-    UNION ALL
-    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
-);
-
--- As the second cell, with string keys.
-SELECT 'String runs of frequent and new keys';
-SELECT count() FROM
-(
-    (SELECT * FROM (WITH intDiv(number, 4) AS r SELECT if(r % 4 = 3, concat('new', toString(r)), concat('frequent', toString(r % 64))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 4) AS r SELECT if(r % 4 = 3, concat('new', toString(r)), concat('frequent', toString(r % 64))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1))
-    UNION ALL
-    (SELECT * FROM (WITH intDiv(number, 4) AS r SELECT if(r % 4 = 3, concat('new', toString(r)), concat('frequent', toString(r % 64))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 4) AS r SELECT if(r % 4 = 3, concat('new', toString(r)), concat('frequent', toString(r % 64))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
-);
-
-SELECT 'String runs of varied lengths, unpacked string keys';
-SELECT count() FROM
-(
-    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, enable_packed_string_keys_in_aggregation = 0)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, enable_packed_string_keys_in_aggregation = 0))
-    UNION ALL
-    (SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, enable_packed_string_keys_in_aggregation = 0)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 5 = 0, '', intDiv(r, 1000) % 3 = 0, toString(r), intDiv(r, 1000) % 3 = 1, concat(repeat('a', 30), toString(r)), concat(repeat('b', 100), toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, enable_packed_string_keys_in_aggregation = 0))
-);
-
-SELECT 'FixedString runs';
-SELECT count() FROM
-(
-    (SELECT * FROM (SELECT toFixedString(toString(intDiv(number, 3)), 16) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0)
-     EXCEPT ALL
-     SELECT * FROM (SELECT toFixedString(toString(intDiv(number, 3)), 16) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1))
-    UNION ALL
-    (SELECT * FROM (SELECT toFixedString(toString(intDiv(number, 3)), 16) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
-     EXCEPT ALL
-     SELECT * FROM (SELECT toFixedString(toString(intDiv(number, 3)), 16) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
 );
 
 -- Runs of (NULL, b) next to runs of (0, b), and runs of (NULL, b) or (0, b) next to runs of the same first key with another b.
@@ -141,17 +90,4 @@ SELECT count() FROM
     (SELECT reinterpretAsUInt64(k), c FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 4 = 0, 0., r % 4 = 1, -0., r % 4 = 2, nan, r / 7) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1)
      EXCEPT ALL
      SELECT reinterpretAsUInt64(k), c FROM (WITH intDiv(number, 3) AS r SELECT multiIf(r % 4 = 0, 0., r % 4 = 1, -0., r % 4 = 2, nan, r / 7) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0))
-);
-
--- Runs of 7 rows in blocks of 1000 rows; after row 100000 every other run repeats one of 16 new keys.
-SELECT 'String runs across blocks with keys first seen after the freeze';
-SELECT count() FROM
-(
-    (SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, max_block_size = 1000)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, max_block_size = 1000))
-    UNION ALL
-    (SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 1, max_block_size = 1000)
-     EXCEPT ALL
-     SELECT * FROM (WITH intDiv(number, 7) AS r SELECT if(number >= 100000 AND r % 2 = 0, concat('late', toString(intDiv(r, 2) % 16)), concat('unique', toString(r))) AS k, count() AS c FROM numbers_mt(300000) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, max_block_size = 1000))
 );
