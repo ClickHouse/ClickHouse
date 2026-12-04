@@ -402,10 +402,24 @@ std::vector<ASTPtr *> getTableFunctionStructureArguments(ASTFunction & table_fun
                                                                : std::vector<ASTPtr *>{};
     if (equalsCaseInsensitiveString(table_function.name, "redis"))
         return {argument_at(2)};
+    /// As in `TableFunctionYTsaurus::parseArguments`, the first `SETTINGS` clause does not take a positional slot.
     if (equalsCaseInsensitiveString(table_function.name, "ytsaurus"))
-        return arguments.size() == 2 ? std::vector{argument_at(1)}
-            : arguments.size() == 4  ? std::vector{argument_at(3)}
-                                     : std::vector<ASTPtr *>{};
+    {
+        std::vector<ASTPtr *> positional_arguments;
+        bool seen_settings = false;
+        for (auto & argument : arguments)
+        {
+            if (!seen_settings && argument->as<ASTSetQuery>())
+            {
+                seen_settings = true;
+                continue;
+            }
+            positional_arguments.push_back(&argument);
+        }
+        if (positional_arguments.size() == 2 || positional_arguments.size() == 4)
+            return {positional_arguments.back()};
+        return {};
+    }
     if (equalsCaseInsensitiveString(table_function.name, "hive"))
         return {argument_at(3)};
 
