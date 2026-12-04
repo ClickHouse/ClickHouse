@@ -141,7 +141,15 @@ namespace
     {
         auto bucket_path = getProcessedBucketPath(zk_path, path, buckets_num, bucketing_mode, partitioning_mode, parser);
         if (hasPartitioningMode(partitioning_mode))
-            return std::filesystem::path(std::move(bucket_path)) / getPartitionKey(path, partitioning_mode, parser);
+        {
+            /// A file may have no partition key (a REGEX miss, or a HIVE file outside the partitioned
+            /// directories): it has no partition child node, only its bucket pointer. Appending the
+            /// empty key would yield a trailing-slash path that ZK reads as a phantom node.
+            const String partition_key = getPartitionKey(path, partitioning_mode, parser);
+            if (partition_key.empty())
+                return bucket_path;
+            return std::filesystem::path(std::move(bucket_path)) / partition_key;
+        }
         return bucket_path;
     }
 
