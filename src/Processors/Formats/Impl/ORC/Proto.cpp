@@ -902,27 +902,38 @@ std::string StripeFooter::serialize() const
     return out;
 }
 
-void Metadata::parse(std::string_view data, size_t max_stripes, size_t max_columns)
+void StripeStatistics::parse(std::string_view data, size_t max_columns)
 {
     parseMessage(data, [&](WireReader & r, UInt32 field, WireType type)
     {
         if (field != 1)
             return false;
-        std::string_view stripe_data = readBytesField(r, type);
-        checkCount(stripe_stats.size(), max_stripes, "stripe statistics");
-        StripeStatistics stats;
-        parseMessage(stripe_data, [&](WireReader & rr, UInt32 f, WireType t)
-        {
-            if (f != 1)
-                return false;
-            std::string_view column_data = readBytesField(rr, t);
-            checkCount(stats.col_stats.size(), max_columns, "column statistics");
-            stats.col_stats.emplace_back().parse(column_data);
-            return true;
-        });
-        stripe_stats.push_back(std::move(stats));
+        std::string_view column_data = readBytesField(r, type);
+        checkCount(col_stats.size(), max_columns, "column statistics");
+        col_stats.emplace_back().parse(column_data);
         return true;
     });
+}
+
+VectorWithMemoryTracking<std::pair<size_t, size_t>> Metadata::findStripeStatistics(std::string_view data, size_t max_stripes)
+{
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> result;
+    parseMessage(data, [&](WireReader & r, UInt32 field, WireType type)
+    {
+        if (field != 1)
+            return false;
+        std::string_view stripe_data = readBytesField(r, type);
+        checkCount(result.size(), max_stripes, "stripe statistics");
+        result.emplace_back(stripe_data.data() - data.data(), stripe_data.size());
+        return true;
+    });
+    return result;
+}
+
+void Metadata::parse(std::string_view data, size_t max_stripes, size_t max_columns)
+{
+    for (const auto & [offset, size] : findStripeStatistics(data, max_stripes))
+        stripe_stats.emplace_back().parse(data.substr(offset, size), max_columns);
 }
 
 std::string Metadata::serialize() const

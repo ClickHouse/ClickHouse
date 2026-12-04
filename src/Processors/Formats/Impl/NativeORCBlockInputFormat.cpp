@@ -1250,7 +1250,8 @@ static void getFileReader(
     const FormatSettings & format_settings,
     bool use_prefetch,
     size_t min_bytes_for_seek,
-    std::atomic<int> & is_stopped)
+    std::atomic<int> & is_stopped,
+    bool read_stripe_statistics = false)
 {
     if (is_stopped)
         return;
@@ -1260,6 +1261,7 @@ static void getFileReader(
     ORC::ReaderOptions options;
     options.hole_size_limit = min_bytes_for_seek;
     options.range_size_limit = std::max<UInt64>(default_range_size_limit, min_bytes_for_seek);
+    options.read_stripe_statistics = read_stripe_statistics;
 
     auto input_stream = asORCInputStream(in, format_settings, use_prefetch, is_stopped);
     file_reader = createORCReader(std::move(input_stream), options);
@@ -1795,7 +1797,10 @@ getORCTopLevelReadNames(const ORC::Type & file_schema, const ColumnMapper & colu
 
 void NativeORCBlockInputFormat::prepareFileReader()
 {
-    getFileReader(*in, file_reader, format_settings, use_prefetch, min_bytes_for_seek, is_stopped);
+    /// The filter pushdown uses the statistics of the stripes.
+    const bool read_stripe_statistics
+        = format_settings.orc.filter_push_down && format_filter_info && format_filter_info->filter_actions_dag;
+    getFileReader(*in, file_reader, format_settings, use_prefetch, min_bytes_for_seek, is_stopped, read_stripe_statistics);
     if (is_stopped)
         return;
 

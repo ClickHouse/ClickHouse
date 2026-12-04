@@ -15,3 +15,6 @@ orc_check footer_statistics "$DATA/malformed_footer_too_many_statistics.orc" 'a 
     'Too many column statistics in ORC footer: 13, the file has 3 columns'
 orc_check stripe_statistics "$DATA/malformed_metadata_too_many_stripes.orc" 'a UInt64, b String' "SELECT count(), sum(length(b)) FROM SOURCE" \
     'Too many stripe statistics in ORC metadata, at most 1 expected'
+# The statistics of the stripes are read only for the filter pushdown.
+orc_check stripe_statistics_filter "$DATA/malformed_metadata_too_many_stripes.orc" 'a UInt64, b String' "SELECT count(), sum(length(b)) FROM SOURCE WHERE a > 0" \
+    'Too many stripe statistics in ORC metadata, at most 1 expected'
