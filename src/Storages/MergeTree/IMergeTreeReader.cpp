@@ -631,6 +631,11 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     bool is_missing = false;
     if (subcolumn_name.empty())
     {
+        /// A column of the part that is not a collected `Nested` column is stored under its name, so the lookup
+        /// in the stored columns is not needed. This is the common case, see `tryGetColumnOfPartForTable`.
+        if (auto column_in_part = part_columns.tryGetPhysical(name_in_part); column_in_part && !isNested(column_in_part->type))
+            return column_in_part;
+
         is_missing = !stored_columns.hasPhysical(name_in_part);
     }
     else if (!stored_columns.hasPhysical(name_in_part))

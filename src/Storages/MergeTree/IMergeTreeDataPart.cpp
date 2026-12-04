@@ -1008,6 +1008,12 @@ std::optional<NameAndTypePair> IMergeTreeDataPart::tryGetColumn(const String & c
 std::optional<NameAndTypePair> tryGetColumnOfPartForTable(
     const ColumnsDescription & part_columns, const String & column_name, const ColumnsDescription & table_columns)
 {
+    /// A name without a dot is not a subcolumn, neither in the table nor in the part, so it can only be answered by
+    /// the column that the part stores under that name. This is the common case, and it costs one lookup instead
+    /// of two (the lookups are noticeable for tables with thousands of columns).
+    if (column_name.find('.') == String::npos)
+        return part_columns.tryGetPhysical(column_name);
+
     if (table_columns.hasPhysical(column_name))
         return part_columns.tryGetPhysical(column_name);
 
