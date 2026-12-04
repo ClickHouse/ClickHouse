@@ -1,8 +1,10 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Storages/StorageDistributed.h>
 
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
+#include <Access/User.h>
 
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -810,13 +812,40 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
+    /// the session's user, or of the server.
+    const auto session_default_database = [&](const Cluster::Address & replica)
+    {
+        const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
+        if (auto user = local_context->getAccessControl().tryRead<User>(user_name); user && !user->default_database.empty())
+            return user->default_database;
+        return local_context->getGlobalContext()->getCurrentDatabase();
+    };
+
+    const auto & shards_info = cluster->getShardsInfo();
+    const auto & shards_addresses = cluster->getShardsAddresses();
     NameOrderedSet remote_database_names;
-    if (cluster->getLocalShardCount() > 0)
-        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
-    for (const auto & replicas : cluster->getShardsAddresses())
+    for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
+    {
+        const Cluster::Addresses no_replicas;
+        const auto & replicas = shard_index < shards_addresses.size() ? shards_addresses[shard_index] : no_replicas;
+        const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas();
+        const bool use_local_plan = shards_info[shard_index].isLocal() && local_context->getSettingsRef()[Setting::prefer_localhost_replica]
+            && !parallel_replicas_enabled;
+        if (use_local_plan)
+            remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
         for (const auto & replica : replicas)
-            if (replica.is_this_server && !replica.default_database.empty())
-                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
+        {
+            if (!replica.is_this_server || (replica.is_local && use_local_plan))
+                continue;
+            if (!remote_database.empty())
+                remote_database_names.insert(remote_database);
+            else if (!replica.default_database.empty())
+                remote_database_names.insert(replica.default_database);
+            else
+                remote_database_names.insert(session_default_database(replica));
+        }
+    }
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
