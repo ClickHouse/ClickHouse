@@ -112,6 +112,19 @@ inline void ALWAYS_INLINE keyHolderDiscardKey(DB::ArenaKeyHolder &)
 {
 }
 
+/// A copy of a key holder after `keyHolderPersistKey`, with the same `keyHolderGetKey` and `keyHolderDiscardKey`.
+template <typename KeyHolder>
+inline KeyHolder ALWAYS_INLINE keyHolderCopyPersisted(const KeyHolder & holder)
+{
+    return holder;
+}
+
+/// `ArenaKeyHolder` cannot be copied. Its persisted key is in the arena, and discarding it does nothing.
+inline std::string_view ALWAYS_INLINE keyHolderCopyPersisted(const DB::ArenaKeyHolder & holder)
+{
+    return holder.key;
+}
+
 namespace DB
 {
 
