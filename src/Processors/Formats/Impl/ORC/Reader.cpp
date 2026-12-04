@@ -148,24 +148,17 @@ const Proto::Metadata & Reader::getMetadata()
 
 PODArray<char> Reader::decompress(std::string_view data, const std::string & name) const
 {
+    InputByteStream in(data, postscript.compression, postscript.compression_block_size, name);
     PODArray<char> result;
-    auto append = [&](const char * begin, const char * end)
+    /// Allocated once: while a buffer grows, both its old and its new memory count against the limits.
+    result.reserve_exact(in.getDecompressedSizeBound(MAX_METADATA_STREAM_SIZE));
+    while (in.nextChunk())
     {
-        if (static_cast<size_t>(end - begin) > MAX_METADATA_STREAM_SIZE - result.size())
+        if (static_cast<size_t>(in.end - in.pos) > MAX_METADATA_STREAM_SIZE - result.size())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "The {} of ORC file {} is larger than {} bytes", name, stream->getName(), MAX_METADATA_STREAM_SIZE);
-        result.insert(begin, end);
-    };
-
-    if (postscript.compression == CompressionKind::NONE)
-    {
-        append(data.data(), data.data() + data.size());
-        return result;
+        result.insert(in.pos, in.end);
     }
-
-    InputByteStream in(data, postscript.compression, postscript.compression_block_size, name);
-    while (in.nextChunk())
-        append(in.pos, in.end);
     return result;
 }
 
