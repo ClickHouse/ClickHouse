@@ -36,3 +36,24 @@ t_kql_start_end_of | project id, endofweek(d_n), endofmonth(d_n), startofyear(d_
 SET dialect = 'clickhouse';
 
 DROP TABLE t_kql_start_end_of;
+
+-- a period starting in a midnight DST gap
+CREATE TABLE t_kql_start_end_of_dst
+(
+    sao DateTime64(7, 'America/Sao_Paulo'),
+    cairo DateTime64(7, 'Africa/Cairo'),
+    kathmandu DateTime64(7, 'Asia/Kathmandu')
+) ENGINE = Memory;
+
+INSERT INTO t_kql_start_end_of_dst VALUES ('2018-11-05 12:00:00', '2014-08-15 12:00:00', '1986-07-15 12:00:00');
+
+SET dialect = 'kusto';
+
+t_kql_start_end_of_dst | project endofweek(sao), endofmonth(cairo), endofyear(kathmandu);
+
+-- nested calls do not grow the query exponentially
+print startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(startofmonth(datetime(2024-01-13)))))))))))));
+
+SET dialect = 'clickhouse';
+
+DROP TABLE t_kql_start_end_of_dst;
