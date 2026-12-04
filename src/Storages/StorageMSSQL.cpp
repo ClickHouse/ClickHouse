@@ -220,6 +220,39 @@ bool hasStableOffsetAround(const DateLUTImpl & time_zone, const DateTimeLiteral 
     return time_zone.timezoneOffset(time - window) == offset && time_zone.timezoneOffset(time + window) == offset;
 }
 
+/// A constant compared with a column of a type of date and time. `max_fraction_digits` is the scale of the SQL Server type.
+template <typename IsExact>
+std::optional<Field> convertDateTimeLiteralForPushDown(
+    const String & function, bool negated, bool is_ordering, const DataTypePtr & type, const Field & literal,
+    UInt32 scale, size_t max_fraction_digits, IsExact && is_exact, bool & has_inexact_condition)
+{
+    /// A constant that was computed by ClickHouse is the text of a local time of the session.
+    /// It is the local time of the column only if the column has no time zone of its own.
+    if (!WhichDataType(type).isDateTime64() || assert_cast<const DataTypeDateTime64 &>(*type).getScale() != scale || hasExplicitTimeZone(type))
+        return {};
+
+    DateTimeLiteral value;
+    if (literal.getType() != Field::Types::String || !value.parse(literal.safeGet<String>()))
+        return {};
+
+    if (value.fraction.size() > max_fraction_digits || !is_exact(value))
+        return {};
+
+    if (hasStableOffsetAround(DateLUT::instance(), value))
+        return Field(value.format());
+
+    /// Two points in time are in the order of their local times if these are more than two days apart.
+    if (!is_ordering)
+        return {};
+
+    const bool is_upper_bound = (function == "less" || function == "lessOrEquals") != negated;
+    if (!value.addDays(is_upper_bound ? TIME_ZONE_OFFSET_MARGIN_DAYS : -TIME_ZONE_OFFSET_MARGIN_DAYS) || !is_exact(value))
+        return {};
+
+    has_inexact_condition = true;
+    return Field(value.format());
+}
+
 /** Decides whether a comparison of a column with a constant gives the same result in SQL Server and in ClickHouse,
   * so that it can be sent to SQL Server, and returns the constant in the form to send.
   *
@@ -250,56 +283,30 @@ std::optional<Field> convertLiteralForPushDown(
     const bool is_integer_literal = literal.getType() == Field::Types::UInt64 || literal.getType() == Field::Types::Int64;
     const bool is_ordering = function == "less" || function == "greater" || function == "lessOrEquals" || function == "greaterOrEquals";
 
-    auto as_is = [&]() -> std::optional<Field> { return literal; };
+    auto as_is = [&] { return std::optional<Field>(literal); };
 
     /// A column that is not as wide as the SQL Server type holds values that were changed by the conversion.
-    auto check_integer = [&](bool type_is_wide_enough) -> std::optional<Field>
+    auto check_integer = [&](bool type_is_wide_enough)
     {
-        if (type_is_wide_enough && is_integer_literal)
-            return as_is();
-        return {};
+        return type_is_wide_enough && is_integer_literal ? as_is() : std::nullopt;
     };
 
-    auto check_decimal = [&](UInt32 precision, UInt32 scale) -> std::optional<Field>
+    auto check_decimal = [&](UInt32 precision, UInt32 scale)
     {
-        if (!isDecimal(type) || getDecimalScale(*type) != scale || getDecimalPrecision(*type) < precision)
-            return {};
+        const bool type_matches = isDecimal(type) && getDecimalScale(*type) == scale && getDecimalPrecision(*type) >= precision;
 
         /// A decimal constant is written with all its digits, and SQL Server compares decimals exactly.
-        if (is_integer_literal || literal.getType() == Field::Types::Decimal32 || literal.getType() == Field::Types::Decimal64
-            || literal.getType() == Field::Types::Decimal128)
-            return as_is();
-        return {};
+        const bool literal_is_exact = is_integer_literal || literal.getType() == Field::Types::Decimal32
+            || literal.getType() == Field::Types::Decimal64 || literal.getType() == Field::Types::Decimal128;
+
+        return type_matches && literal_is_exact ? as_is() : std::nullopt;
     };
 
     /// The types of date and time. `max_fraction_digits` is the scale of the SQL Server type.
-    auto check_date_time = [&](UInt32 scale, size_t max_fraction_digits, auto && is_exact) -> std::optional<Field>
+    auto check_date_time = [&](UInt32 scale, size_t max_fraction_digits, auto && is_exact)
     {
-        /// A constant that was computed by ClickHouse is the text of a local time of the session.
-        /// It is the local time of the column only if the column has no time zone of its own.
-        if (!which.isDateTime64() || assert_cast<const DataTypeDateTime64 &>(*type).getScale() != scale || hasExplicitTimeZone(type))
-            return {};
-
-        DateTimeLiteral value;
-        if (literal.getType() != Field::Types::String || !value.parse(literal.safeGet<String>()))
-            return {};
-
-        if (value.fraction.size() > max_fraction_digits || !is_exact(value))
-            return {};
-
-        if (hasStableOffsetAround(DateLUT::instance(), value))
-            return Field(value.format());
-
-        /// Two points in time are in the order of their local times if these are more than two days apart.
-        if (!is_ordering)
-            return {};
-
-        const bool is_upper_bound = (function == "less" || function == "lessOrEquals") != negated;
-        if (!value.addDays(is_upper_bound ? TIME_ZONE_OFFSET_MARGIN_DAYS : -TIME_ZONE_OFFSET_MARGIN_DAYS) || !is_exact(value))
-            return {};
-
-        has_inexact_condition = true;
-        return Field(value.format());
+        return convertDateTimeLiteralForPushDown(
+            function, negated, is_ordering, type, literal, scale, max_fraction_digits, is_exact, has_inexact_condition);
     };
 
     switch (remote_type.id)
@@ -544,21 +551,20 @@ public:
             bool has_inexact_condition = false;
 
             auto literal_converter = [&](const String & function, bool negated, const NameAndTypePair & column, const Field & literal)
-                -> std::optional<Field>
             {
+                std::optional<Field> result;
                 const auto * remote_column = remote_columns.tryGet(column.name);
-                if (!remote_column)
-                    return {};
 
                 /// A `NULL` is read into a column that is not `Nullable` as the default value of its type,
                 /// which a condition may match, while no comparison of SQL Server matches a `NULL`.
-                if (remote_column->isNullable() && !removeLowCardinality(column.type)->isNullable())
-                    return {};
+                if (!remote_column || (remote_column->isNullable() && !removeLowCardinality(column.type)->isNullable()))
+                    return result;
 
                 if (function == "isNull" || function == "isNotNull")
-                    return literal;
-
-                return convertLiteralForPushDown(function, negated, column.type, remote_column->type, literal, has_inexact_condition);
+                    result = literal;
+                else
+                    result = convertLiteralForPushDown(function, negated, column.type, remote_column->type, literal, has_inexact_condition);
+                return result;
             };
 
             /// `LIKE` has other wildcards and follows the collation in SQL Server.
