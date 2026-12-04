@@ -3,6 +3,8 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/geometryConverters.h>
 #include <Columns/ColumnString.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/SVG.h>
 
 #include <string>
 #include <memory>
@@ -60,19 +62,22 @@ public:
         if (has_style)
             style = arguments[1].column;
 
-        callOnGeometryDataType<CartesianPoint>(arguments[0].type, [&] (const auto & type)
+        callOnGeometryDataType(arguments[0].type, [&] (const auto & type)
         {
             using TypeConverter = std::decay_t<decltype(type)>;
             using Converter = typename TypeConverter::Type;
 
             auto figures = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
 
+            String serialized;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                std::stringstream str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                boost::geometry::correct(figures[i]);
-                str << boost::geometry::svg(figures[i], has_style ? std::string{style->getDataAt(i)} : "");
-                std::string serialized = str.str();
+                /// Rings are closed and oriented before they are drawn; points and lines are drawn as they are.
+                if constexpr (requires { Geo::correct<Geo::Cartesian>(figures[i]); })
+                    Geo::correct<Geo::Cartesian>(figures[i]);
+
+                serialized.clear();
+                Geo::writeSVG(figures[i], has_style ? style->getDataAt(i) : std::string_view{}, serialized);
                 res_column->insertData(serialized.data(), serialized.size());
             }
         }
