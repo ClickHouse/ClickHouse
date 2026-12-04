@@ -118,8 +118,9 @@ public:
 
         /// The negative store is by magnitude: level 0 is its highest key, so go in reverse
         DDSketchDenseStore::KeyAtRankCursor negative_cursor(negative_store);
-        for (size_t i = num_negative; i-- > 0;)
+        for (size_t j = num_negative; j > 0; --j)
         {
+            const size_t i = j - 1;
             const Float64 rank = levels[indices[i]] * max_rank;
             const int key = negative_cursor.next(negative_store.count - rank - 1, false);
             result[indices[i]] = toResult<T>(-mapping.value(key));

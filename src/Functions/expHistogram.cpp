@@ -256,7 +256,7 @@ private:
     {
         const auto & data = assert_cast<const ColumnUInt64 &>(counts.getData()).getData();
         const auto & offsets = counts.getOffsets();
-        const size_t row_begin = offsets[row - 1];
+        const size_t row_begin = offsets[static_cast<ssize_t>(row) - 1];
         /// Trim the empty buckets at the ends: their indexes are not checked
         size_t begin = row_begin;
         size_t end = offsets[row];
