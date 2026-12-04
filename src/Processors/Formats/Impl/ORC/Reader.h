@@ -38,8 +38,7 @@ struct ReaderOptions
     UInt64 hole_size_limit = 8192;
     /// ... and the combined range is at most this size.
     UInt64 range_size_limit = 32 * 1024 * 1024;
-    /// Read the statistics of the stripes together with the footer, because they will be used. Otherwise they are
-    /// read when they are used first.
+    /// Read the statistics of the stripes together with the footer. Otherwise they are read on first use.
     bool read_stripe_statistics = false;
 };
 
@@ -91,8 +90,7 @@ public:
     [[nodiscard]] const VectorWithMemoryTracking<Proto::ColumnStatistics> & getStatistics() const { return footer.statistics; }
     /// The statistics of the stripes, read on the first call. Can be empty. Not thread-safe.
     const Proto::Metadata & getMetadata();
-    /// The statistics of the columns of the stripe, empty if the file does not have them for every stripe. Only the
-    /// statistics of this stripe are parsed. Not thread-safe.
+    /// The statistics of the columns of the stripe, empty if the file does not have them for every stripe. Not thread-safe.
     [[nodiscard]] VectorWithMemoryTracking<Proto::ColumnStatistics> getStripeStatistics(size_t stripe_index);
 
     /// Reads the stripe footer. Not thread-safe.
@@ -121,7 +119,6 @@ public:
 
 private:
     void readTail();
-    /// Reads and decompresses the metadata section and finds the statistics of the stripes in it, on the first call.
     void loadMetadata();
 
     struct CachedRange
@@ -142,10 +139,7 @@ private:
     UInt64 postscript_length = 0;
     Proto::Footer footer;
     VectorWithMemoryTracking<UInt64> stripe_first_rows;
-    /// The metadata section has the statistics of every column of every stripe, so it can be much larger than
-    /// the footer. As in the reference implementation, it is read only when the statistics are used, and the
-    /// statistics of a stripe are parsed only when it is read. The data is kept here: compressed, if it was read
-    /// together with the footer, and decompressed after `loadMetadata`, until `getMetadata` parses it.
+    /// The metadata section, if read: compressed until `loadMetadata`, then decompressed until `getMetadata` parses it.
     std::string metadata_data;
     /// The offset and the size of the statistics of each stripe in the decompressed `metadata_data`.
     std::optional<VectorWithMemoryTracking<std::pair<size_t, size_t>>> stripe_statistics_ranges;

@@ -87,7 +87,6 @@ void Reader::readTail()
             "Invalid footer length {} and metadata length {} in ORC file {} of size {}",
             postscript.footer_length, postscript.metadata_length, stream->getName(), file_size);
 
-    /// The metadata section is read here only if the statistics of the stripes will be used, see `loadMetadata`.
     const UInt64 read_length = options.read_stripe_statistics ? tail_length : tail_length - postscript.metadata_length;
     if (read_length > tail_size)
     {
@@ -158,7 +157,6 @@ const Proto::Metadata & Reader::getMetadata()
     Proto::Metadata result;
     result.parse(metadata_data, footer.stripes.size(), footer.types.size());
     metadata.emplace(std::move(result));
-    /// The parsed statistics replace the raw bytes.
     std::string().swap(metadata_data);
     stripe_statistics_ranges.reset();
     return *metadata;

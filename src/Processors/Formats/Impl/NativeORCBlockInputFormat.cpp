@@ -1797,7 +1797,6 @@ getORCTopLevelReadNames(const ORC::Type & file_schema, const ColumnMapper & colu
 
 void NativeORCBlockInputFormat::prepareFileReader()
 {
-    /// The filter pushdown uses the statistics of the stripes.
     const bool read_stripe_statistics
         = format_settings.orc.filter_push_down && format_filter_info && format_filter_info->filter_actions_dag;
     getFileReader(*in, file_reader, format_settings, use_prefetch, min_bytes_for_seek, is_stopped, read_stripe_statistics);
