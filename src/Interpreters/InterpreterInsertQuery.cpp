@@ -1390,6 +1390,9 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
+    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
+        return {};
+
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
@@ -1413,9 +1416,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage);
     if (!src_storage_cluster)
-        return {};
-
-    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
     /// Do not enable parallel distributed INSERT SELECT in case when query probably comes from another server
