@@ -1058,7 +1058,7 @@ void registerStorageOracle(StorageFactory & factory)
     factory.registerStorage("Oracle", [](const StorageFactory::Arguments & args)
     {
         /// The setting is for creating a table: a table that exists is attached without it.
-        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::enable_oracle])
+        if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_oracle])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The `Oracle` table engine is experimental. Set the setting `enable_oracle` to enable it");
 
