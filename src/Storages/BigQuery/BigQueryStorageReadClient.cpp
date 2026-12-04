@@ -323,11 +323,15 @@ BigQueryReadSession BigQueryStorageReadClient::createReadSession(
             "but is slow, disable the setting `bigquery_use_storage_read_api`",
             configuration.project, configuration.dataset, configuration.table, parent_project, status.error_message());
 
+    /// The row restriction is a part of the message: BigQuery refuses a session for a reason that depends on it,
+    /// for example for a table that requires a partition filter when the condition on the partitioning column
+    /// is not among the ones that are sent.
     if (!status.ok())
         throw Exception(
             errorCodeOfStatus(status.error_code()),
-            "Cannot create a BigQuery read session for the table `{}.{}.{}` in the project '{}': {}: {}",
+            "Cannot create a BigQuery read session for the table `{}.{}.{}` in the project '{}' ({}): {}: {}",
             configuration.project, configuration.dataset, configuration.table, parent_project,
+            row_restriction.empty() ? "no row restriction was sent" : fmt::format("the row restriction sent: {}", row_restriction),
             statusCodeName(status.error_code()), status.error_message());
 
     if (!response.has_arrow_schema())

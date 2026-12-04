@@ -1935,3 +1935,25 @@ def test_storage_read_api_errors():
     assert "INCORRECT_DATA" in error
     assert "was NUMERIC(38, 9), and is now read as the Arrow type" in error
     storage_mock.reset()
+
+    # A table that requires a partition filter is read only with a condition on that column that is sent to
+    # BigQuery. Its refusal says what was sent, so that a condition that is not sent is recognizable.
+    storage_mock.required_filter_column = "i"
+    assert (
+        node.query(
+            f"SELECT count() FROM {bq_storage('test_paging')} WHERE i >= 0",
+            settings=STORAGE_READ,
+        )
+        == "10\n"
+    )
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {bq_storage('test_paging')} WHERE toString(i) != ''",
+        settings=STORAGE_READ,
+    )
+    assert "partition elimination" in error and "no row restriction was sent" in error
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {bq_storage('test_paging')} WHERE toString(i) != '' AND s != 'x'",
+        settings=STORAGE_READ,
+    )
+    assert "partition elimination" in error and "the row restriction sent: (`s` != 'x')" in error
+    storage_mock.reset()

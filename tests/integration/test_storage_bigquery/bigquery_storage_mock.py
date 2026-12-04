@@ -157,6 +157,9 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             self.hold_streams = False
             self.held_streams = 0
             self.all_streams_held = threading.Event()
+            # The column that the row restriction has to have a condition on, as the partitioning column of a
+            # table with `require_partition_filter` has.
+            self.required_filter_column = None
 
     def add_table(self, name, schema, rows):
         with self.lock:
@@ -209,6 +212,17 @@ class BigQueryStorageMock(services.BigQueryReadServicer):
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
                 f"Table {request.read_session.table} is a view, which cannot be read directly",
+            )
+        with self.lock:
+            required_filter_column = self.required_filter_column
+        if (
+            required_filter_column
+            and f"`{required_filter_column}`" not in request.read_session.read_options.row_restriction
+        ):
+            context.abort(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"request failed: Query error: Cannot query over table '{table_name}' without a filter over "
+                f"column(s) '{required_filter_column}' that can be used for partition elimination",
             )
 
         fields = table["schema"]
