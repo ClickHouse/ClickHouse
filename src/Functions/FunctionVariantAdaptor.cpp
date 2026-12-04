@@ -47,19 +47,26 @@ static QueryStatusPtr tryGetProcessListElement()
 
 ExecutableFunctionVariantAdaptor::ExecutableFunctionVariantAdaptor(
     std::shared_ptr<const IFunctionOverloadResolver> function_overload_resolver_,
-    size_t variant_argument_index_)
+    size_t variant_argument_index_,
+    ColumnsWithTypeAndName build_arguments_)
     : function_overload_resolver(std::move(function_overload_resolver_))
     , variant_argument_index(variant_argument_index_)
+    , build_arguments(std::move(build_arguments_))
     , throw_on_type_mismatch(shouldThrowOnVariantTypeMismatch())
 {
 }
 
-/// Strip LowCardinality wrapper from nested function result if present.
-/// This is needed because the FunctionBaseVariantAdaptor constructor computes result types
-/// using nullptr columns (treated as non-const by getReturnType), while executeImpl uses
-/// actual ColumnConst (from scatter/filter of constant arguments). The difference in const-ness
-/// changes the LowCardinality heuristic in getReturnType, potentially wrapping the result
-/// in LowCardinality during execution but not during type computation.
+/// Both the base's constructor and executeImpl build the nested function from these, so they agree on its result type.
+static ColumnsWithTypeAndName argumentsForAlternative(
+    const ColumnsWithTypeAndName & arguments, size_t variant_argument_index, const DataTypePtr & alternative)
+{
+    ColumnsWithTypeAndName result = arguments;
+    result[variant_argument_index].type = alternative;
+    result[variant_argument_index].column = nullptr;
+    return result;
+}
+
+/// The base's constructor strips LowCardinality from each alternative's result type, so the nested result is stripped too.
 static void removeLowCardinalityFromResult(DataTypePtr & result_type, ColumnPtr & result_column)
 {
     if (typeid_cast<const DataTypeLowCardinality *>(result_type.get()))
@@ -90,10 +97,11 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
     const auto & variant_type = assert_cast<const DataTypeVariant &>(*arguments[variant_argument_index].type);
     const auto & variant_types = variant_type.getVariants();
 
-    /// Helper: build function base for the given arguments, respecting throw_on_type_mismatch.
+    /// Helper: build function base for the given alternative, respecting throw_on_type_mismatch.
     /// Returns nullptr if the type is incompatible and throwing is disabled; otherwise throws.
-    auto try_build = [&](const ColumnsWithTypeAndName & args) -> FunctionBasePtr
+    auto try_build = [&](const DataTypePtr & alternative) -> FunctionBasePtr
     {
+        const auto args = argumentsForAlternative(build_arguments, variant_argument_index, alternative);
         if (throw_on_type_mismatch)
             return function_overload_resolver->build(args);
 
@@ -172,7 +180,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
 
         /// Execute function on new arguments.
-        auto func_base = try_build(new_arguments);
+        auto func_base = try_build(variant_types[global_discr]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — return NULLs for all rows.
@@ -193,7 +201,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
 
         /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
         /// Nothing can appear when the function is executed on an empty type (e.g. arrayElement on Array(Nothing)).
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(variant_column.size());
@@ -261,7 +269,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         }
 
         /// Execute function on new arguments.
-        auto func_base = try_build(new_arguments);
+        auto func_base = try_build(variant_types[global_discr]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — return NULLs for all rows.
@@ -282,7 +290,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         removeLowCardinalityFromResult(nested_result_type, nested_result);
 
         /// If result is Nullable(Nothing) or Nothing, just return column filled with NULLs/defaults.
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             auto res = result_type->createColumn();
             res->insertManyDefaults(variant_column.size());
@@ -413,7 +421,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
 
         checkQueryTimeLimit(process_list_element, function_name);
 
-        auto func_base = try_build(variants_arguments[i]);
+        auto func_base = try_build(variant_types[i]);
         if (!func_base)
         {
             /// Type is incompatible and throw_on_type_mismatch is false — treat as NULL result.
@@ -435,7 +443,7 @@ ColumnPtr ExecutableFunctionVariantAdaptor::executeImpl(
         variants_result_types[i] = nested_result_type;
 
         /// Set nullptr in case of only NULL or Nothing values, we will insert NULL for rows of this selector.
-        if (nested_result_type->onlyNull() || isNothing(nested_result_type))
+        if (isNothingOrNullableNothing(nested_result_type))
         {
             variants_results[i] = nullptr;
         }
@@ -645,6 +653,9 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
 
     const auto & variant_alternatives = variant_type->getVariants();
 
+    build_arguments = std::move(arguments_with_type_);
+    build_arguments[variant_argument_index].column = nullptr;
+
     /// For each alternative in the Variant, build the function and get the actual result type.
     DataTypes result_types;
     result_types.reserve(variant_alternatives.size());
@@ -656,12 +667,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
     {
         checkQueryTimeLimit(process_list_element, function_name);
 
-        /// Create arguments with this alternative instead of the Variant.
-        /// Preserve original columns (especially ColumnConst) for non-Variant arguments.
-        ColumnsWithTypeAndName alt_columns_with_type = arguments_with_type_;
-        alt_columns_with_type[variant_argument_index].type = alternative;
-        /// Important: don't pass the original ColumnVariant with a non-Variant type
-        alt_columns_with_type[variant_argument_index].column = nullptr;
+        const auto alt_columns_with_type = argumentsForAlternative(build_arguments, variant_argument_index, alternative);
 
         /// Get the return type for this alternative.
         /// Wrap in try-catch to handle incompatible type combinations gracefully.

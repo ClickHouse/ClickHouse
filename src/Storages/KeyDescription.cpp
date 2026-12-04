@@ -1,5 +1,6 @@
 #include <Storages/KeyDescription.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Functions/IFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -12,6 +13,7 @@
 #include <Common/quoteString.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTOrderByElement.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
@@ -23,6 +25,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int DATA_TYPE_CANNOT_BE_USED_IN_KEY;
+    extern const int BAD_ARGUMENTS;
 }
 
 KeyDescription::KeyDescription(const KeyDescription & other)
@@ -207,8 +210,7 @@ KeyDescription KeyDescription::getKeyFromAST(
                     "type instead (for example 'column.Int64' or 'json.some.path.:Int64' if its a JSON path subcolumn) or casting this column to a specific data type");
         };
 
-        check(*result.data_types.back());
-        result.data_types.back()->forEachChild(check);
+        forEachInTypeTree(*result.data_types.back(), check);
     }
 
     return result;
@@ -257,6 +259,22 @@ KeyDescription KeyDescription::buildEmptyKey()
     result.expression_list_ast = make_intrusive<ASTExpressionList>();
     result.expression = std::make_shared<ExpressionActions>(ActionsDAG(), ExpressionActionsSettings{});
     return result;
+}
+
+void KeyDescription::checkNoAlias(const IAST * definition_ast, std::string_view clause)
+{
+    if (!definition_ast)
+        return;
+
+    if (const String alias = definition_ast->tryGetAlias(); !alias.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Alias '{}' is not allowed in {}", alias, clause);
+
+    /// Aliases inside a subquery are local to it.
+    if (definition_ast->as<ASTSubquery>())
+        return;
+
+    for (const auto & child : definition_ast->children)
+        checkNoAlias(child.get(), clause);
 }
 
 KeyDescription KeyDescription::parse(

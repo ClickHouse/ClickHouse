@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Access/EnabledSettings.h>
-#include <Poco/LRUCache.h>
+#include <Common/CacheBase.h>
 #include <base/scope_guard.h>
 #include <map>
 #include <unordered_map>
@@ -31,6 +31,9 @@ public:
 
     std::shared_ptr<const SettingsProfilesInfo> getSettingsProfileInfo(const UUID & profile_id);
 
+    /// The profile every user gets, named by `default_profile` in the server configuration.
+    std::optional<UUID> getDefaultProfileId() const;
+
 private:
     void ensureAllProfilesRead();
     void profileAddedOrChanged(const UUID & profile_id, const SettingsProfilePtr & new_profile) TSA_REQUIRES(mutex);
@@ -39,13 +42,8 @@ private:
     void mergeSettingsAndConstraints() TSA_REQUIRES(mutex);
     void mergeSettingsAndConstraintsFor(EnabledSettings & enabled) const TSA_REQUIRES(mutex);
 
-    void substituteProfiles(SettingsProfileElements & elements,
-        std::vector<UUID> & profiles,
-        std::vector<UUID> & substituted_profiles,
-        std::unordered_map<UUID, String> & names_of_substituted_profiles) const;
-
     const AccessControl & access_control;
-    std::unordered_map<UUID, SettingsProfilePtr> all_profiles;
+    std::map<UUID, SettingsProfilePtr> all_profiles;
     std::unordered_map<String, UUID> profiles_by_name;
     bool all_profiles_read = false;
     /// Set while applying a batch of changes; the rebuild is coalesced to once per notification batch.
@@ -53,7 +51,8 @@ private:
     scope_guard subscription;
     std::map<EnabledSettings::Params, std::weak_ptr<EnabledSettings>> enabled_settings;
     std::optional<UUID> default_profile_id;
-    Poco::LRUCache<UUID, std::shared_ptr<const SettingsProfilesInfo>> profile_infos_cache;
+    CacheBase<UUID, const SettingsProfilesInfo> profile_infos_cache{std::make_unique<LRUCachePolicy<UUID, const SettingsProfilesInfo>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
     mutable std::mutex mutex;
 };
 }

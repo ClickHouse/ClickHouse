@@ -19,12 +19,15 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool query_is_table_function_argument_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
     bool supportsTruncate() const override { return false; }
     bool isParameterizedView() const { return is_parameterized_view; }
+    /// The query is a part of the calling query (a table function such as `view`), not a stored definition.
+    bool isQueryTableFunctionArgument() const { return query_is_table_function_argument; }
 
     /// It is passed inside the query and solved at its level.
     bool supportsSampling() const override { return true; }
@@ -38,6 +41,18 @@ public:
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
     StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
+
+    /// A view whose query runs with privileges other than the invoker's (`SQL SECURITY DEFINER` or `NONE`)
+    /// can hide rows that the invoker must not see. Such a view is sealed: it is read through an opaque step,
+    /// so no optimization of the outer query can evaluate an outer expression on the rows the view drops,
+    /// or use an outer predicate to analyze the indexes of the tables behind it.
+    /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
+    /// or the invoker has a row policy on the view itself, so it stays transparent.
+    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
+    /// A sealed view hides nothing from a query that runs with the identity of the view's own query (its definer,
+    /// with the definer's default roles), so such a query reads it transparently.
+    bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
 
     /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
     /// Returns nullptr otherwise.
@@ -70,6 +85,7 @@ public:
 
 protected:
     bool is_parameterized_view;
+    const bool query_is_table_function_argument;
 };
 
 }
