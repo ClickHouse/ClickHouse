@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Analyzer/TableNode.h>
 
@@ -54,6 +55,8 @@
 #include <unordered_set>
 
 #include <fmt/ranges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -98,7 +101,7 @@ struct MemorySourceFilter
         bool is_top_k_threshold = false;
     };
 
-    std::vector<Step> steps;
+    VectorWithMemoryTracking<Step> steps;
 
     /// The columns of the output header that are requested physical columns, in header order.
     /// Those not produced by the steps are read after all steps, only for the passing rows.
@@ -133,7 +136,7 @@ struct MemorySourceFilter
 
     static constexpr size_t query_condition_cache_granule_rows = 8192;
 
-    String getQueryConditionCachePartName(size_t block_index) const
+    [[nodiscard]] String getQueryConditionCachePartName(size_t block_index) const
     {
         return fmt::format("{}_{:016x}_{}", generation, columns_hash, first_block_number + block_index);
     }
@@ -261,7 +264,7 @@ using MemorySourceDefaultsPtr = std::shared_ptr<const MemorySourceDefaults>;
 static constexpr auto global_row_index_column_name = "__global_row_index";
 
 /// The number of the first row of each block in the snapshot, for the global row index of lazy materialization.
-using BlockStartRows = std::vector<UInt64>;
+using BlockStartRows = VectorWithMemoryTracking<UInt64>;
 using BlockStartRowsPtr = std::shared_ptr<const BlockStartRows>;
 
 static BlockStartRowsPtr makeBlockStartRows(const Blocks & blocks)
@@ -321,8 +324,8 @@ static void fillColumnsMissingFromBlock(
     const StorageSnapshotPtr & storage_snapshot)
 {
     NamesAndTypesList columns_without_sizes;
-    std::vector<size_t> positions_without_sizes;
-    std::unordered_map<const ColumnWithTypeAndName *, ColumnPtr> offsets_of_sources;
+    VectorWithMemoryTracking<size_t> positions_without_sizes;
+    UnorderedMapWithMemoryTracking<const ColumnWithTypeAndName *, ColumnPtr> offsets_of_sources;
 
     auto column_it = columns_to_read.begin();
     for (size_t i = 0; i < columns.size(); ++i, ++column_it)
@@ -377,7 +380,7 @@ static void fillColumnsMissingFromBlock(
 /// A column that is read together with some of its subcolumns is decompressed once, and the subcolumns are taken from it.
 static Columns readStoredColumnsFromBlock(const Block & src, const NamesAndTypesList & columns_to_read)
 {
-    std::unordered_set<String> parents_of_subcolumns;
+    UnorderedSetWithMemoryTracking<String> parents_of_subcolumns;
     for (const auto & column : columns_to_read)
     {
         if (column.isSubcolumn())
@@ -1113,7 +1116,7 @@ public:
         SharedHeader header,
         NamesAndTypesList columns_,
         std::shared_ptr<const Blocks> data_,
-        std::vector<MemoryLazyBlockRows> block_rows_,
+        VectorWithMemoryTracking<MemoryLazyBlockRows> block_rows_,
         Names nested_arrays_)
         : ISource(std::move(header))
         , columns(std::move(columns_))
@@ -1180,7 +1183,7 @@ protected:
 private:
     const NamesAndTypesList columns;
     std::shared_ptr<const Blocks> data;
-    std::vector<MemoryLazyBlockRows> block_rows;
+    VectorWithMemoryTracking<MemoryLazyBlockRows> block_rows;
     /// The same as in `MemorySource`, so that a missing member of a `Nested` gets the same sizes in both branches.
     const Names nested_arrays;
 };
@@ -1248,40 +1251,39 @@ public:
         return Status::Finished;
     }
 
-    PipelineUpdate updatePipeline() override
+    void updatePipeline(PipelineUpdate & update) override
     {
         const auto rows = std::move(lazy_materializing_rows);
         lazy_materializing_rows.reset();
 
-        std::vector<MemoryLazyBlockRows> block_rows = groupRowsByBlock(rows->rows);
+        VectorWithMemoryTracking<MemoryLazyBlockRows> block_rows = groupRowsByBlock(rows->rows);
 
-        Processors sources;
+        auto & sources = update.to_add;
         const size_t num_sources = std::min(std::max<size_t>(num_streams, 1), block_rows.size());
         for (size_t i = 0; i < num_sources; ++i)
         {
-            std::vector<MemoryLazyBlockRows> source_block_rows(
+            VectorWithMemoryTracking<MemoryLazyBlockRows> source_block_rows(
                 std::make_move_iterator(block_rows.begin() + i * block_rows.size() / num_sources),
                 std::make_move_iterator(block_rows.begin() + (i + 1) * block_rows.size() / num_sources));
 
             auto source = std::make_shared<LazyReadFromMemoryBlocksSource>(
                 outputs.front().getSharedHeader(), columns, data, std::move(source_block_rows), nested_arrays);
 
+            sources.push_back(source);
             auto & source_output = source->getOutputs().front();
             inputs.emplace_back(source_output.getHeader(), this);
             connect(source_output, inputs.back());
             /// All at once, so that the sources run in parallel.
             inputs.back().setNeeded();
-            sources.push_back(std::move(source));
         }
 
         current_input = inputs.begin();
-        return PipelineUpdate{.to_add = std::move(sources), .to_remove = {}};
     }
 
 private:
-    std::vector<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
+    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
     {
-        std::vector<MemoryLazyBlockRows> res;
+        VectorWithMemoryTracking<MemoryLazyBlockRows> res;
         if (rows.empty())
             return res;
 
@@ -1515,7 +1517,7 @@ std::unique_ptr<LazilyReadFromMemoryStorage> ReadFromMemoryStorageStep::keepOnly
     /// expression stays in the main branch, together with the transitive inputs of the expression.
     const auto & column_defaults = storage_snapshot->metadata->getColumns().getDefaults();
     NameSet names_in_default_expressions;
-    std::vector<String> names_to_visit;
+    VectorWithMemoryTracking<String> names_to_visit;
     for (const auto & column_name : columns_to_read)
     {
         auto column = storage_snapshot->tryGetColumn(options, column_name);
@@ -1641,8 +1643,7 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
                 query_info.prewhere_info,
                 actions_settings,
                 prewhere_steps,
-                /*force_short_circuit_execution*/ false,
-                &storage_snapshot->metadata->getColumns()))
+                /*force_short_circuit_execution*/ false))
         {
             for (const auto & step : prewhere_steps.steps)
             {
