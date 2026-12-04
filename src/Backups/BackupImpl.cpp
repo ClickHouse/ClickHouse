@@ -516,14 +516,12 @@ UInt64 BackupImpl::getCompressedSize() const
 
 size_t BackupImpl::getNumReadFiles() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_files;
+    return num_read_files.load(std::memory_order_relaxed);
 }
 
 UInt64 BackupImpl::getNumReadBytes() const
 {
-    std::lock_guard lock{mutex};
-    return num_read_bytes;
+    return num_read_bytes.load(std::memory_order_relaxed);
 }
 
 void BackupImpl::writeBackupMetadata()
@@ -1418,8 +1416,7 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
     // an empty buffer without consulting `file_infos`.
     if (size_and_checksum.first == 0)
     {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return std::make_unique<ReadBufferFromOutsideMemoryFile>(file_name, std::string_view{});
     }
 
@@ -1482,12 +1479,9 @@ BackupImpl::readFileImpl(const String & file_name, const SizeAndChecksum & size_
         base_read_buffer = base->readFile(info.file_name, std::pair{info.base_size, info.base_checksum});
     }
 
-    {
-        /// Update number of read files.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    /// Update number of read files.
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
 
     if (!info.base_size)
     {
@@ -1576,11 +1570,8 @@ size_t BackupImpl::copyObjectKeyEntryToDiskSynced(
     /// fdatasync the contents so a restored part survives power loss (see copyFileToDisk above).
     write_buffer->sync();
 
-    {
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
-    }
+    num_read_files.fetch_add(1, std::memory_order_relaxed);
+    num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     return info.size;
 }
 
@@ -1615,8 +1606,7 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
                 destination_disk->createFile(destination_path);
             }
         }
-        std::lock_guard lock{mutex};
-        ++num_read_files;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }
 
@@ -1670,9 +1660,8 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
     if (file_copied)
     {
         /// The file is already copied, but `num_read_files` is not updated yet.
-        std::lock_guard lock{mutex};
-        ++num_read_files;
-        num_read_bytes += info.size;
+        num_read_files.fetch_add(1, std::memory_order_relaxed);
+        num_read_bytes.fetch_add(info.size, std::memory_order_relaxed);
     }
     else
     {
@@ -1770,7 +1759,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;

@@ -1058,7 +1058,10 @@ FileCache::getOrSet(
             aligned_offset,
             file_segments.empty() ? result_range.left - 1 : file_segments.front()->range().left - 1);
 
-        auto prefix_file_segments = getImpl(*locked_key, prefix_range, /* file_segments_limit */0);
+        /// `ignore_bypass_threshold` = true: this looks for the existing file segments next to the requested range.
+        /// The bypass threshold applies to the requested range only (see above). For a wider range `getImpl`
+        /// would return a placeholder instead of the existing file segments.
+        auto prefix_file_segments = getImpl(*locked_key, prefix_range, /* file_segments_limit */0, /* ignore_bypass_threshold */true);
 
         if (prefix_file_segments.empty())
         {
@@ -1099,7 +1102,9 @@ FileCache::getOrSet(
     {
         auto suffix_range = FileSegment::Range(result_range.right, aligned_end_offset);
         /// We need to get 1 file segment, so file_segments_limit = 1 here.
-        auto suffix_file_segments = getImpl(*locked_key, suffix_range, /* file_segments_limit */1);
+        /// `ignore_bypass_threshold` = true for the same reason as for the prefix. Here the placeholder would also
+        /// start at `result_range.right`, and the code below would cut the last byte of the requested range off.
+        auto suffix_file_segments = getImpl(*locked_key, suffix_range, /* file_segments_limit */1, /* ignore_bypass_threshold */true);
 
         if (suffix_file_segments.empty())
         {

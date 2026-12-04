@@ -287,10 +287,10 @@ void DatabaseOnDisk::createTable(
         return;
     }
 
-    if (!create.attach)
+    if (!create.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
         checkMetadataFilenameAvailability(table_name);
 
-    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path);
+    const bool metadata_exists = create.attach && db_disk->existsFileOrDirectory(table_metadata_path); // STYLE_CHECK_ALLOW_ATTACH_FLAG
     if (metadata_exists)
     {
         ASTPtr ast_detached = parseQueryFromMetadata(log, local_context, db_disk, table_metadata_path);
@@ -521,7 +521,7 @@ void DatabaseOnDisk::renameTable(
     auto component_guard = Coordination::setCurrentComponent("DatabaseOnDisk::renameTable");
     bool from_ordinary_to_atomic = false;
     bool from_atomic_to_ordinary = false;
-    if (typeid(*this) != typeid(to_database))
+    if (!typeidEquals(typeid(*this), typeid(to_database)))
     {
         if (typeid_cast<DatabaseOrdinary *>(this) && typeid_cast<DatabaseAtomic *>(&to_database))
             from_ordinary_to_atomic = true;

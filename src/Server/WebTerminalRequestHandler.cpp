@@ -50,10 +50,10 @@ void WebTerminalRequestHandler::handleRequest(HTTPServerRequest &, HTTPServerRes
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Base64.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/StreamSocket.h>
-#include <Poco/SHA1Engine.h>
 
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
@@ -98,10 +98,7 @@ namespace
 String computeWebSocketAccept(const String & key)
 {
     const String magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    Poco::SHA1Engine sha1;
-    sha1.update(key + magic);
-    auto digest = sha1.digest();
-    return base64Encode(String(reinterpret_cast<const char *>(digest.data()), digest.size()));
+    return base64Encode(encodeSHA1(key + magic));
 }
 
 /// Validate that Sec-WebSocket-Key is a base64-encoded 16-byte nonce per RFC 6455.

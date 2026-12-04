@@ -225,6 +225,8 @@ void BaseDaemon::closeFDs()
 #endif
 
     const auto & signal_pipe = HandledSignals::instance().signal_pipe;
+    /// With `--daemon`, the process that was started waits on it until the initialization is done.
+    const int daemon_launcher_fd = getDaemonLauncherDescriptor();
     if (fs::is_directory(proc_path)) /// Hooray, proc exists
     {
         /// in /proc/self/fd directory filenames are numeric file descriptors.
@@ -235,7 +237,7 @@ void BaseDaemon::closeFDs()
 
         for (const auto & fd : fds)
         {
-            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to ignore error here since at least one fd
@@ -256,7 +258,7 @@ void BaseDaemon::closeFDs()
             max_fd = 256; /// bad fallback
         for (int fd = 3; fd < max_fd; ++fd)
         {
-            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to get EBADF here, since it is simply
@@ -272,6 +274,21 @@ void BaseDaemon::closeFDs()
 
 
 void BaseDaemon::initialize(Application & self)
+{
+    try
+    {
+        initializeImpl(self);
+    }
+    catch (...)
+    {
+        /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
+        /// is done, but stderr may be already redirected to a log file at this point.
+        reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+        throw;
+    }
+}
+
+void BaseDaemon::initializeImpl(Application & self)
 {
     closeFDs();
     ServerApplication::initialize(self);
@@ -417,6 +434,9 @@ void BaseDaemon::initialize(Application & self)
             }
         }
 
+        /// With `--daemon`, to show an error in the rest of the initialization to the user.
+        preserveStderrForDaemonLauncher();
+
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
 #pragma clang diagnostic push
@@ -498,6 +518,11 @@ void BaseDaemon::initialize(Application & self)
     {
         graphite_writers.emplace(key, std::make_unique<GraphiteWriter>(key));
     }
+
+    /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
+    /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
+    /// After that, the errors go to the logs.
+    detachFromDaemonLauncher(true);
 }
 
 
@@ -748,6 +773,12 @@ void BaseDaemon::setupWatchdog()
         /// Close the pipe after notifying the service manager.
         /// The child process is waiting for the pipe to be closed.
         notify_sync.close();
+
+        /// With `--daemon`, the child process tells the process that was started when it has initialized,
+        /// and the watchdog, which stays in the background, must not hold the terminal of the user. It keeps the socket
+        /// that the process that was started waits on: if the child dies before it has initialized and the watchdog
+        /// restarts it, the new child tells it instead.
+        releaseDaemonLauncherStreams();
 
         /// Change short thread name and process name.
         DB::setThreadName(ThreadName::CLICKHOUSE_WATCH);

@@ -626,7 +626,7 @@ void DiskLocal::setReadOnly(const String & path)
 
 bool inline isSameDiskType(const IDisk & one, const IDisk & another)
 {
-    return typeid(one) == typeid(another);
+    return typeidEquals(typeid(one), typeid(another));
 }
 
 void DiskLocal::copyDirectoryContent(
