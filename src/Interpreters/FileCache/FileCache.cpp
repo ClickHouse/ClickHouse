@@ -245,6 +245,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -258,6 +264,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -1704,11 +1711,9 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
 
     auto finalize_batch = [&](const EvictionBatchPtr & batch)
     {
-        /// Subtract the full footprint, failures included: at this point we know what failed, and
-        /// those bytes are still in `current_size` (their queue entries were never invalidated),
-        /// so dropping them from `in_flight` puts them back into the projection and the next pass
-        /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-        /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
         in_flight_size -= batch->candidates->bytes();
         in_flight_elements -= batch->candidates->size();
         try
@@ -1826,7 +1831,7 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
                 /// Entries of a key locked by a remover are skipped while collecting,
                 /// so retry once a removal in flight is finalized.
                 EvictionBatchPtr removed_batch;
-                if (in_flight_elements && pending_finalization_queue.pop(removed_batch))
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
                 {
                     finalize_batch(removed_batch);
                     continue;

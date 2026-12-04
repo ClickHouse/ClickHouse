@@ -348,9 +348,10 @@ public:
         /// the walk, so that it sees the evictors active at that moment.
         EvictionCursor getCursor(IFileCachePriority & priority) const
         {
-            if (active_evictors.load(std::memory_order_relaxed) <= 1)
-                priority.resetEvictionPos(cursor);
-            return cursor;
+            if (active_evictors.load(std::memory_order_relaxed) > 1)
+                return cursor;
+            priority.resetEvictionPos(cursor);
+            return EvictionCursor::FromHead;
         }
 
     private:

@@ -1323,10 +1323,12 @@ SETTINGS disk = disk(type = cache,
             "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
 
+    # `system.filesystem_cache` locks the key and the collector would skip it, so poll the metric.
+    # No other cache on this node has file segments: the metric counts this cache only.
     for _ in range(60):
         converged = int(
             node.query(
-                f"SELECT count() FROM system.filesystem_cache WHERE cache_name = '{cache_name}'"
+                "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheElements'"
             )
         )
         if converged <= expected:

@@ -288,8 +288,7 @@ void LRUFileCachePriority::iterate(IterateFunc func, FileCacheReserveStat & stat
 {
     assertNotSealed("iterate");
     auto lock = getPriorityGuard().readLock();
-    WalkProgress progress{queue.size()};
-    iterateImpl(queue.begin(), func, stat, LockedKeyPolicy::Wait, progress, lock);
+    iterateImpl(queue.begin(), func, stat, LockedKeyPolicy::Wait, lock);
 }
 
 size_t LRUFileCachePriority::removeInvalidatedEntries(size_t max_batch)
@@ -357,16 +356,12 @@ LRUFileCachePriority::iterateImpl(
     IterateFunc func,
     FileCacheReserveStat & stat,
     LockedKeyPolicy locked_key_policy,
-    WalkProgress & progress,
     const CachePriorityGuard::ReadLock &)
 {
+    const size_t max_elements_to_iterate = queue.size();
     auto it = start_pos;
 
-    constexpr size_t max_locked_key_entries_to_skip = 1000;
-    size_t skipped_locked_key_entries = 0;
-    progress.stopped_at_locked_keys = false;
-
-    for (; progress.elements_left_to_iterate; --progress.elements_left_to_iterate)
+    for (size_t iterated_elements = 0; iterated_elements < max_elements_to_iterate; ++iterated_elements)
     {
         if (it == queue.end())
             it = queue.begin();
@@ -448,14 +443,7 @@ LRUFileCachePriority::iterateImpl(
         if (key_mutex_is_taken)
         {
             ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionSkippedLockedKeyFileSegments);
-            stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::NonReleasable);
-
-            if (++skipped_locked_key_entries > max_locked_key_entries_to_skip)
-            {
-                progress.stopped_at_locked_keys = true;
-                return it;
-            }
-
+            stat.update(entry.size, FileSegmentKind::Regular, FileCacheReserveStat::State::LockedKey);
             ++it;
             continue;
         }
@@ -604,17 +592,10 @@ bool LRUFileCachePriority::collectCandidatesForEviction( /// NOLINT
     ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictionTries);
 
     bool success = false;
-    std::optional<WalkProgress> progress;
-    do
     {
         auto lock = getPriorityGuard().readLock();
-        if (!progress)
-            progress.emplace(queue.size());
-        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, *progress, lock);
+        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, lock);
     }
-    /// The priority lock was released at a run of locked keys to let writers in: go on from the cursor.
-    while (!success && progress->stopped_at_locked_keys && eviction_cursor != EvictionCursor::FromHead);
-
     if (!success)
         logFailedToCollectCandidates(eviction_info, stat);
     return success;
@@ -641,8 +622,7 @@ bool LRUFileCachePriority::tryCollectCandidatesForEviction(
             LOG_TEST(log, "Skipped collecting eviction candidates: the priority guard is busy");
             return false;
         }
-        WalkProgress progress{queue.size()};
-        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, progress, lock);
+        success = collectCandidatesForEvictionImpl(eviction_info, stat, res, eviction_cursor, max_candidates_size, lock);
     }
     if (!success)
         logFailedToCollectCandidates(eviction_info, stat);
@@ -664,7 +644,6 @@ bool LRUFileCachePriority::collectCandidatesForEvictionImpl(
     EvictionCandidates & res,
     EvictionCursor eviction_cursor,
     size_t max_candidates_size,
-    WalkProgress & progress,
     const CachePriorityGuard::ReadLock & lock)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheEvictionCollectCandidatesMicroseconds);
@@ -729,7 +708,7 @@ bool LRUFileCachePriority::collectCandidatesForEvictionImpl(
 
         return IterationResult::CONTINUE;
     },
-    stat, LockedKeyPolicy::Skip, progress, lock);
+    stat, LockedKeyPolicy::Skip, lock);
 
     if (use_cursor)
         setEvictionPos(eviction_cursor, iteration_pos, lock);
@@ -787,12 +766,11 @@ IFileCachePriority::PriorityDumpPtr LRUFileCachePriority::dump()
     auto lock = getPriorityGuard().readLock();
     std::vector<FileSegmentInfo> res;
     FileCacheReserveStat stat{};
-    WalkProgress progress{queue.size()};
     iterateImpl(queue.begin(), [&](LockedKey &, const FileSegmentMetadataPtr & segment_metadata)
     {
         res.emplace_back(FileSegment::getInfo(segment_metadata->file_segment));
         return IterationResult::CONTINUE;
-    }, stat, LockedKeyPolicy::Wait, progress, lock);
+    }, stat, LockedKeyPolicy::Wait, lock);
     return std::make_shared<IPriorityDump>(res);
 }
 
