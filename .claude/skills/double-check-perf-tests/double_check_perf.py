@@ -1218,13 +1218,19 @@ def download_binaries(
 
     # Left binary (reference / baseline) — always built off master. Like
     # `find_prev_build` in ci/jobs/performance_tests.py, prefer the performance
-    # reference build, made with the PR build flags, over the official build.
-    for left_build_type in (f"{build_type}_performance_reference", build_type):
-        left_url = f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{left_build_type}/clickhouse"
+    # reference build (same flags as the PR build) over the official one.
+    candidate_left_urls = {
+        t: f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{t}/clickhouse"
+        for t in (f"{build_type}_performance_reference", build_type)
+    }
+    for left_build_type, left_url in candidate_left_urls.items():
         if http_head_ok(left_url):
             break
     else:
-        die(f"reference binary not found for {ref_sha} (neither {build_type}_performance_reference nor {build_type})")
+        die(
+            "reference binary not found at any of: "
+            + ", ".join(candidate_left_urls.values())
+        )
     if left_build_type == build_type:
         log("WARNING: no performance reference build, the reference is the official build")
     left_identity = f"{ref_sha} {left_build_type}"

@@ -58,8 +58,7 @@ skill:
 7. Downloads both binaries from `clickhouse-builds`:
    - Right: `PRs/<pr>/<sha>/pr/build_{amd,arm}_release/clickhouse`
    - Left:  `REFs/master/<ref-sha>/masterci/build_{amd,arm}_release_performance_reference/clickhouse`,
-     the build CI compares PRs against, or `build_{amd,arm}_release` when
-     MasterCI has no performance reference build for that commit (as in CI)
+     or `build_{amd,arm}_release` when MasterCI has none for that commit (same fallback as CI)
 8. Starts two local `clickhouse-server` processes (ports 9001 + 19001, the
    same ports `CHServer` uses in `ci/jobs/performance_tests.py`).
 9. Reruns **only** the affected query indices via
