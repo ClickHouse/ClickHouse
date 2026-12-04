@@ -9,6 +9,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -21,6 +22,7 @@
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <ranges>
 
 
 namespace DB::BackupUtils
@@ -130,7 +132,10 @@ bool explicitSelectionExportsSystemNamedCollections(const ASTBackupQuery::Elemen
 }
 
 /// Returns access required to execute BACKUP query.
-AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & elements, std::optional<bool> backup_named_collections)
+AccessRightsElements getRequiredAccessToBackup(
+    const ASTBackupQuery::Elements & elements,
+    std::optional<bool> backup_named_collections,
+    bool backup_create_database_for_tables)
 {
     AccessRightsElements required_access;
     bool exports_named_collections = false;
@@ -141,6 +146,10 @@ AccessRightsElements getRequiredAccessToBackup(const ASTBackupQuery::Elements & 
             case ASTBackupQuery::TABLE:
             {
                 required_access.emplace_back(AccessType::BACKUP, element.database_name, element.table_name);
+                /// This setting also stores the database's CREATE query, which can carry engine
+                /// credentials, so require BACKUP on the whole database, as `BACKUP DATABASE` does.
+                if (backup_create_database_for_tables)
+                    required_access.emplace_back(AccessType::BACKUP, element.database_name);
                 /// Naming the table explicitly exports the collections unless `backup_named_collections`
                 /// turns the export off (see `backupNamedCollections`) or `EXCEPT DATA FROM TABLE` keeps
                 /// only the table's definition in the backup.
@@ -220,7 +229,7 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         auto normalize_time_series = [&](ASTCreateQuery & query)
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
-            normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::SECONDARY_CREATE, /*is_restore_from_backup=*/true);
+            normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -231,9 +240,47 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     return false;
 }
 
-bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
+bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
 {
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context);
+    if (!create.storage || !create.storage->engine || !create.storage->settings)
+        return false;
+    if (create.storage->engine->name != "DataLakeCatalog" && create.storage->engine->name != "Iceberg")
+        return false;
+
+    auto & changes = create.storage->settings->as<ASTSetQuery &>().changes;
+    /// A repeated setting takes its last value, as when the database is loaded.
+    auto last_value = [&](std::string_view name) -> const Field *
+    {
+        const auto it = std::ranges::find(changes | std::views::reverse, name, &SettingChange::name);
+        return it == (changes | std::views::reverse).end() ? nullptr : &it->value;
+    };
+    const Field * catalog_type = last_value("catalog_type");
+    /// Compared as a string: a catalog type this server does not know must not fail the restore here.
+    if (!catalog_type || catalog_type->getType() != Field::Types::String
+        || catalog_type->safeGet<String>() != SettingFieldDatabaseDataLakeCatalogType(DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE).toString())
+        return false;
+
+    const bool has_google_credentials = std::ranges::any_of(
+        std::array{"google_service_account_key", "google_adc_client_id", "google_adc_client_secret", "google_adc_refresh_token"},
+        [&](const char * name)
+        {
+            const Field * value = last_value(name);
+            return value && value->getType() == Field::Types::String && !value->safeGet<String>().empty();
+        });
+
+    return has_google_credentials && std::erase_if(changes, [](const SettingChange & change) { return change.name == "disk"; }) > 0;
+}
+
+bool compareRestoredDatabaseDef(
+    const IAST & restored_database_create_query,
+    const IAST & create_query_from_backup,
+    const IAST * create_query_from_backup_with_disk,
+    const ContextPtr & global_context)
+{
+    /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
+    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+        || (create_query_from_backup_with_disk
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
