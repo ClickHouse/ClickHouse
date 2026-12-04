@@ -25,3 +25,15 @@ SELECT engine LIKE 'Simple%ReplacingMergeTree' FROM system.tables WHERE database
 SELECT * FROM t FINAL;
 
 DROP TABLE t SYNC;
+
+-- The setting makes `RESTORE` skip the comparison of the definition of an existing table with the definition in the backup,
+-- because it changes the engine. It does not change the engine of this table, so the definitions are compared as usual.
+CREATE TABLE t (key UInt64, value UInt64, extra UInt64) ENGINE = SimpleReplicatedReplacingMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY key;
+
+RESTORE TABLE t FROM Memory('backup') FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
+SELECT count() FROM t;
+
+RESTORE TABLE t FROM Memory('backup') SETTINGS allow_different_table_def = 1 FORMAT Null;
+SELECT * FROM t FINAL;
+
+DROP TABLE t SYNC;

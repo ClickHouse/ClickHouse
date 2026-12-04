@@ -4981,6 +4981,8 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 - The `system.replicas` table, the `/replicas_status` handler and the `max_replica_delay_for_distributed_queries` setting.
   The parts of the common set that the replica has to obtain are shown in place of the replication queue, and the columns about the replication log are zeros.
   The delay of a replica is the time since it has learned about the oldest part whose rows it does not have.
+  A replica that cannot synchronize with ClickHouse Keeper (it has no session, or its last synchronization has failed) does not know what it is missing,
+  so its delay is not less than the time since its last successful synchronization, and it grows until the replica synchronizes again.
 - All merging modes of the `MergeTree` family: `SimpleReplicatedReplacingMergeTree`, `SimpleReplicatedSummingMergeTree`, etc.
 
 ## Shared storage {#shared-storage}

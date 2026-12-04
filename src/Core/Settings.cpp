@@ -11492,7 +11492,10 @@ Allows using the experimental `Wallaby` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `Wallaby` compression codec individually, without the `allow_experimental_codecs`."}) \
     DECLARE(Bool, enable_simple_replicated_merge_tree, false, R"(
-Allows creating tables with the experimental `SimpleReplicatedMergeTree` family of table engines: replicated tables with a simplified coordination, where the set of data parts in ClickHouse Keeper is common for all replicas.
+Allows using the experimental `SimpleReplicatedMergeTree` family of table engines: replicated tables with a simplified coordination, where the set of data parts in ClickHouse Keeper is common for all replicas.
+
+The setting is required by every query that creates a table with such an engine from a definition that is given to the query: `CREATE`, `RESTORE`, and `ATTACH` with a full definition of the table. Without the setting, such a query throws an exception with the `SUPPORT_IS_DISABLED` code.
+The tables that already exist do not need the setting: they are loaded at the startup of the server, and they are attached by `ATTACH TABLE` without a definition.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `SimpleReplicatedMergeTree` table engines."}) \
     DECLARE(Bool, replace_replicated_merge_tree_with_simple_replicated_merge_tree, false, R"(

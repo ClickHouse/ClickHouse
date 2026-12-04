@@ -113,6 +113,7 @@ namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_pause_before_registering_fetched_part[];
+    extern const char simple_replicated_merge_tree_session_expired[];
     extern const char simple_replicated_merge_tree_keeper_error_after_adding_fetched_part[];
     extern const char simple_replicated_merge_tree_connection_loss_before_commit[];
     extern const char simple_replicated_merge_tree_connection_loss_after_commit[];
@@ -1007,7 +1008,12 @@ void StorageSimpleReplicatedMergeTree::restartingTask()
     try
     {
         auto zookeeper = tryGetZooKeeper();
-        if (is_readonly || !zookeeper || zookeeper->expired())
+        bool is_session_expired = !zookeeper || zookeeper->expired();
+
+        /// While the fail point is enabled, the replica behaves as if it has lost the session and cannot get a new one.
+        fiu_do_on(FailPoints::simple_replicated_merge_tree_session_expired, { is_session_expired = true; });
+
+        if (is_readonly || is_session_expired)
         {
             if (!is_readonly)
             {
@@ -1041,6 +1047,11 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
     /// And it must not remain if the initialization fails: the next attempt creates the node again,
     /// and the old holder would remove the new node when it is replaced.
     replica_is_active_node = nullptr;
+
+    fiu_do_on(FailPoints::simple_replicated_merge_tree_session_expired,
+    {
+        throw Coordination::Exception::fromMessage(Coordination::Error::ZSESSIONEXPIRED, "Injected fault: there is no session with Keeper");
+    });
 
     auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
     setZooKeeper(zookeeper);
@@ -1178,8 +1189,6 @@ void StorageSimpleReplicatedMergeTree::syncTask()
     UInt64 delay_ms = SYNC_PERIOD_MS;
     {
         std::lock_guard lock(state_mutex);
-        last_sync_exception.clear();
-        last_sync_time = time(nullptr);
 
         /// Only the postponed parts are considered. The parts that can be obtained right now are obtained by the background tasks:
         /// they are triggered at the end of every synchronization and when a task finishes.
@@ -1275,6 +1284,11 @@ void StorageSimpleReplicatedMergeTree::syncWithKeeper(const zkutil::ZooKeeperPtr
         std::lock_guard lock(state_mutex);
         ++sync_generation;
         has_work = !missing_parts.empty();
+
+        /// The replica knows the state of the table as of this moment, see `getAbsoluteDelay`.
+        last_sync_exception.clear();
+        last_sync_time = time(nullptr);
+
         state_changed.notify_all();
     }
 
@@ -3450,7 +3464,11 @@ void StorageSimpleReplicatedMergeTree::getStatus(ReplicatedStatus & res, bool wi
 
 time_t StorageSimpleReplicatedMergeTree::getAbsoluteDelay() const
 {
+    const time_t now = time(nullptr);
+
     time_t oldest_time = 0;
+    time_t last_successful_sync_time = 0;
+    bool last_sync_has_failed = false;
     {
         std::lock_guard lock(state_mutex);
         for (const auto & [part_name, missing_part] : missing_parts)
@@ -3461,12 +3479,36 @@ time_t StorageSimpleReplicatedMergeTree::getAbsoluteDelay() const
             if (!oldest_time || missing_part.first_seen_time < oldest_time)
                 oldest_time = missing_part.first_seen_time;
         }
+
+        last_successful_sync_time = last_sync_time;
+        last_sync_has_failed = !last_sync_exception.empty();
+    }
+
+    /// The replica finds out about the new parts from Keeper. If it cannot do it (it has no session with Keeper,
+    /// or its last synchronization has failed), it does not know what it is missing: the parts that were added
+    /// since its last successful synchronization are not in `missing_parts`. So the replica can be as stale
+    /// as the time since that synchronization. A replica on read-only disks is not meant here: it has a session.
+    bool cannot_sync = is_readonly || last_sync_has_failed;
+    if (!cannot_sync)
+    {
+        auto zookeeper = tryGetZooKeeper();
+        cannot_sync = !zookeeper || zookeeper->expired();
+    }
+
+    if (cannot_sync)
+    {
+        /// The replica has not synchronized even once (for example, there was no Keeper when the server started):
+        /// nothing is known about the state of the table, and the delay is effectively infinite, as in `ReplicatedMergeTree`.
+        if (!last_successful_sync_time)
+            return now;
+
+        if (!oldest_time || last_successful_sync_time < oldest_time)
+            oldest_time = last_successful_sync_time;
     }
 
     if (!oldest_time)
         return 0;
 
-    const time_t now = time(nullptr);
     return now > oldest_time ? now - oldest_time : 0;
 }
 

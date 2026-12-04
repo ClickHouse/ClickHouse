@@ -248,6 +248,8 @@ public:
 
     /// For how long the replica does not have the rows of the oldest part of the common set that it has to obtain, in seconds.
     /// A merged or mutated part does not count if the replica has its source parts.
+    /// If the replica cannot synchronize with Keeper (there is no session, or the last synchronization has failed),
+    /// it does not know what it has to obtain, and the delay is not less than the time since its last successful synchronization.
     time_t getAbsoluteDelay() const;
     /// The replicas do not publish their delays, so the delay relative to the other replicas is not known: it is reported as zero.
     void getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay) const;
