@@ -513,7 +513,7 @@ TEST(AIAgent, ProviderPartsCountInTheByteBudgetAndAreGivenUpAsAWhole)
                 continue;
 
             const String kinds = partKinds(message);
-            if (kinds.find('p') == String::npos)
+            if (!kinds.contains('p'))
                 ++steps_without_provider_parts;
             else
                 EXPECT_EQ(kinds, "ptpc");
