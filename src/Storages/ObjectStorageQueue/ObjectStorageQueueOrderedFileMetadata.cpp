@@ -438,7 +438,7 @@ ObjectStorageQueueOrderedFileMetadata::ObjectStorageQueueOrderedFileMetadata(
     , bucket_info(bucket_info_)
     , partitioning_mode(partitioning_mode_)
     , parser(parser_)
-    , processed_bucket_path(getProcessedBucketPath(zk_path_, path_, buckets_num_, bucketing_mode_, partitioning_mode_, parser_))
+    , processed_bucket_path(DB::getProcessedBucketPath(zk_path_, path_, buckets_num_, bucketing_mode_, partitioning_mode_, parser_))
 {
     chassert(hasPartitioningMode(partitioning_mode) || processed_bucket_path == processed_node_path);
 
@@ -475,6 +475,20 @@ bool ObjectStorageQueueOrderedFileMetadata::isOvertakenByProcessedPointer() cons
     return state.last_processed_path.has_value()
         && !state.last_processed_path->empty()
         && path < *state.last_processed_path;
+}
+
+ObjectStorageQueueIFileMetadata::ProcessedPointerSnapshot
+ObjectStorageQueueOrderedFileMetadata::getProcessedPointerSnapshot() const
+{
+    /// In partitioned mode the overtaken decision reads the partition's child node; the version
+    /// reported is that of the bucket node (the partition children are checked from the map).
+    auto state = getProcessingStateFromKeeper(/* check_failed */ false, log);
+    return {
+        /* overtaken */state.last_processed_path.has_value()
+            && !state.last_processed_path->empty()
+            && path < *state.last_processed_path,
+        /* bucket_version */state.processed_bucket_version,
+    };
 }
 
 std::vector<std::string> ObjectStorageQueueOrderedFileMetadata::getMetadataPaths(size_t buckets_num)
@@ -581,6 +595,10 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
     if (responses[0].data.empty())
     {
         ProcessingStateFromKeeper state(is_failed);
+        /// An existing node may hold no pointer yet (empty data): its version is still the
+        /// one a version-checked commit request must be conditional on (nullopt: no node).
+        if (responses[0].error == Coordination::Error::ZOK)
+            state.processed_bucket_version = responses[0].stat.version;
         if (is_failed && !responses[1].data.empty())
             state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
         return state;

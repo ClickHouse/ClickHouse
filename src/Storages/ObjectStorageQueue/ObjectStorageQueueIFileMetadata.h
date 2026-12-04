@@ -162,8 +162,20 @@ public:
     /// visible. No-op for metadata types without a processed pointer (unordered, exclusive).
     virtual bool isOvertakenByProcessedPointer() const { return false; }
 
+    /// Snapshot of the processed pointer for a destination-less commit: whether the pointer is
+    /// strictly ahead of the file, plus the bucket node's version (nullopt: absent) to check.
+    struct ProcessedPointerSnapshot
+    {
+        bool overtaken = false;
+        std::optional<int32_t> bucket_version;
+    };
+    virtual ProcessedPointerSnapshot getProcessedPointerSnapshot() const { return {}; }
+
     [[nodiscard]] const std::string & getFailedNodePath() const { return failed_node_path; }
     [[nodiscard]] const std::string & getProcessedNodePath() const { return processed_node_path; }
+    /// The bucket-level processed pointer node. The default is the (possibly partitioned)
+    /// processed node, which equals it when partitioning produces no key; ordered overrides it.
+    [[nodiscard]] virtual const std::string & getProcessedBucketPath() const { return processed_node_path; }
 
     [[nodiscard]] virtual bool useBucketsForProcessing() const { return false; }
     [[nodiscard]] virtual size_t getBucket() const { throw Exception(ErrorCodes::LOGICAL_ERROR, "Buckets are not supported"); }
@@ -186,6 +198,9 @@ public:
         Coordination::Requests & requests,
         const std::string & exception_message,
         bool reduce_retry_count);
+    /// Permanently fail this file (Failed node, processing node removed, no pointer writes)
+    /// without the retry bookkeeping of `prepareFailedRequests`.
+    void prepareFailedRequestsNoRetry(Coordination::Requests & requests, const std::string & exception_message);
 
     /// Prepare keeper requests to save partition last processed files (for HIVE or REGEX
     /// partitioning modes). When `advance` is false the partition pointers are only observed,
@@ -222,6 +237,12 @@ public:
     static inline const std::string OvertakenWithoutPersistenceMessage =
         "File was overtaken by the processed pointer before its commit while its reader had no destination "
         "(no materialized views): its rows were not persisted anywhere";
+    /// Recorded when a destination-less commit lost the race with a concurrent commit that
+    /// advanced the processed pointer between its pointer snapshot and its Keeper commit.
+    static inline const std::string RaceLostMessage =
+        "The processed pointer was advanced by a concurrent commit between this batch's pointer "
+        "snapshot and its Keeper commit, while its reader had no destination (no materialized "
+        "views): the rows were not persisted anywhere, so the file is marked failed";
     /// Whether the file must be finalized as Failed due to OvertakenWithoutPersistence (the reader had no
     /// destination, so its rows were discarded instead of being inserted into views).
     [[nodiscard]] bool wasOvertakenWithoutPersistence() const { return overtaken_without_persistence.load(); }

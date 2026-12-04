@@ -55,6 +55,8 @@ public:
     /// partitioning is active) is already strictly ahead of this file, so it can no longer be
     /// re-read.
     [[nodiscard]] bool isOvertakenByProcessedPointer() const override;
+    [[nodiscard]] ProcessedPointerSnapshot getProcessedPointerSnapshot() const override;
+    [[nodiscard]] const std::string & getProcessedBucketPath() const override { return processed_bucket_path; }
 
     static BucketHolderPtr tryAcquireBucket(
         const std::filesystem::path & zk_path,

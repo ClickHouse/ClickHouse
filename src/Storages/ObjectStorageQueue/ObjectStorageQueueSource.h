@@ -237,6 +237,10 @@ public:
         Coordination::Requests & requests,
         const PartitionLastProcessedFileInfoMap & last_processed_file_per_partition);
 
+    /// Permanently fail every file of this batch (Failed node, processing node removed, no
+    /// pointer writes): the fallback when a destination-less commit's pointer checks failed.
+    void prepareRaceLostRequests(Coordination::Requests & requests, const std::string & message);
+
     /// Mark all processed files' metadata so that their destructors check ownership
     /// before removing the processing node (rather than asserting).
     /// Called when a commit may have succeeded in ZK but the connection was lost before

@@ -566,6 +566,20 @@ void ObjectStorageQueueIFileMetadata::prepareFailedRequests(
     }
 }
 
+void ObjectStorageQueueIFileMetadata::prepareFailedRequestsNoRetry(
+    Coordination::Requests & requests,
+    const std::string & exception_message)
+{
+    LOG_TRACE(
+        log,
+        "Failing file {} permanently without retry bookkeeping "
+        "(keeper path: {}, exception: {})",
+        path, failed_node_path, exception_message);
+
+    node_metadata.last_exception = exception_message;
+    prepareFailedRequestsImpl(requests, /* retriable */false);
+}
+
 void ObjectStorageQueueIFileMetadata::finalizeProcessed()
 {
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessedFiles);

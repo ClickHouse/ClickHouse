@@ -1576,7 +1576,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
     const bool use_buckets_for_processing = file_iterator->useBucketsForProcessing();
     const bool has_partitioning = files_metadata->getPartitioningMode() != ObjectStorageQueuePartitioningMode::NONE;
     std::map<size_t, size_t> last_processed_file_idx_per_bucket;
-    std::map<size_t, bool> max_overtaken_per_bucket;
+    std::map<size_t, ObjectStorageQueueIFileMetadata::ProcessedPointerSnapshot> processed_pointer_per_bucket;
 
     /// For Ordered mode collect a map: bucket_id -> max_processed_path.
     /// If no buckets are used, we still do this for Ordered mode,
@@ -1600,15 +1600,13 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             }
         }
 
-        /// For a destination-less batch: whether the processed pointer is already past each bucket's
-        /// max file, observed once per bucket before the per-file loop so every file of the batch
-        /// sees the same value. In partitioned mode this is checked against the file's own
-        /// partition pointer (the partition child node), not the bucket pointer.
+        /// For a destination-less batch: snapshot each bucket's processed pointer once before
+        /// the per-file loop so every file of the batch sees the same value.
         if (!rows_persisted)
         {
             for (const auto & [bucket, max_idx] : last_processed_file_idx_per_bucket)
-                max_overtaken_per_bucket[bucket] =
-                    processed_files[max_idx].metadata->isOvertakenByProcessedPointer();
+                processed_pointer_per_bucket[bucket] =
+                    processed_files[max_idx].metadata->getProcessedPointerSnapshot();
         }
     }
 
@@ -1653,7 +1651,7 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                         /// for all other files we only remove Processing nodes.
                         const auto bucket = use_buckets_for_processing ? file_metadata->getBucket() : 0;
                         const bool is_max = last_processed_file_idx_per_bucket[bucket] == i;
-                        const bool bucket_max_overtaken = max_overtaken_per_bucket[bucket];
+                        const bool bucket_max_overtaken = processed_pointer_per_bucket[bucket].overtaken;
                         if (has_partitioning)
                         {
                             /// A destination-less batch discards every file's rows, so it must not write the
@@ -1775,6 +1773,30 @@ void ObjectStorageQueueSource::prepareCommitRequests(
             }
         }
     }
+
+    /// A destination-less batch writes no pointer, so check this batch's pointer node(s) in
+    /// the multi: a concurrent advance between the snapshot and the commit must fail it.
+    if (insert_succeeded && is_ordered_mode && !rows_persisted)
+    {
+        /// pointer node path -> observed version (-1: the node did not exist)
+        std::map<std::string, int32_t> pointer_versions;
+        if (has_partitioning)
+        {
+            /// Partitioned mode hides a file only via its own partition child node, so only
+            /// those nodes are checked; a bucket-node advance hides no file of this batch.
+            for (const auto & [partition_processed_path, info] : file_map)
+                pointer_versions[partition_processed_path] = info.version;
+        }
+        else
+        {
+            for (const auto & [bucket, snapshot] : processed_pointer_per_bucket)
+                pointer_versions[
+                    processed_files[last_processed_file_idx_per_bucket[bucket]].metadata->getProcessedBucketPath()] =
+                    snapshot.bucket_version.value_or(-1);
+        }
+        for (const auto & [pointer_path, version] : pointer_versions)
+            requests.push_back(zkutil::makeCheckRequest(pointer_path, version));
+    }
 }
 
 void ObjectStorageQueueSource::preparePartitionProcessedRequests(
@@ -1802,6 +1824,14 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
                 partition_processed_path, last_processed_file_info.file_path, zkutil::CreateMode::Persistent));
         }
     }
+}
+
+void ObjectStorageQueueSource::prepareRaceLostRequests(Coordination::Requests & requests, const std::string & message)
+{
+    for (auto & [file_state, file_metadata, exception_during_read, exception_during_read_code, last_modified] : processed_files)
+        /// A file that failed to be read keeps its own (more specific) failure message.
+        file_metadata->prepareFailedRequestsNoRetry(
+            requests, file_state == FileState::ErrorOnRead ? exception_during_read : message);
 }
 
 void ObjectStorageQueueSource::setUncertainCommit()
