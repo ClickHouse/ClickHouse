@@ -27,6 +27,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Storages/StorageMemory.h>
 #include <Storages/StorageValues.h>
 #include <Storages/IStorage.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
@@ -39,6 +40,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -106,7 +108,11 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
     if (is_grouping_sets || aggregator_params.overflow_row)
+    {
         aggregation_stats.addTransformation(Unmodeled);
+        if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
+            aggregation_stats.source = RowEstimateSource::NoStatistics;
+    }
 
     /// `max_rows_to_group_by` with overflow mode ANY keeps the first keys seen and BREAK stops reading:
     /// either way the output keys are a subset of the input's.
@@ -154,7 +160,11 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         }
     }
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
+    {
         stats.estimated_rows = limit;
+        if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
+            stats.source = RowEstimateSource::NoStatistics;
+    }
     stats.rows_exact = false;
     return true;
 }
@@ -342,6 +352,8 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
+            if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
+                input_stats.source = RowEstimateSource::NoStatistics;
 
             /// Array-joined columns lose their statistics.
             if (array_join_step)
@@ -762,9 +774,17 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
     if (const auto * reading = typeid_cast<const ReadFromMemoryStorageStep *>(step))
     {
-        UInt64 estimated_rows = reading->getStorage()->totalRows({}).value_or(0);
+        const auto & snapshot_data = assert_cast<const StorageMemory::SnapshotData &>(*reading->getStorageSnapshot()->data);
+        UInt64 estimated_rows = snapshot_data.rows;
         String table_display_name = reading->getStorage()->getName();
-        return RelationStats{.estimated_rows = estimated_rows, .table_name = table_display_name, .source = RowEstimateSource::Statistics};
+        const bool rows_exact = !filter && !reading->getFilterActionsDAG() && !reading->getPrewhereInfo() && !reading->getRowLevelFilter()
+            && !mayStopReadingEarly(reading->getQueryInfo())
+            && reading->getStorage()->supportsTrivialCountOptimization(reading->getStorageSnapshot(), reading->getContext());
+        return RelationStats{
+            .estimated_rows = estimated_rows,
+            .table_name = table_display_name,
+            .rows_exact = rows_exact,
+            .source = RowEstimateSource::Statistics};
     }
 
     /// The block of a `StorageValues`, e.g. the block inserted into the source table of a materialized view.
