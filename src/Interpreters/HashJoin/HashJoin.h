@@ -18,7 +18,6 @@
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashJoin/JoinGrowthBudget.h>
-#include <Interpreters/HashJoin/JoinHashTableGrower.h>
 #include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
@@ -109,6 +108,33 @@ struct HashJoinBuildLayout
         HashJoinBuildLayout layout = *this;
         layout.widen_probe = true;
         return layout;
+    }
+};
+
+/// Whether the buckets of a build slot may grow, and whether an insert found one at its fill limit. Shared by the buckets of the
+/// slot and read and written only under the slot lock, see `BuildSlots`.
+struct JoinGrowthStop
+{
+    bool refuse = false;
+    bool refused = false;
+};
+
+/// The grower of a bucket of a join map. While `growth_stop` refuses the growth, an insert that fills the bucket above its limit
+/// keeps the key and leaves the bucket as it is, and the insert loop stops after that row. The bucket has free cells still,
+/// because its limit is below the limit of its buffer.
+template <typename Base>
+class JoinHashTableGrower : public Base
+{
+public:
+    JoinGrowthStop * growth_stop = nullptr;
+
+    /// Called by the hash table instead of a resize, see `HashTable::emplaceNonZeroImpl`.
+    [[nodiscard]] bool refusesGrowth() const
+    {
+        if (!growth_stop || !growth_stop->refuse)
+            return false;
+        growth_stop->refused = true;
+        return true;
     }
 };
 
@@ -300,6 +326,8 @@ public:
     };
 
     void enableTwoPhaseBuild(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
+    /// `addBlockToJoin` that a two-phase build may refuse. With `checked`, a block that does not fit in the spill budget or the
+    /// memory limits sets `refused`, and the join does not take it. Without `checked`, the budget only counts the block.
     bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked = true);
     void onStreamInputFinished(size_t stream);
 
@@ -324,6 +352,7 @@ public:
     bool stopStream(size_t stream);
     size_t getKeyCountEstimate() const;
     size_t getNextRoundBytes() const;
+    /// `getTotalByteCount` without its debug check, which walks the block lists and races with the threads that add to them.
     size_t getRawByteCount() const;
 
     void checkTypesOfKeys(const Block & block) const override;

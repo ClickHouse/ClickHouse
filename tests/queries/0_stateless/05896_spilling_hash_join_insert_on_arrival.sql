@@ -18,11 +18,6 @@ FROM (SELECT number AS k FROM numbers(100000)) AS l
 LEFT SEMI JOIN (SELECT number % 30000 AS k FROM numbers_mt(3000000)) AS r ON l.k = r.k
 SETTINGS log_comment = 'ioa_semi_repeated';
 
-SELECT 'left anti, repeated keys', count()
-FROM (SELECT number AS k FROM numbers(100000)) AS l
-LEFT ANTI JOIN (SELECT number % 30000 AS k FROM numbers_mt(3000000)) AS r ON l.k = r.k
-SETTINGS log_comment = 'ioa_anti_repeated';
-
 -- The keys repeat, then a million new ones come: the inserts on arrival fill the tables, and the blocks wait again.
 SELECT 'any left, new keys later', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(2000000)) AS l

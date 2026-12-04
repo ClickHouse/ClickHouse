@@ -325,7 +325,7 @@ public:
         round_unsized = true;
     }
 
-    /// Whether a round that sizes a bucket to `cells` cells puts it in the Robin Hood mode, see `enable_robin_hood_hash_for_joins`.
+    /// Whether a round puts a bucket of `cells` cells in the Robin Hood mode for its size alone, see `enable_robin_hood_hash_for_joins`.
     bool robinHoodBucket(size_t cells) const
     {
         return robin_hood_buckets == RobinHoodMode::Always && cells >= HashJoin::JoinTwoLevelHashTableGrower::robin_hood_min_buffer_size;
@@ -336,7 +336,7 @@ public:
     bool robinHoodOnMemoryPressure() const { return robin_hood_buckets == RobinHoodMode::OnMemoryPressure; }
 
     /// The fill above which an insert of a round grows a bucket of `cells` cells, in the Robin Hood mode if `robin_hood`.
-    size_t roundMaxFillPercent(size_t cells, bool robin_hood = false) const
+    size_t roundMaxFillPercent(size_t cells, bool robin_hood) const
     {
         return robin_hood || robinHoodBucket(cells) ? HashJoin::JoinTwoLevelHashTableGrower::robin_hood_max_fill_percent
                                       : BuildSlots::round_max_fill_percent;
@@ -608,7 +608,6 @@ private:
                 /// Exactly the checked bytes: a plain `resize` rounds them up to a power of two.
                 arrived.prebuilt_keys.reserve_exact(rows.num_rows);
                 key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
-                /// The round reads only these keys, without the key columns.
                 if (num_rows)
                     key_getter.usePrebuiltKeys(arrived.prebuilt_keys, selector[0]);
             }
@@ -700,7 +699,6 @@ private:
 
         const size_t num_rows = selector.size();
         const size_t num_slots = slots.size();
-        const size_t slot_mask = num_slots - 1;
 
         PaddedPODArray<UInt32> row_to_slot(num_rows);
         VectorWithMemoryTracking<size_t> counts(num_slots, 0);
@@ -720,7 +718,7 @@ private:
                 ++bucket_rows[bucket];
 
             /// The slot count is a power of two, so this is `bucket % num_slots`.
-            const auto slot = static_cast<UInt32>(bucket & slot_mask);
+            const auto slot = static_cast<UInt32>(bucket & (num_slots - 1));
             row_to_slot[i] = slot;
             ++counts[slot];
         }

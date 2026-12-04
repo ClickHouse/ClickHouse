@@ -86,10 +86,9 @@ public:
     /// The workload's hard `max_memory` limit minus `current_query_bytes`. Other queries of the workload are not subtracted.
     [[nodiscard]] size_t getHardLimitRoom(Int64 current_query_bytes) const;
 
-    /// Syncs `memory_tracker` with the scheduler, forces reclaimable reporting for `spillable`, flushes one
-    /// scheduler event-queue turn so `AllocationLimit::checkSoftLimit` sees the wave's allocation, and
-    /// executes or awaits any resulting spill on `spillable`. Caller must hold no join or reservation mutexes.
-    void syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTracker * memory_tracker);
+    /// Called before `spillable` stops accepting spills, holding no lock that `spill` takes. Reports what `spillable` holds and
+    /// waits for the scheduler to process the report, so that a spill that the soft limit asks for runs before the call returns.
+    void syncAndSpillBeforeSeal(ISpillable * spillable, const MemoryTracker * memory_tracker);
 
     ResourceCost getTotalReclaimable();
     void registerSpillable(const ISpillable * spillable);
@@ -169,6 +168,9 @@ private:
     /// `increaseApproved` moves it to `growth_floor`, so that a concurrent `syncWithMemoryTracker` does not give the bytes back.
     ResourceCost requested_growth_floor = 0;
     bool growth_refused = false;
+    /// Taken before `mutex` by `tryReserveGrowth` and `releaseGrowth`. The joins of a query share the reservation, and the
+    /// refusal and the floor belong to one growth request at a time.
+    std::mutex growth_mutex;
 
     /// Helper struct. Holds postponed ProfileEvents increments to be executed from a query thread.
     struct Metrics

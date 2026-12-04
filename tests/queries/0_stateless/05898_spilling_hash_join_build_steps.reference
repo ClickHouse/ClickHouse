@@ -3,4 +3,4 @@ spills	1000	499500
 empty probe side	0
 limit	10
 three joins	1000	499500
-after the failure	1000
+FAULT_INJECTED

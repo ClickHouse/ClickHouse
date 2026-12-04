@@ -1186,15 +1186,13 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
                     rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
                     addBlockToTwoPhase(new_block, block, key_columns, key_sources, prepared, context, block_refused, checked, shrunk);
                     need_round = state.round_wanted.load(std::memory_order_relaxed);
-                    if (!checked)
-                        block_refused = false;
                 }
 
                 if (need_round || (block_refused && state.early_round_busy.load(std::memory_order_acquire)))
                 {
                     /// A refused block comes again after the round.
                     const bool round_fit = runOrHelpEarlyRound(stream, checked, /*wait_for_end=*/block_refused);
-                    if (block_refused && !round_fit && checked)
+                    if (block_refused && !round_fit)
                     {
                         refused = true;
                         return true;
@@ -2167,12 +2165,7 @@ void HashJoin::releaseJoinMaps()
             wave = std::move(two_phase->build_wave);
         }
         if (wave)
-        {
-            if (!two_phase->failed.load(std::memory_order_acquire))
-                closeRound(*wave, /*stopped_externally=*/true);
-            else
-                endRound(*wave);
-        }
+            closeRound(*wave, /*stopped_externally=*/true);
     }
 
     for (auto & table : data->tables)
@@ -2209,12 +2202,9 @@ HashJoin::PoppedStoredBlock HashJoin::popStoredBlock(size_t & next_stream)
     while (next_stream < data->build_streams.size())
     {
         auto & build_stream = data->build_streams[next_stream];
-        if (!build_stream.nullmaps.empty())
-        {
-            for (const auto & nullmap : build_stream.nullmaps)
-                data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
-            build_stream.nullmaps.clear();
-        }
+        for (const auto & nullmap : build_stream.nullmaps)
+            data->subBytes(data->nullmaps_allocated_size, nullmap.allocatedBytes());
+        build_stream.nullmaps.clear();
         if (build_stream.columns.empty())
         {
             ++next_stream;

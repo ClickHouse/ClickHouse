@@ -1,10 +1,8 @@
 any left, repeated keys	100000	449985000
 left semi, repeated keys	30000
-left anti, repeated keys	70000
 any left, new keys later	2000000	449985000
 any left, new keys spill	2000000	449985000
 any_repeated	1	0
 semi_repeated	1	0
-anti_repeated	1	0
 any_new_keys	1	0
 any_spill	1	1

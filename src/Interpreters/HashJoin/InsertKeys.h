@@ -47,8 +47,7 @@ struct InsertKeysArgs
     /// keys that the slot scatter or arrival built for every row of the block (`buildAllKeys`).
     const UInt8 * skip = nullptr;
     const PaddedPODArray<UInt128> * prebuilt_keys = nullptr;
-    /// With `with_hashes`: the map's hash of the key of each row, kept by `HashJoinTable::arrive`. The emplace and the prefetch
-    /// take it instead of hashing the key.
+    /// With `with_hashes`: the map's hash of the key of each row, kept by `HashJoinTable::arrive`.
     const UInt64 * map_hashes = nullptr;
     /// Set when the rows may fill a bucket that must not grow, see `JoinGrowthStop`.
     const JoinGrowthStop * growth_stop = nullptr;
@@ -61,8 +60,9 @@ struct InsertKeysArgs
     ASOFJoinInequality asof_inequality{};
 };
 
-/// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask, and stops after the row that
-/// sets `args.growth_stop->refused`. Each call to `store` must finish before the next emplace, which may move cells.
+/// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask. Each call to `store` must
+/// finish before the next emplace, which may move cells. Returns whether a NULL key was skipped.
+/// Stops after the row that sets `args.growth_stop->refused`.
 /// Inline the loop so the values that `store` captures from `insertKeys` can stay in registers.
 template <typename Maps, bool row_list, bool with_hashes, typename Map, typename KeyGetter, typename Store>
 ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const InsertKeysArgs & args, Store && store)
@@ -289,6 +289,7 @@ BuildResult HashJoinTable::insertTyped(
     Map & map = typedMap<TYPE, Maps>(*this);
     KeyGetter key_getter = makeKeyGetter<KeyGetter, is_asof_join>(rows);
     const UInt64 * map_hashes = arrived ? bindArrivedRows<TYPE>(rows, *arrived, key_getter) : nullptr;
+    const bool sized_round = arrived && !round_unsized;
 
     /// If the key getter can build its keys ahead and `arrive` did not build them, the scatter builds them here once, for all slots.
     const bool keys_built_ahead = arrived && !arrived->prebuilt_keys.empty();
@@ -306,7 +307,7 @@ BuildResult HashJoinTable::insertTyped(
                 if (!keys_built_ahead)
                     key_getter.buildAllKeys(rows.selector, scattered_keys);
 
-            if (arrived && !round_unsized)
+            if (sized_round)
                 bucket_rows = bucket_rows_array.emplace().data();
             if (keeps_map_hash && map_hashes)
                 scattered = scatterBySlot<keeps_map_hash>(map, key_getter, rows.selector, map_hashes, bucket_rows);
@@ -361,15 +362,11 @@ BuildResult HashJoinTable::insertTyped(
         /// rows before it stay in the map, and `StorageJoin` keeps serving them.
         SCOPE_EXIT({ add_bytes(slots.slotBytes(map, slot) - bytes_before, /*buffers=*/true); });
 
-        /// Set when the block may fill a bucket of the slot: the insert then stops after the row that reached the limit. The
-        /// slots of a block are inserted one after another, so they can share `args`.
+        /// The slots of a block are inserted one after another, so they can share `args`.
         args.growth_stop = nullptr;
-        if (arrived)
+        if (sized_round)
         {
-            if (round_unsized)
-                slots.reserveOnFirstInsert(map, slot);
-            else
-                slots.sizeForRound(map, slot);
+            slots.sizeForRound(map, slot);
             if (auto & stop = slots.growthStop(slot); stop.refuse && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
             {
                 stop.refused = false;

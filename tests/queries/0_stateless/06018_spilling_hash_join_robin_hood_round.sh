@@ -32,9 +32,9 @@ events()
         AND type = 'QueryFinish'"
 }
 
-# Runs a query with the settings `modes`, one run for each, at a spill threshold of `PERCENT` of the bytes that the join ends
-# with when it fits, and prints whether each returns the result of the join without a threshold. `SpillingHashJoin` logs the
-# bytes of the join when they fit in memory.
+# Runs a query once with each of the settings after its first three arguments, at a spill threshold of `PERCENT` of the bytes
+# that the join ends with when it fits, and prints whether each run returns the result of the join that fits.
+# `SpillingHashJoin` logs the bytes of the join when they fit in memory.
 PERCENT=80
 check()
 {
@@ -64,6 +64,8 @@ STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JO
 check packed_string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 1" "$DEFAULT"
 # Without packing, the hash tables store the strings with their hashes.
 check string "$STRING_QUERY" "enable_packed_string_keys_in_hash_join = 0" "$DEFAULT"
+# The map of a `LEFT ANTI` join holds only the keys.
+check left_anti "SELECT count() FROM $LEFT AS l LEFT ANTI JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 # With room for the usual tables of the round, the join neither spills nor switches.
 PERCENT=120 check room "SELECT count(), sum(r.v) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 

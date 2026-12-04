@@ -398,9 +398,9 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
 {
     auto & output = outputs.front();
 
-    if (post_build_phase || waves_done)
+    if (post_build_phase)
     {
-        /// The post-build phase or final build wave has completed in `work`: the join is ready to be probed.
+        /// The post-build phase has been executed in work(): the join is ready to be probed.
         finishSealPort(/*emit=*/ true);
         output.finish();
         return Status::Finished;
@@ -409,8 +409,6 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     /// Check can output.
     if (output.isFinished())
     {
-        if (running_build_waves)
-            join->cancelBuildWaves();
         /// Early termination: no seal is emitted, the gated consumers just see it finish.
         finishSealPort(/*emit=*/ false);
         for (auto & input : inputs)
@@ -474,18 +472,10 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
         return prepareBuildWave();
     }
 
-    if (running_build_waves)
-        return Status::Ready;
-
     if (finish_counter->isLast())
     {
         completed_the_build = true;
         join->onBuildPhaseFinish();
-        if (join->hasBuildWaves())
-        {
-            running_build_waves = true;
-            return Status::Ready;
-        }
         if (join->hasPostBuildPhase())
         {
             post_build_phase = true;
@@ -536,19 +526,6 @@ void FillingRightJoinSideTransform::work()
     {
         run_build_wave = false;
         join->runBuildWave(build_context.getStream());
-        return;
-    }
-
-    if (running_build_waves)
-    {
-        const size_t workers = join->beginNextBuildWave();
-        if (workers == 0)
-        {
-            waves_done = true;
-            return;
-        }
-
-        join->runBuildWave(0);
         return;
     }
 

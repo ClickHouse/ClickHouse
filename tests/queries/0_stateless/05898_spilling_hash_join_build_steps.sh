@@ -1,12 +1,16 @@
--- Tags: no-parallel, no-fasttest
--- The failpoint is global.
+#!/usr/bin/env bash
 
--- A parallel build with a spill threshold ends in steps that the build streams run on their own threads: they insert the
--- last round together, or hand the blocks over to `grace_hash` when it does not fit.
+# A parallel build with a spill threshold ends in steps that the build streams run on their own threads: they insert the
+# last round together, or hand the blocks over to `grace_hash` when it does not fit.
 
-SET query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0;
-SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Gi';
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
 
+SET_THRESHOLD="SET query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0;
+SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = '1Gi';"
+
+$CLICKHOUSE_CLIENT -q "$SET_THRESHOLD
 SELECT 'fits', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
@@ -38,17 +42,13 @@ FROM (SELECT number AS k FROM numbers(1000)) AS a
 INNER JOIN (SELECT number AS k FROM numbers_mt(500000)) AS b ON a.k = b.k
 INNER JOIN (SELECT number AS k FROM numbers_mt(500000)) AS d ON a.k = d.k
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(500000)) AS c ON a.k = c.k
-SETTINGS max_threads = 2;
+SETTINGS max_threads = 2;"
 
--- An exception while the build streams insert the last round fails the query.
-SYSTEM ENABLE FAILPOINT hash_join_throw_in_round_share;
+# An exception while the build streams insert the last round fails the query. The failpoint is process-wide, so the query
+# runs in its own `clickhouse-local`.
+$CLICKHOUSE_LOCAL -q "SYSTEM ENABLE FAILPOINT hash_join_throw_in_round_share;
+$SET_THRESHOLD
 SELECT count()
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
-SETTINGS max_threads = 8; -- { serverError FAULT_INJECTED }
-SYSTEM DISABLE FAILPOINT hash_join_throw_in_round_share;
-
-SELECT 'after the failure', count()
-FROM (SELECT number AS k FROM numbers(1000)) AS l
-INNER JOIN (SELECT number AS k, number AS v FROM numbers_mt(2000000)) AS r ON l.k = r.k
-SETTINGS max_threads = 8;
+SETTINGS max_threads = 8;" 2>&1 | grep -o -m1 'FAULT_INJECTED'

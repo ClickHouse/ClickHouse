@@ -67,6 +67,7 @@ SpillingHashJoin::SpillingHashJoin(
     , spill_budget(std::make_shared<JoinSpillBudget>(max_bytes_before_external_join))
 {
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
+    /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
     hash_join->enableTwoPhaseBuild(spill_budget, /*limit_stops_each_stream=*/true);
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
@@ -92,7 +93,8 @@ bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_ro
 {
     if (keep_left_block_order)
     {
-        /// `MergeJoin` cannot build the right side concurrently.
+        /// MergeJoin cannot build right side concurrently, thus protect it with a mutex
+        /// TODO(antaljanosbenjamin): Make SortedBlockWriter multi-threaded
         chassert(!chosen_join->supportParallelJoin());
         std::lock_guard lock(merge_join_insert_mutex);
         return chosen_join->addBlockToJoin(block, num_rows, context);
@@ -259,7 +261,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
     const State cur_state = state.load(std::memory_order_acquire);
     if (cur_state != State::COLLECTING)
     {
-        if (cur_state != State::GRACE_HASH_JOIN || !grace_join)
+        if (cur_state != State::GRACE_HASH_JOIN)
             return {};
 
         auto res = grace_join->getMemoryStats();
@@ -274,7 +276,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
 
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = hash_join->getRawByteCount();
-    res.need_reserved_memory_bytes = JoinSpillBudget::add(res.spillable_memory_bytes, hash_join->getNextRoundBytes());
+    res.need_reserved_memory_bytes = res.spillable_memory_bytes;
     return res;
 }
 
@@ -336,12 +338,19 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context)
 
 void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_immediately)
 {
+    /// The target is pinned at plan time: MergeJoin when the plan requires the left stream's row
+    /// order (the pipeline was then built without the delayed-block transforms GraceHashJoin
+    /// needs), GraceHashJoin otherwise. Everything but the target join creation is the same.
     const State target_state = keep_left_block_order ? State::MERGE_JOIN : State::GRACE_HASH_JOIN;
     const JoinAlgorithm target_algorithm = keep_left_block_order ? JoinAlgorithm::PARTIAL_MERGE : JoinAlgorithm::GRACE_HASH;
     const ProfileEvents::Event switch_event = keep_left_block_order
         ? ProfileEvents::JoinSpillingHashJoinSwitchedToMergeJoin
         : ProfileEvents::JoinSpillingHashJoinSwitchedToGraceJoin;
 
+    /// A scheduler-requested switch must partition the data, not just rebuild it in one bucket.
+    /// Meaningful only for GraceHashJoin: the MergeJoin fallback always spills immediately by
+    /// construction - `spillRightBlocksToDisk` switches to the disk writer before the first
+    /// drained block.
     const size_t num_buckets = spill_immediately ? std::max<size_t>(initial_num_buckets, 2) : initial_num_buckets;
 
     const auto make_external_join = [&]() -> JoinPtr
@@ -390,6 +399,8 @@ void SpillingHashJoin::switchUnderLock(JoinBuildContext context, bool spill_imme
         {
             chosen_join = make_external_join();
             hash_join->releaseJoinMaps();
+            /// `spill` has no build-stream identity. Replay under the exclusive lock before publishing
+            /// the new join, so its `serial` context cannot overlap another insert into that join.
             if (spill_immediately)
                 tryConvertBuildStreams(context);
         });
@@ -494,26 +505,24 @@ size_t SpillingHashJoin::beginNextBuildWave()
 
 void SpillingHashJoin::runBuildWave(size_t stream)
 {
+    std::shared_lock wave_lock(wave_mutex);
+    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
+    if (stage == WaveStage::BuildingTables || stage == WaveStage::HandingOver)
     {
-        std::shared_lock wave_lock(wave_mutex);
-        const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-        if (stage == WaveStage::BuildingTables || stage == WaveStage::HandingOver)
+        try
         {
-            try
-            {
-                if (stage == WaveStage::BuildingTables)
-                    hash_join->runBuildWave(stream);
-                else
-                    tryConvertBuildStreams(JoinBuildContext::forStream(stream, getMaxBuildThreads()));
-            }
-            catch (...)
-            {
-                std::unique_lock lock(switch_mutex);
-                fail(
-                    stage == WaveStage::BuildingTables ? "A build wave of the in-memory join failed"
-                                                       : "Handing blocks over to the external join failed");
-                throw;
-            }
+            if (stage == WaveStage::BuildingTables)
+                hash_join->runBuildWave(stream);
+            else
+                tryConvertBuildStreams(JoinBuildContext::forStream(stream, getMaxBuildThreads()));
+        }
+        catch (...)
+        {
+            std::unique_lock lock(switch_mutex);
+            fail(
+                stage == WaveStage::BuildingTables ? "A build wave of the in-memory join failed"
+                                                   : "Handing blocks over to the external join failed");
+            throw;
         }
     }
 }
@@ -537,24 +546,25 @@ void SpillingHashJoin::cancelBuildWaves()
     wave_stage.store(WaveStage::Sealed, std::memory_order_release);
 }
 
-void SpillingHashJoin::finishWavesInline()
+void SpillingHashJoin::runPostBuildPhase()
 {
-    const WaveStage stage = wave_stage.load(std::memory_order_acquire);
-    if (stage == WaveStage::Idle || stage == WaveStage::Sealed)
-        return;
-    while (const size_t workers = beginNextBuildWave())
-    {
-        for (size_t stream = 0; stream < workers; ++stream)
-            runBuildWave(stream);
-    }
+    /// One worker takes every share of a wave.
+    while (beginNextBuildWave())
+        runBuildWave(0);
 }
 
 bool SpillingHashJoin::canPreserveLeftBlockOrder() const
 {
+    /// The in-memory join processes the probe side when the build fits under the threshold, so it
+    /// must preserve the order on its own.
     bool in_memory_join_preserves_order = hash_join->preservesLeftBlockOrder();
 
-    /// Hash-key equality must survive the switch: `HashJoin` matches the key's byte representation
-    /// while `MergeJoin` matches with `compareAt` (see `keyTypeBreaksHashSharding`).
+    /// Hash-key equality must survive the switch: the hash join matches the key's byte
+    /// representation while MergeJoin matches with `compareAt`, and for some types the two
+    /// disagree - floating point (`-0.0` == `+0.0`, NaNs with different payloads compare equal
+    /// but hash differently), `JSON` and `Dynamic` (the hash depends on the physical layout) -
+    /// also when nested. Crossing the spill threshold must not change the result, so such keys
+    /// cannot take the order-preserving fallback (see `keyTypeBreaksHashSharding`).
     auto keys_preserve_hash_equality = [this]
     {
         auto keys_ok = [](const Names & key_names, const Block & header)
@@ -562,6 +572,7 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
             for (const auto & name : key_names)
             {
                 const auto * key = header.findByName(name);
+                /// Be conservative when a key column cannot be found.
                 if (!key || QueryPlanOptimizations::keyTypeBreaksHashSharding(*key->type))
                     return false;
             }
@@ -572,6 +583,8 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
         return keys_ok(on_clause.key_names_left, *left_sample_block) && keys_ok(on_clause.key_names_right, right_sample_block);
     };
 
+    /// The spill fallback must be able to run as an order-preserving MergeJoin. `any_take_last_row`
+    /// has no MergeJoin counterpart: it picks the first match in the right sort order instead.
     bool merge_join_fallback_is_possible = MergeJoin::isSupported(table_join)
         && (table_join->strictness() == JoinStrictness::Any || table_join->strictness() == JoinStrictness::All)
         && isInnerOrLeft(table_join->kind()) && !(any_take_last_row && table_join->strictness() == JoinStrictness::Any)
@@ -582,10 +595,15 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
 
 void SpillingHashJoin::keepLeftPipelineInOrder()
 {
+    /// The callers must check `canPreserveLeftBlockOrder` first (see IJoin::keepLeftPipelineInOrder).
+    /// In particular, RIGHT and FULL joins can never keep the left order: the non-joined right
+    /// rows are emitted out of band and have no position in the left order.
     if (!canPreserveLeftBlockOrder())
         throw Exception(
             ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin cannot preserve the left block order for this join");
 
+    /// The pin must land before the build phase starts: the choice of the spill fallback and the
+    /// delayed-block transforms in the pipeline depend on it.
     if (state.load(std::memory_order_acquire) != State::COLLECTING)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin got the left-order pin after the build phase started");
 
@@ -615,9 +633,8 @@ void SpillingHashJoin::initialize(const Block & sample_block)
 
 JoinResultPtr SpillingHashJoin::joinBlock(Block block)
 {
-    finishWavesInline();
-
-    /// During header computation (`transformHeader`), `joinBlock` is called with an empty block before build starts.
+    /// During header computation (transformHeader), `joinBlock` is called with an empty block
+    /// before any data is added. Delegate to the appropriate join in COLLECTING state.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
         return hash_join->joinBlock(std::move(block));
 
@@ -659,6 +676,9 @@ bool SpillingHashJoin::alwaysReturnsEmptySet() const
 
 StepAnalysisReport SpillingHashJoin::getAnalysisReport() const
 {
+    /// This method always runs after the built phase, so in principal we could have
+    /// written it without this if statement. However, we keep it
+    /// for canonicity with the other accessors and safety in case the call order ever changes.
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
     {
         return hash_join->getAnalysisReport();
@@ -693,14 +713,16 @@ IBlocksStreamPtr SpillingHashJoin::getNonJoinedBlocks(
 
 IBlocksStreamPtr SpillingHashJoin::getDelayedBlocks()
 {
-    finishWavesInline();
-
     chassert(chosen_join);
     return chosen_join->getDelayedBlocks();
 }
 
 bool SpillingHashJoin::isDelayedBlocksProcessingEnabled() const
 {
+    /// `hasDelayedBlocks` is false under the left-order pin: the pipeline is then built without
+    /// the delayed-block transforms, and the MergeJoin fallback has none to process anyway (it
+    /// inherits the nullptr `IJoin::getDelayedBlocks`). The conjunction is defensive - no
+    /// `JoiningTransform` with a delayed input can observe a pinned join.
     return hasDelayedBlocks() && state.load(std::memory_order_acquire) != State::IN_MEMORY_JOIN;
 }
 

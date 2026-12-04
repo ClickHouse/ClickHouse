@@ -6,8 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # By default the hash tables of a hash join with the parallel layout grow as usual until growing would take the join over
 # `max_memory_usage`. Then the buckets switch to the Robin Hood mode in place, which needs no memory, and the join stays in memory
-# where it would fail. A join that can spill sizes its tables before it inserts the keys, see
-# `06018_spilling_hash_join_robin_hood_round`.
+# where it would fail. A join that can spill sizes its tables before it inserts the keys.
 #
 # 6 million keys are about 23 thousand keys in each of the 256 buckets, below the 32768 keys at which a bucket switches with
 # `enable_robin_hood_hash_for_joins = 1`. A join with `1` therefore lets the hash tables grow as usual, and only `0` switches.

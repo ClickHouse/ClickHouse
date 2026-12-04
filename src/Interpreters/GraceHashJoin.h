@@ -181,7 +181,7 @@ private:
     bool canForceRepartition() const;
 
     /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
-    /// Caller holds `hash_join_mutex`.
+    /// Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -239,9 +239,6 @@ private:
     mutable std::mutex current_bucket_mutex;
 
     InMemoryJoinPtr hash_join;
-    /// Taken before `hash_join_mutex` when both are held.
-    SharedMutex load_mutex;
-    std::unique_ptr<ThreadPool> load_pool;
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition.
     std::atomic<bool> bucket_sealed{false};
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
@@ -254,6 +251,10 @@ private:
     std::atomic<UInt64> resident_hash{no_resident_rows};
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
+    /// Taken shared by the inserts of a bucket loaded on several threads, and
+    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
+    SharedMutex load_mutex;
+    std::unique_ptr<ThreadPool> load_pool;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/HashJoin/JoinHashTableGrower.h>
+#include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/BucketPartitionedTable.h>
@@ -60,7 +60,7 @@ public:
 
     /// Call under the lock of `slot`. On the first insert of `slot` into `map`, reserves the
     /// slot's share of `reserve_keys` over the slot's buckets, and at least `min_keys_per_bucket` keys in each.
-    /// Returns the slot's share of `reserve_keys`.
+    /// Returns the share of `reserve_keys`. The caller uses it only for `HashJoinPreallocatedElementsInHashTables`.
     template <typename Map>
     size_t reserveOnFirstInsert(Map & map, size_t slot)
     {

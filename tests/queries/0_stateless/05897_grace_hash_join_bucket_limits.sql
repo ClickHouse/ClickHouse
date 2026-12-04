@@ -17,7 +17,7 @@ SETTINGS max_rows_in_join = 10000, join_overflow_mode = 'throw', max_threads = 1
 
 SYSTEM FLUSH LOGS query_log;
 
--- Reading stops once the bucket in memory reaches the limit: far fewer than the million right rows are read.
+-- `break` reads far fewer than the million right rows.
 SELECT 'break read', read_rows < 500000
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05897_break';

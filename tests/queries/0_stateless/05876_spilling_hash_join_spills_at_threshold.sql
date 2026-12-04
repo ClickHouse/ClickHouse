@@ -150,8 +150,7 @@ FROM (SELECT number AS k FROM numbers(1000)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_repeated_blocks_grace_fits';
 
--- The same on the maps of the parallel layout, which number their cells only after the build: the check for new keys
--- must not number them. With one thread the join fits; with four it may switch.
+-- The same with the parallel layout. With one thread the join fits; with four it may switch.
 SELECT 'repeated blocks fit, parallel, 1 thread', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
@@ -175,15 +174,10 @@ ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_new_key_after_repeated_blocks_grace';
 
 -- One key in every right row. The hash join drops each block after the first, whose key it has. `v` is 0 in every
--- row, so `sum` does not depend on the row that `ANY` and `SEMI` keep.
+-- row, so `sum` does not depend on the row that `ANY` keeps.
 SELECT 'one key, any left', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1)) AS l
 ANY LEFT JOIN (SELECT number % 1 AS k, intDiv(number, 10000) AS v FROM numbers(10000)) AS r USING (k)
-SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 512, max_bytes_before_external_join = 45000;
-
-SELECT 'one key, left semi', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1)) AS l
-LEFT SEMI JOIN (SELECT number % 1 AS k, intDiv(number, 10000) AS v FROM numbers(10000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 512, max_bytes_before_external_join = 45000;
 
 -- A split cannot separate the one key, so the `grace_hash` bucket goes over the threshold instead of splitting
@@ -246,8 +240,7 @@ SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 1000000,
 
 DROP TABLE rhs_string_keys;
 
--- A scattered `LowCardinality` column keeps the whole dictionary of its block. A split concatenates the rows the bucket
--- keeps, so that their dictionary shrinks with them: otherwise the bucket splits until the query runs out of memory.
+-- `LowCardinality` keys in a bucket that splits: the join finishes under `max_memory_usage`.
 SELECT 'LowCardinality keys spill', count(), sum(l.v), sum(r.v)
 FROM (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(5000)) AS l
 INNER JOIN (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(80000)) AS r

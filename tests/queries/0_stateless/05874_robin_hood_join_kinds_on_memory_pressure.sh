@@ -7,7 +7,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # By default, a bucket of the hash tables of a hash join switches to the Robin Hood mode in place when growing would take the
 # join over the memory limit. That moves the cells of the bucket, so the join must return the result of the same join without
 # that pressure. A join with `OR` does not spill, so it grows its hash tables as the keys come, and several of them at once.
-# `06018_spilling_hash_join_robin_hood_round` covers the join kinds of a join that can spill.
 
 SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', parallel_hash_join_threshold = 0,
     query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, enable_hash_join_row_store = 0, max_threads = 1,

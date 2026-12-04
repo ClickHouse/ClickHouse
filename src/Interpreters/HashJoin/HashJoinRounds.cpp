@@ -506,24 +506,16 @@ void HashJoin::addBlockToTwoPhase(
     const size_t rows = new_block.back().selector.size();
     if (checked && !state.limit_reached.load(std::memory_order_relaxed) && state.insert_on_arrival.load(std::memory_order_relaxed))
     {
-        bool use_insert_on_arrival = true;
-        if (context.joinChecksLimits() && state.limits.hasLimits())
-        {
-            const bool safely_below_limits
-                = (state.limits.max_rows == 0 || JoinSpillBudget::add(getTotalRowCount(), rows) < state.limits.max_rows)
-                && (state.limits.max_bytes == 0
-                    || JoinSpillBudget::add(getRawByteCount(), block.allocatedBytes()) < state.limits.max_bytes / 2);
-            if (!safely_below_limits)
-            {
-                state.insert_on_arrival.store(false, std::memory_order_relaxed);
-                use_insert_on_arrival = false;
-            }
-        }
-        if (use_insert_on_arrival)
+        const auto & limits = state.limits;
+        const bool safely_below_limits = !context.joinChecksLimits()
+            || ((limits.max_rows == 0 || JoinSpillBudget::add(getTotalRowCount(), rows) < limits.max_rows)
+                && (limits.max_bytes == 0 || JoinSpillBudget::add(getRawByteCount(), block.allocatedBytes()) < limits.max_bytes / 2));
+        if (safely_below_limits)
         {
             insertOnArrival(new_block, block, key_columns, key_sources, context, refused);
             return;
         }
+        state.insert_on_arrival.store(false, std::memory_order_relaxed);
     }
     if (!prepared)
         prepared.emplace(prepareWaitingBlock(new_block.back(), block, key_columns, key_sources, context.getStream()));
@@ -852,10 +844,7 @@ bool HashJoin::runOrHelpEarlyRound(size_t stream, bool checked, bool wait_for_en
                 insertRoundShare(*round, stream);
             }
 
-            if (!state.failed.load(std::memory_order_acquire))
-                result = closeRound(*round);
-            else
-                endRound(*round);
+            result = closeRound(*round);
         }
     }
     catch (...) /// Ok: `latchFailure` saves it for `throwIfFailed`
@@ -1011,15 +1000,11 @@ bool HashJoin::closeBuildWave()
         stopped = state.build_wave_stopped;
     }
 
-    if (state.failed.load(std::memory_order_acquire))
-    {
-        if (round)
-            endRound(*round);
-        state.throwIfFailed();
-    }
-
     if (!round)
+    {
+        state.throwIfFailed();
         return !stopped;
+    }
 
     const RoundResult result = closeRound(*round, stopped);
     state.throwIfFailed();
@@ -1030,8 +1015,7 @@ HashJoinRound::~HashJoinRound()
 {
     for (auto & waiting : blocks)
         waiting.clearMetadata(join);
-    if (!closed)
-        join.endRound(*this);
+    join.endRound(*this);
 }
 
 void HashJoin::endRound(Round & round)
@@ -1325,6 +1309,9 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
 {
     endRound(round);
     auto & state = *two_phase;
+    /// A failed share leaves the states of the blocks unknown, so the round ends without handing them over.
+    if (state.failed.load(std::memory_order_acquire))
+        return RoundResult::Full;
     /// A full round hands its waiting blocks over. After a `break` limit the hand-over must not take the blocks that the join
     /// does not read: each stream that has not stopped joins its first block that waits, as the round would have, and none after.
     const bool full = round.full.load(std::memory_order_relaxed) || stopped_externally;

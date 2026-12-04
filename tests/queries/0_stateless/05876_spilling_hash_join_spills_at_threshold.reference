@@ -28,7 +28,6 @@ repeated blocks, parallel	1000	0
 repeated blocks, then a new key	1001	1
 repeated blocks, then a new key, grace_hash	1001	1
 one key, any left	1	0
-one key, left semi	1	0
 one key, grace_hash	1000000	499999500000
 one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591

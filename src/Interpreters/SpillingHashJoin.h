@@ -22,10 +22,27 @@ class GraceHashJoin;
 struct HashJoinBuildLayout;
 class MergeJoin;
 
-/// An `IJoin` wrapper that switches to an external join (`GraceHashJoin`, or `MergeJoin` when `keepLeftPipelineInOrder`
-/// pins the left stream's row order) when `max_bytes_before_external_join` or the memory scheduler demands spilling.
-/// `switch_mutex` guards the switch out of `COLLECTING`: `addBlockToJoin` holds it shared; the switch, `spill` and
-/// `beginNextBuildWave` hold it exclusively.
+/// An IJoin wrapper that automatically switches to an external join to spill to disk when memory limits are exceeded.
+/// The external join is GraceHashJoin, or MergeJoin (partial merge) when the query plan requires
+/// the left stream's original row order (`keepLeftPipelineInOrder`): GraceHashJoin scatters left
+/// rows into buckets by hash and returns them per bucket, while MergeJoin spills only the sorted
+/// right side and streams every left block through exactly once, in order.
+///
+/// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
+/// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
+/// switchToExternalJoin, spill and beginNextBuildWave take an exclusive lock.
+/// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted via
+/// addBlockToJoin calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
+/// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
+/// If all blocks fit in memory, the HashJoin is promoted to chosen_join with zero rework.
+///
+/// While not pinned, hasDelayedBlocks returns true so that the pipeline includes the
+/// delayed-block transforms needed by GraceHashJoin. When HashJoin is used,
+/// isDelayedBlocksProcessingEnabled is false and the probe streams close those transforms after the build.
+/// The read-in-order-through-join optimisation in optimizeReadInOrder.cpp asks
+/// canPreserveLeftBlockOrder first and, if the in-order plan is chosen, pins this join with
+/// keepLeftPipelineInOrder: from then on the spill fallback is MergeJoin, no delayed-block
+/// transforms are added, and the output keeps the left stream's order.
 class SpillingHashJoin final : public IJoin
 {
 public:
@@ -80,7 +97,9 @@ public:
     StepAnalysisReport getAnalysisReport() const override;
 
     ISpillable * getSpillable() override { return &spillable; }
-    /// Reports the spillable bytes, built hash tables included, until the build is sealed.
+    /// While collecting: the whole right side, spilled by switching to the external join.
+    /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.
+    /// Nothing after the switch to MergeJoin, or once the build is sealed.
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
@@ -101,7 +120,8 @@ public:
         size_t num_streams) const override;
 
     IBlocksStreamPtr getDelayedBlocks() override;
-    /// Pinned to the left order, the spill fallback is `MergeJoin`, which needs no delayed-block transforms.
+    /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
+    /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
     bool hasDelayedBlocks() const override { return !keep_left_block_order; }
     bool isDelayedBlocksProcessingEnabled() const override;
 
@@ -117,19 +137,22 @@ public:
     size_t beginNextBuildWave() override;
     void runBuildWave(size_t stream) override;
     void cancelBuildWaves() override;
+    /// A build without `JoinBuildCoordinatorTransform` runs its build waves here, one after another.
+    bool hasPostBuildPhase() const override { return true; }
+    void runPostBuildPhase() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
 
 private:
     SpillableAdapter<SpillingHashJoin> spillable{*this};
 
-    enum class State : uint8_t
+    enum class State
     {
-        COLLECTING,
-        GRACE_HASH_JOIN,
-        MERGE_JOIN,
-        IN_MEMORY_JOIN,
-        FAILED,
+        COLLECTING, // Right-side blocks are being collected in HashJoin, no spilling yet.
+        GRACE_HASH_JOIN, // Spilled to disk and switched to GraceHashJoin, but the blocks of some build streams may still be unconverted.
+        MERGE_JOIN, // Spilled to disk and switched to MergeJoin (pinned to the left order), but the blocks of some build streams may still be unconverted.
+        IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly without switching.
+        FAILED // An insert, a build wave or a switch threw, so no join can take more blocks.
     };
 
     enum class WaveStage : uint8_t
@@ -144,7 +167,6 @@ private:
 
     void switchToExternalJoin(JoinBuildContext context);
     void switchUnderLock(JoinBuildContext context, bool spill_immediately);
-    void finishWavesInline();
     bool addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context);
     bool addBlockAfterSwitch(const Block & block, size_t num_rows, JoinBuildContext context);
     void tryConvertBuildStreams(JoinBuildContext context);
@@ -174,21 +196,33 @@ private:
 
     std::atomic<WaveStage> wave_stage{WaveStage::Idle};
 
-    /// Serializes inserts into the single-threaded `MergeJoin` fallback.
+    /// Serializes the inserts into the pinned MergeJoin fallback: its build stays
+    /// single-threaded even though multiple build threads hand their blocks over (see
+    /// `addBlockToExternalJoin`).
     std::mutex merge_join_insert_mutex;
     mutable std::mutex totals_mutex;
     bool supports_parallel_non_joined_blocks_processing{false};
 
+    /// The query plan requires the left stream's original row order: the spill fallback is pinned
+    /// to MergeJoin instead of GraceHashJoin. Set by `keepLeftPipelineInOrder` during query plan
+    /// optimization, before the query pipeline runs, so plain bool is enough.
     bool keep_left_block_order = false;
 
     std::atomic<State> state{State::COLLECTING};
 
+    /// Written before `state` becomes `FAILED`.
     int failure_code = 0;
     String failure_message;
 
     std::shared_ptr<HashJoin> hash_join;
+
+    /// GraceHashJoin created during overflow. Also assigned to chosen_join.
     std::shared_ptr<GraceHashJoin> grace_join;
+
+    /// MergeJoin created during overflow when pinned to the left order. Also assigned to chosen_join.
     std::shared_ptr<MergeJoin> merge_join;
+
+    /// The real join, created when switching out of COLLECTING state.
     JoinPtr chosen_join;
 };
 

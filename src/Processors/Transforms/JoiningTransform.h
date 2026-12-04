@@ -203,8 +203,6 @@ private:
     bool notify_build_stream_finished = false;
     bool build_stream_finished = false;
     bool run_build_wave = false;
-    bool running_build_waves = false;
-    bool waves_done = false;
     Chunk chunk;
     bool stop_reading = false;
     bool for_totals = false;

@@ -276,7 +276,7 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Called by `FillingRightJoinSideTransform` or `JoinBuildCoordinatorTransform` after all data is inserted in join.
+    /// Called by `FillingRightJoinSideTransform` after all data is inserted in join.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.
@@ -290,6 +290,8 @@ public:
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
 
+    /// With build waves and several build streams, `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, then
+    /// `beginNextBuildWave`. It returns how many streams call `runBuildWave` next, or 0 when the build is done.
     virtual void onBuildStreamFinished(size_t /*stream*/) { }
     [[nodiscard]] virtual bool hasBuildWaves() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildWave() { return 0; }

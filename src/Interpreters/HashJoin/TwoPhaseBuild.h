@@ -127,7 +127,6 @@ struct TwoPhaseBuild
     std::exception_ptr failure;
     std::mutex failure_mutex;
 
-    /// Final build wave state.
     std::shared_ptr<HashJoinRound> build_wave;
     std::mutex build_wave_mutex;
     std::condition_variable build_wave_cv;
@@ -144,8 +143,8 @@ struct TwoPhaseBuild
     std::atomic<size_t> waiting_key_bytes{0};
     std::atomic<bool> refreshing{false};
 
-    /// Published by the refresh: what the next round would reserve and its arena would take, for the memory that the join asks
-    /// its workload to reserve.
+    /// Published by the refresh: what the next round would reserve and its arena would take, for the memory stats of a bucket of
+    /// `GraceHashJoin`.
     std::atomic<size_t> next_round_bytes{0};
     /// The same for the smallest tables that the next round would accept, for the spill check of each block.
     std::atomic<size_t> next_round_min_bytes{0};

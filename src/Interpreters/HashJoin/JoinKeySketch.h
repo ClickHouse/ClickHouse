@@ -28,7 +28,6 @@ namespace DB
 /// never a torn one: it can only read a lower rank.
 class JoinKeySketch
 {
-public:
     static constexpr size_t precision = 14;
     static constexpr size_t num_registers = 1ULL << precision;
     static constexpr size_t num_rank_words = num_registers / sizeof(UInt64);
@@ -36,6 +35,7 @@ public:
     /// A rank is the number of leading zeros of the 50 bits after the register index, plus one.
     static constexpr size_t max_rank = 64 - precision + 1;
 
+public:
     ALWAYS_INLINE void insert(UInt64 hash)
     {
         const size_t index = hash >> (64 - precision);

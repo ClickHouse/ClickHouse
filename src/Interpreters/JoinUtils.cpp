@@ -825,8 +825,9 @@ static PaddedPODArray<UInt32> hashKeysForScatter(const Strings & key_columns_nam
     return hash;
 }
 
-static std::optional<UInt32> sharedHash(const PaddedPODArray<UInt32> & hash)
+std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block)
 {
+    const auto hash = hashKeysForScatter(key_columns_names, block);
     if (hash.empty())
         return std::nullopt;
 
@@ -838,31 +839,6 @@ static std::optional<UInt32> sharedHash(const PaddedPODArray<UInt32> & hash)
     if (diff)
         return std::nullopt;
     return first_hash;
-}
-
-std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block)
-{
-    const size_t num_rows = block.rows();
-    if (num_rows == 0)
-        return std::nullopt;
-
-    static constexpr size_t prefix_rows = 64;
-    if (num_rows > prefix_rows && !key_columns_names.empty())
-    {
-        Block prefix;
-        for (const auto & key_name : key_columns_names)
-        {
-            if (prefix.has(key_name))
-                continue;
-            ColumnWithTypeAndName col = block.getByName(key_name);
-            col.column = col.column->cut(0, prefix_rows);
-            prefix.insert(std::move(col));
-        }
-        if (!sharedHash(hashKeysForScatter(key_columns_names, prefix)))
-            return std::nullopt;
-    }
-
-    return sharedHash(hashKeysForScatter(key_columns_names, block));
 }
 
 /// Frees each column of `block` once it is scattered, if `block` holds the last reference to it.

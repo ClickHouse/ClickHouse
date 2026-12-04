@@ -222,6 +222,7 @@ void MemoryReservation::syncWithMemoryTracker(const MemoryTracker * memory_track
 
 bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, ResourceCost bytes)
 {
+    std::lock_guard growth_lock(growth_mutex);
     std::unique_lock lock(mutex);
     /// At most one increase is in flight, as in `syncWithMemoryTracker`.
     cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
@@ -249,6 +250,7 @@ bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, R
 
 void MemoryReservation::releaseGrowth(ResourceCost bytes)
 {
+    std::lock_guard growth_lock(growth_mutex);
     std::lock_guard lock(mutex);
     growth_bytes -= bytes;
     if (growth_bytes == 0)
@@ -261,7 +263,7 @@ size_t MemoryReservation::getHardLimitRoom(Int64 current_query_bytes) const
     return static_cast<size_t>(std::max<ResourceCost>(0, queue.published_hard_limit.load(std::memory_order_relaxed) - used));
 }
 
-void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTracker * memory_tracker)
+void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const MemoryTracker * memory_tracker)
 {
     /// The registration below keeps `spill_accounting.reservation == this` for the whole call.
     auto wait_in_progress = [&](std::unique_lock<std::mutex> & lock)
@@ -271,9 +273,8 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, MemoryTra
             lock.unlock();
             {
                 CPULeaseParkGuard park_guard;
-                lock.lock();
-                cv.wait(lock, [&] { return !spillable->spill_accounting.in_progress; });
-                lock.unlock();
+                std::unique_lock wait_lock(mutex);
+                cv.wait(wait_lock, [&] { return !spillable->spill_accounting.in_progress; });
             }
             lock.lock();
         }
