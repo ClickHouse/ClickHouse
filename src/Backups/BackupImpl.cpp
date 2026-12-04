@@ -1686,7 +1686,7 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readPackedMember(const Membe
 
     /// The decorator does not forward `viewMember`'s bound; without it a remote temporary file gets an open-ended read.
     /// The buffer is allocated whole, so it is bounded by the query's read buffer size, not only by the member.
-    auto raw = file->read(std::min(member.size, params.read_settings.local_fs_settings.buffer_size));
+    auto raw = file->read(std::min<size_t>(member.size, params.read_settings.local_fs_settings.buffer_size));
     raw->setReadUntilPosition(member.offset + member.size);
     auto in = std::make_unique<ReadBufferFromPackDownload>(std::move(file), std::move(raw), pack_object);
     return PackedFilesReader::viewMember(std::move(in), pack_object, member.offset, member.size);
