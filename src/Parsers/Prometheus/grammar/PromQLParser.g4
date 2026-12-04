@@ -110,10 +110,10 @@ parens
 
 // Timestamps and durations
 
+// The function is `start()` or `end()` in any letter case, the C++ code checks the name.
 timestamp
     : NUMBER
-    | START LEFT_PAREN RIGHT_PAREN
-    | END LEFT_PAREN RIGHT_PAREN
+    | FUNCTION LEFT_PAREN RIGHT_PAREN
     ;
 
 duration
@@ -160,8 +160,6 @@ selectorWithOffset
 
 function_
     : FUNCTION LEFT_PAREN (parameter (COMMA parameter)*)? RIGHT_PAREN
-    | START LEFT_PAREN RIGHT_PAREN
-    | END LEFT_PAREN RIGHT_PAREN
     ;
 
 // A literal is a `vectorOperation` too, so a separate `literal` alternative would give a literal argument
@@ -222,7 +220,6 @@ groupRight
 labelName
     : keyword
     | METRIC_NAME
-    | LABEL_NAME
     | STRING
     ;
 
@@ -245,8 +242,6 @@ metricNameKeyword
     | BY
     | WITHOUT
     | OFFSET
-    | START
-    | END
     | AGGREGATION_OPERATOR
     | FUNCTION
     ;
@@ -264,8 +259,6 @@ keyword
     | GROUP_RIGHT
     | OFFSET
     | BOOL
-    | START
-    | END
     | AGGREGATION_OPERATOR
     | FUNCTION
     ;

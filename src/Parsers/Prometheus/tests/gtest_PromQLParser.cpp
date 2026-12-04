@@ -2191,6 +2191,12 @@ PrometheusQueryTree(SCALAR):
     EXPECT_FALSE(query_tree.tryParse("foo:bar(x)", 3, &error_message, &error_pos));
     EXPECT_FALSE(error_message.empty());
 
+    /// Only `start()` and `end()` can follow '@'.
+    PrometheusQueryTree at_query_tree;
+    EXPECT_FALSE(at_query_tree.tryParse("x @ foo()", 3, &error_message, &error_pos));
+    EXPECT_NE(error_message.find("only start() or end()"), String::npos) << error_message;
+    EXPECT_EQ(error_pos, 4);
+
     /// Function names are case-sensitive, so `START()` calls an unknown function `START`, as in Prometheus.
     EXPECT_NE(parse("START()").find("Function(START)"), String::npos);
     EXPECT_EQ(parse("x @ START()"), parse("x @ start()"));
