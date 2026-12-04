@@ -40,6 +40,7 @@
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadStatus.h>
+#include <base/EnumReflection.h>
 
 #include <algorithm>
 
@@ -88,6 +89,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsBool async_replication;
     extern const CoordinationSettingsBool auto_forwarding;
     extern const CoordinationSettingsUInt64 commit_profiler_real_time_period_ns;
+    extern const CoordinationSettingsMilliseconds configuration_change_timeout_ms;
     extern const CoordinationSettingsUInt64 configuration_change_tries_count;
     extern const CoordinationSettingsMilliseconds election_timeout_lower_bound_ms;
     extern const CoordinationSettingsMilliseconds election_timeout_upper_bound_ms;
@@ -1621,6 +1623,7 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
     ProfiledExclusiveLock server_write_lock(server_write_mutex, ProfileEvents::KeeperServerWriteLockWaitMicroseconds);
     if (is_recovering) return;
     constexpr auto sleep_time = 500ms;
+    constexpr auto max_pending_wait_time = 5000ms;
 
     LOG_INFO(log, "Will try to apply {}", action);
 
@@ -1635,17 +1638,64 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
     };
 
     const auto & coordination_settings = keeper_context->getFixedCoordinationSettings();
-    if (const auto * add = std::get_if<AddRaftServer>(&action))
+    const UInt64 tries_count = coordination_settings[CoordinationSetting::configuration_change_tries_count];
+    const UInt64 timeout_ms = coordination_settings[CoordinationSetting::configuration_change_timeout_ms].totalMilliseconds();
+    Stopwatch watch;
+
+    auto apply = [&](auto is_applied, auto request) TSA_NO_THREAD_SAFETY_ANALYSIS
     {
-        for (size_t i = 0; i < coordination_settings[CoordinationSetting::configuration_change_tries_count] && !is_recovering; ++i)
+        size_t pending_waits = 0;
+        for (size_t i = 0; i < tries_count && !is_recovering;)
         {
-            if (raft_instance->get_srv_config(add->id) != nullptr)
+            if (is_applied())
                 return applied(); // NOLINT
             if (!isLeader())
                 return not_leader(); // NOLINT
-            if (!raft_instance->add_srv(static_cast<nuraft::srv_config>(*add))->get_accepted())
-                backoff_on_refusal(i);
+            if (keeper_context->isShutdownCalled())
+            {
+                LOG_INFO(log, "Shutdown called, aborting");
+                return;
+            }
+            if (timeout_ms && watch.elapsedMilliseconds() >= timeout_ms)
+                throw Exception(ErrorCodes::RAFT_ERROR,
+                    "Configuration change {} was not applied within {} ms (configuration_change_timeout_ms)", action, timeout_ms);
+
+            const auto result = request();
+            if (result->get_accepted())
+            {
+                ++i;
+                continue;
+            }
+
+            const auto code = result->get_result_code();
+            if (code == nuraft::cmd_result_code::CONFIG_CHANGING || code == nuraft::cmd_result_code::SERVER_IS_JOINING
+                || code == nuraft::cmd_result_code::SERVER_IS_LEAVING)
+            {
+                /// Another membership change is pending, maybe this one: wait without using up a try
+                const std::chrono::milliseconds wait_time
+                    = std::min<std::chrono::milliseconds>(sleep_time * (pending_waits + 1), max_pending_wait_time);
+                ++pending_waits;
+                LOG_INFO(log, "Update was not accepted ({}), another membership change is pending, waiting for {}", code, wait_time);
+                server_write_lock.unlock();
+                std::this_thread::sleep_for(wait_time);
+                server_write_lock.lock();
+                continue;
+            }
+
+            backoff_on_refusal(i);
+            ++i;
         }
+
+        throw Exception(ErrorCodes::RAFT_ERROR,
+            "Configuration change {} was not accepted by Raft after {} retries", action, tries_count);
+    };
+
+    if (const auto * add = std::get_if<AddRaftServer>(&action))
+    {
+        apply(
+            [&] { return raft_instance->get_srv_config(add->id) != nullptr; },
+            [&] { return raft_instance->add_srv(static_cast<nuraft::srv_config>(*add)); });
+        return;
     }
     else if (const auto * remove = std::get_if<RemoveRaftServer>(&action))
     {
@@ -1659,15 +1709,10 @@ void KeeperServer::applyConfigUpdateWithReconfigDisabled(const ClusterUpdateActi
             return;
         }
 
-        for (size_t i = 0; i < coordination_settings[CoordinationSetting::configuration_change_tries_count] && !is_recovering; ++i)
-        {
-            if (raft_instance->get_srv_config(remove->id) == nullptr)
-                return applied(); // NOLINT
-            if (!isLeader())
-                return not_leader(); // NOLINT
-            if (!raft_instance->remove_srv(remove->id)->get_accepted())
-                backoff_on_refusal(i);
-        }
+        apply(
+            [&] { return raft_instance->get_srv_config(remove->id) == nullptr; },
+            [&] { return raft_instance->remove_srv(remove->id); });
+        return;
     }
     else if (const auto * update = std::get_if<UpdateRaftServerPriority>(&action))
     {
