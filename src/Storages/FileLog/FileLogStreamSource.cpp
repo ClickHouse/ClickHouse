@@ -578,7 +578,8 @@ Chunk FileLogStreamSource::generate()
         for (size_t i = 0; i < result_columns.size(); ++i)
         {
             result_columns[i]->rollback(*checkpoints[i]);
-            result_columns[i]->insertDefault();
+            /// The default of the data type, not of the column: zero may be not a value of an `Enum`.
+            non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
         }
         return 1;
     };
@@ -636,9 +637,10 @@ Chunk FileLogStreamSource::generate()
         bool has_last_record = false;
         while (skip_remaining_records || total_rows < max_block_size)
         {
-            /// Skipping the remaining records does not stop at `max_block_size`, so it checks the cancellation itself.
+            /// Check the cancellation for every record: skipping the remaining records does not stop at `max_block_size`,
+            /// and records that produce no rows (such as empty lines) do not count towards it.
             /// A cancelled query fails, so the cursor is not reported.
-            if (skip_remaining_records && isCancelled())
+            if (isCancelled())
                 break;
 
             const UInt64 offset = state.position;
