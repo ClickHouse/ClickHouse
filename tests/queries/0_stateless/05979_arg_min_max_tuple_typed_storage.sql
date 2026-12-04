@@ -23,11 +23,13 @@ FROM numbers(2);
 SELECT hex(argMaxState((s, toUInt64(7)::Variant(UInt64, String)), toUInt64(1))) FROM (SELECT sumState(toUInt64(42)) AS s);
 
 -- States written to a table, read back and merged into new states: the second string of a state grows its buffer while
--- it is read, and the state of `k = 0` holds a `NULL`.
-CREATE TABLE states (k UInt8, s AggregateFunction(argMax, Tuple(String, Nullable(String), UInt8), UInt64))
+-- it is read, the state of `k = 0` holds a `NULL`, and the array is a `Field`.
+CREATE TABLE states (k UInt8, s AggregateFunction(argMax, Tuple(String, Nullable(String), UInt8, Array(UInt8)), UInt64))
 ENGINE = MergeTree ORDER BY k;
 INSERT INTO states
-SELECT number % 2, argMaxState((toString(number), nullIf(repeat(toString(number), 10), '8888888888'), toUInt8(number)), number)
+SELECT
+    number % 2,
+    argMaxState((toString(number), nullIf(repeat(toString(number), 10), '8888888888'), toUInt8(number), [toUInt8(number)]), number)
 FROM numbers(10)
 GROUP BY number % 2;
 SELECT k, argMaxMerge(s) FROM states GROUP BY k ORDER BY k;
