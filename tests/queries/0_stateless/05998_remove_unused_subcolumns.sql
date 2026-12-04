@@ -101,6 +101,10 @@ INSERT INTO tab_nullable VALUES (1, 1), (2, NULL), (3, 0);
 SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT x.null FROM (SELECT x FROM tab_nullable WHERE x)) WHERE explain LIKE '% Output: %';
 SELECT x.null FROM (SELECT x FROM tab_nullable WHERE x);
 
+SELECT 'the root of the plan is a sink';
+SELECT sum(id) FROM tab SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
+SELECT sum(t.a) FROM (SELECT * FROM tab) SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1;
+
 SELECT 'final';
 CREATE TABLE tab_replacing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = ReplacingMergeTree ORDER BY id;
 CREATE TABLE tab_summing (id UInt64, t Tuple(a UInt64, b String)) ENGINE = SummingMergeTree ORDER BY id;

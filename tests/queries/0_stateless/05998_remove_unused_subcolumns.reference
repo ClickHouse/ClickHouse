@@ -108,6 +108,9 @@ Output: tt.x.a
 the filter reads the whole column
 Output: x
 0
+the root of the plan is a sink
+10
+10
 final
 Output: t.a
 Output: t
