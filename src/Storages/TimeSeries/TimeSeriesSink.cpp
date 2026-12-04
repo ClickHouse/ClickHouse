@@ -1102,14 +1102,25 @@ String contentHashForDedupToken(const Block & block)
     return fmt::format("{}_{}", value.items[0], value.items[1]);
 }
 
-bool storageNeedsSingleInsertStream(const StoragePtr & storage, size_t depth = 0)
+bool storageNeedsSingleInsertStream(const StoragePtr & storage, const ContextPtr & context, size_t depth = 0)
 {
     if (!storage || depth > max_storage_proxy_depth)
         return true;
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    {
+        auto view_storage = DatabaseCatalog::instance().tryGetTable(view_id, context);
+        if (!view_storage || storageNeedsSingleInsertStream(view_storage, context, depth + 1))
+            return true;
+    }
     if (const auto * alias = castStorage<StorageAlias>(storage, DeferredTable::Load).get())
-        return storageNeedsSingleInsertStream(alias->tryGetTargetTable(), depth + 1);
+        return storageNeedsSingleInsertStream(alias->tryGetTargetTable(), context, depth + 1);
     if (const auto * view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load).get())
-        return storageNeedsSingleInsertStream(view->tryGetTargetTable(), depth + 1);
+    {
+        auto target = view->tryGetTargetTable();
+        if (!target)
+            return !context->getSettingsRef().get("ignore_materialized_views_with_dropped_target_table").safeGet<bool>();
+        return storageNeedsSingleInsertStream(target, context, depth + 1);
+    }
     return castStorage<StorageFile>(storage, DeferredTable::Load) != nullptr
         || castStorage<IStorageURLBase>(storage, DeferredTable::Load) != nullptr
         || castStorage<StorageObjectStorage>(storage, DeferredTable::Load) != nullptr
@@ -1164,7 +1175,8 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
     {
         auto target_storage = time_series_storage.getTargetTable(kind, getContext());
         if (InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(target_storage)
-            || !DatabaseCatalog::instance().getDependentViews(target_table_id).empty())
+            || !DatabaseCatalog::instance().getDependentViews(target_table_id).empty()
+            || InsertDependenciesBuilder::forwardedInsertReachesDependentView(target_storage))
         {
             pipeline->context->setSetting(
                 "insert_deduplication_token",
@@ -1405,16 +1417,9 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
             tags_header.insert(column);
     }
 
-    bool use_persistent_pipelines = false;
-    for (auto kind : {ViewTarget::Tags, ViewTarget::TimeRanges, ViewTarget::Samples, ViewTarget::RecentSamples})
-    {
-        if (time_series_storage.hasTarget(kind)
-            && storageNeedsSingleInsertStream(time_series_storage.getTargetTable(kind, getContext())))
-            use_persistent_pipelines = true;
-    }
-
+    bool persistent = storageNeedsSingleInsertStream(tags_target, getContext());
     tags_pipeline_header = std::move(tags_header);
-    if (use_persistent_pipelines)
+    if (persistent)
         tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_pipeline_header);
     tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
 
@@ -1428,7 +1433,8 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MinTime});
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MaxTime});
         time_ranges_pipeline_header = std::move(time_ranges_header);
-        if (use_persistent_pipelines)
+        persistent = persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::TimeRanges, getContext()), getContext());
+        if (persistent)
             time_ranges_pipeline = createTargetPipeline(ViewTarget::TimeRanges, time_ranges_pipeline_header);
     }
 
@@ -1476,11 +1482,13 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
             recent_samples_bucket_step = Decimal64(0);
     }
     samples_pipeline_header = std::move(samples_header);
-    if (use_persistent_pipelines)
+    persistent = persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::Samples, getContext()), getContext());
+    if (persistent)
         samples_pipeline = createTargetPipeline(ViewTarget::Samples, samples_pipeline_header);
 
     /// The recent samples table (if any) receives every sample too, but its buckets can have another step.
-    if (use_persistent_pipelines && time_series_storage.hasTarget(ViewTarget::RecentSamples))
+    if (time_series_storage.hasTarget(ViewTarget::RecentSamples)
+        && (persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::RecentSamples, getContext()), getContext())))
         recent_samples_pipeline = createTargetPipeline(ViewTarget::RecentSamples, samples_pipeline_header);
 }
 
@@ -1684,7 +1692,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         }
 
         const bool has_tags = tags_block.rows() > 0;
-        const bool overlap_time_ranges = time_ranges_block
+        const bool overlap_time_ranges = time_ranges_block && !time_ranges_pipeline
             && (!has_tags || (blockFitsInsertLimits(tags_block) && targetCanDelayCommit(ViewTarget::TimeRanges, *time_ranges_block)));
 
         std::unique_ptr<TargetPipeline> tags;
@@ -1718,9 +1726,9 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         }
 
         if (time_ranges)
-        {
             time_ranges->finish();
-        }
+        else if (time_ranges_block && time_ranges_pipeline)
+            time_ranges_pipeline->push(std::move(*time_ranges_block));
         else if (time_ranges_block)
         {
             time_ranges = createTargetPipeline(
@@ -1781,7 +1789,8 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
 
 void TimeSeriesSink::writeSamplesAndRecent(Block samples_block, std::optional<Block> recent_samples_block)
 {
-    if (blockFitsInsertLimits(samples_block) && recent_samples_block && targetCanDelayCommit(ViewTarget::RecentSamples, *recent_samples_block))
+    if (!samples_pipeline && !recent_samples_pipeline && blockFitsInsertLimits(samples_block) && recent_samples_block
+        && targetCanDelayCommit(ViewTarget::RecentSamples, *recent_samples_block))
     {
         auto samples = createTargetPipeline(
             ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ true, /* delay_commit= */ false, &samples_block);
@@ -1795,12 +1804,19 @@ void TimeSeriesSink::writeSamplesAndRecent(Block samples_block, std::optional<Bl
         return;
     }
 
-    auto samples = createTargetPipeline(
-        ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &samples_block);
-    samples->push(std::move(samples_block));
-    samples->finish();
+    if (samples_pipeline)
+        samples_pipeline->push(std::move(samples_block));
+    else
+    {
+        auto samples = createTargetPipeline(
+            ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &samples_block);
+        samples->push(std::move(samples_block));
+        samples->finish();
+    }
 
-    if (recent_samples_block)
+    if (recent_samples_block && recent_samples_pipeline)
+        recent_samples_pipeline->push(std::move(*recent_samples_block));
+    else if (recent_samples_block)
     {
         auto recent = createTargetPipeline(
             ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*recent_samples_block);

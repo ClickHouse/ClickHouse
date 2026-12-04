@@ -18,9 +18,12 @@ m	prod
 1
 0
 --- an insert after a failure still writes all three tables ---
-m	dev	1
-5
+m	stage
 1
+2
+3
+5
+3
 --- early block commit still rejects a bad metric name ---
 0
 0
@@ -30,6 +33,13 @@ m	dev	1
 0
 0
 0
+--- a materialized view to File(Parquet) keeps every block ---
+a
+b
+c
+d
+e
+f
 --- a materialized view on the time series table receives the inserted rows ---
 mv
 --- a failed samples write leaves no recent rows and no view rows ---
@@ -73,10 +83,13 @@ ok
 0
 0
 0
+0
+4
+5
 --- four days in one series are written as blocks of two rows ---
 4
 --- the same insert with one thread ---
-4
+8
 --- the same insert with a recent samples table ---
 4
 4

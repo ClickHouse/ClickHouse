@@ -24,3 +24,6 @@
 a
 b
 c
+--- identical blocks through an alias target all reach a deduplicating materialized view ---
+3
+3
