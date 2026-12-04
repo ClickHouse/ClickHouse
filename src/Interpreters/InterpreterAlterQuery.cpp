@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/DefinerClone.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -944,17 +945,21 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
     if (*metadata_snapshot->sql_security_type != SQLSecurityType::DEFINER || !metadata_snapshot->definer)
         return;
 
-    /// `processSQLSecurityOption` stores an ephemeral definer as a clone named `<user>:definer`, and the grant is
-    /// held on the user it was cloned from. A real user can have the same suffix, so strip it only when the base
-    /// user is ephemeral, which is the condition under which the clone is made.
+    /// `processSQLSecurityOption` stores an ephemeral definer as a clone, see `DefinerClone.h`, and the grant is
+    /// held on the user it was cloned from. So the name of the clone is mapped to the name of its user when that user is
+    /// ephemeral, which is the condition under which the clone is made, and the definer is not a user which only has
+    /// the name of a clone.
     String definer_name = *metadata_snapshot->definer;
-    static constexpr std::string_view ephemeral_suffix = ":definer";
-    if (definer_name.ends_with(ephemeral_suffix))
+    if (auto base_name = tryGetUserNameOfDefinerClone(definer_name))
     {
-        String base_name = definer_name.substr(0, definer_name.size() - ephemeral_suffix.size());
         const auto & access_control = getContext()->getAccessControl();
-        if (auto base_id = access_control.find<User>(base_name); base_id && access_control.isEphemeral(*base_id))
-            definer_name = std::move(base_name);
+        const auto base_id = access_control.find<User>(*base_name);
+        if (base_id && access_control.isEphemeral(*base_id))
+        {
+            const auto definer = access_control.tryRead<User>(definer_name);
+            if (!definer || isDefinerClone(*definer))
+                definer_name = std::move(*base_name);
+        }
     }
 
     if (definer_name != getContext()->getUserName())

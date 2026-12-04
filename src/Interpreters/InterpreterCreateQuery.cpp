@@ -6,6 +6,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerClone.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -197,6 +198,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int TABLE_ALREADY_EXISTS;
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int UNKNOWN_TABLE;
     extern const int DICTIONARY_ALREADY_EXISTS;
     extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
@@ -4744,12 +4746,20 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
             const auto user = access_control.read<User>(definer_name);
             if (access_control.isEphemeral(access_control.getID<User>(definer_name)))
             {
-                definer_name = user->getName() + ":definer";
+                /// The object refers to a persistent clone of the ephemeral user, see `DefinerClone.h`.
+                definer_name = makeDefinerCloneName(user->getName());
                 sql_security.definer = make_intrusive<ASTUserNameWithHost>(definer_name);
                 auto new_user = typeid_cast<std::shared_ptr<User>>(user->clone());
                 new_user->setName(definer_name);
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
+
+                /// A clone is replaced with the current state of its user, but a user which only has the name of a clone is kept.
+                if (const auto existing_user = access_control.tryRead<User>(definer_name); existing_user && !isDefinerClone(*existing_user))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS,
+                        "Cannot store the definer clone of user {}: user {} exists and is not a definer clone",
+                        backQuote(user->getName()), backQuote(definer_name));
+
                 access_control.insertOrReplace(new_user);
             }
         }
