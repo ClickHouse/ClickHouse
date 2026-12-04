@@ -91,14 +91,17 @@ private:
         void forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const;
 
         bool isPrefetched(const String & stream_name) const;
-        void markPrefetched(const String & stream_name);
+        /// Whether the prefetch seeked the stream to the mark of the read. Columns can share a stream (a column and its
+        /// subcolumn), and one that continues reading prefetches the stream where it stands.
+        bool isPositionedByPrefetch(const String & stream_name) const;
+        void markPrefetched(const String & stream_name, bool positioned);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
 
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
-        std::unordered_set<String> prefetched;
+        std::unordered_map<String, bool> prefetched;
     };
 
     FileStreams streams;
