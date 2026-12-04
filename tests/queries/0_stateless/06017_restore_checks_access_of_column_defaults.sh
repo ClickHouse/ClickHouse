@@ -74,9 +74,12 @@ restore t_in in_3
 restore t_dict dict_4 "ON CLUSTER test_shard_localhost"
 # A name without a database is resolved where the default is computed.
 restore t_unqualified unqualified_1
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON *.* TO $user"
+restore t_unqualified unqualified_2
 # A table is read in full when a default is computed, so a row policy would not be applied.
 ${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY $policy ON $db.j USING id = 0 TO $user"
 restore t_join join_4
+restore t_unqualified unqualified_3
 ${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY $policy ON $db.j"
 ${CLICKHOUSE_CLIENT} <<EOL
 INSERT INTO $db.dict_3 (id) VALUES (1);

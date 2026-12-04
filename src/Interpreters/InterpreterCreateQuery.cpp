@@ -1168,12 +1168,24 @@ Names getColumnsOfTableInExpression(const String & database, const String & tabl
 }
 
 /// A table is read in full when a default is computed, so a row policy of the user would not be applied.
+void checkNoRowPolicyForTableInExpression(const String & database, const String & table, const ContextPtr & context)
+{
+    const auto row_policy_filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read table {}.{} in the default expression of a column, because a row policy is applied on it",
+            backQuoteIfNeed(database), backQuoteIfNeed(table));
+}
+
 void checkAccessForTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
 {
     /// A name that has no database is resolved where the expression is computed, so it needs the right for every database.
+    /// The server computes it in its default database, and a session analyzes it in the current one.
     if (database.empty())
     {
         context->checkAccess(AccessType::SELECT);
+        checkNoRowPolicyForTableInExpression(context->getGlobalContext()->getCurrentDatabase(), table, context);
+        checkNoRowPolicyForTableInExpression(context->getCurrentDatabase(), table, context);
         return;
     }
 
@@ -1182,11 +1194,7 @@ void checkAccessForTableInExpression(const String & database, const String & tab
     if (columns.empty() || !context->getAccess()->isGranted(AccessType::SELECT, database, table, columns))
         context->checkAccess(AccessType::SELECT, database, table);
 
-    const auto row_policy_filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot read table {}.{} in the default expression of a column, because a row policy is applied on it",
-            backQuoteIfNeed(database), backQuoteIfNeed(table));
+    checkNoRowPolicyForTableInExpression(database, table, context);
 }
 
 /// Only a string literal with a database names the same object wherever the expression is computed.

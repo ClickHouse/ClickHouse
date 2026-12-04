@@ -35,7 +35,12 @@ t_dict AS dict_4 ON CLUSTER test_shard_localhost
 t_unqualified AS unqualified_1
 ACCESS_DENIED
 0
+t_unqualified AS unqualified_2
+1
 t_join AS join_4
+ACCESS_DENIED
+0
+t_unqualified AS unqualified_3
 ACCESS_DENIED
 0
 1	secret
