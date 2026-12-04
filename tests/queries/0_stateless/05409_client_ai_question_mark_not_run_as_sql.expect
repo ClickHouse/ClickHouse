@@ -39,7 +39,7 @@ expect -ex "er42'"
 send -- "\r"
 expect {
     -ex "marker42"    { exit 1 }
-    -ex "Your choice" { send -- "\r" ; exp_continue }
+    -ex "Esc to cancel" { send -- "\033" ; exp_continue }
     -re {:[)?] }      {}
 }
 
