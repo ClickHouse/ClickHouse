@@ -17,13 +17,14 @@ PAUSE_DROP_REPLICA=simple_replicated_merge_tree_pause_after_dropping_replica
 PAUSE_DROP_TABLE=simple_replicated_merge_tree_pause_before_removing_table_nodes
 trap '$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $PAUSE_DROP_REPLICA; SYSTEM DISABLE FAILPOINT $PAUSE_DROP_TABLE"' EXIT
 
+# The path of the tables in Keeper, as the `{database}` macro in the engine arguments expands it.
 TABLE_PATH="/clickhouse/tables/$CLICKHOUSE_DATABASE/t"
 
 $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     DROP TABLE IF EXISTS r1 SYNC;
     DROP TABLE IF EXISTS r2 SYNC;
 
-    CREATE TABLE r1 (key UInt64) ENGINE = SimpleReplicatedMergeTree('$TABLE_PATH', 'r1') ORDER BY key;
+    CREATE TABLE r1 (key UInt64) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY key;
     INSERT INTO r1 VALUES (1);
 
     SYSTEM ENABLE FAILPOINT $PAUSE_DROP_REPLICA;
@@ -51,7 +52,7 @@ wait $drop_replica
 
 # A table is created at the same path. It waits until the nodes of the previous table are removed.
 $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
-    CREATE TABLE r2 (key UInt64) ENGINE = SimpleReplicatedMergeTree('$TABLE_PATH', 'r2') ORDER BY key
+    CREATE TABLE r2 (key UInt64) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r2') ORDER BY key
 " &
 
 # If the table could be created before that, the query of the last replica would remove its nodes after it continues.
