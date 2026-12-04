@@ -937,6 +937,11 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_skip_indexes_on_merge = '';
 ```
 )", 0, \
         {"25.10", "", "", "New setting."}) \
+    DECLARE(UInt64, default_set_size, 100, R"(
+Default `max_rows` for `set` skip indexes declared without an argument, as in `TYPE set()`.
+An explicit argument, as in `TYPE set(1000)`, overrides it. `0` means unlimited.
+)", 0, \
+        {"26.12", 100, 100, "New setting"}) \
     DECLARE(NonZeroUInt64, text_index_dictionary_block_size, 8192, R"(
 Default dictionary block size for text indexes.
 Can be overridden by explicit `dictionary_block_size` index argument.

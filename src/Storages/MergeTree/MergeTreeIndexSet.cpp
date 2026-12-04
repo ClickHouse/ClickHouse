@@ -18,10 +18,16 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
 
 namespace DB
 {
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 default_set_size;
+}
 
 namespace ErrorCodes
 {
@@ -906,16 +912,21 @@ MergeTreeIndexConditionPtr MergeTreeIndexSet::createIndexCondition(
     return std::make_shared<MergeTreeIndexConditionSet>(max_rows, filter_dag, context, index);
 }
 
-MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)
+MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)
 {
-    size_t max_rows = getFieldFromIndexArgumentAST(index.arguments->children[0]).safeGet<size_t>();
+    /// `set()` without an argument takes its size from the `default_set_size` table setting.
+    size_t max_rows = (index.arguments && !index.arguments->children.empty())
+        ? getFieldFromIndexArgumentAST(index.arguments->children[0]).safeGet<size_t>()
+        : settings[MergeTreeSetting::default_set_size].value;
     return std::make_shared<MergeTreeIndexSet>(std::move(metadata_snapshot), index, max_rows);
 }
 
 void setIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
 {
-    if (!index.arguments || index.arguments->children.size() != 1)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index must have exactly one argument");
+    if (!index.arguments || index.arguments->children.empty())
+        return;
+    if (index.arguments->children.size() != 1)
+        throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index must have at most one argument");
     if (getFieldFromIndexArgumentAST(index.arguments->children[0]).getType() != Field::Types::UInt64)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Set index argument must be positive integer");
 }

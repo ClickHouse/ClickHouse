@@ -629,8 +629,8 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
     registerValidator("minmax", minmaxIndexValidator);
 
     registerCreator("set", setIndexCreator, Documentation{
-        .description = "Stores up to `max_rows` distinct values of the index expression per granule (0 means unlimited), allowing granules to be skipped for equality and IN conditions.",
-        .syntax = "INDEX name expr TYPE set(max_rows) GRANULARITY n",
+        .description = "Stores up to `max_rows` distinct values of the index expression per granule (0 means unlimited), allowing granules to be skipped for equality and IN conditions. Without an argument, `set()` uses the `default_set_size` MergeTree setting.",
+        .syntax = "INDEX name expr TYPE set([max_rows]) GRANULARITY n",
         .related = {"bloom_filter", "minmax"}});
     registerValidator("set", setIndexValidator);
 
