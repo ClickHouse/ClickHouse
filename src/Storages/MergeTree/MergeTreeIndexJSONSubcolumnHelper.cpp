@@ -209,7 +209,7 @@ Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node)
     if (function && (function->getFunctionName() == "CAST" || function->getFunctionName() == "_CAST")
         && function->getArgumentsSize() == 2 && function->getArgumentAt(1).isConstant())
     {
-        /// A NULL source is not cast: a cast to a non-Nullable type throws on it.
+        /// A source that reads NULL keeps the default of the result type, a cast of a Nullable NULL throws.
         const auto & source_type = function->getArgumentAt(0).getDAGNode()->result_type;
         if (!canContainNull(*source_type))
         {
@@ -238,8 +238,7 @@ bool isJSONPathFilterSafe(
     const Field & value_field,
     const DataTypePtr & value_type)
 {
-    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
-    /// store NULL for missing paths — always safe to skip.
+    /// A missing path that reads NULL is always safe to skip.
     const auto missing_value = getMissingJSONPathValue(key_node);
     if (missing_value.isNull())
         return true;

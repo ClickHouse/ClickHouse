@@ -83,11 +83,11 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
 
 /// The value the key expression reads where the JSON path is missing: the default of its type, which is
 /// NULL for a type that can contain NULL. A `CAST` unwrapped by `tryMatchNodeToJSONIndex` reads the cast
-/// of the subcolumn's default instead, e.g. '[]' for `CAST(json.a.:`Array(Int64)`, 'String')`.
+/// of the subcolumn's default instead, e.g. '[]' for `CAST(json.a.:Array(Int64), 'String')`.
 Field getMissingJSONPathValue(const RPNBuilderTreeNode & key_node);
 
 /// Check if a JSON path filter is safe to use for index skipping.
-/// When a JSON path is absent in a granule, the expression evaluates to `getMissingJSONPathValue`:
+/// When a JSON path is absent in a granule, the expression evaluates to `getMissingJSONPathValue`, which is:
 ///   - NULL (always safe — comparisons with NULL are false)
 ///   - otherwise safe only if the comparison value differs from it
 ///
