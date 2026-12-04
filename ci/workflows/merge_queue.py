@@ -24,13 +24,20 @@ workflow = Workflow.Config(
             for job in JobConfigs.release_build_jobs
             if job.name == "Build (amd_release)"
         ],
-        # Rerun the PR's targeted selection (its changed tests and the tests
-        # covering its changed lines) against the merge group state, so a PR that
-        # was tested against an older `master` is re-validated on the state it
-        # will actually merge into - catching a PR that breaks a test it touches
-        # or covers once combined with the `master` commits ahead of it in the
-        # queue. The queue is meant to fail fast: both jobs stop at 3 failed
-        # tests, and at 30 minutes from their start without failing.
+        # Rerun the full `amd_release` stateless suite against the merge group state,
+        # so a PR that was tested against an older `master` is re-validated on the
+        # state it will actually merge into - catching a test newly added on `master`
+        # and a PR that changes that test's output, each green on its own but broken
+        # once combined in the queue. Running the whole suite (rather than only the
+        # PR's targeted selection) is what makes the queue catch tests the PR does not
+        # touch. See `JobConfigs.functional_tests_full_mq_jobs`.
+        *JobConfigs.functional_tests_full_mq_jobs,
+        # The PR's targeted selection (its changed tests and the tests covering its
+        # changed lines), repeated with randomized settings, which the full suite above
+        # does not do. Kept alongside the full suite for now; its fail-fast MQ behavior
+        # lives in `ci/jobs/functional_tests.py`.
+        # TODO: once there is enough statistics, check whether this adds coverage on
+        # top of the full suite in the queue and drop it if it does not.
         *JobConfigs.stateless_tests_targeted_mq_jobs,
         *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
