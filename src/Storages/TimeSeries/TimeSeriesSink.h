@@ -52,11 +52,6 @@ public:
     /// (e.g. two materialized views) converging on the same `TimeSeries` table.
     void setInsertStartGateRegistry(InsertStartGatesPtr gates) override { insert_start_gates = std::move(gates); }
 
-    /// Creates the nested pipelines of the inner target tables. Deliberately not done in the
-    /// constructor: the registry above is handed to this sink only after `StorageTimeSeries::write`
-    /// returns, and those nested `INSERT`s have to observe it.
-    void onStart() override;
-
     void consume(Chunk & chunk) override;
     void onFinish() override;
     void onPipelineFinished() override;
@@ -74,8 +69,9 @@ private:
         ~TargetPipeline();
     };
 
-    /// Creates the target pipelines once, from `onStart` (or the first non-empty chunk), so an `INSERT` whose pipeline
-    /// is reset without running does not build them.
+    /// Creates the target pipelines once, from the first non-empty chunk, so an `INSERT` which writes no rows or whose
+    /// pipeline is reset without running does not build them. Not done in the constructor: the registry above is handed
+    /// to this sink only after `StorageTimeSeries::write` returns, and the nested `INSERT`s have to observe it.
     void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
