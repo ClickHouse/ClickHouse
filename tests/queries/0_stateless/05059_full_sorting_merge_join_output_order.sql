@@ -10,6 +10,9 @@ DROP TABLE IF EXISTS fsmj_order_a;
 DROP TABLE IF EXISTS fsmj_order_b;
 DROP TABLE IF EXISTS fsmj_order_c;
 
+-- Disable force_primary_key_reverse_order: the row an `ANY` join picks among duplicate keys follows the sorting key direction
+SET force_primary_key_reverse_order = 0;
+
 CREATE TABLE fsmj_order_a (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE fsmj_order_b (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE fsmj_order_c (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
@@ -224,7 +227,7 @@ FROM fsmj_order_a AS a INNER JOIN fsmj_order_b AS b ON a.id = b.id INNER JOIN fs
 SETTINGS query_plan_join_swap_table = 'true', query_plan_optimize_join_order_limit = 10, query_plan_join_shard_by_pk_ranges = 1;
 SELECT 'swapped', count(), sum(a.v), sum(b.v), sum(c.v)
 FROM fsmj_order_a AS a INNER JOIN fsmj_order_b AS b ON a.id = b.id INNER JOIN fsmj_order_c AS c ON a.id = c.id
-SETTINGS query_plan_join_swap_table = 'true', query_plan_optimize_join_order_limit = 10, enable_analyzer = 0;
+SETTINGS query_plan_join_swap_table = 'true', query_plan_optimize_join_order_limit = 10;
 
 WITH (SELECT groupArray((id, v)) FROM (SELECT a.id AS id, b.v AS v FROM fsmj_order_a AS a INNER JOIN fsmj_order_b AS b ON a.id = b.id ORDER BY a.id, b.v SETTINGS query_plan_join_swap_table = 'true', query_plan_optimize_join_order_limit = 10)) AS rows
 SELECT 'swapped order by result', length(rows), rows = arraySort(rows);
@@ -237,10 +240,11 @@ FROM (EXPLAIN PLAN sorting = 1
     SELECT sum(a.v) + sum(b.v) + sum(c.v)
     FROM fsmj_order_a AS a LEFT ANY JOIN fsmj_order_b AS b ON a.id = b.id INNER ANY JOIN fsmj_order_c AS c ON a.id = c.id);
 
-SELECT 'any', count(), sum(a.v), sum(b.v), sum(c.v)
+-- `ANY` may take any of the duplicate rows of the right side, so only the right keys are summed.
+SELECT 'any', count(), sum(a.v), sum(b.id), sum(c.id)
 FROM fsmj_order_a AS a LEFT ANY JOIN fsmj_order_b AS b ON a.id = b.id LEFT ANY JOIN fsmj_order_c AS c ON a.id = c.id
 SETTINGS join_algorithm = 'hash';
-SELECT 'any', count(), sum(a.v), sum(b.v), sum(c.v)
+SELECT 'any', count(), sum(a.v), sum(b.id), sum(c.id)
 FROM fsmj_order_a AS a LEFT ANY JOIN fsmj_order_b AS b ON a.id = b.id LEFT ANY JOIN fsmj_order_c AS c ON a.id = c.id;
 
 WITH (SELECT groupArray((id, v)) FROM (SELECT a.id AS id, a.v AS v FROM fsmj_order_a AS a LEFT ANY JOIN fsmj_order_b AS b ON a.id = b.id ORDER BY a.id, a.v)) AS rows
