@@ -21,14 +21,14 @@ mkfifo "$PORT_FIFO"
 
 # Unity routes used: `GET /tables/<wh.ns.t>` (the pre-create existence check and the probe),
 # `GET /schemas/<wh.ns>` (namespace check) and `POST /tables` (register). The register always answers
-# `409 Conflict`, so the probe decides the outcome: `403` for `t_probe_fails`, otherwise an entry at a
-# different location. Both statuses are non-retriable, so neither costs an HTTP retry loop.
+# `409 Conflict`, so the probe decides the outcome: `403` for `t_probe_fails`, the registered location for
+# `t_same`, otherwise an entry at a different location. Both statuses are non-retriable, so neither costs an HTTP retry loop.
 python3 -u -c "
 import json, sys
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-registered = set()
+registered = {}
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, obj):
@@ -47,8 +47,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {'error_code': 'TABLE_DOES_NOT_EXIST'})
             if name.endswith('probe_fails'):
                 return self.reply(403, {'error_code': 'PERMISSION_DENIED'})
-            return self.reply(200, {'name': name, 'data_source_format': 'DELTA',
-                                    'storage_location': 'file:///var/empty/elsewhere/'})
+            location = registered[name] if name.endswith('same') else 'file:///var/empty/elsewhere/'
+            return self.reply(200, {'name': name, 'data_source_format': 'DELTA', 'storage_location': location})
         if path.startswith('/schemas'):
             return self.reply(200, {'name': 'ns', 'catalog_name': 'wh', 'full_name': 'wh.ns', 'schemas': []})
         return self.reply(200, {'tables': []})
@@ -66,7 +66,8 @@ class Handler(BaseHTTPRequestHandler):
             raw = b''.join(chunks)
         else:
             raw = self.rfile.read(int(self.headers.get('Content-Length') or 0))
-        registered.add(json.loads(raw or b'{}').get('name', ''))
+        request = json.loads(raw or b'{}')
+        registered[request.get('name', '')] = request.get('storage_location', '')
         self.reply(409, {'error_code': 'TABLE_ALREADY_EXISTS'})
 
     def log_message(self, *args):
@@ -83,7 +84,7 @@ cleanup() {
     ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}" 2>/dev/null
     kill "$MOCK_PID" 2>/dev/null
     rm -f "$PORT_FIFO"
-    rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}_other" "${CLICKHOUSE_USER_FILES_UNIQUE}_probe_fails"
+    rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}_other" "${CLICKHOUSE_USER_FILES_UNIQUE}_probe_fails" "${CLICKHOUSE_USER_FILES_UNIQUE}_same"
 }
 trap cleanup EXIT
 
@@ -104,11 +105,12 @@ register() {
         SET allow_delta_lake_create_table = 1;
         CREATE TABLE IF NOT EXISTS ${DB}.\`ns.t_$1\` (id Int32)
             ENGINE = DeltaLakeLocal('${CLICKHOUSE_USER_FILES_UNIQUE}_$1', Parquet);
-    " 2>&1 | grep -o -m1 'DATALAKE_DATABASE_ERROR'
+    " 2>&1 | grep -o -m1 'DATALAKE_DATABASE_ERROR' || echo 'OK'
 }
 
 echo "catalog entry at another location: $(register other)"
 echo "catalog probe refused: $(register probe_fails)"
+echo "catalog entry at the same location: $(register same)"
 
 # Commit 0 is deliberately not rolled back when the registration fails, so the table stays readable.
 echo "rows after a failed registration: $(${CLICKHOUSE_CLIENT} --query "
