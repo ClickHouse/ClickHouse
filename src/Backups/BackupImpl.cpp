@@ -1763,7 +1763,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     bool from_immutable_file = entry->isFromImmutableFile();
     String src_file_desc = src_file_path.empty() ? "memory buffer" : ("file " + src_file_path);
 
-    if (info.data_file_name.empty())
+    if (!info.hasDataToWrite())
     {
         LOG_TRACE(log, "Writing backup for file {} from {}: skipped, {}", info.data_file_name, src_file_desc, !info.size ? "empty" : "base backup has it");
         return;

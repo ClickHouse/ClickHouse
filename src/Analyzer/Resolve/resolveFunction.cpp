@@ -1668,6 +1668,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
+    /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
+    /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
+    if (lambda_expression_untyped
+        && !scope.expressions_in_resolve_process_stack.empty()
+        && scope.expressions_in_resolve_process_stack.getTop() == node)
+        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.
     if (isGroupConcatWithSeparatorArgument(*function_node_ptr, scope.context)
@@ -2692,6 +2699,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         true /*allow_lambda_expression*/,
         allow_table_expressions /*allow_table_expression*/,
         allow_niladic_functions);
+
+    /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
+    /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
+    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    {
+        for (auto & argument : function_node_ptr->getArguments().getNodes())
+            restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
+    }
 
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))

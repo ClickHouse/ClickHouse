@@ -28,6 +28,9 @@
 #include <cstring>
 
 #include <boost/algorithm/string.hpp>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -88,7 +91,7 @@ namespace
         }
 
         capnp::DynamicList::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> nested_builders;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> nested_builders;
     };
 
     struct StructBuilder : public FieldBuilder
@@ -98,7 +101,7 @@ namespace
         }
 
         capnp::DynamicStruct::Builder impl;
-        std::vector<std::unique_ptr<FieldBuilder>> field_builders;
+        VectorWithMemoryTracking<std::unique_ptr<FieldBuilder>> field_builders;
     };
 
     /// A group (or a named union) is stored inline in its parent struct: it has no slot and shares the parent's storage.
@@ -299,7 +302,7 @@ namespace
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
                 auto ch_enum_values = enum_values.getSetOfAllValues();
-                std::unordered_set<UInt16> capn_enum_values;
+                UnorderedSetWithMemoryTracking<UInt16> capn_enum_values;
                 for (auto enumerant : enumerants)
                     capn_enum_values.insert(enumerant.getOrdinal());
 
@@ -341,11 +344,11 @@ namespace
                 bool to_lower = enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_NAMES_CASE_INSENSITIVE;
 
                 auto all_values = enum_values.getValues();
-                std::unordered_map<String, EnumType> ch_name_to_value;
+                UnorderedMapWithMemoryTracking<String, EnumType> ch_name_to_value;
                 for (auto & [name, value] : all_values)
                     ch_name_to_value[to_lower ? boost::algorithm::to_lower_copy(name) : name] = value;
 
-                std::unordered_map<String, UInt16> capnp_name_to_value;
+                UnorderedMapWithMemoryTracking<String, UInt16> capnp_name_to_value;
                 for (auto enumerant : enumerants)
                 {
                     String capnp_name = enumerant.getProto().getName();
@@ -441,8 +444,8 @@ namespace
         const FormatSettings::CapnProtoEnumComparingMode enum_comparing_mode;
         bool ch_enum_is_superset;
         bool capnp_enum_is_superset;
-        std::unordered_map<EnumType, UInt16> ch_to_capnp_values;
-        std::unordered_map<UInt16, EnumType> capnp_to_ch_values;
+        UnorderedMapWithMemoryTracking<EnumType, UInt16> ch_to_capnp_values;
+        UnorderedMapWithMemoryTracking<UInt16, EnumType> capnp_to_ch_values;
     };
 
     class CapnProtoDateSerializer : public ICapnProtoSerializer
@@ -1508,9 +1511,9 @@ namespace
         /// Otherwise the serializer is the root one or an adapter for a flattened column name (`a.b`)
         /// with a single field, which gets the whole column, even if the column itself is a `Tuple`.
         bool is_tuple = false;
-        std::vector<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
-        std::vector<UInt32> fields_offsets;
-        std::vector<size_t> fields_indexes;
+        VectorWithMemoryTracking<std::unique_ptr<ICapnProtoSerializer>> fields_serializers;
+        VectorWithMemoryTracking<UInt32> fields_offsets;
+        VectorWithMemoryTracking<size_t> fields_indexes;
 
     };
 

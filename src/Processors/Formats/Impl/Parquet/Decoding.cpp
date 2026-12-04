@@ -921,7 +921,7 @@ struct PlainStringDecoder : public PageDecoder
 };
 
 template <typename T>
-static T identity(T x) { return x; }
+constexpr auto identity = [](T x) { return x; };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1364,18 +1364,21 @@ struct DeltaByteArrayDecoder : public PageDecoder
         , fixed_size_converter(fixed_size_converter_)
         , value_filter(value_filter_)
     {
-        for (auto * lengths : {&prefixes, &suffixes})
-        {
-            DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
-            lengths->resize(decoder.total_values_remaining);
-            decoder.decodeImpl<UInt64>(
-                decoder.total_values_remaining, reinterpret_cast<char *>(lengths->data()),
-                identity<UInt64>);
-            data = decoder.data;
-        }
+        /// Not a loop over `{&prefixes, &suffixes}`: with `-fstrict-vtable-pointers`, clang deletes the second iteration
+        /// of such a loop, see https://github.com/llvm/llvm-project/issues/247718
+        decodeLengths(prefixes, max_values);
+        decodeLengths(suffixes, max_values);
 
         if (prefixes.size() != suffixes.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Value count mismatch in DELTA_BYTE_ARRAY headers");
+    }
+
+    void decodeLengths(PaddedPODArray<UInt64> & lengths, size_t max_values)
+    {
+        DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
+        lengths.resize(decoder.total_values_remaining);
+        decoder.decodeImpl<UInt64>(decoder.total_values_remaining, reinterpret_cast<char *>(lengths.data()), identity<UInt64>);
+        data = decoder.data;
     }
 
     void skip(size_t num_values) override
