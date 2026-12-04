@@ -311,7 +311,8 @@ struct Substitution
 private:
     /// A lambda as an argument that is written in the body of another SQL function. Where the parameter is used,
     /// the names in the lambda are replaced: a parameter of that function with the argument of its call, and
-    /// an argument of a lambda around the lambda with its new name. Adds the names that can be put this way.
+    /// an argument of a lambda around the lambda with its new name. And a call of a SQL function in the lambda
+    /// is replaced with the body of that function. Adds the names that can be put this way.
     static void addNamesPutInsideLambda(const Argument & lambda, NamesInArgument & names)
     {
         NamesInArgument put_inside;
@@ -325,12 +326,16 @@ private:
             }
         }
 
+        /// The names of the bodies of the SQL functions that are called inside the lambda are not protected, as
+        /// the names of the lambda itself are not. But a new name of an argument of a lambda must not be one of them.
+        NamesInTree names_in_called_functions;
+        collectNamesInBodiesOfSQLFunctions(names.all.functions, names_in_called_functions);
+        put_inside.all.identifiers.insert(names_in_called_functions.identifiers.begin(), names_in_called_functions.identifiers.end());
+        put_inside.all.aliases.insert(names_in_called_functions.aliases.begin(), names_in_called_functions.aliases.end());
+
         if (lambda.substitution)
         {
             /// A name in the body of a SQL function that is called inside the lambda can be a parameter as well.
-            NamesInTree names_in_called_functions;
-            collectNamesInBodiesOfSQLFunctions(names.all.functions, names_in_called_functions);
-
             for (const auto & parameter_and_argument : lambda.substitution->arguments)
             {
                 const auto & parameter = parameter_and_argument.first;
@@ -652,6 +657,18 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     /// have an argument with the same name. A lambda as an argument is not an expression of the place of the call,
     /// and it is left as it is written: its names are replaced where the parameter is used. Such a lambda is
     /// written in the body of the other function, or it is an argument of the call of that function, passed on.
+    ///
+    /// What an argument is, is decided by what is written, before the arguments are visited. An expression that
+    /// is put instead of a parameter is not a parameter, even if it is a name that a parameter has. And a lambda
+    /// that is put instead of a call of a SQL function has its names replaced already.
+    struct LambdaAsArgument
+    {
+        bool is_written_here = false;
+        const Argument * passed_on = nullptr;
+    };
+
+    VectorWithMemoryTracking<LambdaAsArgument> lambdas_as_arguments(function_arguments.size());
+
     if (outer_scope)
     {
         auto arguments_of_place_of_call = make_intrusive<ASTExpressionList>();
@@ -660,7 +677,13 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         for (size_t i = 0; i < function_arguments.size(); ++i)
         {
             const auto & argument = *function_arguments[i];
-            if (isLambda(argument) || tryGetLambdaPassedOn(argument, outer_scope->lambda_arguments, outer_scope->substitution))
+            auto & lambda_as_argument = lambdas_as_arguments[i];
+
+            lambda_as_argument.is_written_here = isLambda(argument);
+            if (!lambda_as_argument.is_written_here)
+                lambda_as_argument.passed_on = tryGetLambdaPassedOn(argument, outer_scope->lambda_arguments, outer_scope->substitution);
+
+            if (lambda_as_argument.is_written_here || lambda_as_argument.passed_on)
                 continue;
 
             arguments_of_place_of_call->children.push_back(function_arguments[i]);
@@ -733,18 +756,20 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
         Argument argument{function_argument};
 
-        if (outer_scope && isLambda(*function_argument))
+        if (outer_scope)
         {
-            if (!functions_in_replace_process_at_place_of_call)
-                functions_in_replace_process_at_place_of_call = std::make_shared<const UniqueNames>(udf_in_replace_process);
+            const auto & lambda_as_argument = lambdas_as_arguments[parameter_index];
 
-            argument.lambda_arguments = outer_scope->lambda_arguments;
-            argument.substitution = &outer_scope->substitution;
-            argument.functions_in_replace_process = functions_in_replace_process_at_place_of_call;
-        }
-        else if (outer_scope)
-        {
-            if (const auto * passed_on = tryGetLambdaPassedOn(*function_argument, outer_scope->lambda_arguments, outer_scope->substitution))
+            if (lambda_as_argument.is_written_here)
+            {
+                if (!functions_in_replace_process_at_place_of_call)
+                    functions_in_replace_process_at_place_of_call = std::make_shared<const UniqueNames>(udf_in_replace_process);
+
+                argument.lambda_arguments = outer_scope->lambda_arguments;
+                argument.substitution = &outer_scope->substitution;
+                argument.functions_in_replace_process = functions_in_replace_process_at_place_of_call;
+            }
+            else if (const auto * passed_on = lambda_as_argument.passed_on)
             {
                 /// The lambdas around this call are around the place where the lambda is used.
                 argument = *passed_on;
