@@ -614,7 +614,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -658,8 +658,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check if the table is already created to allow the server to start.
-    if (mode <= LoadingStrictnessLevel::CREATE)
+    /// Sanity check. Skip check for a stored definition to allow the server to start.
+    if (isFreshDefinition(mode))
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -683,7 +683,7 @@ StorageDistributed::StorageDistributed(
         bucket_map_watcher = std::make_unique<DistributedBucketMapWatcher>(getContext(), id_, bucket_map_path, bucket_map_buckets);
 
         /// The map is created by the query that creates the table, and not on server startup, to not depend on ZooKeeper there.
-        if (mode <= LoadingStrictnessLevel::SECONDARY_CREATE)
+        if (!expectsExistingState(mode))
             bucket_map_watcher->createIfNotExists(bucket_map_buckets, getCluster()->getShardsInfo().size());
     }
 
@@ -830,51 +830,55 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     if (remote_table_function_ptr)
         return;
 
-    /// A shard that is this server reads `remote_database.remote_table` from here, whatever
-    /// `prefer_localhost_replica` says, so that table's types are the ones a shard sorts by. Nothing
-    /// is known about the tables behind remote-only shards, and a local table that merely shares
-    /// their name would be unrelated to them.
-    if (cluster->getLocalShardCount() == 0)
-        return;
-
-    /// An empty remote database means the shard's default database, which for this server is the
-    /// query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    const String & remote_database_name = remote_database.empty() ? local_context->getCurrentDatabase() : remote_database;
-    StorageID remote_table_id{remote_database_name, remote_table};
-    auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-    if (!remote_table_storage)
-        return;
+    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
+    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
+    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
+    NameOrderedSet remote_database_names;
+    if (cluster->getLocalShardCount() > 0)
+        remote_database_names.insert(remote_database.empty() ? local_context->getCurrentDatabase() : remote_database);
+    for (const auto & replicas : cluster->getShardsAddresses())
+        for (const auto & replica : replicas)
+            if (replica.is_this_server && !replica.default_database.empty())
+                remote_database_names.insert(remote_database.empty() ? replica.default_database : remote_database);
 
     /// `ALIAS` columns cross the same cast, so they are compared too.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-    for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+    for (const auto & remote_database_name : remote_database_names)
     {
-        /// A column no key reads is converted above the shards' sort and reductions like any other
-        /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
-        /// there is none of this check's business. `std::nullopt` means the key columns are unknown
-        /// and every column has to be checked.
-        if (key_columns && !key_columns->contains(remote_column.name))
+        StorageID remote_table_id{remote_database_name, remote_table};
+        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
+        if (!remote_table_storage)
             continue;
 
-        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
-        if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-            throw Exception(
-                ErrorCodes::INCOMPATIBLE_COLUMNS,
-                "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                "cannot be processed. Declare the column with "
-                "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                "a Nullable of it",
-                backQuoteIfNeed(remote_column.name),
-                remote_column.type->getName(),
-                remote_table_id.getNameForLogs(),
-                declared_column->type->getName(),
-                getStorageID().getNameForLogs(),
-                remote_column.type->getName(),
-                declared_column->type->getName());
+        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
+        for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+        {
+            /// A column no key reads is converted above the shards' sort and reductions like any other
+            /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
+            /// there is none of this check's business. `std::nullopt` means the key columns are unknown
+            /// and every column has to be checked.
+            if (key_columns && !key_columns->contains(remote_column.name))
+                continue;
+
+            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
+            if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+                throw Exception(
+                    ErrorCodes::INCOMPATIBLE_COLUMNS,
+                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                    "cannot be processed. Declare the column with "
+                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                    "a Nullable of it",
+                    backQuoteIfNeed(remote_column.name),
+                    remote_column.type->getName(),
+                    remote_table_id.getNameForLogs(),
+                    declared_column->type->getName(),
+                    getStorageID().getNameForLogs(),
+                    remote_column.type->getName(),
+                    declared_column->type->getName());
+        }
     }
 }
 
@@ -1785,8 +1789,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     if (!settings[Setting::additional_table_filters].value.empty())
         return {};
 
-    /// The shards would insert into their local tables without the bucket map.
-    if (bucket_map_watcher && settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL)
+    /// The shards would insert without the bucket map, or each with its own version of it.
+    if (bucket_map_watcher && settings[Setting::parallel_distributed_insert_select])
         return {};
 
     if (auto src_distributed = std::dynamic_pointer_cast<StorageDistributed>(src_storage))
@@ -2612,7 +2616,7 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
 static void checkExperimentalDistributedSettings(const DistributedSettings & distributed_settings, const StorageFactory::Arguments & args)
 {
     if (!distributed_settings[DistributedSetting::bucket_map_zookeeper_path].value.empty()
-        && isFreshTableDefinition(args.mode, args.query.attach_short_syntax)
+        && isFreshDefinition(args.mode)
         && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_distributed_bucket_map])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The bucket map of `Distributed` tables is experimental. Set `allow_experimental_distributed_bucket_map` to enable it");
@@ -2631,7 +2635,7 @@ static void checkBucketMapSettingsAreInDefinition(DistributedSettings & distribu
         && (!distributed_settings[DistributedSetting::bucket_map_buckets].changed || in_definition("bucket_map_buckets")))
         return;
 
-    if (!isFreshTableDefinition(args.mode, args.query.attach_short_syntax))
+    if (!isFreshDefinition(args.mode))
     {
         distributed_settings[DistributedSetting::bucket_map_zookeeper_path] = "";
         distributed_settings[DistributedSetting::bucket_map_buckets] = 0;
@@ -2850,7 +2854,7 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     },
     SecretArgumentsSpec{},
     {
@@ -3123,7 +3127,7 @@ buckets: 4
 
 Every line after the header assigns an inclusive range of buckets to a shard number, as `shard_num` in [system.clusters](/reference/system-tables/clusters). The ranges go in order and cover all buckets. The table watches the node and uses a new version of the map as soon as it is written, for example with `INSERT INTO system.zookeeper`. A new version with a different number of buckets is rejected: the table keeps the map it has loaded and shows the error in `last_exception` of `system.distributed_bucket_maps`. A new version changes the shard only of the rows inserted after it: the existing rows stay where they are, so the shards of the moved buckets no longer match the map for them, as after a change of the shard weights. The loaded maps are shown in [system.distributed_bucket_maps](/reference/system-tables/distributed_bucket_maps).
 
-`optimize_skip_unused_shards` and `optimize_skip_unused_shards_rewrite_in` use the bucket map as well. An `INSERT ... SELECT` into the table or from the table goes through the initiator with `parallel_distributed_insert_select = 2` too. `DROP TABLE` does not remove the map from ZooKeeper. The `remote`, `remoteSecure`, `cluster` and `clusterAllReplicas` table functions do not accept `bucket_map_zookeeper_path`.
+`optimize_skip_unused_shards` and `optimize_skip_unused_shards_rewrite_in` use the bucket map as well. An `INSERT ... SELECT` into the table goes through the initiator with any value of `parallel_distributed_insert_select`, so all its rows are routed by one version of the map, and an `INSERT ... SELECT` from the table goes through it with `parallel_distributed_insert_select = 2`. `DROP TABLE` does not remove the map from ZooKeeper. The `remote`, `remoteSecure`, `cluster` and `clusterAllReplicas` table functions do not accept `bucket_map_zookeeper_path`.
 
 To keep these settings correct when buckets are assigned to another shard, list the shards that keep their rows after `previous`. For example, to assign bucket 3 of the map above to a new shard 3:
 
@@ -3247,7 +3251,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -3344,7 +3348,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+            isFreshDefinition(args.mode),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);
