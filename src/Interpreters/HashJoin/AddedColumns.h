@@ -59,6 +59,13 @@ struct JoinOnKeyColumns
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
 const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
+/// The map types whose key `JoinProbe::DictionaryLookup` can search by the dictionary of a `LowCardinality(String)` column.
+constexpr bool isDictionarySearchMapType(HashJoin::Type type)
+{
+    return type == HashJoin::Type::key_string || type == HashJoin::Type::key_packed_string
+        || type == HashJoin::Type::two_level_key_string || type == HashJoin::Type::two_level_key_packed_string;
+}
+
 /// Whether the probe can search the key column `key_column` by its dictionary in a map of `type`, see
 /// `JoinProbe::DictionaryLookup`: a map of one `String` key, a non-nullable `LowCardinality(String)` column, at least two
 /// rows per value of its dictionary, and indexes of at most two bytes.

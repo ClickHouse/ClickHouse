@@ -15,23 +15,13 @@ bool canSearchKeyByDictionary(HashJoin::Type type, const IColumn & key_column)
     if (!low_cardinality || low_cardinality->nestedIsNullable())
         return false;
 
-    /// One search per dictionary value saves work only if the values repeat: the block must have at least two rows per value.
-    /// Otherwise the probe keeps the per-row search, which builds the keys in batches and prefetches the cells. Indexes of more
-    /// than two bytes, of a dictionary with more than 65536 values, are not worth their own copy of the probe.
+    /// Below two rows per dictionary value, one search per value saves fewer searches than the per-row search gains by
+    /// building its keys in batches and prefetching. Indexes wider than two bytes would need their own copies of this probe.
     if (low_cardinality->getDictionary().size() * 2 > low_cardinality->size() || low_cardinality->getSizeOfIndexType() > sizeof(UInt16))
         return false;
 
     const IColumn * values = low_cardinality->getDictionary().getNestedNotNullableColumn().get();
-    switch (type)
-    {
-        case HashJoin::Type::key_string:
-        case HashJoin::Type::key_packed_string:
-        case HashJoin::Type::two_level_key_string:
-        case HashJoin::Type::two_level_key_packed_string:
-            return typeid_cast<const ColumnString *>(values) != nullptr;
-        default:
-            return false;
-    }
+    return isDictionarySearchMapType(type) && typeid_cast<const ColumnString *>(values) != nullptr;
 }
 
 namespace

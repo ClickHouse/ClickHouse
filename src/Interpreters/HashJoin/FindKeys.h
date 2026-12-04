@@ -133,8 +133,7 @@ struct DictionaryLookup
 
     /// The maps of one `String` key, see `canSearchKeyByDictionary`.
     template <HashJoin::Type TYPE, typename>
-    static constexpr bool supports = TYPE == HashJoin::Type::key_string || TYPE == HashJoin::Type::key_packed_string
-        || TYPE == HashJoin::Type::two_level_key_string || TYPE == HashJoin::Type::two_level_key_packed_string;
+    static constexpr bool supports = isDictionarySearchMapType(TYPE);
 
     /// Whether the key of the disjunct `keys` with one key column, or with an ASOF key after it, is searched by its dictionary.
     static bool searches(HashJoin::Type key_type, const JoinOnKeyColumns & keys)
