@@ -28,7 +28,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
@@ -43,6 +42,8 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         has_destructor = true;
     }
 
+    /// The slot of the last `String` element so far, where the value of the next one starts.
+    std::optional<size_t> previous_string_offset;
     for (const auto & element_type : type.getElements())
     {
         const DataTypePtr nested_type = removeNullable(element_type);
@@ -52,10 +53,12 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
             .null_offset = 0,
             .offset = 0,
             .size = 0,
+            .previous_string_offset = std::nullopt,
             .type = element_type,
             .serialization = nullptr};
         size_t slot_size = 0;
-        /// A `Fixed` value is copied with `memcpy` only, so its slot needs no alignment.
+        /// A `Fixed` value and the end of a `String` are copied with `memcpy` only, so their slots need no
+        /// alignment.
         size_t alignment = 1;
         if (nested_type->isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
         {
@@ -66,8 +69,7 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         else if (isString(nested_type))
         {
             element.kind = Kind::String;
-            slot_size = sizeof(StringSlot);
-            alignment = alignof(StringSlot);
+            slot_size = sizeof(StringEnd);
         }
         else
         {
@@ -86,6 +88,11 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
         has_destructor |= element.kind == Kind::Field;
 
         element.offset = ::Memory::alignUp(block_size, alignment);
+        if (element.kind == Kind::String)
+        {
+            element.previous_string_offset = previous_string_offset;
+            previous_string_offset = element.offset;
+        }
         block_size = element.offset + slot_size;
         block_alignment = std::max(block_alignment, alignment);
         elements.push_back(std::move(element));
@@ -119,12 +126,8 @@ void SingleValueDataTuple::allocate(Arena * arena)
     if (layout->hasStrings())
         new (block) Strings{.data = nullptr, .capacity = 0};
     for (const auto & element : layout->getElements())
-    {
-        if (element.kind == Kind::String)
-            new (slot(element)) StringSlot{.offset = 0, .size = 0};
-        else if (element.kind == Kind::Field)
+        if (element.kind == Kind::Field)
             new (slot(element)) Field();
-    }
 }
 
 void SingleValueDataTuple::growStrings(size_t size, size_t keep)
@@ -133,8 +136,6 @@ void SingleValueDataTuple::growStrings(size_t size, size_t keep)
     /// jemalloc rounds an allocation up to its size class, so the buffer takes the whole class. It costs no
     /// memory and spares a reallocation for a row that is slightly longer.
     const size_t capacity = ::Memory::getActualAllocationSize(size);
-    if (unlikely(capacity > std::numeric_limits<UInt32>::max()))
-        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The strings of a tuple are too big ({} bytes)", size);
     /// The new buffer comes first, so a failed allocation leaves the state as it was.
     char * data = static_cast<char *>(Allocator<false>().alloc(capacity));
     if (buffer.data)
@@ -144,16 +145,16 @@ void SingleValueDataTuple::growStrings(size_t size, size_t keep)
         Allocator<false>().free(buffer.data, buffer.capacity);
     }
     buffer.data = data;
-    buffer.capacity = static_cast<UInt32>(capacity);
+    buffer.capacity = capacity;
 }
 
 char * SingleValueDataTuple::appendString(const Element & element, size_t size, size_t & strings_size)
 {
     if (strings_size + size > strings().capacity)
         growStrings(strings_size + size, strings_size);
-    stringSlot(element) = {.offset = static_cast<UInt32>(strings_size), .size = static_cast<UInt32>(size)};
     char * data = strings().data + strings_size;
     strings_size += size;
+    setStringEnd(element, strings_size);
     return data;
 }
 
@@ -173,7 +174,12 @@ void SingleValueDataTuple::setElement(const Element & element, const IColumn & c
         const bool is_null = nullable_column.isNullAt(row_num);
         block[element.null_offset] = is_null;
         if (is_null)
+        {
+            /// A `NULL` ends where it starts (see `StringEnd`).
+            if (element.kind == Kind::String)
+                setStringEnd(element, strings_size);
             return;
+        }
         value_column = &nullable_column.getNestedColumn();
     }
 
@@ -209,7 +215,12 @@ void SingleValueDataTuple::setElement(const Element & element, const SingleValue
         const bool is_null = source.isNull(element);
         block[element.null_offset] = is_null;
         if (is_null)
+        {
+            /// A `NULL` ends where it starts (see `StringEnd`).
+            if (element.kind == Kind::String)
+                setStringEnd(element, strings_size);
             return;
+        }
     }
 
     switch (element.kind)
@@ -354,7 +365,12 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
         readBinary(is_null, buf);
         block[element.null_offset] = is_null;
         if (is_null)
+        {
+            /// A `NULL` ends where it starts (see `StringEnd`).
+            if (element.kind == Kind::String)
+                setStringEnd(element, strings_size);
             return;
+        }
     }
 
     switch (element.kind)

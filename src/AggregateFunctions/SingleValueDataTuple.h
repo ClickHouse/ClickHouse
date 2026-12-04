@@ -4,8 +4,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <base/unaligned.h>
 
 #include <memory>
+#include <optional>
 
 
 namespace DB
@@ -37,15 +39,13 @@ public:
     struct Strings
     {
         char * data;
-        UInt32 capacity;
+        size_t capacity;
     };
 
-    /// Where the value of a `String` element lies in `Strings`.
-    struct StringSlot
-    {
-        UInt32 offset;
-        UInt32 size;
-    };
+    /// Where the value of a `String` element ends in `Strings`. It starts where the value of the previous
+    /// `String` element of the tuple ends, or at 0 for the first one, and a `NULL` ends where it starts.
+    /// The slot is read and written with `unalignedLoad` and `unalignedStore`, so it needs no alignment.
+    using StringEnd = UInt64;
 
     struct Element
     {
@@ -57,6 +57,9 @@ public:
         size_t offset;
         /// The size of a `Fixed` value.
         size_t size;
+        /// The offset of the slot of the previous `String` element, where the value of a `String` element
+        /// starts, and empty for the first `String` element (see `StringEnd`).
+        std::optional<size_t> previous_string_offset;
         /// The type of the slot: the nested type of a `Nullable` element of kind `Fixed` or `String`,
         /// otherwise the type of the element.
         DataTypePtr type;
@@ -128,25 +131,30 @@ private:
     using Element = SingleValueTupleLayout::Element;
     using Kind = SingleValueTupleLayout::Kind;
     using Strings = SingleValueTupleLayout::Strings;
-    using StringSlot = SingleValueTupleLayout::StringSlot;
+    using StringEnd = SingleValueTupleLayout::StringEnd;
 
     [[nodiscard]] char * slot(const Element & element) const { return block + element.offset; }
     [[nodiscard]] Strings & strings() const { return *reinterpret_cast<Strings *>(block); }
-    [[nodiscard]] StringSlot & stringSlot(const Element & element) const { return *reinterpret_cast<StringSlot *>(slot(element)); }
+    [[nodiscard]] StringEnd stringEnd(const Element & element) const { return unalignedLoad<StringEnd>(slot(element)); }
+    void setStringEnd(const Element & element, StringEnd end) { unalignedStore<StringEnd>(slot(element), end); }
     [[nodiscard]] std::string_view stringValue(const Element & element) const
     {
-        const auto & string_slot = stringSlot(element);
-        return {strings().data + string_slot.offset, string_slot.size};
+        const StringEnd begin
+            = element.previous_string_offset ? unalignedLoad<StringEnd>(block + *element.previous_string_offset) : 0;
+        return {strings().data + begin, stringEnd(element) - begin};
     }
     [[nodiscard]] Field & field(const Element & element) const { return *reinterpret_cast<Field *>(slot(element)); }
     [[nodiscard]] bool isNull(const Element & element) const { return element.nullable && block[element.null_offset]; }
 
+    /// Allocates the block in the arena and constructs what the destructor destroys: `Strings` and the `Field`
+    /// slots. Every row that the state takes writes the other slots before they are read.
     void allocate(Arena * arena);
     /// Replaces the buffer of `Strings` with one of at least `size` bytes that keeps the first `keep` bytes.
     void growStrings(size_t size, size_t keep);
     /// Reserves `size` bytes of `Strings` at offset `strings_size` for the value of the `String` element,
-    /// points its slot at them and advances `strings_size`. Returns where the caller writes the value.
-    /// A buffer that grows keeps its first `strings_size` bytes: the strings of the row so far.
+    /// advances `strings_size` and stores it as the end of the element. Returns where the caller writes the
+    /// value. A buffer that grows keeps its first `strings_size` bytes: the strings of the row so far.
+    /// The caller guarantees that `strings_size` is the end of the previous `String` element.
     char * appendString(const Element & element, size_t size, size_t & strings_size);
     /// Copies `value` into `Strings` as the value of the `String` element (see `appendString`).
     void setString(const Element & element, std::string_view value, size_t & strings_size);
