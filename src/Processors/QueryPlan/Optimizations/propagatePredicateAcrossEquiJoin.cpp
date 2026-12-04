@@ -114,8 +114,8 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
         return {};
 
     const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
-    /// The reader's own filters also run only on the rows the copy leaves
-    if (const auto prewhere_info = source.getPrewhereInfo(); prewhere_info && isSensitiveToEvaluationCount(prewhere_info->prewhere_actions))
+    /// The read's own filters also run only on the rows the copy keeps
+    if (const auto prewhere = source.getPrewhereInfo(); prewhere && isSensitiveToEvaluationCount(prewhere->prewhere_actions))
         return {};
     if (const auto row_level_filter = source.getRowLevelFilter(); row_level_filter && isSensitiveToEvaluationCount(row_level_filter->actions))
         return {};

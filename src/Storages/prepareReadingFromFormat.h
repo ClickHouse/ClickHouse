@@ -79,6 +79,9 @@ namespace DB
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
         bool canSkipDataByStatisticsOf(const ColumnWithTypeAndName & column) const;
+        /// Whether a default the reader may compute calls a stateful function, so skipping data changes its values.
+        /// Looks only at the expressions, not at the columns they read; true if the check fails.
+        bool defaultsHaveStatefulFunctions(const ContextPtr & context) const;
         /// A row-level filter (row policy) is not stored here and does not change the headers. The source
         /// applies it via `FormatFilterInfo` and keeps its input columns, because:
         /// - `DEFAULT` expressions are computed after the format applied the filter and can depend on these columns;
