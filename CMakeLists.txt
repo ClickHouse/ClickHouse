@@ -700,6 +700,24 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         set(THINLTO_TRAP_UNREACHABLE_FLAGS "-Wl,-mllvm,-trap-unreachable -Wl,-mllvm,-no-trap-after-noreturn")
         set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
         set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} ${THINLTO_TRAP_UNREACHABLE_FLAGS}")
+        # Merge the functions that are identical after the optimization: the `MergeFunctions` pass of LLVM at the end
+        # of the ThinLTO backend of every module. These are mostly the instances of a template for types of the same
+        # representation. The linker folds identical code as well (`--icf=all` above), but lld never folds a function
+        # that has an exception table (it does not compare the tables), and about half of the functions have one.
+        # The pass compares the functions together with their landing pads, so it merges these too.
+        # What remains of a merged function depends on its linkage in the backend, where ThinLTO has made internal
+        # every function that no other module refers to:
+        # - an internal function is replaced by the remaining copy in its direct callers, and everywhere if it is a
+        #   virtual method, a constructor or a destructor (their addresses are not significant). If the address of
+        #   another function is taken, the function remains as a jump to the copy;
+        # - when both functions are visible to other modules, both become jumps to the common code, which has no name
+        #   in the symbol table.
+        # The cost in diagnostics is the one of `--icf=all`: a stack trace or a profile attributes a merged function
+        # to the remaining copy, or to no function in the second case.
+        option (ENABLE_MERGE_FUNCTIONS "Merge identical functions in the ThinLTO backend of lld" ON)
+        if (ENABLE_MERGE_FUNCTIONS)
+            set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
+        endif ()
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
