@@ -240,14 +240,38 @@ namespace
         const auto & parts = identifier.name_parts;
         if (parts.empty() || parts.size() > 2)
             return false;
-        if (scope.aliases.contains(parts[0]))
-            return false;
-        /// A column or a subcolumn of the source, e.g. `allowed` or `json.ids`.
-        if (scope.source_columns.has(parts[0]))
-            return false;
-        /// A column qualified with the source, e.g. `src.allowed`.
-        if (parts.size() == 2 && scope.source_qualifiers.contains(parts[0]))
-            return false;
+
+        /// Whether the name resolves to a column or a subcolumn of the source, e.g. `allowed`, `tuple.x` or `json.ids`.
+        auto is_source_column = [&](const String & name)
+        {
+            if (scope.source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))
+                return true;
+            /// Any path of a type with dynamic subcolumns (e.g. `JSON`) is its subcolumn.
+            const auto dot = name.find('.');
+            if (dot == String::npos)
+                return false;
+            const auto column = scope.source_columns.tryGetColumn(GetColumnsOptions::All, name.substr(0, dot));
+            return column && column->type->hasDynamicSubcolumns();
+        };
+
+        if (parts.size() == 1)
+        {
+            /// An alias of the query or a column of the source.
+            if (scope.aliases.contains(parts[0]) || is_source_column(parts[0]))
+                return false;
+        }
+        else
+        {
+            /// A subcolumn of the source, or a column of the source qualified with its name or alias, e.g. `src.allowed`.
+            /// Only the whole name tells it from a table: the analyzer reads the table `d.lookup` also when the source
+            /// has the column `d` (without the subcolumn `lookup`), or when the database `d` has the name of the source.
+            /// The first part of the name that is an alias of the query is not enough either: if the table exists,
+            /// it is considered to be read, because a refresh that silently loses rows is worse than a rejected definition.
+            if (is_source_column(identifier.name()))
+                return false;
+            if (scope.source_qualifiers.contains(parts[0]) && is_source_column(parts[1]))
+                return false;
+        }
 
         StorageID table_id = parts.size() == 2 ? StorageID(parts[0], parts[1]) : StorageID("", parts[0]);
         table_id = context->tryResolveStorageID(table_id);
