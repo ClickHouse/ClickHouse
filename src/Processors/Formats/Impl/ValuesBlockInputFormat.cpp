@@ -15,6 +15,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralTokenInfo.h>
@@ -523,7 +524,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             "or loaded by a dictionary), because no access rights would apply to them",
             backQuote(header.getByPosition(column_idx).name),
             type.getName(),
-            text_here());
+            std::string_view(buf->position(), std::min(SHOW_CHARS_ON_SYNTAX_ERROR, buf->buffer().end() - buf->position())));
 
     if (parser_type_for_column[column_idx] != ParserType::Streaming && dynamic_cast<const ASTLiteral *>(ast.get()))
     {
