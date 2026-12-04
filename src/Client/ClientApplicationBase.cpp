@@ -8,15 +8,12 @@
 #include <Common/ErrnoException.h>
 #include <Common/SignalHandlers.h>
 #include <Client/JWTProvider.h>
-#include <Core/Settings.h>
-#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <Common/config_version.h>
 #include "config.h"
 
 #include <unordered_set>
 #include <string>
-#include <fmt/ranges.h>
 #include <boost/algorithm/string/case_conv.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -58,19 +55,15 @@ void interruptSignalHandler(int signum)
     if (auto * instance = ClientApplicationBase::instanceRawPtr(); instance)
         if (auto * base = dynamic_cast<ClientApplicationBase *>(instance); base)
             if (base->tryStopQuery())
-                /// No leak check: in signal context it deadlocks if the interrupt landed under
-                /// the allocator lock. Quiet, because here stderr is program output, not a log.
-                safeExit(128 + signum, LeakCheck::SkipQuietly);
+                safeExit(128 + signum);
 }
 
 ClientApplicationBase::~ClientApplicationBase()
 {
     try
     {
-#if defined(OS_HAS_SIGNAL_HANDLERS)
         writeSignalIDtoSignalPipe(SignalListener::StopThread);
         signal_listener_thread.join();
-#endif
         HandledSignals::instance().reset();
     }
     catch (...)
@@ -95,13 +88,10 @@ void ClientApplicationBase::setupSignalHandler()
 {
     ClientApplicationBase::getInstance().stopQuery();
 
-    struct sigaction new_act{};
+    struct sigaction new_act;
     memset(&new_act, 0, sizeof(new_act));
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
     new_act.sa_handler = interruptSignalHandler;
-#pragma clang diagnostic pop
     new_act.sa_flags = 0;
 
 #if defined(OS_DARWIN)
@@ -170,15 +160,6 @@ void ClientApplicationBase::init(int argc, char ** argv)
 
     if (argc)
         argv0 = argv[0];
-
-    /// Set application name for help messages based on how the binary was invoked
-    std::string_view argv0_view(argv0 ? argv0 : "");
-    std::string name_with_dash = "clickhouse-" + getName();
-    if (argv0_view.contains(name_with_dash))
-        app_name = name_with_dash;
-    else
-        app_name = "clickhouse " + getName();
-
     readArguments(argc, argv, common_arguments, external_tables_arguments, hosts_and_ports_arguments);
 
     /// Support for Unicode dashes
@@ -228,31 +209,12 @@ void ClientApplicationBase::init(int argc, char ** argv)
         exit(0); // NOLINT(concurrency-mt-unsafe)
     }
 
-    /// Obsolete settings have no effect (or must be defined in the server configuration instead).
-    /// Refuse them on the command line, so that they are removed from scripts instead of being silently ignored.
-    /// With `--allow_merge_tree_settings`, `MergeTree` settings can be specified on the command line as well.
-    std::vector<String> obsolete_settings;
-    for (const auto & name : cmd_settings->getChangedAndObsoleteNames())
-        obsolete_settings.emplace_back(name);
-    for (const auto & change : cmd_merge_tree_settings->changes())
-        if (MergeTreeSettings::tryGetTierOfBuiltin(change.name) == SettingsTierType::OBSOLETE)
-            obsolete_settings.emplace_back(change.name);
-
-    if (!obsolete_settings.empty())
-    {
-        bool single_element = obsolete_settings.size() == 1;
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Obsolete setting{} ['{}'] {} specified on the command line. Obsolete settings have no effect or must be defined "
-            "in the server configuration instead, and they will be removed. Please remove {} from the command line. "
-            "See 'SELECT name, description FROM system.settings WHERE is_obsolete'",
-            single_element ? "" : "s", fmt::join(obsolete_settings, "', '"), single_element ? "is" : "are", single_element ? "it" : "them");
-    }
-
     addOptionsToTheClientConfiguration(options);
 
     query_processing_stage = QueryProcessingStage::fromString(options["stage"].as<std::string>());
     query_kind = parseQueryKind(options["query_kind"].as<std::string>());
     profile_events.print = options.contains("print-profile-events");
+    profile_events.delay_ms = options["profile-events-delay-ms"].as<UInt64>();
 
     processOptions(options_description, options, external_tables_arguments, hosts_and_ports_arguments);
 
@@ -296,13 +258,9 @@ void ClientApplicationBase::init(int argc, char ** argv)
         fatal_channel_ptr->addChannel(fatal_file_channel_ptr);
     }
 
-    fatal_log = createLogger(fatal_log_name, fatal_channel_ptr.get(), Poco::Message::PRIO_FATAL);
-#if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// Without signals nothing ever writes to the signal pipe, so there is nothing to listen
-    /// for - and the blocking read of that pipe is all the listener thread does.
+    fatal_log = createLogger("ClientBase", fatal_channel_ptr.get(), Poco::Message::PRIO_FATAL);
     signal_listener = std::make_unique<SignalListener>(nullptr, fatal_log);
     signal_listener_thread.start(*signal_listener);
-#endif
 }
 
 

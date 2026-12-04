@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 
+#include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -42,7 +43,7 @@ public:
     using VisitQueryTreeNodeType = std::conditional_t<const_visitor, const QueryTreeNodePtr, QueryTreeNodePtr>;
 
     /// Return true if visitor should traverse tree top to bottom, false otherwise
-    [[nodiscard]] bool shouldTraverseTopToBottom() const
+    bool shouldTraverseTopToBottom() const
     {
         return true;
     }
@@ -71,7 +72,7 @@ private:
         return *static_cast<Derived *>(this);
     }
 
-    [[nodiscard]] const Derived & getDerived() const
+    const Derived & getDerived() const
     {
         return *static_cast<Derived *>(this);
     }
@@ -119,30 +120,41 @@ public:
         return true;
     }
 
-    [[nodiscard]] const ContextPtr & getContext() const
+    const ContextPtr & getContext() const
     {
         return current_context;
     }
 
-    [[nodiscard]] const Settings & getSettings() const
+    const Settings & getSettings() const
     {
         return current_context->getSettingsRef();
     }
 
-    [[nodiscard]] size_t getSubqueryDepth() const
+    size_t getSubqueryDepth() const
     {
         return subquery_depth;
     }
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
-        /// Only a query or a union node changes the context and the subquery depth.
+        auto current_scope_context_ptr = current_context;
+        SCOPE_EXIT(
+            current_context = std::move(current_scope_context_ptr);
+            --subquery_depth;
+        );
+
         if (auto * query_node = query_tree_node->template as<QueryNode>())
-            visitSubqueryNode(query_tree_node, query_node->getContext());
+            current_context = query_node->getContext();
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
-            visitSubqueryNode(query_tree_node, union_node->getContext());
-        else
-            visitNode(query_tree_node);
+            current_context = union_node->getContext();
+
+        ++subquery_depth;
+
+        getDerived().enterImpl(query_tree_node);
+
+        visitChildren(query_tree_node);
+
+        getDerived().leaveImpl(query_tree_node);
     }
 
     void enterImpl(VisitQueryTreeNodeType & node [[maybe_unused]])
@@ -156,30 +168,9 @@ private:
         return *static_cast<Derived *>(this);
     }
 
-    [[nodiscard]] const Derived & getDerived() const
+    const Derived & getDerived() const
     {
         return *static_cast<Derived *>(this);
-    }
-
-    void visitSubqueryNode(VisitQueryTreeNodeType & query_tree_node, ContextPtr subquery_context)
-    {
-        auto current_scope_context_ptr = std::exchange(current_context, std::move(subquery_context));
-        ++subquery_depth;
-        SCOPE_EXIT(
-            current_context = std::move(current_scope_context_ptr);
-            --subquery_depth;
-        );
-
-        visitNode(query_tree_node);
-    }
-
-    void visitNode(VisitQueryTreeNodeType & query_tree_node)
-    {
-        getDerived().enterImpl(query_tree_node);
-
-        visitChildren(query_tree_node);
-
-        getDerived().leaveImpl(query_tree_node);
     }
 
     void visitChildIfNeeded(
