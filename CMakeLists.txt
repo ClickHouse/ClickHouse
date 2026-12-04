@@ -62,7 +62,11 @@ include (cmake/utils.cmake)
 macro (export)
 endmacro ()
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS 1) # Write compile_commands.json
+# Write compile_commands.json, unless it is disabled with -DCMAKE_EXPORT_COMPILE_COMMANDS=OFF to generate faster.
+# CMake always defines the variable in the cache, empty if it is not given.
+if ("${CMAKE_EXPORT_COMPILE_COMMANDS}" STREQUAL "")
+    set(CMAKE_EXPORT_COMPILE_COMMANDS 1)
+endif()
 set(CMAKE_LINK_DEPENDS_NO_SHARED 1) # Do not relink all depended targets on .so
 
 # Enable the ability to organize targets into hierarchies of "folders" for capable GUI-based IDEs.
@@ -144,17 +148,6 @@ if (ENABLE_COLORED_BUILD AND CMAKE_GENERATOR STREQUAL "Ninja")
 endif ()
 
 include (cmake/add_warning.cmake)
-
-# A compiler without zlib accepts -gz but only warns, so -Werror on that warning makes the check fail.
-include (CheckCompilerFlag)
-set (CMAKE_REQUIRED_FLAGS "-Werror=debug-compression-unavailable")
-check_compiler_flag (C   "-gz=zlib" C_COMPILER_SUPPORTS_GZ_ZLIB)
-check_compiler_flag (CXX "-gz=zlib" CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-unset (CMAKE_REQUIRED_FLAGS)
-set (COMPILER_SUPPORTS_GZ_ZLIB OFF)
-if (C_COMPILER_SUPPORTS_GZ_ZLIB AND CXX_COMPILER_SUPPORTS_GZ_ZLIB)
-    set (COMPILER_SUPPORTS_GZ_ZLIB ON)
-endif ()
 
 # Has to precede block_build_time_checks.cmake. `enable_language(CUDA)` runs CMake's own
 # compiler test through `try_compile`, and `FindCUDAToolkit` reaches `find_package(Threads)`,
@@ -597,8 +590,9 @@ endif ()
 
 # Compress DWARF debug sections (`.debug_*`) in object files with -gz=zlib to shrink the build dir
 # (debug info dominates it). Compile-only via add_compile_options, so binaries stay uncompressed and
-# the symbolizer is unaffected. Defaults on where the compiler supports it (probed above).
-option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ${COMPILER_SUPPORTS_GZ_ZLIB})
+# the symbolizer is unaffected. The compiler must be built with zlib, as the ClickHouse toolchain is
+# (ci/jobs/build_toolchain.py); with another one, it fails with "cannot compress debug sections (zlib not enabled)".
+option (COMPRESS_DEBUG_SECTIONS "Compress DWARF debug sections in object files with zlib (-gz)" ON)
 
 if (COMPRESS_DEBUG_SECTIONS)
     # Only C/C++ (and GNU-style ASM handled by clang) understand -gz; scope it away from other languages.
