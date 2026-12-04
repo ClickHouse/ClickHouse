@@ -78,8 +78,11 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
     if (update_queue.isFinished())
         return;
 
+    /// A worker that has just left still holds its thread for a moment. So a dictionary without a worker waits a little for a thread.
+    Int64 wait_microseconds = running_workers == 0 ? configuration.update_queue_push_timeout_milliseconds * 1000 : 0;
+
     if (running_workers < configuration.max_threads_for_updates
-        && update_pool.trySchedule([this] { updateThreadFunction(); }))
+        && update_pool.trySchedule([this] { updateThreadFunction(); }, {}, wait_microseconds))
     {
         ++running_workers;
         return;
