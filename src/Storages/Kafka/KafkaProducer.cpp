@@ -73,6 +73,9 @@ KafkaProducer::Options KafkaProducer::makeOptions(
 {
     Options res;
     res.producer = configuration.options;
+    /// The engine does not look at the acknowledgements: a message that is not delivered is an exception.
+    /// Collected, they would stay in memory until the end of the `INSERT`, one for every batch.
+    res.producer.collect_acks = false;
     res.poll_timeout = poll_timeout;
     res.batch_num_messages = configuration.batch_num_messages;
     res.linger = configuration.linger;

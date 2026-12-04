@@ -608,3 +608,22 @@ TEST(KafkaClientTopicProducer, AnExcludedTopicIsRefused)
         EXPECT_EQ(e.getKind(), ErrorKind::Config);
     }
 }
+
+TEST(KafkaClientTopicProducer, WithoutCollectingTheAcksNothingIsReturnedAboutTheDeliveredBatches)
+{
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2, 1)},
+        {apiVersionsFrame(), produceAckFrame(2, 0, 0), produceAckFrame(3, 0, 6)},
+    });
+
+    TopicProducer::Options options;
+    options.collect_acks = false;
+    TopicProducer producer(rig.cluster, "t", options);
+    producer.send(makeUnkeyedRecords(6), short_timeout);
+    producer.send(makeUnkeyedRecords(6), short_timeout);
+    /// The batches are delivered (the wait for them ends), and the producer has kept nothing about them.
+    EXPECT_TRUE(producer.flush(short_timeout).empty());
+    EXPECT_EQ(producer.inFlight(), 0u);
+    EXPECT_TRUE(producer.poll().empty());
+    EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 3u); // APIVersions + 2 produce
+}

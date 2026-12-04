@@ -73,6 +73,10 @@ public:
         /// of librdkafka). By default it is the request timeout of the client,
         /// but not less than a second and not more than 30 seconds.
         std::optional<std::chrono::milliseconds> ack_timeout{};
+        /// Whether `poll` and `flush` return the acknowledgements. They wait for the caller, one for every
+        /// delivered batch, so a caller that does not take them (a failed delivery is an exception anyway)
+        /// turns it off, and then the producer keeps nothing about a delivered batch.
+        bool collect_acks = true;
     };
 
     /// One acknowledged produce request.

@@ -60,6 +60,8 @@ public:
         /// (`topic.metadata.propagation.max.ms` of librdkafka): a topic that
         /// has just been created is not known to all brokers at once.
         std::chrono::milliseconds topic_propagation_timeout{30'000};
+        /// Whether `poll` and `flush` return the acknowledgements (see `PartitionProducer::Options`).
+        bool collect_acks = true;
     };
 
     /// One acknowledged produce request of one partition.

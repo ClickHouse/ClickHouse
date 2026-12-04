@@ -468,6 +468,24 @@ TEST(KafkaClientProducer, AcksZeroTracksNothing)
     EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 2);
 }
 
+TEST(KafkaClientProducer, WithoutCollectingTheAcksNothingIsReturnedAboutTheDeliveredBatches)
+{
+    Rig rig({
+        {apiVersionsFrame(), metadataFrame(2)},
+        {apiVersionsFrame(), produceAckFrame(2, 0), produceAckFrame(3, 10), produceAckFrame(4, 20)},
+    });
+
+    PartitionProducer producer(rig.cluster, {"t", 0}, {.collect_acks = false});
+    producer.send(makeRecords(10), short_timeout);
+    producer.send(makeRecords(10), short_timeout);
+    producer.send(makeRecords(10), short_timeout);
+    /// The batches are delivered (the wait for them ends), and the producer has kept nothing about them.
+    EXPECT_TRUE(producer.flush(short_timeout).empty());
+    EXPECT_EQ(producer.inFlight(), 0);
+    EXPECT_TRUE(producer.poll().empty());
+    EXPECT_EQ(rig.transports[1]->writtenFrames().size(), 4); // APIVersions + 3 produce
+}
+
 TEST(KafkaClientProducer, ProducerOptionsAreValidated)
 {
     Rig rig({});

@@ -203,6 +203,7 @@ struct TopicProducer::Impl
         mapped.retry_backoff = options.retry_backoff;
         mapped.max_retries = options.max_retries;
         mapped.ack_timeout = options.ack_timeout;
+        mapped.collect_acks = options.collect_acks;
         return mapped;
     }
 

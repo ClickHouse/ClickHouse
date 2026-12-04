@@ -273,7 +273,8 @@ struct PartitionProducer::Impl
         const Int16 code = partition_response->error_code;
         if (code == BrokerError::NONE)
         {
-            acks.push_back({partition_response->base_offset, partition_response->log_append_time_ms, batch.record_count});
+            if (options.collect_acks)
+                acks.push_back({partition_response->base_offset, partition_response->log_append_time_ms, batch.record_count});
             return true;
         }
 
