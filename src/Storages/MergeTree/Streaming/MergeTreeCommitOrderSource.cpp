@@ -200,6 +200,12 @@ IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(cons
 {
     const auto result = handleReconfiguration(partitions, subscription_updated);
 
+    /// The output can be closed by another thread after the checks in `prepare` and in `handleReconfiguration`. The read
+    /// is then shut down in `handleShutdown`, which reports the cursor at most once. Reporting it here again would modify the
+    /// cursor after the report is completed, when the target may already be serializing it.
+    if (outputs.front().isFinished())
+        return handleShutdown();
+
     // Finish after the first completed read round, or once the first enrichment shows nothing (more) to read.
     if (subscription_updated && (finished_rounds > 0 || result == Status::Async))
     {
@@ -233,7 +239,7 @@ void MergeTreeCommitOrderSource::finishRound()
 void MergeTreeCommitOrderSource::surfaceFinalCursor()
 {
     auto cursor = reading_context.context->getStreamingCursor();
-    if (!cursor)
+    if (!cursor || final_cursor_surfaced)
         return;
 
     final_cursor_surfaced = true;
