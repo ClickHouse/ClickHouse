@@ -832,12 +832,12 @@ bool SchemaConverter::processSubtreeArrayOuter(TraversalNode & node)
     if (child.repetition_type != parq::FieldRepetitionType::REPEATED)
         return false;
 
-    /// A repeated group annotated with `FILE` is the element itself (a two-level list), even if it has
-    /// only one field: the middle level of a three-level list has no annotation.
+    /// An annotated repeated group (like `MAP`, `LIST` or `FILE`) is the element itself (a two-level list), even if
+    /// it has only one field: the middle level of a three-level list has no annotation.
     /// So is an unannotated one named `array` or `<list name>_tuple` (rule 4 of the LIST backward-compatibility rules).
-    bool is_two_level_element = !child.__isset.logicalType && !child.__isset.converted_type
-        && (child.name == "array" || child.name == node.element->name + "_tuple");
-    bool has_inner_group = child.num_children == 1 && !child.logicalType.__isset.FILE && !is_two_level_element;
+    bool is_two_level_element = child.__isset.logicalType || child.__isset.converted_type
+        || child.name == "array" || child.name == node.element->name + "_tuple";
+    bool has_inner_group = child.num_children == 1 && !is_two_level_element;
 
     TraversalNode subnode = node.prepareToRecurse(has_inner_group ? SchemaContext::ListTuple : SchemaContext::ListElement, node.type_hint);
     processSubtree(subnode);
