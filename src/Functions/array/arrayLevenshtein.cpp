@@ -194,6 +194,10 @@ private:
         if (!column_from || !column_to)
             return false;
 
+        if constexpr (is_decimal<N>)
+            if (column_from->getScale() != column_to->getScale())
+                return false;
+
         if (T::arguments == 4)
         {
             if constexpr (std::is_same_v<Result, ColumnFloat64>)
