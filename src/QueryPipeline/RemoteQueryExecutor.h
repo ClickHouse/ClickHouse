@@ -68,6 +68,9 @@ public:
         IConnections::ReplicaSelectionMode replica_selection_mode = IConnections::ReplicaSelectionMode::Default;
         DistributedTopKCoordinatorPtr distributed_top_k_coordinator = nullptr;
         std::optional<size_t> distributed_top_k_participant = std::nullopt;
+        /// Exclude a parallel replica that does not have a table of the query, if it fails on it before it is given ranges,
+        /// instead of failing the query. For a read of plan-based parallel replicas, whose connection checks no table.
+        bool skip_replica_without_table = false;
     };
 
     /// Identifies the shard this executor reads for, for introspection (OpenTelemetry span
@@ -392,6 +395,9 @@ private:
       * ignored according to `skip_unavailable_shards` and `skip_unavailable_shards_mode`.
       */
     bool shouldIgnoreShardException(int exception_code) const;
+
+    /// Excludes a parallel replica that does not have a table of the query, if it failed on it before it was given ranges.
+    bool skipParallelReplicaWithoutTable(const Exception & exception) TSA_REQUIRES(was_cancelled_mutex);
 
     /** Unknown packet was received from replica. No need in receiving more packets or
       * requesting to cancel query execution
