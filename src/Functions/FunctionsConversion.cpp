@@ -5474,7 +5474,7 @@ struct CompiledConversionType
     /// Of a number, or of the native type of a decimal.
     size_t size = 0;
 
-    bool isNumber() const { return kind == Kind::Integer || kind == Kind::Float; }
+    [[nodiscard]] bool isNumber() const { return kind == Kind::Integer || kind == Kind::Float; }
 };
 
 /// The code below is not inside a lambda that is instantiated for every pair of the types of `castType`, as it was:
