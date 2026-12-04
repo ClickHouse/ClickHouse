@@ -1,5 +1,6 @@
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -9,7 +10,6 @@ namespace ErrorCodes
 {
     extern const int LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 bool AIQuotaTracker::quotasExceededLocked()
@@ -51,7 +51,7 @@ void AIQuotaTracker::throwIfCancelled() const
     /// Under `timeout_overflow_mode = 'break'`, it returns false instead of throwing.
     /// A function cannot return fewer rows than it received, so throw in that case too.
     if (auto status = query_status.lock(); status && !status->checkTimeLimit())
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in an AI function");
+        throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in an AI function");
 
     /// The query has finished, and a request it submitted is still queued.
     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");

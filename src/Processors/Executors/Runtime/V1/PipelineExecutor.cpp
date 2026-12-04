@@ -25,6 +25,7 @@
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Exception.h>
+#include <Common/QueryTimeLimitBreakException.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/Settings.h>
 
@@ -52,6 +53,28 @@ namespace ErrorCodes
 
 namespace Runtime::V1
 {
+
+namespace
+{
+
+bool isQueryTimeLimitBreak(const std::exception_ptr & exception)
+{
+    try
+    {
+        std::rethrow_exception(exception);
+    }
+    catch (const QueryTimeLimitBreakException &)
+    {
+        return true;
+    }
+    catch (...)
+    {
+        /// Ok: any other exception is not a time-limit break; the caller fails the query with it.
+        return false;
+    }
+}
+
+}
 
 // Class helping a thread to deal with acquired workload resources
 struct WorkloadResources
@@ -447,7 +470,21 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
             /// This thread owns the node while its task is executed, so nothing else changes the spill target.
             auto * spill_target = resources.reservation ? context.getTask()->spill_target : nullptr;
             if (!context.executeTask(spill_target))
-                cancelWithException(context.getException());
+            {
+                /// Code with no partial result, such as a function watching the time limit (`makeCancellationCheck`),
+                /// throws `QueryTimeLimitBreakException` when the deadline passes under `timeout_overflow_mode = 'break'`.
+                /// Inside a source (`PREWHERE` of a `MergeTree` read) that fails the task here, so stop the query as the
+                /// time check below does, and `break` returns a partial result. Any other exception, including a
+                /// `TIMEOUT_EXCEEDED` from an operation's own timeout (`wait_for_async_insert_timeout`), fails the query.
+                /// `finalizeExecution` checks the limit again, so `throw` and killed queries still fail.
+                auto exception = context.getException();
+                if (process_list_element && !process_list_element->checkTimeLimitSoft() && isQueryTimeLimitBreak(exception))
+                {
+                    cancel(IProcessor::CancelReason::CancelledByTimeout);
+                    break;
+                }
+                cancelWithException(std::move(exception));
+            }
 
             if (tasks.isFinished())
                 break;

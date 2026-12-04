@@ -10,6 +10,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Common/QueryTimeLimitBreakException.h>
 
 namespace DB
 {
@@ -22,7 +23,6 @@ namespace ErrorCodes
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
     extern const int TYPE_MISMATCH;
     extern const int LOGICAL_ERROR;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 /**
@@ -339,7 +339,7 @@ private:
     static void checkQueryTimeLimit(const QueryStatusPtr & process_list_element)
     {
         if (process_list_element && !process_list_element->checkTimeLimit())
-            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+            throw QueryTimeLimitBreakException("Timeout exceeded: elapsed time limit reached in function {}", name);
     }
 
     [[nodiscard]] String getName() const override
