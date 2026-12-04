@@ -1,6 +1,7 @@
 #include <Common/maskSensitiveQueryParameters.h>
 
 #include <Common/HiddenSecret.h>
+#include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
 
@@ -154,6 +155,61 @@ bool isPresignedURLParameterName(std::string_view name)
                [&](std::string_view prefix) { return equalsCaseInsensitive(name.substr(0, prefix.length()), prefix); });
 }
 
+namespace
+{
+
+/// A shorter part of the userinfo is not looked for: it is unlikely a credential, like the user name `default`, and
+/// would hide the same characters in unrelated text. The same limit as in `collectHiddenValues`.
+constexpr size_t MIN_USERINFO_CREDENTIAL_SIZE = 8;
+
+/// The userinfo of a URL, the user name and the password, each as sent and percent-decoded. The userinfo can itself be a
+/// token, like in `https://<token>@host/`, and a peer can echo one part on its own, like `<user>: Authentication failed`.
+void addUserinfoCredentials(std::string_view uri, Strings & credentials)
+{
+    const size_t authority_begin = findURIAuthority(uri);
+    if (authority_begin == std::string_view::npos)
+        return;
+
+    /// The same userinfo that `maskURIUserinfo` hides: up to the last '@' before the path.
+    const std::string_view authority = uri.substr(authority_begin, uri.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin) - authority_begin);
+    const size_t at_sign = authority.rfind('@');
+    if (at_sign == std::string_view::npos || at_sign == 0)
+        return;
+    const std::string_view userinfo = authority.substr(0, at_sign);
+
+    auto add = [&](std::string_view part)
+    {
+        if (part.size() < MIN_USERINFO_CREDENTIAL_SIZE)
+            return;
+        credentials.emplace_back(part);
+
+        /// Unlike in a query component, '+' is not a space in the userinfo.
+        String decoded;
+        decoded.reserve(part.size());
+        for (size_t i = 0; i < part.size(); ++i)
+        {
+            if (part[i] == '%' && i + 2 < part.size() && isHexDigit(part[i + 1]) && isHexDigit(part[i + 2]))
+            {
+                decoded.push_back(static_cast<char>(unhex2(part.data() + i + 1)));
+                i += 2;
+            }
+            else
+                decoded.push_back(part[i]);
+        }
+        if (decoded != part && decoded.size() >= MIN_USERINFO_CREDENTIAL_SIZE)
+            credentials.push_back(std::move(decoded));
+    };
+
+    add(userinfo);
+    if (const size_t colon = userinfo.find(':'); colon != std::string_view::npos)
+    {
+        add(userinfo.substr(0, colon));
+        add(userinfo.substr(colon + 1));
+    }
+}
+
+}
+
 Strings urlCredentials(std::string_view uri)
 {
     /// `sig` is the signature of an Azure SAS.
@@ -162,6 +218,8 @@ Strings urlCredentials(std::string_view uri)
         "x-goog-signature", "googleaccessid", "sig"};
 
     Strings credentials;
+    addUserinfoCredentials(uri, credentials);
+
     const size_t question = uri.find('?');
     if (question == std::string_view::npos)
         return credentials;

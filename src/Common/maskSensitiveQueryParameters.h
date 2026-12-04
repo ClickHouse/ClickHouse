@@ -43,7 +43,8 @@ bool isPresignedURLParameterName(std::string_view name);
 /// back can be scrubbed: those of a presigned S3, GCS or Azure SAS URL (SigV4 and SigV2: the signature, the session token
 /// and the access key id) and the values of the parameters with a common credential name, the ones
 /// `maskSensitiveQueryParametersInURI` hides. Names are matched percent-decoded and case-insensitively. URL metadata such
-/// as `X-Amz-Date` is not included.
+/// as `X-Amz-Date` is not included. Also returns the userinfo, the user name and the password of the URL, those at least
+/// 8 bytes long, as sent and percent-decoded: the userinfo can be a token, and a peer can echo the user name on its own.
 Strings urlCredentials(std::string_view uri);
 
 }

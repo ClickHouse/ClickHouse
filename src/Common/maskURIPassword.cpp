@@ -655,7 +655,18 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
             const size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
             if (value_end == std::string_view::npos)
                 break;
-            add_with_literals(unmasked.substr(i, value_end - i));
+            const std::string_view value = unmasked.substr(i, value_end - i);
+            add_with_literals(value);
+            /// The userinfo of a URL, hidden whole: a message can show the user name or the password on its own, like
+            /// `<user>: Authentication failed` from a remote server, and the user name can be a token.
+            if (anchor.starts_with('@'))
+            {
+                if (const size_t colon = value.find(':'); colon != std::string_view::npos)
+                {
+                    add(value.substr(0, colon));
+                    add(value.substr(colon + 1));
+                }
+            }
             i = value_end;
         }
         else if (unmasked[i] == masked[j])
