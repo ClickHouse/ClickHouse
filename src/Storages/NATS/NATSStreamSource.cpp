@@ -62,13 +62,9 @@ std::optional<MessageMetadata> parseMessageMetadata(const String & reply)
     if (tokens.size() < 9 || tokens[0] != "$JS" || tokens[1] != "ACK")
         return {};
 
-    size_t offset;
-    if (tokens.size() == 9)
-        offset = 2;
-    else if (tokens.size() >= 11)
-        offset = 4;
-    else
+    if (tokens.size() != 9 && tokens.size() < 11)
         return {};
+    const size_t offset = tokens.size() == 9 ? 2 : 4;
 
     auto parse_number = [](std::string_view token) -> std::optional<UInt64>
     {
@@ -404,7 +400,8 @@ Chunk NATSStreamSource::generate()
         for (size_t i = 0; i < result_columns.size(); ++i)
         {
             result_columns[i]->rollback(*checkpoints[i]);
-            result_columns[i]->insertDefault();
+            /// The default of the type, not of the column: e.g. the default of an `Enum` is its first element, not zero.
+            non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
         }
         return 1;
     };

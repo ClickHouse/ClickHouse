@@ -3203,6 +3203,30 @@ def test_nats_stream_cursor(nats_cluster):
         "SELECT key FROM test.nats STREAM BOUNDED CURSOR {'test_stream': 1000}", settings={"enable_streaming_queries": 1}
     )
 
+    # A malformed message with `nats_handle_error_mode = 'stream'` has the defaults of the types of the columns,
+    # e.g. the first element of an `Enum`, not zero.
+    asyncio.run(add_stream(cluster, "enum_stream", ["enum_subject"]))
+    try:
+        asyncio.run(add_durable_consumer(cluster, "enum_stream", "enum_consumer"))
+        instance.query(
+            """
+            CREATE TABLE test.nats_enum (e Enum8('a' = 1, 'b' = 2))
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_stream = 'enum_stream',
+                         nats_consumer_name = 'enum_consumer',
+                         nats_subjects = 'enum_subject',
+                         nats_format = 'JSONEachRow',
+                         nats_handle_error_mode = 'stream';
+            """
+        )
+        nats_helpers.wait_for_table_is_ready(instance, "test.nats_enum")
+        asyncio.run(publish_messages(nats_cluster, "enum_stream", "enum_subject", ["not json"]))
+        assert query("SELECT e, isNotNull(_error) FROM test.nats_enum STREAM BOUNDED") == "a\t1\n"
+        instance.query("DROP TABLE test.nats_enum SYNC")
+    finally:
+        asyncio.run(delete_stream(cluster, "enum_stream"))
+
     # The messages of a work queue are removed once they are acknowledged, so only the consumer of the table reads them.
     asyncio.run(add_stream(cluster, "work_stream", ["work_subject"], retention=api.RetentionPolicy.WORK_QUEUE))
     try:
