@@ -7,6 +7,7 @@
 #include <Common/Arena.h>
 #include <Common/assert_cast.h>
 #include <Common/memory.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -406,7 +407,19 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
             UInt64 size = 0;
             readVarUInt(size, buf);
             SerializationString::checkStringSize(size, getDefaultFormatSettings());
-            buf.readStrict(appendString(element, size, strings_size), size);
+            if (buf.available() >= size)
+            {
+                buf.readStrict(appendString(element, size, strings_size), size);
+            }
+            else
+            {
+                /// The state can be truncated, so a value that goes past the buffer does not take its declared
+                /// size at once. The staging string grows as the bytes arrive and enforces the memory limit, as in
+                /// `readStringBinaryInto`.
+                StringWithMemoryTracking staged;
+                readStringGrowing(staged, size, buf);
+                setString(element, staged, strings_size);
+            }
             break;
         }
         case Kind::Field:

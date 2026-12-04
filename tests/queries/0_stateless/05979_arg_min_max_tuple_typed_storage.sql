@@ -33,6 +33,18 @@ GROUP BY number % 2;
 SELECT k, argMaxMerge(s) FROM states GROUP BY k ORDER BY k;
 DROP TABLE states;
 
+-- A string that goes past the read buffer is staged as its bytes arrive: the wide part has compressed blocks of 1 KiB,
+-- so the reader holds at most 1 KiB of the 5000-byte string at a time.
+CREATE TABLE long_state (s AggregateFunction(argMax, Tuple(String), UInt8))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0, max_compress_block_size = 1024;
+INSERT INTO long_state SELECT argMaxState(tuple(repeat('a', 5000)), 1);
+SELECT length(argMaxMerge(s).1) FROM long_state;
+DROP TABLE long_state;
+
+-- A truncated state fails where its bytes end, without taking the 512 MiB that it declares for the string.
+SELECT finalizeAggregation(CAST(unhex('01' || '8080808002' || '616161') AS AggregateFunction(argMax, Tuple(String), UInt64)))
+SETTINGS max_memory_usage = '100Mi'; -- { serverError CANNOT_READ_ALL_DATA }
+
 -- No rows: the default tuple, and a state without a value.
 SELECT argMax((1, 'a', toNullable(2)), number), hex(argMaxState((1, 'a'), number)) FROM numbers(0);
 
