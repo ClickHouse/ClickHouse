@@ -19,6 +19,17 @@ namespace
 /// Guard against garbage in the size prefix (e.g. talking to a TLS listener).
 constexpr Int32 max_frame_size = 512 << 20;
 
+/// The size of a frame from its prefix of four bytes: an `INT32` of the protocol, which is decoded by the
+/// reader of the protocol (it assembles the bytes as an unsigned value). A negative size and a size above
+/// the limit are refused.
+size_t decodeFrameSize(const char * prefix)
+{
+    const Int32 size = Protocol::Reader(std::string_view(prefix, 4)).readInt32();
+    if (size < 0 || size > max_frame_size)
+        throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
+    return static_cast<size_t>(size);
+}
+
 }
 
 BrokerConnection::BrokerConnection(std::unique_ptr<Net::Transport> transport_, ConnectionOptions options_)
@@ -88,13 +99,9 @@ std::string_view BrokerConnection::recvFrame(const Net::Deadline & deadline)
 {
     char size_buf[4];
     readExact(size_buf, 4, deadline);
-    Int32 size = 0;
-    for (char c : size_buf)
-        size = (size << 8) | static_cast<UInt8>(c);
-    if (size < 0 || size > max_frame_size)
-        throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
-    readFrameBody(static_cast<size_t>(size), deadline);
-    return {recv_buffer.data(), static_cast<size_t>(size)};
+    const size_t size = decodeFrameSize(size_buf);
+    readFrameBody(size, deadline);
+    return {recv_buffer.data(), size};
 }
 
 std::string_view BrokerConnection::recvFrameResumable(const Net::Deadline & deadline)
@@ -116,13 +123,9 @@ std::string_view BrokerConnection::recvFrameResumable(const Net::Deadline & dead
             throw;
         }
     }
-    Int32 size = 0;
-    for (char c : size_buf)
-        size = (size << 8) | static_cast<UInt8>(c);
-    if (size < 0 || size > max_frame_size)
-        throw Exception(ErrorKind::Protocol, "Invalid frame size {} — not a Kafka PLAINTEXT listener?", size);
-    readFrameBody(static_cast<size_t>(size), deadline);
-    return {recv_buffer.data(), static_cast<size_t>(size)};
+    const size_t size = decodeFrameSize(size_buf);
+    readFrameBody(size, deadline);
+    return {recv_buffer.data(), size};
 }
 
 void BrokerConnection::readFrameBody(size_t size, const Net::Deadline & deadline)

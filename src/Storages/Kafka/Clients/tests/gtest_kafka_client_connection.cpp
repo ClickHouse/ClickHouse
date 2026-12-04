@@ -14,6 +14,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include <unistd.h>
 
@@ -276,6 +278,29 @@ TEST(KafkaClientConnection, GarbageSizePrefixPointsAtANonPlaintextListener)
     {
         EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
         EXPECT_TRUE(String(e.message()).contains("PLAINTEXT"));
+    }
+}
+
+TEST(KafkaClientConnection, ASizePrefixWithTheHighBitSetIsANegativeSize)
+{
+    /// The size is an `INT32`: a prefix with the high bit set is a negative size, and it is refused as one.
+    for (const auto & [prefix, size] : std::vector<std::pair<String, String>>{
+             {String("\x80\x00\x00\x00", 4), "-2147483648"},
+             {String("\x80\x00\x00\x01", 4), "-2147483647"},
+             {String("\xFF\xFF\xFF\xFF", 4), "-1"}})
+    {
+        Rig rig;
+        rig.transport->script(prefix + "the rest does not matter");
+        try
+        {
+            rig.connection.open("broker", 9092, forever);
+            FAIL() << "expected throw";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Protocol);
+            EXPECT_TRUE(String(e.message()).contains("Invalid frame size " + size + " ")) << e.message();
+        }
     }
 }
 
