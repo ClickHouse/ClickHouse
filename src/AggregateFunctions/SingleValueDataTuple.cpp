@@ -331,13 +331,13 @@ void SingleValueDataTuple::writeElement(const Element & element, WriteBuffer & b
             writeStringBinary(stringValue(element), buf);
             break;
         case Kind::Field:
-            element.serialization->serializeBinary(field(element), buf, {});
+            element.serialization->serializeBinary(field(element), buf, getDefaultFormatSettings());
             break;
         case Kind::Generic:
         {
             auto column = element.type->createColumn();
             generic(element).insertResultInto(*column, element.type);
-            element.serialization->serializeBinary(*column, 0, buf, {});
+            element.serialization->serializeBinary(*column, 0, buf, getDefaultFormatSettings());
             break;
         }
     }
@@ -401,12 +401,12 @@ void SingleValueDataTuple::readElement(const Element & element, ReadBuffer & buf
             break;
         }
         case Kind::Field:
-            element.serialization->deserializeBinary(field(element), buf, {});
+            element.serialization->deserializeBinary(field(element), buf, getDefaultFormatSettings());
             break;
         case Kind::Generic:
         {
             auto column = element.type->createColumn();
-            element.serialization->deserializeBinary(*column, buf, {});
+            element.serialization->deserializeBinary(*column, buf, getDefaultFormatSettings());
             generic(element).set(*column, 0, arena);
             break;
         }
