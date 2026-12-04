@@ -86,7 +86,7 @@ void validatePathProperties(const Poco::JSON::Object & metadata)
 void validateNamespaceLocation(const IcebergRESTCatalogWarehouse & warehouse, const std::map<String, String> & properties)
 {
     if (const auto it = properties.find("location"); it != properties.end())
-        warehouse.validateLocation(it->second);
+        warehouse.validateNamespaceLocation(it->second);
 }
 
 /// Codec suffix inside a metadata file name: `v1-<uuid>.gz.metadata.json`. The spec spells gzip as `gz`.
@@ -99,20 +99,6 @@ String getMetadataCompressionSuffix(CompressionMethod compression_method)
 String firstMetadataLocation(const String & location, const String & uuid, CompressionMethod compression_method)
 {
     return fmt::format("{}/metadata/v1-{}{}.metadata.json", location, uuid, getMetadataCompressionSuffix(compression_method));
-}
-
-/// `<namespace location or warehouse base>/<namespace path>/<name>-<uuid>`.
-String tableLocation(
-    const IcebergRESTCatalogWarehouse & warehouse,
-    const IcebergNamespaceName & ns,
-    const std::map<String, String> & namespace_properties,
-    const String & name,
-    const String & uuid)
-{
-    /// The uuid suffix keeps a dropped and recreated table away from the old files.
-    if (const auto it = namespace_properties.find("location"); it != namespace_properties.end())
-        return fmt::format("{}/{}-{}", stripTrailingSlashes(it->second), name, uuid);
-    return fmt::format("{}/{}/{}-{}", warehouse.base_location, fmt::join(ns, "/"), name, uuid);
 }
 
 IcebergNamespaceName splitNamespace(const String & value)
@@ -234,6 +220,15 @@ IcebergRESTResponse makeNoSuchTableError(const IcebergNamespaceName & ns, const 
         Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
         "NoSuchTableException",
         fmt::format("Table does not exist: {}.{}", joinNamespace(ns), table));
+}
+
+/// 404, because neither Iceberg Java nor PyIceberg retries it. A 409 would tell a Java client that the table already exists.
+IcebergRESTResponse makeNotStagedError(const IcebergNamespaceName & ns, const String & table)
+{
+    return IcebergRESTCatalogService::makeIcebergError(
+        Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
+        "NoSuchTableException",
+        fmt::format("Table {}.{} was not staged, or a later stage replaced it", joinNamespace(ns), table));
 }
 
 IcebergRESTResponse makeNoSuchWarehouseError(const String & name)
@@ -826,12 +821,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
             if (!json->get("location").isString())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'location' must be a string");
             location = stripTrailingSlashes(json->getValue<String>("location"));
-            request.warehouse.validateLocation(location);
+            request.warehouse.validateTableLocation(location, uuid);
         }
         /// Otherwise the catalog builds it from the namespace location or the warehouse base location.
         else
         {
-            location = tableLocation(request.warehouse, ns, namespace_state->properties, name, uuid);
+            location = request.warehouse.assignTableLocation(namespace_state->properties, uuid);
         }
 
         std::map<String, String> properties;
@@ -870,12 +865,15 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         /// A best-effort check. The create commit registers the table and fails if it exists by then.
         if (request.warehouse.tableExists(ns, name))
             return makeConflictError("TableAlreadyExistsException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), name));
+        /// Create commit accepts only uuid and location of this record.
+        request.warehouse.stageTable(namespace_state->uuid, name, uuid, location);
         LOG_INFO(log, "Staged table {}.{} at {}", joinNamespace(ns), name, location);
         return makeLoadTableResult(std::nullopt, metadata);
     }
 
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
-    const auto outcome = writeAndRegisterTable(request.warehouse, ns, namespace_state->uuid, name, pointer, location, metadata, compression_method);
+    const auto outcome = writeAndRegisterTable(
+        request.warehouse, ns, namespace_state->uuid, name, pointer, location, metadata, compression_method, /* staged_version = */ std::nullopt);
     const auto created = outcome.result;
     if (created == CreateTableResult::TableExists)
     {
@@ -996,9 +994,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
 /// Stage-create takes two requests.
 /// 1. `POST .../tables` with `stage-create: true`. The catalog assigns the uuid and returns the metadata.
 ///    The location is the one the client picked, or the one the catalog assigned.
-///    It writes nothing.
+///    It writes no file. It records uuid and location in Keeper, under namespace uuid and table name.
 /// 2. `POST .../tables/{name}` with an `assert-create` requirement. The client sends the metadata back as updates.
-///    The catalog builds the metadata again, writes the first metadata file and registers the table. This function is step 2.
+///    The catalog builds the metadata again and checks uuid and location against the record.
+///    Then it writes the first metadata file, registers the table and removes the record. This function is step 2.
 IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
     const RoutedRequest & request, const IcebergNamespaceName & ns, const String & table, const Poco::JSON::Array & updates) const
 {
@@ -1022,9 +1021,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
         compression_method = getMetadataCompressionMethod(*metadata);
         pointer.uuid = getString(*metadata, Iceberg::f_table_uuid);
 
-        /// The client sends the location. It may be one the client picked at stage time, so the catalog cannot rebuild it.
-        /// The overlap check at registration keeps it away from other tables.
-        request.warehouse.validateLocation(location);
+        /// Client sends location back. It is the directory that catalog assigned at stage time, or one that client picked.
+        /// Overlap check at registration keeps a client-picked one away from other tables.
+        request.warehouse.validateTableLocation(location, pointer.uuid);
 
         /// The table uuid is the same on each retry. A fresh file name lets a retry succeed after a failed attempt left a file behind.
         pointer.metadata_location = firstMetadataLocation(location, toString(UUIDHelpers::generateV4()), compression_method);
@@ -1041,11 +1040,17 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
         return makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText());
     }
 
+    /// Uuid and location come from the client. The record proves that catalog staged them for this table name.
+    const auto staged = request.warehouse.getStagedTable(namespace_state->uuid, table);
+    if (!staged || staged->uuid != pointer.uuid || staged->location != location)
+        return makeNotStagedError(ns, table);
+
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
     std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> outcome;
     try
     {
-        outcome = writeAndRegisterTable(request.warehouse, ns, namespace_state->uuid, table, pointer, location, metadata, compression_method);
+        outcome = writeAndRegisterTable(
+            request.warehouse, ns, namespace_state->uuid, table, pointer, location, metadata, compression_method, staged->version);
     }
     catch (const zkutil::KeeperException & e)
     {
@@ -1066,6 +1071,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
             return makeNoSuchNamespaceError(ns);
         case CreateTableResult::LocationOverlaps:
             return makeLocationOverlapsError(location, outcome->conflicting_location);
+        case CreateTableResult::StageReplaced:
+            return makeNotStagedError(ns, table);
     }
     UNREACHABLE();
 }
@@ -1177,7 +1184,8 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogService::write
     const IcebergTablePointer & pointer,
     const String & location,
     const Poco::JSON::Object::Ptr & metadata,
-    CompressionMethod compression_method) const
+    CompressionMethod compression_method,
+    std::optional<ZooKeeperNodeVersion> staged_version) const
 {
     /// Refuse an overlapping location before the write, so that no file lands in the directory of another table.
     if (auto conflict = warehouse.checkForLocationConflict(ns, table, location))
@@ -1195,7 +1203,7 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogService::write
 
     /// A Keeper exception (timeout, session loss) leaves the file. The node may exist, so deleting could leave a dangling pointer.
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
-    const auto outcome = warehouse.createTable(ns, namespace_uuid, table, pointer, location);
+    const auto outcome = warehouse.createTable(ns, namespace_uuid, table, pointer, location, staged_version);
     if (outcome.result != CreateTableResult::Created)
     {
         /// TODO: Make this removal best effort, as in `commitPreparedTables`. A failed removal must not replace the response.

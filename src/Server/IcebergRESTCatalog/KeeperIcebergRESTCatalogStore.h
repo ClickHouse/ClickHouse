@@ -53,7 +53,7 @@ struct UpdateNamespacePropertiesResult
 /// Storage backend of the native Iceberg REST catalog (RFC: issue #114697), backed by Keeper.
 /// Work in progress, not ready for production use.
 /// Layout under `root_path`, which is `<warehouse node>/<warehouse uuid>`.
-/// `<root>/namespaces`, `<root>/tables_by_uuid` and `<root>/locations` are created with the warehouse.
+/// `<root>/namespaces`, `<root>/tables_by_uuid`, `<root>/locations` and `<root>/staged_tables` are created with the warehouse.
 /// A warehouse dropped and created again gets a new uuid. So a request that still holds the old warehouse cannot write into the new one.
 ///   <root>/namespaces/<level>              data: namespace uuid, written once at create
 ///   <root>/namespaces/<level>/<uuid>       data: JSON object of namespace properties, the node a property update sets
@@ -64,6 +64,8 @@ struct UpdateNamespacePropertiesResult
 ///   <root>/tables_by_uuid/<uuid>           data: metadata location, the node a commit updates
 ///   <root>/locations                       data: empty. Its data version guards the index below.
 ///   <root>/locations/<location>            data: empty. One child per table root on object storage.
+///   <root>/staged_tables                   one child per staged table
+///   <root>/staged_tables/<namespace uuid>_<t>  data: JSON {"uuid": ..., "location": ...}, replaced by a later stage of same name
 /// A table commit replaces the uuid node data with a version check, so concurrent commits are serialized by Keeper.
 /// The uuid node is outside the namespace tree, so a rename moves only the name node and the version keeps counting.
 /// Drop and rename read the uuid from the name node and then remove the guard child in the same multi-request as the name node.
@@ -72,6 +74,9 @@ struct UpdateNamespacePropertiesResult
 /// so a stale property update or table create misses it.
 /// Create bumps the version of `locations` in the same multi that adds the index entry, so a create that
 /// checked the index against a stale version fails and retries. This keeps table locations disjoint.
+/// A stage-create writes a staged record. Create commit removes it with a version check in same multi that registers the table.
+/// So only uuid and location of the latest stage can become the table.
+/// Record key has the namespace uuid, so a stage in a dropped namespace cannot commit into one re-created under same name.
 /// Namespace levels, table names and locations are encoded with `escapeForFileName`.
 class KeeperIcebergRESTCatalogStore
 {
@@ -116,6 +121,8 @@ public:
         NamespaceMissing,
         /// `location` is equal to, inside, or above the location of another table.
         LocationOverlaps,
+        /// Staged record is gone or a later stage replaced it.
+        StageReplaced,
     };
 
     struct CreateTableOutcome
@@ -125,14 +132,30 @@ public:
         String conflicting_location;
     };
 
+    /// What a stage-create recorded for a table name.
+    struct StagedTable
+    {
+        String uuid;
+        String location;
+        /// Znode version of the record. Set by `getStagedTable`, checked by `createTable`.
+        ZooKeeperNodeVersion version{};
+    };
+
+    /// Records uuid and location of a staged table. Replaces the record of an earlier stage of same name.
+    void stageTable(const String & namespace_uuid, const String & table, const String & uuid, const String & location);
+
+    std::optional<StagedTable> getStagedTable(const String & namespace_uuid, const String & table) const;
+
     /// `table_root` comes without a trailing slash.
     /// The table is registered only while the namespace still has `namespace_uuid`, the uuid its location came from.
+    /// `staged_version` is set for a create commit. Staged record with this version is removed together with registration.
     CreateTableOutcome createTable(
         const IcebergNamespaceName & ns,
         const String & namespace_uuid,
         const String & table,
         const IcebergTablePointer & pointer,
-        const String & table_root);
+        const String & table_root,
+        std::optional<ZooKeeperNodeVersion> staged_version);
 
     /// Reason for which `createTable` would refuse `table_root` now, if any. Read-only, so a concurrent create can change the answer.
     std::optional<CreateTableOutcome>
@@ -201,7 +224,8 @@ private:
         const String & namespace_uuid,
         const String & table,
         const IcebergTablePointer & pointer,
-        const String & table_root);
+        const String & table_root,
+        std::optional<ZooKeeperNodeVersion> staged_version);
 
     /// Reads all table locations and compares them with `table_root`. `stat`, if given, receives the version of `locations`.
     std::optional<CreateTableOutcome> checkForLocationConflict(
@@ -219,6 +243,7 @@ private:
     String tableUuidPath(const String & uuid) const;
     String tableGuardPath(const IcebergNamespaceName & name, const String & table, const String & uuid) const;
     String locationPath(const String & location) const;
+    String stagedTablePath(const String & namespace_uuid, const String & table) const;
 
     const String root_path;
     /// Parent of one child per table location, used for the overlap check.

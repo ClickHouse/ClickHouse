@@ -156,6 +156,7 @@ bool IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRES
     ops.emplace_back(zkutil::makeCreateRequest(root + "/namespaces", "", zkutil::CreateMode::Persistent));
     ops.emplace_back(zkutil::makeCreateRequest(root + "/tables_by_uuid", "", zkutil::CreateMode::Persistent));
     ops.emplace_back(zkutil::makeCreateRequest(root + "/locations", "", zkutil::CreateMode::Persistent));
+    ops.emplace_back(zkutil::makeCreateRequest(root + "/staged_tables", "", zkutil::CreateMode::Persistent));
     Coordination::Responses responses;
     const auto code = zookeeper->tryMulti(ops, responses);
     if (code == Coordination::Error::ZNODEEXISTS)
@@ -213,10 +214,24 @@ IcebergRESTCatalogWarehouseRegistry::DropResult IcebergRESTCatalogWarehouseRegis
 
     /// Keeper refuses to remove a node with children, so a warehouse with namespaces fails on the first request and nothing is removed.
     /// A warehouse dropped and created again in between has another uuid, so the first request finds no node.
+    /// A staged record stays when nobody commits the stage, so an empty warehouse can have records. They go with the warehouse.
+    /// A stage that runs in between adds a record, and the warehouse is reported as not empty.
+    /// TODO: many stale records can exceed the size limit of a multi-request.
+    const auto staged_tables = root + "/staged_tables";
+    Strings staged_records;
+    const auto list_code = zookeeper->tryGetChildren(staged_tables, staged_records);
+    if (list_code == Coordination::Error::ZNONODE)
+        return DropResult::NotFound;
+    if (list_code != Coordination::Error::ZOK)
+        throw zkutil::KeeperException::fromPath(list_code, staged_tables);
+
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeRemoveRequest(root + "/namespaces", -1));
     ops.emplace_back(zkutil::makeRemoveRequest(root + "/tables_by_uuid", -1));
     ops.emplace_back(zkutil::makeRemoveRequest(root + "/locations", -1));
+    for (const auto & record : staged_records)
+        ops.emplace_back(zkutil::makeRemoveRequest(staged_tables + "/" + record, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(staged_tables, -1));
     ops.emplace_back(zkutil::makeRemoveRequest(root, -1));
     ops.emplace_back(zkutil::makeRemoveRequest(path, -1));
     Coordination::Responses responses;

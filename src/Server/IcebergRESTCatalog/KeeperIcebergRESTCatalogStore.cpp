@@ -91,7 +91,7 @@ std::map<String, String> propertiesFromJSON(const String & data, const String & 
     return properties;
 }
 
-/// Data of a table node.
+/// Data of a table node. A staged record has same shape.
 struct TableNode
 {
     String uuid;
@@ -196,6 +196,13 @@ String KeeperIcebergRESTCatalogStore::tableGuardPath(const IcebergNamespaceName 
 String KeeperIcebergRESTCatalogStore::locationPath(const String & location) const
 {
     return locations_path + "/" + escapeForFileName(location);
+}
+
+String KeeperIcebergRESTCatalogStore::stagedTablePath(const String & namespace_uuid, const String & table) const
+{
+    validateTableName(table);
+    /// Namespace uuid has a fixed length, so the key splits back into uuid and table name.
+    return root_path + "/staged_tables/" + namespace_uuid + "_" + escapeForFileName(table);
 }
 
 KeeperIcebergRESTCatalogStore::CreateNamespaceResult
@@ -358,12 +365,54 @@ std::vector<IcebergNamespaceName> KeeperIcebergRESTCatalogStore::listNamespaces(
     return result;
 }
 
+void KeeperIcebergRESTCatalogStore::stageTable(
+    const String & namespace_uuid, const String & table, const String & uuid, const String & location)
+{
+    auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::stageTable");
+    const auto path = stagedTablePath(namespace_uuid, table);
+    const auto data = tableNodeToJSON({.uuid = uuid, .location = location});
+    auto zookeeper = getZooKeeper();
+
+    /// Last stage wins. A set bumps the record version, so a create commit of the earlier stage fails.
+    for (size_t attempt = 0; attempt < MAX_UPDATE_RETRIES; ++attempt)
+    {
+        const auto create_code = zookeeper->tryCreate(path, data, zkutil::CreateMode::Persistent);
+        if (create_code == Coordination::Error::ZOK)
+            return;
+        if (create_code != Coordination::Error::ZNODEEXISTS)
+            throw zkutil::KeeperException::fromPath(create_code, path);
+
+        const auto set_code = zookeeper->trySet(path, data, -1);
+        if (set_code == Coordination::Error::ZOK)
+            return;
+        /// A create commit removed the record between the two requests. Create it again.
+        if (set_code != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(set_code, path);
+    }
+
+    throw Exception(ErrorCodes::ICEBERG_CATALOG_CONCURRENT_UPDATE, "Cannot stage table at {}: too many concurrent updates", path);
+}
+
+std::optional<KeeperIcebergRESTCatalogStore::StagedTable>
+KeeperIcebergRESTCatalogStore::getStagedTable(const String & namespace_uuid, const String & table) const
+{
+    auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::getStagedTable");
+    const auto path = stagedTablePath(namespace_uuid, table);
+    String data;
+    Coordination::Stat stat;
+    if (!getZooKeeper()->tryGet(path, data, &stat))
+        return std::nullopt;
+    auto node = tableNodeFromJSON(data, path);
+    return StagedTable{.uuid = std::move(node.uuid), .location = std::move(node.location), .version = ZooKeeperNodeVersion(stat.version)};
+}
+
 KeeperIcebergRESTCatalogStore::CreateTableOutcome KeeperIcebergRESTCatalogStore::createTable(
     const IcebergNamespaceName & ns,
     const String & namespace_uuid,
     const String & table,
     const IcebergTablePointer & pointer,
-    const String & table_root)
+    const String & table_root,
+    std::optional<ZooKeeperNodeVersion> staged_version)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::createTable");
     auto zookeeper = getZooKeeper();
@@ -373,7 +422,7 @@ KeeperIcebergRESTCatalogStore::CreateTableOutcome KeeperIcebergRESTCatalogStore:
     /// The version check fails if another create ran in between. Then the children are read again.
     for (size_t attempt = 0; attempt < MAX_UPDATE_RETRIES; ++attempt)
     {
-        if (auto outcome = createTableAttempt(zookeeper, ns, namespace_uuid, table, pointer, table_root))
+        if (auto outcome = createTableAttempt(zookeeper, ns, namespace_uuid, table, pointer, table_root, staged_version))
             return *outcome;
     }
 
@@ -387,7 +436,8 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
     const String & namespace_uuid,
     const String & table,
     const IcebergTablePointer & pointer,
-    const String & table_root)
+    const String & table_root,
+    std::optional<ZooKeeperNodeVersion> staged_version)
 {
     const auto table_path = tablePath(ns, table);
 
@@ -419,12 +469,26 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
     /// Uuid node. Holds the full path of the current `metadata.json`.
     ops.emplace_back(zkutil::makeCreateRequest(tableUuidPath(pointer.uuid), pointer.metadata_location, zkutil::CreateMode::Persistent));
 
+    /// Staged record. Consumed only if no later stage replaced it. Last, so every other failure is reported first.
+    std::optional<size_t> staged_op;
+    if (staged_version)
+    {
+        staged_op = ops.size();
+        ops.emplace_back(zkutil::makeRemoveRequest(stagedTablePath(namespace_uuid, table), staged_version->toInt32()));
+    }
+
     Coordination::Responses responses;
     const auto multi_code = zookeeper->tryMulti(ops, responses);
     if (multi_code == Coordination::Error::ZOK)
         return CreateTableOutcome{.result = CreateTableResult::Created, .conflicting_location = {}};
 
     /// Step 3. The transaction failed. Find out why.
+    const auto failed_op = zkutil::getFailedOpIndex(multi_code, responses);
+
+    /// Staged record has another version or is gone. A later stage replaced it, or another commit consumed it.
+    if (staged_op && failed_op == *staged_op
+        && (multi_code == Coordination::Error::ZBADVERSION || multi_code == Coordination::Error::ZNONODE))
+        return CreateTableOutcome{.result = CreateTableResult::StageReplaced, .conflicting_location = {}};
 
     /// Another create changed `locations`. The caller scans it again.
     if (multi_code == Coordination::Error::ZBADVERSION)
@@ -432,7 +496,7 @@ std::optional<KeeperIcebergRESTCatalogStore::CreateTableOutcome> KeeperIcebergRE
 
     /// The table node or the uuid node already exists. The uuid of a staged create comes from the client, so it can be taken.
     /// The location create cannot fail: the version check passed, so no location was added since step 1.
-    if (multi_code == Coordination::Error::ZNODEEXISTS && zkutil::getFailedOpIndex(multi_code, responses) != location_op)
+    if (multi_code == Coordination::Error::ZNODEEXISTS && failed_op != location_op)
         return CreateTableOutcome{.result = CreateTableResult::TableExists, .conflicting_location = {}};
 
     /// The parent `tables` node is created with the namespace, and the other parents with the warehouse.

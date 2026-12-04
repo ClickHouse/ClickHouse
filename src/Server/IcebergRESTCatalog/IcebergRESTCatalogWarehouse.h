@@ -31,8 +31,13 @@ public:
     const String base_location;
     const ObjectStoragePtr object_storage;
 
-    /// For a table or namespace location. It must be inside `base_location`.
-    void validateLocation(const String & location) const;
+    /// `<namespace location or base location>/__clickhouse_tables/<uuid>`.
+    /// Names are not in the path, so a namespace or table name cannot point inside the directory of another table.
+    [[nodiscard]] String assignTableLocation(const std::map<String, String> & namespace_properties, const String & uuid) const;
+    /// A path with `RESERVED_TABLES_DIRECTORY` belongs to catalog, so a client cannot pick it.
+    void validateNamespaceLocation(const String & location) const;
+    /// Same rule. A client can also send back the directory that catalog assigned to the table with `uuid`.
+    void validateTableLocation(const String & location, const String & uuid) const;
     [[nodiscard]] String objectKey(const String & location) const;
 
     /// Catalog state. See `KeeperIcebergRESTCatalogStore` for the contracts.
@@ -53,7 +58,11 @@ public:
         const String & namespace_uuid,
         const String & table,
         const IcebergTablePointer & pointer,
-        const String & table_root) const;
+        const String & table_root,
+        std::optional<ZooKeeperNodeVersion> staged_version) const;
+    using StagedTable = KeeperIcebergRESTCatalogStore::StagedTable;
+    void stageTable(const String & namespace_uuid, const String & table, const String & uuid, const String & location) const;
+    [[nodiscard]] std::optional<StagedTable> getStagedTable(const String & namespace_uuid, const String & table) const;
     [[nodiscard]] std::optional<CreateTableOutcome>
     checkForLocationConflict(const IcebergNamespaceName & ns, const String & table, const String & table_root) const;
     [[nodiscard]] std::optional<IcebergTablePointer> getTable(const IcebergNamespaceName & ns, const String & table) const;
@@ -72,6 +81,8 @@ public:
     void checkStorageAccess() const;
 
 private:
+    /// Location must be inside `base_location`.
+    void validateLocation(const String & location) const;
     void validateLocation(const S3Location & location) const;
 
     const KeeperIcebergRESTCatalogStorePtr store;
@@ -80,6 +91,10 @@ private:
 using IcebergRESTCatalogWarehousePtr = std::shared_ptr<const IcebergRESTCatalogWarehouse>;
 
 String stripTrailingSlashes(String location);
+
+/// Path component of table directories that catalog assigns.
+/// TODO: decide final name.
+inline constexpr std::string_view RESERVED_TABLES_DIRECTORY = "__clickhouse_tables";
 
 /// Builds the Keeper store and the S3 client of the warehouse.
 IcebergRESTCatalogWarehousePtr createIcebergRESTCatalogWarehouse(

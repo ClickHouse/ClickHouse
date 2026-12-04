@@ -61,6 +61,24 @@ S3Location parseS3Location(const String & location)
     return S3Location{.bucket = location.substr(S3_SCHEME.size(), slash - S3_SCHEME.size()), .key = location.substr(slash + 1)};
 }
 
+bool hasReservedComponent(const String & location)
+{
+    for (const auto part : std::views::split(parseS3Location(location).key, '/'))
+        if (std::string_view(part.begin(), part.end()) == RESERVED_TABLES_DIRECTORY)
+            return true;
+    return false;
+}
+
+/// True if `location` is the directory that catalog assigns to the table with `uuid`.
+bool isCatalogTableLocation(const String & location, const String & uuid)
+{
+    const auto suffix = fmt::format("/{}/{}", RESERVED_TABLES_DIRECTORY, uuid);
+    if (uuid.empty() || !location.ends_with(suffix))
+        return false;
+    /// A reserved component in parent would put this directory inside the directory of another table.
+    return !hasReservedComponent(location.substr(0, location.size() - suffix.size()));
+}
+
 /// S3 client of the warehouse. It accesses the bucket with the warehouse credential.
 /// The endpoint comes from `url_scheme_mappers` in the server config, AWS by default.
 ObjectStoragePtr createObjectStorage([[maybe_unused]] ContextPtr context, [[maybe_unused]] const IcebergRESTCatalogWarehouseDefinition & definition)
@@ -149,6 +167,32 @@ void IcebergRESTCatalogWarehouse::validateLocation(const S3Location & location) 
     }
 }
 
+String IcebergRESTCatalogWarehouse::assignTableLocation(const std::map<String, String> & namespace_properties, const String & uuid) const
+{
+    const auto it = namespace_properties.find("location");
+    const auto & parent = it != namespace_properties.end() ? it->second : base_location;
+    return fmt::format("{}/{}/{}", stripTrailingSlashes(parent), RESERVED_TABLES_DIRECTORY, uuid);
+}
+
+void IcebergRESTCatalogWarehouse::validateNamespaceLocation(const String & location) const
+{
+    validateLocation(location);
+
+    /// TODO: a base location with reserved component makes each client location invalid. Reject such a warehouse at creation?
+    if (hasReservedComponent(location))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Location {} contains reserved path component '{}'", location, RESERVED_TABLES_DIRECTORY);
+}
+
+void IcebergRESTCatalogWarehouse::validateTableLocation(const String & location, const String & uuid) const
+{
+    /// Only catalog makes a path of this form, and uuid ties it to this table.
+    if (isCatalogTableLocation(location, uuid))
+        validateLocation(location);
+    else
+        validateNamespaceLocation(location);
+}
+
 String IcebergRESTCatalogWarehouse::objectKey(const String & location) const
 {
     auto parsed = parseS3Location(location);
@@ -192,16 +236,27 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogWarehouse::cre
     const String & namespace_uuid,
     const String & table,
     const IcebergTablePointer & pointer,
-    const String & table_root) const
+    const String & table_root,
+    std::optional<ZooKeeperNodeVersion> staged_version) const
 {
-    validateLocation(table_root);
-    return store->createTable(ns, namespace_uuid, table, pointer, table_root);
+    return store->createTable(ns, namespace_uuid, table, pointer, table_root, staged_version);
+}
+
+void IcebergRESTCatalogWarehouse::stageTable(
+    const String & namespace_uuid, const String & table, const String & uuid, const String & location) const
+{
+    store->stageTable(namespace_uuid, table, uuid, location);
+}
+
+std::optional<IcebergRESTCatalogWarehouse::StagedTable>
+IcebergRESTCatalogWarehouse::getStagedTable(const String & namespace_uuid, const String & table) const
+{
+    return store->getStagedTable(namespace_uuid, table);
 }
 
 std::optional<IcebergRESTCatalogWarehouse::CreateTableOutcome> IcebergRESTCatalogWarehouse::checkForLocationConflict(
     const IcebergNamespaceName & ns, const String & table, const String & table_root) const
 {
-    validateLocation(table_root);
     return store->checkForLocationConflict(ns, table, table_root);
 }
 
