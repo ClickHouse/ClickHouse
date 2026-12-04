@@ -21,9 +21,9 @@ MYSQL_ARGS="'192.0.2.1:3306', 'db', 'tbl', 'u', 'p'"
 
 CLICKHOUSE_CLIENT_QUIET=$(echo "${CLICKHOUSE_CLIENT}" | sed "s/--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}/--send_logs_level=fatal/g")
 
-# Durations from KILL QUERY are checked against 20 s: cancellation completes in ~2 s once fixed,
-# while the unfixed server kept waiting until the connect timed out: 100 s (one try), 300 s
-# (three tries) and 133 s (unbounded connect), so the bound separates them with a wide margin.
+# Durations are checked against 20 s: cancellation completes in ~2 s once fixed, while the
+# unfixed server took 100 s (one try), 300 s (three tries) and 133 s (unbounded connect), so
+# the bound separates them with a wide margin on slow CI.
 LIMIT_MS=20000
 
 report()
@@ -88,9 +88,7 @@ wait_for_connect_start()
 }
 
 # Run a query in the background and cancel it once it is really inside the MySQL connect.
-# Echoes the milliseconds from KILL QUERY to the client exit; the error text is left in
-# ${CLICKHOUSE_TMP}/${name}.err. The wait for the connect is not timed: it flushes text_log, which
-# can take tens of seconds on a loaded server.
+# Echoes the elapsed milliseconds; the error text is left in ${CLICKHOUSE_TMP}/${name}.err.
 # With wait_connect = 1 the cancellation is held back until the pool has entered a connection
 # attempt, which every arm that cancels a connect must ask for.
 # Propagates the wait_for_connect_start return codes.
@@ -100,6 +98,7 @@ run_and_cancel()
     local query_id="${CLICKHOUSE_DATABASE}_${name}"
     local start_ms end_ms rc
 
+    start_ms=$(date +%s%3N)
     ${CLICKHOUSE_CLIENT_QUIET} --query_id "${query_id}" -q "${query}" \
         > "${CLICKHOUSE_TMP}/${name}.err" 2>&1 &
     local client_pid=$!
@@ -108,7 +107,6 @@ run_and_cancel()
     rc=$?
     [ "${rc}" = "0" ] || return "${rc}"
 
-    start_ms=$(date +%s%3N)
     ${CLICKHOUSE_CLIENT} -q "KILL QUERY WHERE query_id = '${query_id}' SYNC FORMAT Null"
     wait "${client_pid}" 2>/dev/null
     end_ms=$(date +%s%3N)
