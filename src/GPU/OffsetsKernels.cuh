@@ -13,16 +13,14 @@
 namespace DB::GPU
 {
 
-/// Turns the sizes of `count` strings into the offsets their ends are at: `offsets_end[0]` is where the first of them
-/// starts, and `offsets_end[1]` to `offsets_end[count]` are written.
 /// Moves `count` offsets back by `minus`; `from` and `to` may be the same.
 __host__ void subtractFromOffsets(const uint64_t * from, size_t count, uint64_t minus, uint64_t * to, cuda::stream_ref stream);
 
-__host__ void offsetsFromSizes(const uint64_t * sizes, size_t count, uint64_t * offsets_end, cuda::stream_ref stream);
-
-/// `*start`, an offset on the device, plus the sum of `count` sizes, or `limit + 1` if it is greater than `limit` (or would
-/// overflow). Waits for the stream.
-__host__ uint64_t endOfSizesUpTo(const uint64_t * start, const uint64_t * sizes, size_t count, uint64_t limit, cuda::stream_ref stream);
+/// Turns the sizes of `count` strings at `offsets + 1`, after `offsets[0]` of zero, into the offsets their ends are at, in
+/// place, none past `limit`, so that no string reaches past `limit` bytes, whatever the sizes say. Where the last string
+/// would end, or `limit + 1` if past `limit`, goes to `*end`, of pinned memory of the host, once the stream is done:
+/// the host sees then whether the sizes went past `limit`. It does not wait for the stream.
+__host__ void offsetsFromSizesWithin(uint64_t * offsets, size_t count, uint64_t limit, uint64_t * end, cuda::stream_ref stream);
 
 struct CoveredRows
 {

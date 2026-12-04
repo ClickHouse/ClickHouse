@@ -49,7 +49,7 @@ bool PolygonDictionarySimple::find(const Point & point, size_t & polygon_index) 
     bool found = false;
     for (size_t i = 0; i < polygons.size(); ++i)
     {
-        if (bg::covered_by(point, polygons[i]))
+        if (Geo::float32PointInPolygon(point, polygons[i]) >= 0)
         {
             polygon_index = i;
             found = true;
@@ -105,7 +105,7 @@ size_t PolygonDictionaryIndexEach::getIndexBytesAllocated() const
 
 bool PolygonDictionaryIndexEach::find(const Point & point, size_t & polygon_index) const
 {
-    const auto * cell = grid.find(point.x(), point.y());
+    const auto * cell = grid.find(point.x, point.y);
     if (cell)
     {
         for (const auto & candidate : cell->polygon_ids)
@@ -161,7 +161,7 @@ size_t PolygonDictionaryIndexCell::getIndexBytesAllocated() const
 
 bool PolygonDictionaryIndexCell::find(const Point & point, size_t & polygon_index) const
 {
-    const auto * cell = index.find(point.x(), point.y());
+    const auto * cell = index.find(point.x, point.y);
     if (cell)
     {
         if (!(cell->corresponding_ids).empty() && cell->index.find(point, polygon_index))
