@@ -4388,6 +4388,13 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
     # A materialized column is filled with the default of its type, a subcolumn is extracted from its parent.
     assert query(f"SELECT key, m, n.null FROM {db}.rabbitmq STREAM BOUNDED ORDER BY ALL") == "0\t0\t1\n1\t0\t1\n2\t0\t1\n"
 
+    # The delivery tags are numbered per channel, so each read has its own nonempty `_channel_id`.
+    select_channels = f"SELECT DISTINCT _channel_id FROM {db}.rabbitmq STREAM BOUNDED"
+    first_channel = query(select_channels).strip()
+    second_channel = query(select_channels).strip()
+    assert first_channel != "" and "\n" not in first_channel
+    assert second_channel != "" and second_channel != first_channel
+
     # An unbounded stream waits for new messages.
     publish([3])
     assert query(f"SELECT key FROM {db}.rabbitmq STREAM CURSOR {{'{queue}': 2}} LIMIT 1") == "3\n"

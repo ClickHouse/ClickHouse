@@ -2,10 +2,12 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Streaming/CursorTree.h>
+#include <Core/UUID.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DeadLetterQueue.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -63,6 +65,7 @@ RabbitMQStreamSource::RabbitMQStreamSource(
     , log(std::move(log_))
     , non_virtual_header(getParserHeader(storage_snapshot_, columns))
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+    , channel_id("stream_" + toString(UUIDHelpers::generateV4()))
 {
 }
 
@@ -299,6 +302,8 @@ Chunk RabbitMQStreamSource::generate()
                 auto & column = virtual_columns[column_index];
                 if (name == "_exchange_name")
                     column->insert(params.exchange_name);
+                else if (name == "_channel_id")
+                    column->insert(channel_id);
                 else if (name == "_delivery_tag")
                     column->insert(delivery.delivery_tag);
                 else if (name == "_redelivered")
@@ -376,8 +381,7 @@ void RabbitMQStreamSource::addToDeadLetterQueue(const Message & message, const S
                 .timestamp = message.delivery.timestamp,
                 .redelivered = message.delivery.redelivered,
                 .delivery_tag = message.delivery.delivery_tag,
-                /// The connection of a streaming read has a single channel.
-                .channel_id = "stream",
+                .channel_id = channel_id,
             },
         };
     });

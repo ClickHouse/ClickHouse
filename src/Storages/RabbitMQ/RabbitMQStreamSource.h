@@ -87,6 +87,9 @@ private:
     const Block virtual_header;
 
     std::unique_ptr<RabbitMQConnection> connection;
+    /// The identity of the single channel of the connection, unique for each streaming read, because the delivery tags
+    /// are numbered per channel. It is the `_channel_id` virtual column.
+    const String channel_id;
     /// Consumer tag -> the queue it consumes.
     std::map<String, String> queue_by_consumer_tag;
 
