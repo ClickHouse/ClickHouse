@@ -1,10 +1,11 @@
 -- Tags: no-parallel-replicas
--- `max_rows_to_read` and `max_bytes_to_read` limit how much a `STREAM` query reads.
+-- `max_rows_to_read` and `max_bytes_to_read` with `read_overflow_mode = 'break'` limit how much a `STREAM` query reads.
 
 SET enable_analyzer = 1; -- streaming queries require the analyzer (CI randomizes this setting)
 SET enable_streaming_queries = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET async_insert = 0, max_insert_threads = 1, max_block_size = 65505, max_insert_block_size = 1048449;
+SET read_overflow_mode = 'break'; -- with 'throw' a query that reaches a limit fails
 
 DROP TABLE IF EXISTS t_stream_round_limits;
 DROP TABLE IF EXISTS t_stream_round_limits_partitioned;

@@ -1,11 +1,12 @@
 -- Tags: no-parallel-replicas
--- `max_rows_to_read` limits a `STREAM` query also when several threads read the table:
+-- `max_rows_to_read` with `read_overflow_mode = 'break'` limits a `STREAM` query also when several threads read the table:
 -- all of them share one limit.
 
 SET enable_analyzer = 1; -- streaming queries require the analyzer (CI randomizes this setting)
 SET enable_streaming_queries = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET async_insert = 0, max_insert_threads = 1, max_block_size = 65505, max_insert_block_size = 1048449;
+SET read_overflow_mode = 'break'; -- with 'throw' a query that reaches a limit fails
 
 CREATE TABLE t_stream_limits_several_sources (p UInt8, k UInt64)
 ENGINE = MergeTree ORDER BY k PARTITION BY p
