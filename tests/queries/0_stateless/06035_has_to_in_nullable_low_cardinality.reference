@@ -1,0 +1,112 @@
+-- rewritten functions and their result types
+function_name: nullIn, function_type: ordinary, result_type: UInt8
+function_name: notIn, function_type: ordinary, result_type: UInt8
+function_name: _CAST, function_type: ordinary, result_type: String
+function_name: not, function_type: ordinary, result_type: UInt8
+function_name: nullIn, function_type: ordinary, result_type: UInt8
+function_name: _CAST, function_type: ordinary, result_type: Nullable(String)
+UInt8	UInt8	UInt8
+-- SELECT list, transform_null_in = 0
+1	1	0	0	1	0	0	1	0	0
+2	1	0	0	0	1	1	1	0	0
+3	0	1	1	1	0	0	0	1	1
+4	0	1	1	1	0	0	0	1	1
+1	2	found	0
+2	2	found	0
+3	1	not found	1
+4	1	not found	1
+0	0	1
+1	1	0
+2	0	1
+3	1	0
+-- WHERE, transform_null_in = 0
+has n	[1,2]
+notHas n	[3,4]
+NOT has n	[3,4]
+has l	[1,3,4]
+notHas l	[2]
+NOT has l	[2]
+has ln	[1,2]
+notHas ln	[3,4]
+NOT has ln	[3,4]
+-- rewritten functions and their result types, transform_null_in = 1
+function_name: nullIn, function_type: ordinary, result_type: UInt8
+function_name: notNullIn, function_type: ordinary, result_type: UInt8
+function_name: _CAST, function_type: ordinary, result_type: String
+function_name: not, function_type: ordinary, result_type: UInt8
+function_name: nullIn, function_type: ordinary, result_type: UInt8
+function_name: _CAST, function_type: ordinary, result_type: Nullable(String)
+-- SELECT list, transform_null_in = 1
+1	1	0	0	1	0	0	1	0	0
+2	1	0	0	0	1	1	1	0	0
+3	0	1	1	1	0	0	0	1	1
+4	0	1	1	1	0	0	0	1	1
+1	2	found	0
+2	2	found	0
+3	1	not found	1
+4	1	not found	1
+0	0	1
+1	1	0
+2	0	1
+3	1	0
+-- WHERE, transform_null_in = 1
+has n	[1,2]
+notHas n	[3,4]
+NOT has n	[3,4]
+has l	[1,3,4]
+notHas l	[2]
+NOT has l	[2]
+has ln	[1,2]
+notHas ln	[3,4]
+NOT has ln	[3,4]
+-- text index on Nullable(String)
+Granules: 3/3
+Name: idx_n
+Granules: 1/3
+3
+4
+3
+4
+1
+2
+5
+6
+-- text index on LowCardinality(String)
+Granules: 3/3
+Name: idx_l
+Granules: 1/3
+3
+4
+3
+4
+-- text index on LowCardinality(Nullable(String))
+Granules: 3/3
+Name: idx_ln
+Granules: 1/3
+3
+4
+1
+2
+5
+6
+-- primary key on LowCardinality(String)
+Condition: (l in 1-element set)
+Granules: 2/50
+-- minmax on LowCardinality(Nullable(String))
+Granules: 50/50
+Name: mm_ln
+Granules: 6/50
+-- minmax on LowCardinality(FixedString(2))
+Granules: 50/50
+Name: mm_lf
+Granules: 1/50
+-- minmax on Nullable(String)
+Granules: 50/50
+Name: mm_n
+Granules: 6/50
+2
+2
+98
+2
+2
+98

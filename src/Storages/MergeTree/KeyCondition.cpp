@@ -4756,6 +4756,18 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
     return true;
 }
 
+/// Whether the node is `CAST(x, T)` where `T` is the type of `x` without `LowCardinality`, which keeps every value.
+/// `optimize_rewrite_has_to_in` adds such a cast to a `LowCardinality` needle.
+static bool isCastDroppingLowCardinality(const RPNBuilderFunctionTreeNode & node)
+{
+    const auto function_name = node.getFunctionName();
+    if ((function_name != "CAST" && function_name != "_CAST") || node.getArgumentsSize() != 2)
+        return false;
+
+    const auto & argument_type = node.getArgumentAt(0).getDAGNode()->result_type;
+    return argument_type->lowCardinality() && removeLowCardinality(argument_type)->getName() == node.getDAGNode()->result_type->getName();
+}
+
 bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
     const RPNBuilderTreeNode & node,
     const BuildInfo & info,
@@ -4818,6 +4830,17 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
         /// ("Not-ready Set").
         if (functionIsInOrGlobalInOperator(function_node.getFunctionName()))
             return false;
+
+        /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
+        /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
+        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+            return tryMatchKeyColumnThroughMonotonicChainImpl(
+                function_node.getArgumentAt(0),
+                info,
+                out_key_column_num,
+                out_argument_num_of_space_filling_curve,
+                out_key_column_type,
+                out_functions_chain);
 
         size_t arguments_size = function_node.getArgumentsSize();
         if (arguments_size > 2 || arguments_size == 0)
