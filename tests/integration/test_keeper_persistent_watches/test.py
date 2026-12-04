@@ -3,6 +3,7 @@ import time
 import pytest
 import os
 import threading
+import queue
 import re
 import struct
 
@@ -13,6 +14,7 @@ from kazoo.protocol.states import (
     AddWatchMode,
     WatcherType,
 )
+from kazoo.security import make_acl
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
@@ -371,6 +373,42 @@ def test_clear_watches(started_cluster):
     destroy_zk_client(client)
     data = keeper_utils.send_4lw_cmd(cluster, node1, cmd="mntr")
     assert "zk_watch_count\t0" in data
+
+def test_persistent_recursive_watch_checks_read_acl(started_cluster):
+    owner, reader, anonymous = (get_fake_zk(node1) for _ in range(3))
+    for client in (owner, reader):
+        client.add_auth("digest", "user:password")
+
+    ROOT = "/testRecursiveWatchACL"
+    owner.create(ROOT, b"")
+
+    reader_events = queue.Queue()
+    anonymous_events = queue.Queue()
+    for client, events in ((reader, reader_events), (anonymous, anonymous_events)):
+        client.add_watch(
+            ROOT,
+            lambda event, events=events: events.put((event.type, event.path)),
+            AddWatchMode.PERSISTENT_RECURSIVE,
+        )
+
+    owner.create(ROOT + "/secret", b"", acl=[make_acl("auth", "", all=True)])
+    owner.create(ROOT + "/secret/child", b"")
+    owner.set(ROOT + "/secret/child", b"1")
+    owner.delete(ROOT + "/secret/child")
+    owner.delete(ROOT + "/secret")
+    owner.delete(ROOT)
+
+    expected = [
+        ("CREATED", ROOT + "/secret"),
+        ("CREATED", ROOT + "/secret/child"),
+        ("CHANGED", ROOT + "/secret/child"),
+        ("DELETED", ROOT + "/secret/child"),
+        ("DELETED", ROOT + "/secret"),
+        ("DELETED", ROOT),
+    ]
+    assert [reader_events.get(timeout=30) for _ in expected] == expected
+    first_anonymous_event = anonymous_events.get(timeout=30)
+    assert first_anonymous_event == ("DELETED", ROOT)
 
 CHECK_WATCH, REMOVE_WATCH, ADD_WATCH = 17, 18, 106
 ZOK, ZBADARGUMENTS, ZNOWATCHER = 0, -8, -121
