@@ -4,8 +4,8 @@
 -- below differs between the plans. With `optimize_const_name_size = -1` the plan with parallel replicas keeps the
 -- constant as it is rather than reading it through `__getScalar`, which would tell the plans apart on its own.
 
--- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
--- about what happens once the cost model switches the query.
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
 SET automatic_parallel_replicas_ignore_thresholds = 1;
 
 DROP TABLE IF EXISTS t_autopr_large_constant;

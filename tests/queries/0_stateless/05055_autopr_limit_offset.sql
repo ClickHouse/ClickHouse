@@ -15,8 +15,6 @@ SET max_threads=4;
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 SET max_bytes_before_external_group_by=0, max_bytes_ratio_before_external_group_by=0;
 SET automatic_parallel_replicas_min_bytes_per_replica=0;
--- Keep `effective_max_reading_threads` from capping, so the comparison is decided by the network term.
-SET merge_tree_min_bytes_per_task_for_remote_reading=65536;
 
 -- `value` is incompressible so the input and output byte estimators agree; the check rests on their ratio.
 INSERT INTO t SELECT number, rand64() FROM numbers(1e6) SETTINGS max_insert_threads = 1;

@@ -3,8 +3,8 @@
 
 -- parallel replicas make a query distributed, so they are enabled only where the test asks for them
 
--- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
--- about what happens once the cost model switches the query.
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
 SET automatic_parallel_replicas_ignore_thresholds = 1;
 
 SET enable_parallel_replicas = 0;

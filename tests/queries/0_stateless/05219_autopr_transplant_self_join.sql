@@ -8,8 +8,8 @@
 -- The two aliases select very different ranges, so a pairing that crossed them - or gave up and left
 -- a read unanalyzed - shows up as marks the single-node plan did not read.
 
--- The reads here are too small to occupy the threads of several replicas (by bytes or by marks), and the test is
--- about what happens once the cost model switches the query.
+-- The reads here have fewer tasks than there are threads on the replicas, and the test is about what happens once
+-- the cost model switches the query.
 SET automatic_parallel_replicas_ignore_thresholds = 1;
 
 DROP TABLE IF EXISTS t_transplant_self;
