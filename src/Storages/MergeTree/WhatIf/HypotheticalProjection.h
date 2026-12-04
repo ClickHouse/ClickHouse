@@ -44,6 +44,16 @@ struct HypotheticalProjection
         std::unordered_map<String, MarkRanges> ranges;
         /// the read of the base table that the optimizer weighs the projection against
         RangesInDataParts parent_read;
+        /// set when the read of the base table deferred skip indexes that the optimizer can apply before the comparison
+        struct DeferredSkipIndexes
+        {
+            /// the optimizer applies them for a projection with more marks than this
+            UInt64 above = 0;
+            /// the marks of the base table without them and with them
+            UInt64 marks_before = 0;
+            UInt64 marks_after = 0;
+        };
+        std::optional<DeferredSkipIndexes> deferred_skip_indexes;
     };
     Outcome outcome;
 

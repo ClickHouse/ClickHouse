@@ -793,9 +793,11 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// with `read_overflow_mode = 'throw'`, pending mutations and vector similarity indexes, and then
     /// the parent analysis has already applied the skip indexes. Check the flag the analysis recorded,
     /// so that such reads do not run the skip indexes a second time.
+    const double refine_above = static_cast<double>(parent_reading_marks) * ratio;
+    const bool refine = beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
+    /// `EXPLAIN WHATIF` also weighs the other mark counts that its projection can have, so it needs the refined estimate always
     if (!relax_projection_checks
-        && beats_parent(*best_candidate)
-        && static_cast<double>(best_candidate->sum_marks) > static_cast<double>(parent_reading_marks) * ratio
+        && (refine || hypothetical)
         && query.filter_node != nullptr)
     {
         const auto * parent_indexes = reading->getIndexes() ? &*reading->getIndexes() : nullptr;
@@ -851,6 +853,12 @@ UseProjectionsResult optimizeUseNormalProjections(
                 total_rows_after_skip += part.getRowsCount();
             }
 
+            if (hypothetical)
+                hypothetical->outcome.deferred_skip_indexes = HypotheticalProjection::Outcome::DeferredSkipIndexes{
+                    .above = static_cast<UInt64>(refine_above),
+                    .marks_before = parent_reading_marks,
+                    .marks_after = tmp_result.exceeded_row_limits ? parent_reading_marks : std::min(parent_reading_marks, total_marks_after_skip)};
+
             /// A parent read that still exceeds `max_rows_to_read` after the skip indexes is unusable,
             /// so it cannot beat the projection: keep the primary-key-only estimate.
             if (tmp_result.exceeded_row_limits)
@@ -860,7 +868,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                     "keeping the primary-key-only estimate of {} marks for projection candidate comparison",
                     parent_reading_marks);
             }
-            else if (total_marks_after_skip < parent_reading_marks)
+            else if (refine && total_marks_after_skip < parent_reading_marks)
             {
                 LOG_DEBUG(logger,
                     "Parent marks reduced from {} to {} after skip index filtering; "

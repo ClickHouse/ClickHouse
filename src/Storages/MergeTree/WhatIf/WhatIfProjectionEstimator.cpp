@@ -1134,9 +1134,20 @@ void setVerdict(
     const UInt64 marks_high = result.estimated_marks_high;
     auto marks_text = [](UInt64 marks) { return fmt::format("{} mark{}", marks, marks == 1 ? "" : "s"); };
     const bool aggregated = built.scenarios[0]->projection.type == ProjectionDescription::Type::Aggregate;
+    /// the marks of the base table that the optimizer compares a projection of `marks` with
+    auto base_marks = [&](UInt64 marks)
+    {
+        const auto & deferred = outcome.deferred_skip_indexes;
+        if (!deferred)
+            return parent_marks;
+        return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
+    };
     /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
     auto beats_base = [&](UInt64 marks)
-    { return marks < parent_marks || (marks == parent_marks && (outcome.serves_order || aggregated)); };
+    {
+        const UInt64 base = base_marks(marks);
+        return marks < base || (marks == base && (outcome.serves_order || aggregated));
+    };
     if (chosen_in == weighed && outcome.forced)
     {
         String cost;
@@ -1173,6 +1184,17 @@ void setVerdict(
             parent_marks,
             built.merge_history_parts,
             built.scanned_parts);
+    }
+    else if (base_marks(marks_low) != base_marks(marks_high) && beats_base(marks_low) != beats_base(marks_high))
+    {
+        const auto & deferred = *outcome.deferred_skip_indexes;
+        result.verdict = "too close to call";
+        result.verdict_reason = fmt::format(
+            "the optimizer compares a projection of up to {} with {} of the base table, and a larger projection with the {} that the "
+            "skip indexes of the base table leave, so the comparison comes out both ways over `marks_span`",
+            marks_text(deferred.above),
+            marks_text(deferred.marks_before),
+            marks_text(deferred.marks_after));
     }
     else if ((chosen_in != 0 && chosen_in != weighed) || beats_base(marks_low) != beats_base(marks_high))
     {
