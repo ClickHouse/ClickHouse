@@ -1807,7 +1807,10 @@ void restoreMapFields(Field & field, const IDataType & type)
         return;
 
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
-        return restoreMapFields(field, *nullable->getNestedType());
+    {
+        restoreMapFields(field, *nullable->getNestedType());
+        return;
+    }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
     {
