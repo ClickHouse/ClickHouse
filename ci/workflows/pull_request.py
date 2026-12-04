@@ -337,6 +337,8 @@ workflow = Workflow.Config(
     enable_commit_status_on_failure=False,
     enable_open_issues_check=True,
     enable_slack_feed=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     pre_hooks=[
         can_be_tested,
         "python3 ./ci/jobs/scripts/workflow_hooks/ci_links.py",
