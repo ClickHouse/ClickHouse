@@ -246,7 +246,7 @@ constexpr PropertyInfo property_table[] = {
     {"auto.commit.interval.ms", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Ignored, 0, 86400000},
     {"enable.auto.offset.store", PropertyScope::Consumer, PropertyType::Boolean, PropertyUse::Mapped},
     {"queued.min.messages", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Ignored, 1, 10000000},
-    {"queued.max.messages.kbytes", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Ignored, 1, 2097151},
+    {"queued.max.messages.kbytes", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Mapped, 1, 2097151},
     {"fetch.wait.max.ms", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Mapped, 0, 300000},
     {"fetch.queue.backoff.ms", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Ignored, 0, 300000},
     {"fetch.message.max.bytes", PropertyScope::Consumer, PropertyType::Integer, PropertyUse::Mapped, 1, 1000000000},
@@ -1680,28 +1680,46 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     setMilliseconds(group.fetch_max_wait, properties, "fetch.wait.max.ms");
     group.fetch_min_bytes = static_cast<Int32>(properties.getInt("fetch.min.bytes", group.fetch_min_bytes));
     group.max_partition_fetch_bytes = static_cast<Int32>(properties.getInt("fetch.message.max.bytes", group.max_partition_fetch_bytes));
-    /// A response has to have room for a message of the maximum size, as in librdkafka.
-    group.fetch_max_bytes
-        = std::max(static_cast<Int32>(properties.getInt("fetch.max.bytes", group.fetch_max_bytes)), group.max_partition_fetch_bytes);
 
-    /// The client refuses a response above `receive.message.max.bytes`, so a response to the largest fetch
-    /// has to fit there, with the 512 bytes that librdkafka adds to `fetch.max.bytes` for the rest of the
-    /// response. As in librdkafka, the limit grows by itself if it is not set, and a limit that is set and
-    /// is too low is an error of the configuration: otherwise the fetch that the configuration asks for
-    /// would end with a protocol error when a broker answers it in full.
+    /// The size of a fetch and the limit of a response depend on other properties, with the rules of librdkafka.
+    ///
+    /// A fetch (`fetch.max.bytes`) that is not set is at most the queue of a consumer of librdkafka
+    /// (`queued.max.messages.kbytes`, the bound of the memory of a consumer there) and at least a message of the
+    /// maximum size (`message.max.bytes`). A fetch that is set and is below `message.max.bytes` is refused.
+    const Int64 message_max_bytes = properties.getInt("message.max.bytes", 1'000'000);
+    Int64 fetch_max_bytes = properties.getInt("fetch.max.bytes", group.fetch_max_bytes);
+    if (!properties.has("fetch.max.bytes"))
+    {
+        const Int64 queue_bytes = properties.getInt("queued.max.messages.kbytes", 65536) * 1024;
+        fetch_max_bytes = std::max(std::min(fetch_max_bytes, queue_bytes), message_max_bytes);
+    }
+    else if (fetch_max_bytes < message_max_bytes)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Kafka property `fetch.max.bytes` ({}) must not be less than `message.max.bytes` ({})",
+            fetch_max_bytes,
+            message_max_bytes);
+    group.fetch_max_bytes = static_cast<Int32>(fetch_max_bytes);
+
+    /// The client refuses a response above `receive.message.max.bytes`, so a response to a fetch has to fit
+    /// there, with the 512 bytes that librdkafka adds to `fetch.max.bytes` for the rest of the response. The
+    /// limit grows by itself if it is not set, and a limit that is set and is too low is refused: otherwise
+    /// the fetch that the configuration asks for would end with a protocol error when a broker answers it in
+    /// full. `fetch.message.max.bytes`, the size for one partition, is not a part of it: `fetch.max.bytes` is
+    /// the bound for all partitions of a fetch together.
     static constexpr Int64 response_overhead = 512;
-    const Int64 largest_fetch_response = Int64{group.fetch_max_bytes} + response_overhead;
+    const Int64 largest_fetch_response = fetch_max_bytes + response_overhead;
     if (!properties.has("receive.message.max.bytes"))
         res.client.receive_message_max_bytes
             = static_cast<Int32>(std::max<Int64>(res.client.receive_message_max_bytes, largest_fetch_response));
     else if (res.client.receive_message_max_bytes < largest_fetch_response)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Kafka property `receive.message.max.bytes` ({}) must be at least {}: the largest of `fetch.max.bytes` and"
-            " `fetch.message.max.bytes` ({}) plus {} bytes for the rest of a response",
+            "Kafka property `receive.message.max.bytes` ({}) must be at least {}: `fetch.max.bytes` ({}) plus {} bytes"
+            " for the rest of a response",
             res.client.receive_message_max_bytes,
             largest_fetch_response,
-            group.fetch_max_bytes,
+            fetch_max_bytes,
             response_overhead);
 
     group.client_rack = properties.getString("client.rack");

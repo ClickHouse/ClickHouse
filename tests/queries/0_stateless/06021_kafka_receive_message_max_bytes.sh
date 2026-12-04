@@ -6,7 +6,11 @@
 # The Kafka property `receive.message.max.bytes` is the largest response that a consumer takes from a broker:
 # - a consumer does not read a message that needs a larger response, and its error names the property;
 # - a consumer with a limit that has room for the message reads it;
-# - a limit that is set and has no room for the largest fetch of the configuration is refused.
+# - a limit that is set and has no room for a fetch of the configuration (`fetch.max.bytes`) is refused,
+#   and the size for one partition (`fetch.message.max.bytes`) does not count;
+# - a fetch that is not set is at least a message of the maximum size (`message.max.bytes`)
+#   and at most the queue of a consumer (`queued.max.messages.kbytes`);
+# - a fetch that is set and is below a message of the maximum size is refused.
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
 
@@ -30,12 +34,18 @@ cleanup()
         DROP TABLE IF EXISTS ${name}_high_mv;
         DROP TABLE IF EXISTS ${name}_low_kafka;
         DROP TABLE IF EXISTS ${name}_high_kafka;
-        DROP TABLE IF EXISTS ${name}_refused_kafka;
+        DROP TABLE IF EXISTS ${name}_large_fetch_kafka;
+        DROP TABLE IF EXISTS ${name}_large_message_kafka;
+        DROP TABLE IF EXISTS ${name}_small_queue_kafka;
+        DROP TABLE IF EXISTS ${name}_small_fetch_kafka;
         DROP TABLE IF EXISTS ${name}_low_dst;
         DROP TABLE IF EXISTS ${name}_high_dst;
         DROP NAMED COLLECTION IF EXISTS ${name}_low;
         DROP NAMED COLLECTION IF EXISTS ${name}_high;
-        DROP NAMED COLLECTION IF EXISTS ${name}_refused;
+        DROP NAMED COLLECTION IF EXISTS ${name}_large_fetch;
+        DROP NAMED COLLECTION IF EXISTS ${name}_large_message;
+        DROP NAMED COLLECTION IF EXISTS ${name}_small_queue;
+        DROP NAMED COLLECTION IF EXISTS ${name}_small_fetch;
     " 2>/dev/null
     timeout 10 rpk topic delete "$KAFKA_TOPIC" --brokers "$KAFKA_BROKER" > /dev/null 2>&1
 
@@ -96,8 +106,10 @@ if [ "$produced" -ne 1 ]; then
     exit 1
 fi
 
-# Both consumers ask for a kilobyte, and a broker answers a fetch with the whole first message anyway.
-# The response has room in a megabyte and has no room in 16 kilobytes, where the other responses have.
+# The first consumer asks for a kilobyte, and a broker answers a fetch with the whole first message anyway.
+# Its response has no room in 16 kilobytes, where the other responses have.
+# The second consumer has a limit equal to its size for one partition, which is below the size plus 512 bytes:
+# the size for one partition is not what the limit is compared with.
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${name}_low AS
         kafka_broker_list = '$KAFKA_BROKER',
@@ -105,8 +117,8 @@ $CLICKHOUSE_CLIENT -q "
         kafka_group_name = '${name}_low',
         kafka_format = 'JSONEachRow',
         kafka_flush_interval_ms = 500,
+        \`kafka.message_max_bytes\` = '1000',
         \`kafka.fetch_max_bytes\` = '1024',
-        \`kafka.fetch_message_max_bytes\` = '1024',
         \`kafka.receive_message_max_bytes\` = '16384';
 
     CREATE NAMED COLLECTION ${name}_high AS
@@ -115,21 +127,11 @@ $CLICKHOUSE_CLIENT -q "
         kafka_group_name = '${name}_high',
         kafka_format = 'JSONEachRow',
         kafka_flush_interval_ms = 500,
-        \`kafka.fetch_max_bytes\` = '1024',
-        \`kafka.fetch_message_max_bytes\` = '1024',
-        \`kafka.receive_message_max_bytes\` = '1048576';
-
-    CREATE NAMED COLLECTION ${name}_refused AS
-        kafka_broker_list = '$KAFKA_BROKER',
-        kafka_topic_list = '$KAFKA_TOPIC',
-        kafka_group_name = '${name}_refused',
-        kafka_format = 'JSONEachRow',
-        \`kafka.fetch_max_bytes\` = '600000000',
-        \`kafka.receive_message_max_bytes\` = '600000000';
+        \`kafka.fetch_message_max_bytes\` = '1000000000',
+        \`kafka.receive_message_max_bytes\` = '1000000000';
 
     CREATE TABLE ${name}_low_kafka (id UInt64, payload String) ENGINE = Kafka(${name}_low);
     CREATE TABLE ${name}_high_kafka (id UInt64, payload String) ENGINE = Kafka(${name}_high);
-    CREATE TABLE ${name}_refused_kafka (id UInt64, payload String) ENGINE = Kafka(${name}_refused);
 
     CREATE TABLE ${name}_low_dst (id UInt64, size UInt64) ENGINE = MergeTree ORDER BY id;
     CREATE TABLE ${name}_high_dst (id UInt64, size UInt64) ENGINE = MergeTree ORDER BY id;
@@ -158,6 +160,37 @@ done
 echo "consumers with the error about the limit: $error"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM ${name}_low_dst"
 
-echo "--- A limit without room for the largest fetch ---"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM ${name}_refused_kafka SETTINGS stream_like_engine_allow_direct_select = 1" 2>&1 \
-    | grep -o -m1 "Kafka property \`receive.message.max.bytes\` (600000000) must be at least 600000512"
+# Prints the given part of the error of a consumer with the given properties.
+refused()
+{
+    local suffix=$1 properties=$2 error=$3
+
+    $CLICKHOUSE_CLIENT -q "
+        CREATE NAMED COLLECTION ${name}_${suffix} AS
+            kafka_broker_list = '$KAFKA_BROKER',
+            kafka_topic_list = '$KAFKA_TOPIC',
+            kafka_group_name = '${name}_${suffix}',
+            kafka_format = 'JSONEachRow',
+            ${properties};
+
+        CREATE TABLE ${name}_${suffix}_kafka (id UInt64, payload String) ENGINE = Kafka(${name}_${suffix});
+    "
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM ${name}_${suffix}_kafka SETTINGS stream_like_engine_allow_direct_select = 1" 2>&1 \
+        | grep -o -F -m1 "$error"
+}
+
+echo "--- A limit without room for a fetch ---"
+refused large_fetch "\`kafka.fetch_max_bytes\` = '600000000', \`kafka.receive_message_max_bytes\` = '600000000'" \
+    "\`receive.message.max.bytes\` (600000000) must be at least 600000512: \`fetch.max.bytes\` (600000000)"
+
+echo "--- A fetch is at least a message of the maximum size ---"
+refused large_message "\`kafka.message_max_bytes\` = '200000000', \`kafka.receive_message_max_bytes\` = '150000000'" \
+    "\`receive.message.max.bytes\` (150000000) must be at least 200000512: \`fetch.max.bytes\` (200000000)"
+
+echo "--- A fetch is at most the queue of a consumer ---"
+refused small_queue "\`kafka.queued_max_messages_kbytes\` = '2048', \`kafka.receive_message_max_bytes\` = '1000000'" \
+    "\`receive.message.max.bytes\` (1000000) must be at least 2097664: \`fetch.max.bytes\` (2097152)"
+
+echo "--- A fetch below a message of the maximum size ---"
+refused small_fetch "\`kafka.fetch_max_bytes\` = '1024'" \
+    "\`fetch.max.bytes\` (1024) must not be less than \`message.max.bytes\` (1000000)"

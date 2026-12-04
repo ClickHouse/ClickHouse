@@ -716,7 +716,9 @@ KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t con
     return {
         .client = std::move(configuration.client),
         .group_id = std::move(configuration.group.group_id),
-        .fetch_max_bytes = configuration.group.max_partition_fetch_bytes,
+        /// A fetch of this consumer is for one partition, and a broker returns the smaller of the size for
+        /// a partition (`fetch.message.max.bytes`) and the size of a fetch (`fetch.max.bytes`).
+        .fetch_max_bytes = std::min(configuration.group.max_partition_fetch_bytes, configuration.group.fetch_max_bytes),
         .fetch_min_bytes = configuration.group.fetch_min_bytes,
         .offset_reset_policy = configuration.group.auto_offset_reset,
     };
