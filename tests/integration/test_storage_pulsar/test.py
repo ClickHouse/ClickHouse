@@ -70,9 +70,23 @@ def stop_pulsar(pulsar_cluster):
     subprocess.check_call(["docker", "stop", "-t", "30", pulsar_cluster.pulsar_docker_id])
 
 
+def wait_restarted_pulsar(pulsar_cluster):
+    try:
+        pulsar_cluster.wait_pulsar_is_available()
+    except Exception:
+        # A restarted broker can get stuck loading its topics: every health check then fails with
+        # `Failed to load topic within timeout` until the broker is restarted again.
+        if pulsar_cluster.get_docker_handle(pulsar_cluster.pulsar_docker_id).status != "running":
+            raise
+        # SIGQUIT makes the JVM print its threads into the container log.
+        subprocess.run(["docker", "kill", "--signal", "QUIT", pulsar_cluster.pulsar_docker_id], check=False)
+        subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
+        pulsar_cluster.wait_pulsar_is_available()
+
+
 def start_pulsar(pulsar_cluster):
     subprocess.check_call(["docker", "start", pulsar_cluster.pulsar_docker_id])
-    pulsar_cluster.wait_pulsar_is_available()
+    wait_restarted_pulsar(pulsar_cluster)
 
 
 def broker_is_healthy(pulsar_cluster):
@@ -100,7 +114,7 @@ def ensure_broker_is_available(pulsar_cluster):
     # healthy.
     if not broker_is_healthy(pulsar_cluster):
         subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
-        pulsar_cluster.wait_pulsar_is_available()
+        wait_restarted_pulsar(pulsar_cluster)
 
 
 def test_experimental_gate(pulsar_cluster):
