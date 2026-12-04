@@ -90,7 +90,8 @@ bool tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t also_fits
 bool reserveRoundGrowth(HashJoinRound & round, size_t bytes)
 {
     MemoryReservation * reservation = round.query_status ? round.query_status->getMemoryReservation() : nullptr;
-    if (!reservation)
+    /// A zero-byte `tryReserveGrowth` would still set the growth floor, and `endRound` releases only a nonzero growth.
+    if (!reservation || bytes == 0)
         return true;
     if (!reservation->tryReserveGrowth(round.query_status->getMemoryTracker(), static_cast<ResourceCost>(bytes)))
         return false;
