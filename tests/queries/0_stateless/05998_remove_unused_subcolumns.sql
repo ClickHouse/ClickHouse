@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS tab_summing;
 DROP TABLE IF EXISTS tab_mutated;
 DROP TABLE IF EXISTS tab_nested;
 DROP TABLE IF EXISTS tab_nullable;
+DROP TABLE IF EXISTS tab_shadow;
 DROP VIEW IF EXISTS v;
 
 CREATE TABLE tab (id UInt64, t Tuple(a UInt64, b String), data JSON, arr Array(UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -82,6 +83,18 @@ SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(t, 'a') A
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, t.b AS `t.a` FROM tab) ORDER BY ALL;
 SELECT getSubcolumn(t, 'a'), `t.a` FROM (SELECT t, id + 10 AS `t.a` FROM tab WHERE t.a < 3) ORDER BY ALL;
 
+SELECT 'a storage column or another subcolumn has the name of the subcolumn';
+CREATE TABLE tab_shadow (m Map(String, UInt64), `m.key_a` UInt64, t Tuple(`a.size` UInt64, a String)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO tab_shadow VALUES ({'a': 1}, 99, (99, 'hello'));
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(m, 'key_a') FROM (SELECT m FROM tab_shadow)) WHERE explain LIKE '% Output: %';
+SELECT getSubcolumn(m, 'key_a') FROM (SELECT m FROM tab_shadow);
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(x, 'size') FROM (SELECT t.a AS x FROM tab_shadow)) WHERE explain LIKE '% Output: %';
+SELECT getSubcolumn(x, 'size') FROM (SELECT t.a AS x FROM tab_shadow);
+
+SELECT 'two columns are read as the same subcolumn';
+SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT getSubcolumn(tt, 'x.a'), getSubcolumn(tt.x, 'a') FROM tab_nested) WHERE explain LIKE '% Output: %';
+SELECT getSubcolumn(tt, 'x.a'), getSubcolumn(tt.x, 'a') FROM tab_nested ORDER BY ALL;
+
 SELECT 'the filter reads the whole column';
 CREATE TABLE tab_nullable (id UInt64, x Nullable(UInt8)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO tab_nullable VALUES (1, 1), (2, NULL), (3, 0);
@@ -115,3 +128,4 @@ DROP TABLE tab_summing;
 DROP TABLE tab_mutated;
 DROP TABLE tab_nested;
 DROP TABLE tab_nullable;
+DROP TABLE tab_shadow;

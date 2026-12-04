@@ -95,6 +95,16 @@ Output: id, t.a
 0	10
 1	11
 2	12
+a storage column or another subcolumn has the name of the subcolumn
+Output: m
+1
+Output: t.a
+5
+two columns are read as the same subcolumn
+Output: tt.x.a
+0	0
+1	1
+2	2
 the filter reads the whole column
 Output: x
 0
