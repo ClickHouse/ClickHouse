@@ -899,7 +899,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         if (request.warehouse.tableExists(ns, name))
             return makeConflictError("TableAlreadyExistsException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), name));
 
-        /// Refuse an overlapping location now, before client writes data files.
+        /// Check overlap before vending, so that credentials never cover directory of an existing table.
         if (const auto conflict = request.warehouse.checkForLocationConflict(ns, name, location))
         {
             using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
@@ -910,11 +910,11 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
             return makeLocationOverlapsError(location, conflict->conflicting_location);
         }
 
-        /// No credentials for a staged table. A stage reserves nothing, so another table can still get a directory inside this location.
-        /// TODO: vend credentials for a staged create when catalog picks location. This needs a change of Keeper layout.
-        /// For a location picked by client, there is no nice way to vend and keep all locations disjoint. It would need leases with expiry.
+        /// TODO: a stage reserves nothing, so a table created later can get a directory inside this location.
+        /// Add a staged record in Keeper when external clients get access control per table. Until then such a client can change any table anyway.
+        const auto credentials = vendCredentialsIfRequested(request, ns, name, location, VendedAccessLevel::ReadWrite);
         LOG_INFO(log, "Staged table {}.{} at {}", joinNamespace(ns), name, location);
-        return makeLoadTableResult(std::nullopt, metadata, /*credentials*/ std::nullopt);
+        return makeLoadTableResult(std::nullopt, metadata, credentials);
     }
 
     /// Vend before the write, so that an STS error leaves no table behind.

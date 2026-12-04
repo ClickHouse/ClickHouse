@@ -2514,14 +2514,20 @@ def test_vended_credentials(started_cluster):
     ns = f"vended_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
 
-    # Create and load give credentials.
+    # Create, stage-create and load give credentials.
     assert_vended_credentials(create_table(ns, "events", headers=VENDING_HEADERS).json())
+    assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
     assert_vended_credentials(load_table(ns, "events", headers=VENDING_HEADERS))
 
-    # A stage reserves nothing, so a staged table gets the metadata without credentials.
-    assert_no_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS).json())
+    # A staged table at a location picked by the client gets credentials too.
     custom = f"{BASE_LOCATION}/custom/{ns}"
-    assert_no_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json())
+    assert_vended_credentials(stage_create_table(ns, "staged", headers=VENDING_HEADERS, location=custom).json())
+
+    # A stage at the location of another table is refused, so no credentials cover that table.
+    outer = load_table(ns, "events")["metadata"]["location"]
+    response = stage_create_table(ns, "inner", headers=VENDING_HEADERS, location=f"{outer}/data", expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert f"overlaps location {outer}" in response.json()["error"]["message"]
 
     # The header can list several mechanisms.
     headers = {"X-Iceberg-Access-Delegation": "remote-signing, vended-credentials"}
