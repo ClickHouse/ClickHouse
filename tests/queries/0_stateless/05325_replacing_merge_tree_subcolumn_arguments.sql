@@ -33,7 +33,7 @@ SELECT * FROM t_vertical FINAL ORDER BY key SETTINGS enable_vertical_final = 1;
 SELECT key, value FROM t_vertical FINAL WHERE meta.ver > 1 ORDER BY key;
 SELECT key, value FROM t_vertical FINAL PREWHERE meta.ver > 0 ORDER BY key;
 -- Lazy FINAL is not applied to reading in order of the sorting key.
-SELECT key, value FROM t_vertical FINAL WHERE value != 'b' ORDER BY key SETTINGS query_plan_optimize_lazy_final = 1, min_filtered_ratio_for_lazy_final = 0, optimize_read_in_order = 0;
+SELECT key, value FROM t_vertical FINAL WHERE value != 'b' ORDER BY key SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, min_filtered_ratio_for_lazy_final = 0, optimize_read_in_order = 0;
 
 OPTIMIZE TABLE t_vertical FINAL;
 SELECT * FROM t_vertical ORDER BY key;

@@ -172,7 +172,8 @@ namespace Setting
     extern const SettingsUInt64 max_size_to_preallocate_for_joins;
     extern const SettingsUInt64 max_bytes_for_lazy_final;
     extern const SettingsFloat min_filtered_ratio_for_lazy_final;
-    extern const SettingsFloat min_skip_index_expansion_ratio_for_lazy_final;
+    extern const SettingsUInt64 min_bytes_to_read_for_lazy_final;
+    extern const SettingsUInt64 min_rows_to_read_for_lazy_final;
     extern const SettingsUInt64 max_rows_for_lazy_final;
     extern const SettingsUInt64 query_plan_max_limit_for_lazy_materialization;
     extern const SettingsUInt64 query_plan_max_limit_for_join_lazy_indexing;
@@ -434,7 +435,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_rows_for_lazy_final = from[Setting::max_rows_for_lazy_final];
     max_bytes_for_lazy_final = from[Setting::max_bytes_for_lazy_final];
     min_filtered_ratio_for_lazy_final = from[Setting::min_filtered_ratio_for_lazy_final];
-    min_skip_index_expansion_ratio_for_lazy_final = from[Setting::min_skip_index_expansion_ratio_for_lazy_final];
+    min_rows_to_read_for_lazy_final = from[Setting::min_rows_to_read_for_lazy_final];
+    min_bytes_to_read_for_lazy_final = from[Setting::min_bytes_to_read_for_lazy_final];
 
     max_limit_for_vector_search_queries = from[Setting::max_limit_for_vector_search_queries].value;
     vector_search_with_rescoring = from[Setting::vector_search_with_rescoring];

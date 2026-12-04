@@ -2043,11 +2043,7 @@ static void capStreamsByReadBytes(
         log);
 }
 
-/// The uncompressed size of the columns in the selected granules, for the number of streams of a lazy read.
-/// Unlike `estimateReadBytes`, this is the average of the part and not an upper bound: a lazy read takes a few
-/// granules of columns that are mostly of variable size, for which no upper bound is known. An error here only
-/// changes the number of streams, between the one of a small read and the one of the query.
-static size_t estimateLazyReadBytes(const RangesInDataParts & parts_with_ranges, const Names & column_names)
+size_t ReadFromMergeTree::estimateReadBytesByPartAverage(const RangesInDataParts & parts_with_ranges, const Names & column_names)
 {
     double total_bytes = 0;
     for (const auto & part : parts_with_ranges)
@@ -2057,12 +2053,12 @@ static size_t estimateLazyReadBytes(const RangesInDataParts & parts_with_ranges,
             continue;
 
         size_t columns_bytes = 0;
-        for (const auto & name : column_names)
+        for (const auto & column_name : column_names)
         {
-            auto size = part.data_part->getColumnSize(name).data_uncompressed;
+            auto size = part.data_part->getColumnSize(column_name).data_uncompressed;
             /// The sizes are kept for whole columns, so a subcolumn is counted as its column.
             if (size == 0)
-                size = part.data_part->getColumnSize(Nested::splitName(name).first).data_uncompressed;
+                size = part.data_part->getColumnSize(Nested::splitName(column_name).first).data_uncompressed;
             columns_bytes += size;
         }
 
@@ -2141,7 +2137,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
         if (lazy_materializing_rows && num_streams < initial_num_streams)
         {
             const size_t overhead_cost_bytes = settings[Setting::merge_tree_min_bytes_per_read_stream];
-            const size_t estimated_read_bytes = overhead_cost_bytes ? estimateLazyReadBytes(parts_with_ranges, column_names) : 0;
+            const size_t estimated_read_bytes = overhead_cost_bytes ? estimateReadBytesByPartAverage(parts_with_ranges, column_names) : 0;
 
             if (estimated_read_bytes)
             {

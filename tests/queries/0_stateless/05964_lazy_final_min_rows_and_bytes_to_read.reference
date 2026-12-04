@@ -1,0 +1,18 @@
+default minimums, lazy FINAL in plan
+0
+no minimum of bytes, lazy FINAL in plan
+1
+no minimum of rows, lazy FINAL in plan
+1
+enough rows, not enough bytes, lazy FINAL in plan
+1
+enough bytes, not enough rows, lazy FINAL in plan
+1
+not enough rows and bytes, lazy FINAL in plan
+0
+read made smaller by the primary key, lazy FINAL in plan
+0
+results
+100	4950100	10000
+100	4950100	10000
+100	4950100	10000

@@ -57,7 +57,7 @@ FROM numbers(500);
 SELECT count()
 FROM t_lazy_final_prewhere_del FINAL
 PREWHERE is_deleted = 0 AND category = 'target'
-SETTINGS query_plan_optimize_lazy_final = 1,
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
          max_rows_for_lazy_final = 10000000,
          min_filtered_ratio_for_lazy_final = 0;
 
@@ -68,7 +68,7 @@ FROM (
     EXPLAIN actions = 0
     SELECT count() FROM t_lazy_final_prewhere_del FINAL
     PREWHERE is_deleted = 0 AND category = 'target'
-    SETTINGS query_plan_optimize_lazy_final = 1,
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
              max_rows_for_lazy_final = 10000000,
              min_filtered_ratio_for_lazy_final = 0
 );
@@ -80,7 +80,7 @@ SELECT count()
 FROM t_lazy_final_prewhere_del FINAL
 PREWHERE is_deleted = 0
 WHERE category = 'target'
-SETTINGS query_plan_optimize_lazy_final = 1,
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0,
          max_rows_for_lazy_final = 10000000,
          min_filtered_ratio_for_lazy_final = 0;
 

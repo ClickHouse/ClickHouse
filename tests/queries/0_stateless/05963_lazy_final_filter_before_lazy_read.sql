@@ -5,6 +5,7 @@
 
 SET enable_analyzer = 1;
 SET min_filtered_ratio_for_lazy_final = 0;
+SET min_bytes_to_read_for_lazy_final = 0;
 SET optimize_move_to_prewhere = 0;
 
 DROP TABLE IF EXISTS t_lazy_final_filter;

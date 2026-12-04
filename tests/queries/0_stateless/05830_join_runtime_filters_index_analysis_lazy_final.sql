@@ -31,7 +31,7 @@ SET query_plan_optimize_join_order_randomize = 0;
 SET query_plan_join_swap_table = 'false';
 SET enable_parallel_replicas = 0;
 SET make_distributed_plan = 0;
-SET query_plan_optimize_lazy_final = 1;
+SET query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
 -- Never fall back to the `FINAL` read, which prunes on its own.
 SET min_filtered_ratio_for_lazy_final = 0;
 

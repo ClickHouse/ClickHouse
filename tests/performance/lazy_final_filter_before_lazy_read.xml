@@ -4,9 +4,9 @@
         The rows that pass the predicate are few and are spread over a part of the key range, so the granules
         that the set of keys selects hold mostly keys that do not pass the predicate.
         Lazy FINAL drops these keys before it reads `payload` lazily.
-        The queries run without and with the skip index. With the skip index, the expansion of the index ranges
-        by the primary key (3.4 times) is less than `min_skip_index_expansion_ratio_for_lazy_final`, so the query
-        does not build the set of keys and uses normal FINAL.
+        The queries run without and with the skip index. With the skip index, the read after index analysis
+        (1.7M rows, about 0.2 GB) is below `min_rows_to_read_for_lazy_final` and
+        `min_bytes_to_read_for_lazy_final`, so the query does not build the set of keys and uses normal FINAL.
     -->
     <settings>
         <max_insert_threads>1</max_insert_threads>

@@ -138,7 +138,7 @@ CREATE TABLE r (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k
 SETTINGS index_granularity = 128, max_bytes_to_merge_at_max_space_in_pool = 1;
 INSERT INTO r SELECT number, number FROM numbers(100000);
 INSERT INTO r SELECT number, number + 1 FROM numbers(1000);
-SELECT 'lazy final', count(), sum(v) FROM r FINAL WHERE v < 500 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT 'lazy final', count(), sum(v) FROM r FINAL WHERE v < 500 SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
 SELECT 'lazy final', (SELECT sum(value) FROM system.events WHERE event = 'SetsSpilledToDisk');
 SQL
 done

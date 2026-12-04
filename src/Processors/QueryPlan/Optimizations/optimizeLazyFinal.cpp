@@ -1,5 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -626,33 +627,24 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     if (stops_reading_early || !reading_step->getIndexReadTasks().empty())
         return;
 
-    /// With `use_skip_indexes_if_final_exact_mode`, the ranges that the skip indexes select are expanded to
-    /// all granules that intersect them by the primary key. The granules that the skip indexes select hold the
-    /// rows that pass the predicates, so their keys are in the set and the set keeps these granules. The set can
-    /// remove only the granules that the expansion added. If the expansion is small, the read that builds the
-    /// set costs more than the set can save, so do not build the set at all.
-    /// This is an estimate: a skip index can select a granule that has no such row, and the set removes it.
-    if (analyzed_result && optimization_settings.min_skip_index_expansion_ratio_for_lazy_final > 0)
+    /// Lazy FINAL adds two reads to the query: the read that builds the set of keys, and the lazy read.
+    /// For a small read, normal FINAL is fast and these reads cost more than they save, at any selectivity
+    /// of the predicates. So do not build the set at all. The read is large enough if it has many rows
+    /// (the cost of the merge) or many bytes (the cost of the read of wide columns).
+    if (analyzed_result && optimization_settings.min_rows_to_read_for_lazy_final > 0
+        && optimization_settings.min_bytes_to_read_for_lazy_final > 0
+        && analyzed_result->selected_rows < optimization_settings.min_rows_to_read_for_lazy_final)
     {
-        const auto & index_stats = analyzed_result->index_stats;
-        for (size_t i = 1; i < index_stats.size(); ++i)
+        const size_t bytes_to_read = ReadFromMergeTree::estimateReadBytesByPartAverage(
+            analyzed_result->parts_with_ranges, reading_step->getAllColumnNames());
+
+        if (bytes_to_read < optimization_settings.min_bytes_to_read_for_lazy_final)
         {
-            if (index_stats[i].type != ReadFromMergeTree::IndexType::PrimaryKeyExpand)
-                continue;
-
-            const size_t granules_before = index_stats[i - 1].num_granules_after;
-            const size_t granules_after = index_stats[i].num_granules_after;
-            const auto min_granules_after
-                = static_cast<double>(granules_before) * static_cast<double>(optimization_settings.min_skip_index_expansion_ratio_for_lazy_final);
-
-            if (static_cast<double>(granules_after) < min_granules_after)
-            {
-                LOG_TRACE(getLogger("optimizeLazyFinal"),
-                    "Lazy FINAL disabled: the ranges of the skip indexes were expanded from {} to {} granules, "
-                    "which is below the minimum expansion ratio {:.2f}",
-                    granules_before, granules_after, optimization_settings.min_skip_index_expansion_ratio_for_lazy_final);
-                return;
-            }
+            LOG_TRACE(getLogger("optimizeLazyFinal"),
+                "Lazy FINAL disabled: the read is small: {} rows (minimum {}), estimated size {} (minimum {})",
+                analyzed_result->selected_rows, optimization_settings.min_rows_to_read_for_lazy_final,
+                ReadableSize(bytes_to_read), ReadableSize(optimization_settings.min_bytes_to_read_for_lazy_final));
+            return;
         }
     }
 

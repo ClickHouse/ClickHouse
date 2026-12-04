@@ -5,7 +5,7 @@
 SET query_plan_optimize_lazy_materialization = 1;
 SET query_plan_lazy_materialization_for_join = 1;
 SET query_plan_max_limit_for_lazy_materialization = 10;
-SET query_plan_optimize_lazy_final = 1;
+SET query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0;
 SET enable_join_runtime_filters = 0;
 SET query_plan_join_swap_table = 0;
 SET query_plan_optimize_join_order_limit = 0;

@@ -97,6 +97,6 @@ INSERT INTO t_arith_key_jit VALUES (1, 1, 1);
 INSERT INTO t_arith_key_jit VALUES (1, 1, 2);
 ALTER TABLE t_arith_key_jit ADD COLUMN c Int64; -- rebinds metadata to the ALTER query context, which then dies
 SELECT k, a FROM t_arith_key_jit FINAL WHERE k >= 0
-SETTINGS query_plan_optimize_lazy_final = 1, compile_expressions = 1,
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, compile_expressions = 1,
          min_count_to_compile_expression = 0, min_filtered_ratio_for_lazy_final = 0;
 DROP TABLE t_arith_key_jit;

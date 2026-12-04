@@ -396,6 +396,13 @@ public:
     /// The query condition cache is keyed by (table UUID, part name, condition hash), so it must not
     /// see filters whose value can change while that key stays the same: non-deterministic virtual
     /// columns (query-wide part numbering, catalog names, disk placement).
+    /// The uncompressed size of the columns in the selected granules.
+    /// Unlike the estimate that caps the streams of a usual read, this is the average of the part and not an
+    /// upper bound, because no upper bound is known for a part of a column of variable size.
+    /// It is for decisions where an error is not critical: the number of streams of a lazy read,
+    /// and the minimum size of a read for lazy FINAL.
+    static size_t estimateReadBytesByPartAverage(const RangesInDataParts & parts_with_ranges, const Names & column_names);
+
     static bool filterDependsOnNonDeterministicVirtuals(const VirtualColumnsDescription & virtuals, const SelectQueryInfo & query_info_);
 
     /// The query takes no row from this read, so `selectRangesToRead` does not analyze its ranges.

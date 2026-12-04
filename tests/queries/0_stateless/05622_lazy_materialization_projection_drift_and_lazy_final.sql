@@ -49,12 +49,12 @@ SYSTEM STOP MERGES t_final;
 INSERT INTO t_final SELECT number, 2, if(number % 7 = 0, 'active', 'inactive'), concat('new', toString(number)) FROM numbers(4000, 2000);
 
 SELECT t.k, t.payload, r.v FROM t_final AS t FINAL JOIN r ON t.k % 100 = r.k WHERE t.status = 'active' ORDER BY sipHash64(t.k) LIMIT 5
-SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0;
+SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0;
 SELECT t.k, t.payload, r.v FROM t_final AS t FINAL JOIN r ON t.k % 100 = r.k WHERE t.status = 'active' ORDER BY sipHash64(t.k) LIMIT 5
 SETTINGS query_plan_optimize_lazy_final = 0, query_plan_optimize_lazy_materialization = 0;
 SELECT count() > 0 FROM (
     EXPLAIN SELECT t.k, t.payload, r.v FROM t_final AS t FINAL JOIN r ON t.k % 100 = r.k WHERE t.status = 'active' ORDER BY sipHash64(t.k) LIMIT 5
-    SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0)
+    SETTINGS query_plan_optimize_lazy_final = 1, min_bytes_to_read_for_lazy_final = 0, max_rows_for_lazy_final = 10000000, min_filtered_ratio_for_lazy_final = 0)
 WHERE explain LIKE '%InputSelector%';
 
 DROP TABLE t_drift;
