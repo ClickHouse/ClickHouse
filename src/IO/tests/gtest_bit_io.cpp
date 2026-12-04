@@ -30,7 +30,7 @@ template <typename T>
 std::string bin(const T & value, size_t bits = sizeof(T) * 8)
 {
     static const uint8_t MAX_BITS = sizeof(T)*8;
-    chassert(bits <= MAX_BITS);
+    assert(bits <= MAX_BITS);
 
     return std::bitset<sizeof(T) * 8>(static_cast<uint64_t>(value))
             .to_string().substr(MAX_BITS - bits, bits);
@@ -87,6 +87,7 @@ std::string dumpContents(const T& container,
 template <typename ValueLeft, typename ValueRight>
 ::testing::AssertionResult BinaryEqual(const ValueLeft & left, const ValueRight & right)
 {
+//    ::testing::AssertionResult result = ::testing::AssertionSuccess();
     if (sizeof(left) != sizeof(right))
         return ::testing::AssertionFailure()
                 << "Sizes do not match, expected: " << sizeof(left) << " actual: " << sizeof(right);
@@ -148,6 +149,7 @@ TEST_P(BitIO, WriteAndRead)
 
     {
         ReadBufferFromMemory read_buffer(data.data(), data.size());
+//        auto memory_read_buffer = memory_write_buffer.tryGetReadBuffer();
 
         if (!expected_buffer_binary.empty())
         {
@@ -166,6 +168,7 @@ TEST_P(BitIO, WriteAndRead)
                          << ", at bit position: " << std::dec << reader.count()
                          << ".\nBuffer memory:\n" << dumpContents(data));
 
+//            const uint8_t next_byte = getBits(bv.first, bv.second) &
             ASSERT_TRUE(BinaryEqual(getBits(bv.first, bv.second), reader.readBits(bv.first)));
 
             ++item;
@@ -220,7 +223,7 @@ INSTANTIATE_TEST_SUITE_P(Simple,
     })
 );
 
-static TestCaseParameter primes_case(uint8_t repeat_times, UInt64 pattern)
+TestCaseParameter primes_case(uint8_t repeat_times, UInt64 pattern)
 {
     std::vector<std::pair<uint8_t, UInt64>> test_data;
 

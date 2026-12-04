@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <Common/Logger_fwd.h>
-#include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/StreamingHandleErrorMode.h>
 #include <Interpreters/Context_fwd.h>
@@ -102,22 +101,6 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
 bool checkDependencies(const StorageID & table_id, const ContextPtr& context);
 
 VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
-
-/// Given the full write header and the Kafka virtual column mapping setting, splits columns into
-/// those that should appear in the produced message payload and their positions in the original
-/// header. When `map_virtual_columns_on_write` is `false`, the whole header is used as-is.
-struct PayloadSplit
-{
-    Block format_header;
-    std::vector<size_t> format_column_indices;
-};
-PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write);
-
-/// Deadline for every offset commit, passed to `cppkafka::Consumer::commit`. Far above
-/// `offsets.commit.timeout.ms` (5000ms default), which bounds a broker's response to an OffsetCommit
-/// rather than the case where no broker is reachable to send one to, so only an undeliverable commit
-/// reaches this one.
-inline constexpr auto COMMIT_TIMEOUT_MS = std::chrono::milliseconds{30000};
 }
 }
 
