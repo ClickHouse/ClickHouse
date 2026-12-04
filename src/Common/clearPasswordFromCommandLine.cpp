@@ -79,8 +79,28 @@ void forEachRawArgument(Char * text, F && on_argument)
 
         Char * begin = pos;
         decoded.clear();
-        bool in_quotes = false;
-        while (*pos && (in_quotes || (*pos != Char(' ') && *pos != Char('\t'))))
+
+        /// Quotes are counted as `CommandLineToArgvW` does: every quote of a run increments the counter,
+        /// and the third one is a literal quote and resets it; a run that leaves it at two resets it too.
+        /// So `"a""b"` is `a"b`, and `""""a b` is the single argument `"a b`. The argument is quoted while
+        /// the counter is one.
+        int quotes = 0;
+        auto consume_quotes = [&]
+        {
+            while (*pos == Char('"'))
+            {
+                if (++quotes == 3)
+                {
+                    decoded += Char('"');
+                    quotes = 0;
+                }
+                ++pos;
+            }
+            if (quotes == 2)
+                quotes = 0;
+        };
+
+        while (*pos && (quotes || (*pos != Char(' ') && *pos != Char('\t'))))
         {
             if (*pos == Char('\\'))
             {
@@ -99,6 +119,8 @@ void forEachRawArgument(Char * text, F && on_argument)
                     {
                         decoded += Char('"');
                         ++pos;
+                        /// The quotes that follow an escaped one are counted as usual.
+                        consume_quotes();
                     }
                 }
                 else
@@ -108,17 +130,7 @@ void forEachRawArgument(Char * text, F && on_argument)
             }
             else if (*pos == Char('"'))
             {
-                /// A doubled quote inside quotes is a literal quote.
-                if (in_quotes && pos[1] == Char('"'))
-                {
-                    decoded += Char('"');
-                    pos += 2;
-                }
-                else
-                {
-                    in_quotes = !in_quotes;
-                    ++pos;
-                }
+                consume_quotes();
             }
             else
             {
