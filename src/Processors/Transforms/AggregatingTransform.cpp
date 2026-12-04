@@ -1800,7 +1800,7 @@ void AggregatingTransform::work()
             {
                 if (auto * aggregator_tracker = variants.memory_tracker->getParent())
                     variants.memory_tracker->reparent(aggregator_tracker->getParent());
-                variants.memory_tracker.reset();
+                variants.memory_tracker = nullptr;
             }
 
             /// Each block is aggregated independently, so the `max_rows_to_group_by` limit must apply per block too.
