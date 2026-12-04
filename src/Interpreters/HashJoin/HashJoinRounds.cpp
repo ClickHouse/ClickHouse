@@ -1142,12 +1142,12 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         round->query_status = query_context->getProcessListElement();
     if (checked)
     {
-        auto admit = [&](const RoundPlan & candidate)
+        auto admit = [&](const RoundPlan & candidate, size_t also_fits = 0)
         {
             const size_t bytes = candidate.bytes();
             /// The spill budget counts the arena after each insert of the round, the hard memory limits only here.
             const size_t hard_limit_bytes = JoinSpillBudget::add(bytes, candidate.overflow_node_bytes);
-            if (!tryAcquireForSpill(*spill_budget, bytes, /*also_fits=*/0, hard_limit_bytes))
+            if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, hard_limit_bytes))
                 return false;
             if (!reserveRoundGrowth(*round, hard_limit_bytes))
             {
@@ -1157,7 +1157,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             spill_budget->release(candidate.transient_bytes);
             return true;
         };
-        bool admitted = sparser && admit(*sparser);
+        /// The sparser tables also leave room for the row-list nodes, so that they do not make the round run out of the budget.
+        bool admitted = sparser && admit(*sparser, sparser->overflow_node_bytes);
         if (admitted)
             plan = *sparser;
         else
