@@ -69,7 +69,11 @@ public:
 
     // Case 2 APPLY (x -> quantile(0.9)(x))
     ASTPtr lambda;
-    String lambda_arg;
+
+    /// The name of the argument of `lambda`, or an empty string if there is no lambda. It is read from the lambda
+    /// and is not kept as a copy, so that a pass that renames the argument of a lambda does not have to know about
+    /// this class.
+    String getLambdaArgumentName() const;
 
     String column_name_prefix;
 

@@ -1124,7 +1124,6 @@ ASTPtr QueryFuzzer::makeFuzzedColumnTransformers()
                 makeASTFunction(func, make_intrusive<ASTIdentifier>("x")));
             lambda->setIsLambdaFunction(true);
             apply->set(apply->lambda, lambda);
-            apply->lambda_arg = "x";
         }
         else
         {

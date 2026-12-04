@@ -2443,7 +2443,6 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         }
 
         ASTPtr lambda;
-        String lambda_arg;
         ASTPtr func_name;
         ASTPtr expr_list_args;
         auto opos = pos;
@@ -2479,9 +2478,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
                 if (lambda_arg_asts.size() != 1)
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "APPLY column transformer can only accept lambda with one argument");
 
-                if (auto opt_arg_name = tryGetIdentifierName(lambda_arg_asts[0]); opt_arg_name)
-                    lambda_arg = *opt_arg_name;
-                else
+                if (!tryGetIdentifierName(lambda_arg_asts[0]))
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "lambda argument declarations must be identifiers");
 
                 func->setIsLambdaFunction(true);
@@ -2534,7 +2531,6 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         if (lambda)
         {
             res->set(res->lambda, lambda);
-            res->lambda_arg = lambda_arg;
         }
         else
         {
