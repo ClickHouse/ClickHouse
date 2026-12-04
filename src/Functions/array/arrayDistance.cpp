@@ -1214,7 +1214,7 @@ private:
                         const auto off = offsets_y[row];
                         size_t i = 0;
                         size_t j = prev;
-                        /// By value: separate stores of the fields would not forward to a wider load of two fields in the caller.
+                        /// By value: per-field stores of the cosine state would not forward to the wider two-field load that follows.
                         auto state = Kernel::accumulateCombineBF16(data_x, data_y, i + array_size, i, j);
                         for (; j < off; ++i, ++j)
                             Kernel::template accumulate<Float32>(
