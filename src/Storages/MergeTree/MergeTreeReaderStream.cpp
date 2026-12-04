@@ -384,8 +384,7 @@ void ReadRangesRegistry::countAndFree()
         merge(ranges, merged);
         for (const auto & range : ranges)
             bytes += range.end - range.begin;
-        /// Given back shard by shard, so that the readers waiting to grow their ranges go on after the first shards
-        /// of a sweep rather than after the whole of it.
+        /// Given back shard by shard, so that a sweep makes room for the readers as it goes.
         Ranges().swap(ranges);
         block->read_ranges.fetch_sub(capacity, std::memory_order_relaxed);
     }
@@ -411,8 +410,8 @@ void ReadRangesRegistry::registerRanges(std::span<FileRanges * const> files)
             const size_t segment = file_ranges[range_index].first >> segment_bits;
             const size_t segment_end = (segment + 1) << segment_bits;
             auto & shard = shards[(file->file + segment) % shards.size()];
-            /// The ranges grow only within the limit, or while a sweep frees them. Past it, they are counted and freed
-            /// before going on.
+            /// The ranges grow only within the limit, or within twice the limit while a sweep frees them. Past it, they
+            /// are counted and freed before going on.
             bool over_limit = false;
             {
                 std::lock_guard lock(shard.mutex);
@@ -506,8 +505,9 @@ void ReadRangesRegistry::charge(size_t num_ranges)
 
 bool ReadRangesRegistry::overLimit() const
 {
-    return block->max_counted_ranges && !block->sweeping_read_ranges.load(std::memory_order_relaxed)
-        && block->read_ranges.load(std::memory_order_relaxed) > block->max_counted_ranges;
+    const size_t limit = block->max_counted_ranges;
+    const size_t kept = block->read_ranges.load(std::memory_order_relaxed);
+    return limit && kept > limit && (!block->sweeping_read_ranges.load(std::memory_order_relaxed) || kept - limit > limit);
 }
 
 void ReadRangesRegistry::countAllAndFree()

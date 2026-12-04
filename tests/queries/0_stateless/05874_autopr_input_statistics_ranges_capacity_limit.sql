@@ -58,20 +58,21 @@ SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, max_threads = 1, 
 -- A join over a table of four parts: the ranges are in several shards, and those of both sides are charged against the
 -- same limit. The build side is read before the probe side, so its ranges, kept in a registry whose reads are done,
 -- must be freed by the sweeps of the probe side.
--- The join order is pinned: a randomized one collects no statistics.
+-- The join order is pinned: a randomized one collects no statistics. One thread, so that no reader appends while a sweep
+-- runs, which may keep more ranges than the bound below.
 SELECT a.key % 13 AS k, max(b.value)
 FROM (SELECT key FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS a
 INNER JOIN (SELECT key, value FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS b ON a.key = b.key
 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 100, join_algorithm = 'hash', query_plan_join_swap_table = false,
-    query_plan_optimize_join_order_randomize = 0,
+    query_plan_optimize_join_order_randomize = 0, max_threads = 1,
     log_comment = 'autopr_ranges_capacity_5_join_limited';
 SELECT a.key % 14 AS k, max(b.value)
 FROM (SELECT key FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS a
 INNER JOIN (SELECT key, value FROM t_autopr_ranges_capacity_parts PREWHERE key % 256 < 128) AS b ON a.key = b.key
 GROUP BY k FORMAT Null
 SETTINGS automatic_parallel_replicas_max_counted_ranges = 0, join_algorithm = 'hash', query_plan_join_swap_table = false,
-    query_plan_optimize_join_order_randomize = 0,
+    query_plan_optimize_join_order_randomize = 0, max_threads = 1,
     log_comment = 'autopr_ranges_capacity_6_join_unlimited';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
