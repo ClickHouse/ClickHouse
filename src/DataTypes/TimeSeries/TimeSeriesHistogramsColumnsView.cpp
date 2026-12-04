@@ -53,7 +53,7 @@ namespace
 
         explicit TupleSource(Tuple & tuple_) : tuple(tuple_)
         {
-            const size_t expected_size = Registry::getPayloadElements().size() + 1;
+            const size_t expected_size = Registry::getAll().size() + 1;
             if (tuple.tupleSize() != expected_size)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "A tuple of histogram samples must have {} elements, got {}: {}",
                     expected_size, tuple.tupleSize(), tuple.getName());
@@ -173,7 +173,7 @@ typename TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::Columns
 TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::createPayloadColumns() requires (!is_const)
 {
     Columns result;
-    for (const auto element : Registry::getPayloadElements())
+    for (const auto element : Registry::getAll())
         result[static_cast<size_t>(element)] = Registry::getDataType(element)->createColumn();
     return result;
 }
@@ -207,7 +207,7 @@ TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::getPayloadColumnsInStoredOr
 {
     /// The stored order of the payload is the canonical order of the registry: `getTuplePosition` follows the enum.
     PayloadColumns result;
-    for (const auto element : Registry::getPayloadElements())
+    for (const auto element : Registry::getAll())
         result[static_cast<size_t>(element)] = &getPayloadColumn(element);
     return result;
 }
@@ -235,7 +235,7 @@ template <bool is_const>
 void TimeSeriesHistogramPayloadColumnsViewImpl<is_const>::insertPayloadFrom(
     const TimeSeriesHistogramPayloadColumnsViewImpl<true> & source, size_t row) const requires (!is_const)
 {
-    for (const auto element : Registry::getPayloadElements())
+    for (const auto element : Registry::getAll())
         getPayloadColumn(element).insertFrom(source.getPayloadColumn(element), row);
 }
 
@@ -282,7 +282,7 @@ TimeSeriesHistogramsColumnsViewImpl<is_const>::getColumnsInStoredOrder() const
     StoredColumns result;
     result[Registry::getTimestampPosition()] = &timestamps;
     const auto payload = Base::getPayloadColumnsInStoredOrder();
-    for (const auto element : Registry::getPayloadElements())
+    for (const auto element : Registry::getAll())
         result[Registry::getTuplePosition(element)] = payload[static_cast<size_t>(element)];
     return result;
 }
