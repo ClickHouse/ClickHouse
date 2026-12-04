@@ -1,0 +1,38 @@
+-- `startofweek` and `endofweek` used to fail on the signed week mode, and `endofweek`, `endofmonth`
+-- and `endofyear` on the `Date` returned by the truncation.
+
+SET enable_kusto_dialect = 1;
+SET dialect = 'kusto';
+
+print startofweek(datetime(2024-01-07)), endofweek(datetime(2024-01-07));
+print startofweek(datetime(2024-01-13 23:59:59.9999999), 1), endofweek(datetime(2024-01-13 23:59:59.9999999), -1);
+print endofmonth(datetime(2024-02-10)), endofyear(datetime(2024-02-10));
+
+SET dialect = 'clickhouse';
+
+DROP TABLE IF EXISTS t_kql_start_end_of;
+CREATE TABLE t_kql_start_end_of
+(
+    id UInt8,
+    dt DateTime('America/New_York'),
+    d Date,
+    d32 Date32,
+    d_n Nullable(Date)
+) ENGINE = Memory;
+
+INSERT INTO t_kql_start_end_of VALUES
+    (1, '2024-01-13 23:30:00', '2024-01-13', '2024-01-13', '2024-02-29'),
+    (2, '2024-01-14 00:30:00', '2024-01-14', '2024-01-14', NULL);
+
+SET dialect = 'kusto';
+
+t_kql_start_end_of | project id, startofweek(dt), endofweek(dt), startofmonth(dt), endofmonth(dt), startofyear(dt), endofyear(dt) | sort by id asc;
+-- the result keeps the time zone of the argument
+t_kql_start_end_of | project id, startofweek(dt) == datetime(2024-01-07 05:00:00), endofmonth(dt) == datetime(2024-02-01 04:59:59.9999999) | sort by id asc;
+t_kql_start_end_of | project id, startofweek(d), endofweek(d), endofmonth(d), endofyear(d, -1) | sort by id asc;
+t_kql_start_end_of | project id, startofweek(d32), endofweek(d32, 1) | sort by id asc;
+t_kql_start_end_of | project id, endofweek(d_n), endofmonth(d_n), startofyear(d_n) | sort by id asc;
+
+SET dialect = 'clickhouse';
+
+DROP TABLE t_kql_start_end_of;

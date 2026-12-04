@@ -88,6 +88,17 @@ ASTPtr toDateTime(const ASTPtr & argument)
     return makeASTFunction("parseDateTime64BestEffortOrNull", asString(argument), lit(static_cast<UInt64>(7)), litS("UTC"));
 }
 
+/// `toStartOfWeek`, `toStartOfMonth` and `toStartOfYear` return a `Date`, so they are widened back to a
+/// datetime in the time zone of the argument.
+ASTPtr truncateTo(const String & name, const ASTPtr & moment)
+{
+    if (name == "toStartOfDay")
+        return makeASTFunction(name, moment);
+    ASTPtr time_zone = makeASTFunction("timeZoneOf", makeASTFunction("toDateTime64", moment->clone(), lit(static_cast<UInt64>(7))));
+    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, moment, lit(static_cast<UInt64>(0))) : makeASTFunction(name, moment);
+    return makeASTFunction("toDateTime64", date, lit(static_cast<UInt64>(7)), time_zone);
+}
+
 /// Builds `match(haystack, <anchored, quoted needle>)`.
 ///
 /// The needle is quoted at *runtime* with `regexpQuoteMeta`, so a needle containing regex
@@ -616,9 +627,7 @@ const std::map<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    if (name == "toStartOfWeek")
-                        return makeASTFunction(name, moment, litI(0));
-                    return makeASTFunction(name, moment);
+                    return truncateTo(name, moment);
                 }};
         };
         result.emplace("startofday", start_of("toStartOfDay", "toIntervalDay"));
@@ -638,8 +647,7 @@ const std::map<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    ASTPtr start = name == "toStartOfWeek" ? ASTPtr(makeASTFunction(name, moment, litI(0)))
-                                                           : ASTPtr(makeASTFunction(name, moment));
+                    ASTPtr start = truncateTo(name, moment);
                     ASTPtr next = makeASTFunction("plus", start, makeASTFunction(interval, litI(1)));
                     return makeASTFunction("minus", next, makeASTFunction("toIntervalNanosecond", litI(100)));
                 }};
