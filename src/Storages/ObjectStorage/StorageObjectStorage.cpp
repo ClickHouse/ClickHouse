@@ -244,7 +244,7 @@ StorageObjectStorage::StorageObjectStorage(
         && !configuration->isDataLakeConfiguration();
     const bool catalog_manages_created_location
         = catalog_ && catalog_->managesTableLocation() && mode == LoadingStrictnessLevel::CREATE;
-    const bool is_attach = mode >= LoadingStrictnessLevel::ATTACH;
+    const bool is_attach = expectsExistingState(mode);
     const bool do_lazy_init = (lazy_init || catalog_manages_created_location || is_attach)
         && !need_resolve_columns_or_format && !need_resolve_sample_path;
     LOG_DEBUG(
@@ -284,7 +284,7 @@ StorageObjectStorage::StorageObjectStorage(
     {
         // If we don't have format or schema yet, we can't ignore failed configuration update,
         // because relevant configuration is crucial for format and schema inference
-        if (mode <= LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
+        if (mode == LoadingStrictnessLevel::CREATE || need_resolve_columns_or_format)
         {
             throw;
         }
@@ -524,6 +524,14 @@ bool StorageObjectStorage::supportsDelete() const
     if (configuration->isDataLakeConfiguration())
         configuration->lazyInitializeIfNeeded(object_storage, CurrentThread::tryGetQueryContext());
     return configuration->supportsDelete();
+}
+
+bool StorageObjectStorage::supportsTruncate() const
+{
+    if (!configuration->isDataLakeConfiguration())
+        return true;
+
+    return configuration->supportsTruncate();
 }
 
 bool StorageObjectStorage::supportsParallelInsert() const
@@ -1172,8 +1180,11 @@ void StorageObjectStorage::truncate(
 
     if (configuration->isDataLakeConfiguration())
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Truncate is not supported for data lake engine");
+        if (!configuration->supportsTruncate())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Truncate is not supported for this data lake engine");
+
+        getExternalMetadata(local_context)->truncate(local_context, catalog, getStorageID());
+        return;
     }
 
     if (path.hasGlobsIgnorePlaceholders())
@@ -1370,6 +1381,14 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
         static SchemaCache schema_cache(
             context->getConfigRef().getUInt(
                 "schema_inference_cache_max_elements_for_s3",
+                DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "gcs")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRef().getUInt(
+                "schema_inference_cache_max_elements_for_gcs",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }

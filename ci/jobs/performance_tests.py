@@ -1520,6 +1520,9 @@ class CHServer:
             --keeper_server.storage_path {serever_path}/coordination --zookeeper.node.port {keeper_port} \
             --interserver_http_port {inter_server_port} \
             --jemalloc_profiler_sampling_rate {self.JEMALLOC_PROFILER_SAMPLING_RATE}"
+        if is_left:
+            # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+            self.start_cmd += " --skip_binary_checksum_checks 1"
         # Nightly Arrow Flight tests: a ticket is freed after its `DoGet`, tickets expire after 60 s (default 600 s).
         if nightly:
             self.start_cmd += (
@@ -3312,7 +3315,6 @@ def main():
     # `release_base` replaces the tests with their vintage of the release branch point.
     assert not (TABLE_ENGINE and compare_against_release), "the Iceberg configuration runs in master_head mode only"
 
-    # release_version = CHVersion.get_release_version()
     info = Info()
     # Before any stage: a job without a usable timeout fails now, not after the benchmarks.
     end = job_end(info) if compare_against_master and not info.is_local_run else None
@@ -3388,7 +3390,6 @@ def main():
     if nightly:
         test_files.remove("calibration.xml")
     # TODO: in PRs filter test files against changed files list if only tests has been changed
-    # changed_files = info.get_custom_data("changed_files")
     if test_keyword:
         test_files = [file for file in test_files if test_keyword in file]
     elif TABLE_ENGINE:

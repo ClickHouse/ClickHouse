@@ -455,6 +455,14 @@ void AggregateFunctionTuple::addBatchSinglePlaceNotNull( /// NOLINT
         { nested.addBatchSinglePlaceNotNull(row_begin, row_end, place + state_offset, nested_columns, null_map, arena, -1); });
 }
 
+bool AggregateFunctionTuple::hasAddBatchLookupTable8() const
+{
+    for (const auto & nested_function : nested_functions)
+        if (!nested_function->hasAddBatchLookupTable8())
+            return false;
+    return true;
+}
+
 void AggregateFunctionTuple::addBatchLookupTable8(
     size_t row_begin,
     size_t row_end,
