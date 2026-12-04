@@ -1042,10 +1042,20 @@ private:
             {
                 char reversed[size];
                 std::reverse_copy(pos, pos + size, reversed);
-                return applyFixedSize<size>(key, reversed);
+                return applyBytes(key, reversed);
             }
             else
-                return applyFixedSize<size>(key, pos);
+                return applyBytes(key, pos);
+        }
+
+    private:
+        /// `applyFixedSize`, which is inlined by force for a value of more than 8 bytes: see the comment there.
+        static ALWAYS_INLINE ToType applyBytes(const KeyType & key, const char * bytes)
+        {
+            if constexpr (size > 8)
+                [[clang::always_inline]] return applyFixedSize<size>(key, bytes);
+            else
+                return applyFixedSize<size>(key, bytes);
         }
     };
 
@@ -2019,18 +2029,23 @@ public:
 
     /// For a value of a fixed-size type, which takes `size` bytes.
     ///
-    /// The function of `Impl` is inlined here by force, so that it is compiled for this size. The compiler does not
-    /// always do it by itself, and a function that takes the size as an argument has a loop over the blocks of the data
-    /// and a switch for its tail: `xxHash32` of a 16-byte value took twice the instructions when it was a call.
+    /// For a value of more than 8 bytes the function of `Impl` is inlined by force, here and in `ValueBytesHash`,
+    /// so that it is compiled for this size. The compiler does not do it by itself in a loop that several types share,
+    /// and a function that takes the size as an argument has a loop over the blocks of the data and a switch for its
+    /// tail: `xxHash32` of a 16-byte value took twice the instructions when it was a call.
+    ///
+    /// The smaller values are left to the compiler, which inlines them. The inlining by force is done before the other
+    /// optimizations, and the code that comes out of it is different: the loop of `xxHash32` of an 8-byte value
+    /// had the same number of instructions and took 6% more cycles.
     template <size_t size>
-    static ALWAYS_INLINE ToType applyFixedSize(const KeyType & key, const char * value)
+    static ToType applyFixedSize(const KeyType & key, const char * value)
     {
-        if constexpr (Keyed)
-            return Impl::applyKeyed(key, value, size);
-        else if constexpr (requires { Impl::template applyFixedSize<size>(value); })
+        if constexpr (!Keyed && requires { Impl::template applyFixedSize<size>(value); })
             return Impl::template applyFixedSize<size>(value);
-        else
+        else if constexpr (!Keyed && size > 8)
             [[clang::always_inline]] return Impl::apply(value, size);
+        else
+            return apply(key, value, size);
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
