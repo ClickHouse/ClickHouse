@@ -5566,10 +5566,12 @@ bool MutateTask::prepare()
             return command.type == MutationCommand::DELETE;
         });
 
-        if (has_only_delete_commands)
+        /// An empty part is rebuilt from the metadata instead of rewritten: the columns of an empty
+        /// covering part can already include ALTERs that are newer than its data version.
+        if (has_only_delete_commands || ctx->source_part->isEmpty())
         {
             LOG_TRACE(ctx->log,
-                "Part {} is fully deleted, creating empty part with mutation version {}",
+                "Part {} is empty or fully deleted, creating empty part with mutation version {}",
                 ctx->source_part->name, ctx->future_part->part_info.mutation);
 
             auto [empty_part, tmp_dir_holder] = ctx->data->createEmptyPart(
