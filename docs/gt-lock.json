@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-04T01:54:50.943Z",
+          "updatedAt": "2026-12-04T02:04:34.285Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "es": {
-          "updatedAt": "2026-12-04T01:54:50.218Z",
+          "updatedAt": "2026-12-04T02:04:33.599Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "zh": {
-          "updatedAt": "2026-12-04T01:54:50.732Z",
+          "updatedAt": "2026-12-04T02:04:34.099Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-04T01:54:50.531Z",
+          "updatedAt": "2026-12-04T02:04:33.907Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ja": {
-          "updatedAt": "2026-12-04T01:54:50.327Z",
+          "updatedAt": "2026-12-04T02:04:33.715Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ru": {
-          "updatedAt": "2026-12-04T01:54:50.630Z",
+          "updatedAt": "2026-12-04T02:04:34.005Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ar": {
-          "updatedAt": "2026-12-04T01:54:50.839Z",
+          "updatedAt": "2026-12-04T02:04:34.193Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         },
         "ko": {
-          "updatedAt": "2026-12-04T01:54:50.430Z",
+          "updatedAt": "2026-12-04T02:04:33.812Z",
           "fileName": "docs.json",
           "postProcessHash": "7b75f265b4e515bfacbbe63f95b30a803702b891f641f7684b0f3e5a0f148ae4"
         }
@@ -130578,51 +130578,50 @@
     },
     {
       "fileId": "981e7bb11a7067c9dc5925990139df200850d54e4724105cf4aaa419be754f00",
-      "versionId": "b242d883bd4888c74caf1a3d1084548fd3e51d68affa95c688a67b5c3d69d8ab",
+      "versionId": "06d0720f8db1fb01829be25d472236fa5391b51df14cbcc5a9b3a844c1f9dab2",
       "translations": {
         "es": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
+          "updatedAt": "2026-12-04T02:04:36.874Z",
           "fileName": "es/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "f336336e0143aca2b657af107fe66ebc48cbae7530529e3fb095f9cde496cb93"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
-          "fileName": "ja/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "cdaae88a890267420d0bb4895f4fde0d052217c7477d69abd897d0c2eb929b97"
-        },
-        "ko": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
-          "fileName": "ko/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "d97d33c0cb1c2b8f66d8d31310fc6465da404a9d0779093d8a8264f739814374"
+          "postProcessHash": "377ef773531800f6ca19694cfdde5a03e8e5465562a9357761d63fe207d29a80"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
+          "updatedAt": "2026-12-04T02:04:36.875Z",
           "fileName": "pt-BR/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "81664deb7b537a10f1f2b1f0c2e9a5bd6aa8dd1fbce7251a27617600c8bf7ce3"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
-          "fileName": "ru/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "5a0f7fae2b13f976876e74c1e8f7a697341fd2a03e956a32175544d65dd40398"
+          "postProcessHash": "4712ae273e014eeff867427d7cdb9a664ef3e1d81243f35a3d654e1388f4aa59"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
+          "updatedAt": "2026-12-04T02:04:36.876Z",
           "fileName": "zh/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "bf2c3e1be3aadf8e7efb606dc3973d69d04b256d6bf6678ccddff4f3013ce6ae"
-        },
-        "ar": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
-          "fileName": "ar/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "098651bc738fdacf8be8b471325959ec58be77456eb13456e0ddc240eeb9932f"
+          "postProcessHash": "90222a2d5b1926dd75210347a011ad30cd1324364811646ecc017573ff59e749"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:08.458Z",
+          "updatedAt": "2026-12-04T02:04:36.876Z",
           "fileName": "fr/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-          "postProcessHash": "d9ea3d973b2e7cd9096a1c4bf3e9d87e94f6369860895f963935529b8188a37c"
+          "postProcessHash": "834051a59973463c4f4d18015fa98fcc600b624e6d3a478c85a3b71517a9037a"
+        },
+        "ar": {
+          "updatedAt": "2026-12-04T02:04:36.877Z",
+          "fileName": "ar/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
+          "postProcessHash": "b8fd36cde9e531a784530b148f5b8e29075f0b4276bd70f0e39b3a4265d25ae1"
+        },
+        "ko": {
+          "updatedAt": "2026-12-04T02:04:36.877Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
+          "postProcessHash": "9672b931d50a8499ee2778464dc85e970d0fd1b1310d69e198b102af0a9f5f93"
+        },
+        "ja": {
+          "updatedAt": "2026-12-04T02:04:36.878Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
+          "postProcessHash": "08a04cfaf96cdf6c65ee2ea85c6c0527aed84ea4de120c6e94019761663d8a8b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-04T02:04:36.878Z",
+          "fileName": "ru/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
+          "postProcessHash": "5fef2ca72568899db862f111ba590cafd48e02bd6921d0b9883520314ccb0234"
         }
       },
-      "fileName": "resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx",
-      "staged": false
+      "fileName": "resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats.mdx"
     },
     {
       "fileId": "25f4360e3546e9dbd2e02f10ba7f8a12096c24b9b95a8d624879563c810b94d3",
