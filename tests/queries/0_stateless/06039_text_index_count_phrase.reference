@@ -55,9 +55,6 @@
 5000
 5000
 5000
--- a part counted in slices of chunks by several streams
-10000
-10000
 -- lightweight deletes
 6666
 6666
@@ -69,7 +66,12 @@
 6667
 6667
 6667
-6667
+-- one part of more rows than a slice of 1048576 rows, counted by several streams
+400000
+400000
+800000
+800000
+800000
 -- Nullable
 333
 333
