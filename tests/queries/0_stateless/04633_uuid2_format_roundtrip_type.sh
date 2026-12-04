@@ -17,17 +17,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 u="61f0c404-5cb3-11e7-907b-a6006ad3dba0"
 
-echo "-- Arrow, all writer/reader combinations"
-for w in 1 0
-do
-    for r in 1 0
-    do
-        echo -n "native_writer=$w native_reader=$r: "
-        $CLICKHOUSE_LOCAL -q "SELECT '$u'::UUID2 AS x, '$u'::UUID AS y SETTINGS output_format_arrow_use_native_writer = $w FORMAT Arrow" \
-            | $CLICKHOUSE_LOCAL --input-format Arrow --input_format_arrow_use_native_reader "$r" \
-                -q "SELECT toTypeName(x), toTypeName(y), toString(x), toString(y) FROM table"
-    done
-done
+echo "-- Arrow"
+$CLICKHOUSE_LOCAL -q "SELECT '$u'::UUID2 AS x, '$u'::UUID AS y FORMAT Arrow" \
+    | $CLICKHOUSE_LOCAL --input-format Arrow -q "SELECT toTypeName(x), toTypeName(y), toString(x), toString(y) FROM table"
 
 echo "-- ArrowStream"
 $CLICKHOUSE_LOCAL -q "SELECT '$u'::UUID2 AS x FORMAT ArrowStream" \

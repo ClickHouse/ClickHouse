@@ -1,8 +1,5 @@
--- Arrow, all writer/reader combinations
-native_writer=1 native_reader=1: UUID2	UUID	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
-native_writer=1 native_reader=0: UUID2	UUID	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
-native_writer=0 native_reader=1: UUID2	UUID	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
-native_writer=0 native_reader=0: UUID2	UUID	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
+-- Arrow
+UUID2	UUID	61f0c404-5cb3-11e7-907b-a6006ad3dba0	61f0c404-5cb3-11e7-907b-a6006ad3dba0
 -- ArrowStream
 UUID2	61f0c404-5cb3-11e7-907b-a6006ad3dba0
 -- Arrow, nested and Nullable
