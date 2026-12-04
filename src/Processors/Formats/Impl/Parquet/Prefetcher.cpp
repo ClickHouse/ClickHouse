@@ -1,7 +1,6 @@
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 
 #include <Formats/FormatParserSharedResources.h>
-#include <IO/ByteRangeSet.h>
 #include <IO/copyData.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/SeekableReadBuffer.h>
@@ -135,11 +134,11 @@ bool Prefetcher::readsThroughPageCache() const
 
 void Prefetcher::readSync(char * to, size_t n, size_t offset)
 {
-    readImpl(to, n, offset);
+    readImpl(to, n, offset, /*read_ahead=*/ false);
     ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, n);
 }
 
-void Prefetcher::readImpl(char * to, size_t n, size_t offset)
+void Prefetcher::readImpl(char * to, size_t n, size_t offset, bool read_ahead)
 {
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
@@ -160,9 +159,13 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
             reader->setReadUntilEnd();
             reader->seek(offset, SEEK_SET);
             reader->setReadUntilPosition(offset + n);
-            /// Bound the executor's fetch as well as the bytes it returns.
+            /// Return only this task's bytes, but let the executor keep adjacent projected data
+            /// in its window for later tasks. Leave gaps between projected ranges unread.
+            size_t fetch_end = offset + n;
+            if (read_ahead && n != 0)
+                fetch_end = std::max(fetch_end, read_ahead_ranges.intervalEndAhead(fetch_end - 1, 0).value_or(fetch_end));
             ByteRangeSet ranges;
-            ranges.add({offset, n});
+            ranges.add({offset, fetch_end - offset});
             reader->setRequestMap(std::move(ranges));
             nread = reader->readBig(to, n);
             ProfileEvents::increment(ProfileEvents::ParquetPrefetcherReadSeekAndRead);
@@ -180,13 +183,14 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof: offset {}, length {}, bytes read {}, expected file size {}", offset, n, nread, file_size);
 }
 
-PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used)
+PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used, bool read_ahead)
 {
     chassert(!ranges_finalized.load(std::memory_order_relaxed));
     if (offset > file_size || length > file_size - offset)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Range out of bounds: offset {}, length {}, file size {}", offset, length, file_size);
     RequestState & req = requests.emplace_back();
     req.length = length;
+    req.read_ahead = read_ahead;
     req.allow_incidental_read.store(likely_to_be_used || length < min_bytes_for_seek, std::memory_order_relaxed);
     /// Created before the push_back so that the request is cancelled if it throws.
     PrefetchHandle handle(&req);
@@ -208,7 +212,11 @@ void Prefetcher::finalizeRanges()
         RequestState * req = ranges[i].request;
         const auto s = req->state.load(std::memory_order_relaxed);
         if (s == RequestState::State::HasRange)
+        {
             req->range_idx = i;
+            if (read_mode == ReadMode::SeekAndRead && req->read_ahead)
+                read_ahead_ranges.add({ranges[i].start, ranges[i].length()});
+        }
         else
             chassert(s == RequestState::State::Cancelled);
     }
@@ -790,7 +798,7 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
         else
         {
             task->buf.resize_exact(task->length);
-            readImpl(task->buf.data(), task->length, task->offset);
+            readImpl(task->buf.data(), task->length, task->offset, /*read_ahead=*/ true);
         }
     }
     catch (...)

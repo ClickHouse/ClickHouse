@@ -1967,6 +1967,11 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
 
 void Reader::initializePrefetches()
 {
+    /// An unfiltered projection knows its data ranges before individual read tasks are admitted.
+    const bool read_ahead = !format_filter_info->filter_actions_dag && !format_filter_info->key_condition
+        && !format_filter_info->prewhere_info && !format_filter_info->row_level_filter
+        && !format_filter_info->rows_to_read && !format_filter_info->top_k_filter
+        && !format_filter_info->join_runtime_filter_predicate && !format_filter_info->min_max_from_statistics;
     bool use_offset_index = options.format.parquet.use_offset_index || format_filter_info->prewhere_info || format_filter_info->row_level_filter
         || format_filter_info->rows_to_read
         || (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows && top_k_column_is_read)
@@ -2015,7 +2020,7 @@ void Reader::initializePrefetches()
                 /// `min_bytes_for_seek` can still be read incidentally, which costs less than a seek.
                 if (!column.served_from_cache || column.use_dictionary_filter)
                     column.dictionary_page_prefetch = prefetcher.registerRange(
-                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter);
+                        start, dict_page_length, /*likely_to_be_used=*/ !column.use_dictionary_filter, read_ahead);
                 if (column.top_k_bound_from_dictionary)
                     column.top_k_dictionary_page_prefetch = prefetcher.registerRange(start, dict_page_length, /*likely_to_be_used=*/ false);
             }
@@ -2164,7 +2169,7 @@ void Reader::initializePrefetches()
             column.data_pages_prefetch = prefetcher.registerRange(
                 size_t(column.meta->meta_data.data_page_offset),
                 column.data_pages_bytes + data_pages_extra_bytes,
-                /*likely_to_be_used=*/ true);
+                /*likely_to_be_used=*/ true, read_ahead && data_pages_extra_bytes == 0);
         }
     }
 
