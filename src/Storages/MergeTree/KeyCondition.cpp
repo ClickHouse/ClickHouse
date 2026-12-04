@@ -3198,7 +3198,12 @@ static bool convertColumnForDeterministicDag(
     /// all (`Array`, `Tuple`), decline - this helper also transforms whole set columns, where one such
     /// element would drag the representable ones along. The caller then reads more instead of pruning by
     /// a value the key space does not hold.
-    if (!input_type->equals(*dag.input_type) && !castColumnWithoutNulls(input_column, input_type, dag.input_type, out_cast_is_exact))
+    ///
+    /// A `FixedString(N, 'representation')` that faces a `String`, also nested in an `Array`, a `Tuple` or a `Map`, is a value with
+    /// several spellings as text (`'ABCD'` and `'abcd'` in Hex). Its conversion is one of them, so it is not a point of the key space.
+    if (!input_type->equals(*dag.input_type)
+        && (mayRepresentedFixedStringFaceString(input_type, dag.input_type)
+            || !castColumnWithoutNulls(input_column, input_type, dag.input_type, out_cast_is_exact)))
         return false;
 
     out_column = input_column;

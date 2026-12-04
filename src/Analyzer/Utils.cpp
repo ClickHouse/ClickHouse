@@ -1798,9 +1798,41 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 
 Field getConstantAsFunctionParameter(const ConstantNode & constant_node)
 {
-    if (!hasFixedStringWithTextRepresentation(*constant_node.getResultType()))
+    const DataTypePtr & type = constant_node.getResultType();
+    if (hasFixedStringWithTextRepresentation(*type))
+        return getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, type, /* date_time_as_numbers = */ false);
+
+    /// The type of a `Dynamic` or a `Variant` does not tell the type of its value: the active alternative does.
+    const WhichDataType which(type);
+    if (!which.isDynamic() && !which.isVariant())
         return constant_node.getValue();
-    return getFieldFromColumnForASTLiteral(constant_node.getColumn(), 0, constant_node.getResultType(), /* date_time_as_numbers = */ false);
+
+    const ColumnPtr & column = constant_node.getColumn();
+    const IColumn & data = isColumnConst(*column) ? assert_cast<const ColumnConst &>(*column).getDataColumn() : *column;
+    const ColumnVariant * variant_column = nullptr;
+    const DataTypeVariant * variant_type = nullptr;
+    if (which.isDynamic())
+    {
+        const auto & dynamic_column = assert_cast<const ColumnDynamic &>(data);
+        variant_column = &dynamic_column.getVariantColumn();
+        variant_type = assert_cast<const DataTypeVariant *>(dynamic_column.getVariantInfo().variant_type.get());
+    }
+    else
+    {
+        variant_column = &assert_cast<const ColumnVariant &>(data);
+        variant_type = assert_cast<const DataTypeVariant *>(type.get());
+    }
+
+    if (variant_column->empty())
+        return constant_node.getValue();
+    const auto discriminator = variant_column->globalDiscriminatorAt(0);
+    if (discriminator == ColumnVariant::NULL_DISCRIMINATOR || discriminator >= variant_type->getVariants().size())
+        return constant_node.getValue();
+    const DataTypePtr & active_type = variant_type->getVariants()[discriminator];
+    if (!hasFixedStringWithTextRepresentation(*active_type))
+        return constant_node.getValue();
+    return getFieldFromColumnForASTLiteral(
+        variant_column->getVariantPtrByGlobalDiscriminator(discriminator), variant_column->offsetAt(0), active_type, /* date_time_as_numbers = */ false);
 }
 
 /// True if a value of this type cannot be printed as a plain literal and re-parsed into the same type:

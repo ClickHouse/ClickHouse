@@ -586,9 +586,9 @@ namespace
                 if (!value->result_type->equals(*node->result_type))
                 {
                     /// A `String` key is compared with the bytes of a represented `FixedString`, which have several spellings as text
-                    /// (`'ABCD'` and `'abcd'` in Hex). The constant converted back to one spelling is not a bound of the key.
-                    if (hasFixedStringWithTextRepresentation(*value->result_type)
-                        && isStringFacingTextRepresentation(value->result_type, node->result_type))
+                    /// (`'ABCD'` and `'abcd'` in Hex). The constant converted back to one spelling is not a bound of the key. A `Dynamic` or a `Variant`
+                    /// constant can hold such a value.
+                    if (mayRepresentedFixedStringFaceString(value->result_type, node->result_type))
                         return {};
 
                     auto inner = tryCastColumn(col->getDataColumnPtr(), value->result_type, node->result_type);
@@ -710,7 +710,7 @@ namespace
                 continue;
 
             /// The same as for a constant: the elements converted back to one spelling are not bounds of a `String` key.
-            if (hasFixedStringWithTextRepresentation(*types[i]) && isStringFacingTextRepresentation(types[i], component.node->result_type))
+            if (mayRepresentedFixedStringFaceString(types[i], component.node->result_type))
                 return {};
 
             component.cast_column = tryCastColumn(component.column, types[i], component.node->result_type);

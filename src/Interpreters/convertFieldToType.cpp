@@ -611,30 +611,49 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type)
     return false;
 }
 
-bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
+namespace
+{
+
+/// Whether a `Dynamic`, or a `Variant` with such an alternative, can hold a `FixedString(N, 'representation')`: its type does not tell.
+bool isCarrierOfUnknownType(const IDataType & type)
+{
+    if (WhichDataType(type).isDynamic())
+        return true;
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+        return std::ranges::any_of(variant->getVariants(), [](const auto & alternative)
+        {
+            const DataTypePtr nested = removeLowCardinalityAndNullable(alternative);
+            return hasFixedStringWithTextRepresentation(*nested) || isCarrierOfUnknownType(*nested);
+        });
+    return false;
+}
+
+/// Whether a value of `left_type` that is a `FixedString(N, 'representation')`, or can be one when `include_carriers` is set, faces a `String`
+/// of `right_type`, also nested in the elements of an `Array`, a `Tuple` or a `Map`.
+bool representedFixedStringFacesString(const DataTypePtr & left_type, const DataTypePtr & right_type, bool include_carriers)
 {
     const DataTypePtr left = removeLowCardinalityAndNullable(left_type);
     const DataTypePtr right = removeLowCardinalityAndNullable(right_type);
 
-    const auto is_text_representation = [](const DataTypePtr & type)
+    if (WhichDataType(right).isString())
     {
-        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(type.get());
-        return fixed_string && fixed_string->hasCustomTextRepresentation();
-    };
-    if ((is_text_representation(left) && WhichDataType(right).isString()) || (WhichDataType(left).isString() && is_text_representation(right)))
-        return true;
+        const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(left.get());
+        if (fixed_string && fixed_string->hasCustomTextRepresentation())
+            return true;
+        return include_carriers && isCarrierOfUnknownType(*left);
+    }
 
     const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
     const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
     if (left_array && right_array)
-        return isStringFacingTextRepresentation(left_array->getNestedType(), right_array->getNestedType());
+        return representedFixedStringFacesString(left_array->getNestedType(), right_array->getNestedType(), include_carriers);
 
     const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
     const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
     if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
     {
         for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
-            if (isStringFacingTextRepresentation(left_tuple->getElements()[i], right_tuple->getElements()[i]))
+            if (representedFixedStringFacesString(left_tuple->getElements()[i], right_tuple->getElements()[i], include_carriers))
                 return true;
         return false;
     }
@@ -642,10 +661,22 @@ bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataT
     const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
     const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
     if (left_map && right_map)
-        return isStringFacingTextRepresentation(left_map->getKeyType(), right_map->getKeyType())
-            || isStringFacingTextRepresentation(left_map->getValueType(), right_map->getValueType());
+        return representedFixedStringFacesString(left_map->getKeyType(), right_map->getKeyType(), include_carriers)
+            || representedFixedStringFacesString(left_map->getValueType(), right_map->getValueType(), include_carriers);
 
     return false;
+}
+
+}
+
+bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type)
+{
+    return representedFixedStringFacesString(left_type, right_type, false) || representedFixedStringFacesString(right_type, left_type, false);
+}
+
+bool mayRepresentedFixedStringFaceString(const DataTypePtr & value_type, const DataTypePtr & string_type)
+{
+    return representedFixedStringFacesString(value_type, string_type, true);
 }
 
 /// A `String` compared with a `FixedString(N, 'representation')` is parsed as the text representation, so a set or a lookup

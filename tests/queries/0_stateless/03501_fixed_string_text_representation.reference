@@ -412,3 +412,31 @@ abcd
 4kA
 4kB
 4kB
+-- Aggregate function parameter of a represented FixedString carried by Dynamic or Variant
+['AKb','zz']
+['AKb','zz']
+['ab','zz']
+-- Distributed table: a Dynamic or Variant constant of a represented FixedString is not a bound of a String key
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+ABCD
+ABCD
+abcd
+abcd
+-- Index analysis: nested Strings compared with represented FixedString values
+['ABCD']
+['abcd']
+{'ABCD':1}
+{'abcd':1}
+('ABCD',1)
+('abcd',1)
+['ABCD']
+['abcd']
+['ABCD']
+['abcd']

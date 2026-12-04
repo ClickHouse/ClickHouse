@@ -539,3 +539,36 @@ INSERT INTO t_fs_shard_ids VALUES ('11'), ('4k8'), ('4k9'), ('4kA'), ('4kB');
 SELECT id FROM t_fs_shard_ids_dist WHERE id IN (CAST('4k8' AS FixedString(2, 'Base58')), CAST('4k9' AS FixedString(2, 'Base58')), CAST('4kA' AS FixedString(2, 'Base58')), CAST('4kB' AS FixedString(2, 'Base58'))) ORDER BY id SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 1;
 DROP TABLE t_fs_shard_ids_dist;
 DROP TABLE t_fs_shard_ids;
+
+SELECT '-- Aggregate function parameter of a represented FixedString carried by Dynamic or Variant';
+SELECT groupArrayInsertAt(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+SELECT groupArrayInsertAt(CAST('AKb' AS Variant(FixedString(2, 'Base58'), UInt64)), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+SELECT groupArrayInsertAt(CAST('ab' AS Dynamic), 2)(CAST('zz' AS FixedString(2, 'Base58')), 1);
+
+SELECT '-- Distributed table: a Dynamic or Variant constant of a represented FixedString is not a bound of a String key';
+DROP TABLE IF EXISTS t_fs_shard_string;
+DROP TABLE IF EXISTS t_fs_shard_string_dist;
+CREATE TABLE t_fs_shard_string (s String) ENGINE = Memory;
+CREATE TABLE t_fs_shard_string_dist AS t_fs_shard_string ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), t_fs_shard_string, cityHash64(s));
+INSERT INTO t_fs_shard_string VALUES ('ABCD'), ('abcd'), ('6364');
+SELECT s FROM t_fs_shard_string_dist WHERE s = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic) ORDER BY s SETTINGS optimize_skip_unused_shards = 0;
+SELECT s FROM t_fs_shard_string_dist WHERE s = CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic) ORDER BY s SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 0;
+SELECT s FROM t_fs_shard_string_dist WHERE s = CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) ORDER BY s SETTINGS optimize_skip_unused_shards = 1, optimize_skip_unused_shards_rewrite_in = 0;
+DROP TABLE t_fs_shard_string_dist;
+DROP TABLE t_fs_shard_string;
+
+SELECT '-- Index analysis: nested Strings compared with represented FixedString values';
+DROP TABLE IF EXISTS t_fs_index_minmax;
+CREATE TABLE t_fs_index_minmax (s Array(String), m Map(String, UInt8), t Tuple(String, UInt8), v UInt64, INDEX ix_s s TYPE minmax GRANULARITY 1, INDEX ix_m m TYPE minmax GRANULARITY 1, INDEX ix_t t TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_fs_index_minmax VALUES (['ABCD'], map('ABCD', 1), ('ABCD', 1), 1), (['abcd'], map('abcd', 1), ('abcd', 1), 2), (['6364'], map('6364', 1), ('6364', 1), 3);
+SELECT s FROM t_fs_index_minmax WHERE s = [CAST('abcd' AS FixedString(2, 'Hex'))] ORDER BY s;
+SELECT m FROM t_fs_index_minmax WHERE m = map(CAST('abcd' AS FixedString(2, 'Hex')), 1) ORDER BY v;
+SELECT t FROM t_fs_index_minmax WHERE t = tuple(CAST('abcd' AS FixedString(2, 'Hex')), 1) ORDER BY v;
+DROP TABLE t_fs_index_minmax;
+DROP TABLE IF EXISTS t_fs_index_key;
+CREATE TABLE t_fs_index_key (s Array(String), v UInt64) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 1;
+INSERT INTO t_fs_index_key VALUES (['ABCD'], 1), (['6364'], 2), (['abcd'], 3), (['ef01'], 4);
+SELECT s FROM t_fs_index_key WHERE s = [CAST('abcd' AS FixedString(2, 'Hex'))] ORDER BY v;
+SELECT s FROM t_fs_index_key WHERE s IN ([CAST('abcd' AS FixedString(2, 'Hex'))]) ORDER BY v;
+DROP TABLE t_fs_index_key;

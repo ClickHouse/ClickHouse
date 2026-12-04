@@ -100,6 +100,11 @@ bool hasFixedStringWithTextRepresentation(const IDataType & type);
 /// default value of a NULL row or of the dictionary of a `LowCardinality`.
 bool isStringFacingTextRepresentation(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
+/// Whether a value of `value_type` that is a `FixedString(N, 'representation')`, or can be one, faces a `String` of `string_type`, also nested
+/// in the elements of an `Array`, a `Tuple` or a `Map`. A `Dynamic` and a `Variant` can be one, as their type does not tell the type of the value.
+/// Converting the value to the `String` gives one spelling of its bytes, so the result is not a bound of the `String`.
+bool mayRepresentedFixedStringFaceString(const DataTypePtr & value_type, const DataTypePtr & string_type);
+
 /// The type that a value of `lhs_type` is parsed to when it is compared with a value of `member_type`: a `String` that faces a
 /// `FixedString(N, 'representation')`, also nested in an `Array`, a `Tuple` or a `Map`, is replaced by this `FixedString`, so that the values
 /// are matched by their bytes and not by the canonical text of the bytes (`'ABCD'` and `'abcd'` in Hex). Returns `lhs_type` if there is none.
