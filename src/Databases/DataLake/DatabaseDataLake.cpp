@@ -1293,7 +1293,8 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
     if (typeid_cast<const DataLake::UnityCatalog *>(catalog.get()))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot create Iceberg table {} in database {}: the Unity catalog with `use_unity_catalog_v2 = 0` holds only DeltaLake tables",
+            "Cannot create Iceberg table {} in database {}: the Unity catalog with `use_unity_catalog_v2 = 0` holds only DeltaLake tables. "
+            "Set `use_unity_catalog_v2 = 1` to create Iceberg tables",
             create.getTable(), backQuoteIfNeed(getDatabaseName()));
 
     /// If there are engine arguments, they specify the location. In such cases the storage factory creates the table.

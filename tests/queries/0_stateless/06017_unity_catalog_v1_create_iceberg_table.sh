@@ -73,11 +73,11 @@ echo "with location"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${DB}.\`ns.t\` (id Int32) ENGINE = IcebergLocal('${CLICKHOUSE_USER_FILES_UNIQUE}/t/')
 " 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`ns.t\`"
-ls -A "${CLICKHOUSE_USER_FILES_UNIQUE}" 2>/dev/null | wc -l
+echo "exists: $(${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`ns.t\`")"
+echo "files: $(ls -A "${CLICKHOUSE_USER_FILES_UNIQUE}" 2>/dev/null | wc -l)"
 
 echo "without location"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${DB}.\`ns.t\` (id Int32) ENGINE = IcebergLocal
 " 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
-${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`ns.t\`"
+echo "exists: $(${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`ns.t\`")"
