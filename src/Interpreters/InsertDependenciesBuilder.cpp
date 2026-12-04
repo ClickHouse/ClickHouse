@@ -188,6 +188,16 @@ ColumnsWithTypeAndName mapWidenedEnumColumnsToTargetTypes(const Block & input, c
     }
     return result;
 }
+
+/// Dependent views are bound to the name of their source: keep the name the insert resolved its table by.
+StorageID getInsertTableID(const StoragePtr & table, const ASTPtr & query)
+{
+    auto table_id = table->getStorageID();
+    const auto * insert = query ? query->as<ASTInsertQuery>() : nullptr;
+    if (!insert || insert->table_function || insert->table_id.database_name.empty() || insert->table_id.table_name.empty())
+        return table_id;
+    return StorageID(insert->table_id.database_name, insert->table_id.table_name, table_id.uuid);
+}
 }
 
 
@@ -1093,7 +1103,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
     ContextPtr context, bool preserve_input_order)
-    : init_table_id(table->getStorageID())
+    : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
     , init_header(std::move(insert_header))

@@ -518,20 +518,25 @@ private:
         {
             right_column = executeConstRightType<T0, T1, ColVecT0, ColVecT1>(cond_col, arguments, col_const_left);
         }
-        else if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
+        else if constexpr (std::is_same_v<T0, T1>)
         {
-            if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+            /// Arrays of numbers of different types do not get here: `executeImpl` converts them to the type of the result.
+            /// So the loops over arrays are compiled for every type, and not for every pair of types.
+            if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
             {
-                right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+                {
+                    right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                }
             }
-        }
-        else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
-        {
-            if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+            else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
             {
-                right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+                {
+                    right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                }
             }
         }
 
@@ -1607,11 +1612,44 @@ public:
         DataTypePtr left_type = arg_then.type;
         DataTypePtr right_type = arg_else.type;
 
-        if (const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get()))
+        const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get());
+        const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get());
+
+        if (left_array)
             left_type = left_array->getNestedType();
 
-        if (const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get()))
+        if (right_array)
             right_type = right_array->getNestedType();
+
+        /// The typed implementations below select the values as they are stored. In two cases the arguments are converted
+        /// to the type of the result first, and then the implementation for two arguments of the same type does the rest:
+        /// - Decimals with different scales, in arrays or not: their values cannot be selected as they are stored.
+        /// - Arrays of numbers that are stored differently (`Array(UInt8)` and `Array(Int32)`). The loops over arrays
+        ///   are compiled for every type, and not for every pair of types: it would be a lot of code for a rare case.
+        const bool different_scales = isDecimal(left_type) && isDecimal(right_type) && getDecimalScale(*left_type) != getDecimalScale(*right_type);
+
+        bool convert_to_result_type = false;
+        if (left_array && right_array)
+        {
+            /// The types that `callOnBasicTypes` below dispatches.
+            auto is_basic_type = [](const DataTypePtr & type) { return isNumber(type) || isEnum(type); };
+
+            convert_to_result_type = isArray(result_type) && is_basic_type(left_type) && is_basic_type(right_type)
+                && (left_type->getTypeId() != right_type->getTypeId() || different_scales);
+        }
+        else if (!left_array && !right_array)
+        {
+            convert_to_result_type = isDecimal(result_type) && different_scales;
+        }
+
+        if (convert_to_result_type)
+        {
+            arguments[1] = ColumnWithTypeAndName(castColumn(arg_then, result_type), result_type, arg_then.name);
+            arguments[2] = ColumnWithTypeAndName(castColumn(arg_else, result_type), result_type, arg_else.name);
+
+            left_type = left_array ? assert_cast<const DataTypeArray &>(*result_type).getNestedType() : result_type;
+            right_type = left_type;
+        }
 
         /// Special case when one column is Integer and another is UInt64 that can be actually Int64.
         /// The result type for this case is Int64 and we need to change UInt64 type to Int64
