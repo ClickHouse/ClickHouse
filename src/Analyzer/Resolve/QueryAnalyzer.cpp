@@ -4411,9 +4411,9 @@ void QueryAnalyzer::convertGroupByKeyToNullableAfterAggregation(QueryTreeNodePtr
           * It does not matter whether the column is inside of an aggregate function of the subquery: such a function
           * is calculated from the rows that the outer query produces after its aggregation.
           *
-          * The keys are compared by their structure: `ColumnNode::isEqualImpl` compares the name and the type of a column
-          * and not its source. So a key of a query in between can be equal to the column as well, and only the keys
-          * of the query that has the source of the column are looked at.
+          * The keys compare the column sources by identity (see `IQueryTreeNode::isEqualLocal`), so a key of a query
+          * in between does not match the column. Still, only the keys of the query that has the source of the column
+          * are looked at: only there `group_by_use_nulls` applies to the column.
           */
         const auto & column_source = node->as<ColumnNode &>().getColumnSource();
 
@@ -7357,6 +7357,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
 
     /// Do not inline views with FINAL/SAMPLE modifiers for now.
     if (table_node->hasTableExpressionModifiers())
+        return;
+
+    /// A subquery does not support `PREWHERE`, and the `PREWHERE` of a view is moved to the table of the view by the planner.
+    if (const auto * query_node = scope.scope_node->as<QueryNode>(); query_node && query_node->hasPrewhere())
         return;
 
     /// Get the view's inner query AST.
