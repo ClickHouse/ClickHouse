@@ -189,7 +189,7 @@ public:
                 nested_types.size(),
                 arguments[0]->getName());
 
-        arguments[0] = std::make_shared<DataTypeFunction>(nested_types);
+        arguments[0] = make_intrusive<DataTypeFunction>(nested_types);
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -207,7 +207,7 @@ public:
                 return IFunction::getReturnTypeImpl(arguments);
 
             ColumnsWithTypeAndName normalized_arguments = arguments;
-            normalized_arguments[0].type = std::make_shared<DataTypeFunction>(
+            normalized_arguments[0].type = make_intrusive<DataTypeFunction>(
                 lambda_type->getArgumentTypes(), removeLowCardinality(lambda_type->getReturnType()));
             return IFunction::getReturnTypeImpl(normalized_arguments);
         }
@@ -475,7 +475,7 @@ public:
                 /// If result column is Nothing or Nullable(Nothing), just create const UInt8 column with 0 value.
                 if (isNothing(removeNullable(lambda_result.type)))
                 {
-                    auto result_type = std::make_shared<DataTypeUInt8>();
+                    auto result_type = make_intrusive<DataTypeUInt8>();
                     lambda_result.column = result_type->createColumnConst(lambda_result.column->size(), 0);
                 }
                 /// If result column is Nullable(UInt8), then extract nested column and write 0 in all rows
@@ -487,7 +487,7 @@ public:
                     if (isColumnConst(*result_column))
                     {
                         UInt8 value = result_column->empty() ? 0 : result_column->getBool(0);
-                        auto result_type = std::make_shared<DataTypeUInt8>();
+                        auto result_type = make_intrusive<DataTypeUInt8>();
                         lambda_result.column = result_type->createColumnConst(result_column->size(), value);
                     }
                     else

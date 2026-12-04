@@ -70,7 +70,7 @@ void expectMask(ColumnPtr mask, std::initializer_list<UInt8> expected_values)
 DataTypePtr makeUInt64Type()
 {
     tryRegisterFunctions();
-    return std::make_shared<DataTypeUInt64>();
+    return make_intrusive<DataTypeUInt64>();
 }
 
 RuntimeFilterConfig makeRuntimeFilterConfig()
@@ -235,7 +235,7 @@ TEST(RuntimeFilterLookup, PredictedBloomSaturationDropsKeySetAndPreservesMergedR
 template <typename T>
 void checkDenseBitsetFindsExactlyTheKeys()
 {
-    const auto type = std::make_shared<DataTypeNumber<T>>();
+    const auto type = make_intrusive<DataTypeNumber<T>>();
     auto make_filter = [&](size_t filters_to_merge)
     {
         return std::make_unique<RuntimeFilter>(
@@ -301,7 +301,7 @@ TEST(RuntimeFilterLookup, AdaptiveFilterSwitchesAtTheFirstNewKeyPastTheLimit)
     /// Duplicates at the limit stay in the exact set. The first new key switches it to a dense bitset, which takes the
     /// rows after that key.
     tryRegisterFunctions();
-    const auto type = std::make_shared<DataTypeUInt16>();
+    const auto type = make_intrusive<DataTypeUInt16>();
     auto make_keys = [](std::initializer_list<UInt16> keys)
     {
         auto column = ColumnUInt16::create();
@@ -395,7 +395,7 @@ TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
 {
     /// The rows before `first_row` are in the exact set that seeds the replacement, so they are not inserted again.
     tryRegisterFunctions();
-    const auto type = std::make_shared<DataTypeUInt16>();
+    const auto type = make_intrusive<DataTypeUInt16>();
     auto column = ColumnUInt16::create();
     for (UInt16 key = 1; key <= 4; ++key)
         column->insertValue(key);
@@ -481,7 +481,7 @@ TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
     auto thread_group = std::make_shared<ThreadGroup>(query_context, 0);
     ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
 
-    const auto id_type = std::make_shared<DataTypeString>();
+    const auto id_type = make_intrusive<DataTypeString>();
     ColumnsWithTypeAndName arguments{
         {id_type->createColumnConst(3, "runtime_filter"), id_type, "filter_id"}, makeUInt64ColumnWithType({1, 3, 5}, type)};
     auto apply_filter = FunctionFactory::instance().get("__applyFilter", query_context)->build(arguments);
@@ -859,7 +859,7 @@ TEST(RuntimeFilterLookup, LateAddAfterSharedFilterPublicationFailsOpenForIndexMe
 
 TEST(RuntimeFilterLookup, SharedFixedHashTableSuppressesUnsupportedRange)
 {
-    const auto type = std::make_shared<DataTypeFloat64>();
+    const auto type = make_intrusive<DataTypeFloat64>();
     auto mutable_exact_values = ColumnFloat64::create();
     mutable_exact_values->insertValue(3.0);
     ColumnPtr exact_values = std::move(mutable_exact_values);

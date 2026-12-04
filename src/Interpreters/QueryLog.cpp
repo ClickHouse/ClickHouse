@@ -45,7 +45,7 @@ namespace DB
 
 ColumnsDescription QueryLogElement::getColumnsDescription()
 {
-    auto query_status_datatype = std::make_shared<DataTypeEnum8>(
+    auto query_status_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"QueryStart",                  static_cast<Int8>(QUERY_START)},
@@ -54,7 +54,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
             {"ExceptionWhileProcessing",    static_cast<Int8>(EXCEPTION_WHILE_PROCESSING)}
         });
 
-    auto query_result_cache_usage_datatype = std::make_shared<DataTypeEnum8>(
+    auto query_result_cache_usage_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Unknown",     static_cast<Int8>(QueryResultCacheUsage::Unknown)},
@@ -63,8 +63,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
             {"Read",        static_cast<Int8>(QueryResultCacheUsage::Read)}
         });
 
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
-    auto array_low_cardinality_string = std::make_shared<DataTypeArray>(low_cardinality_string);
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto array_low_cardinality_string = make_intrusive<DataTypeArray>(low_cardinality_string);
 
     return ColumnsDescription
     {
@@ -72,25 +72,25 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"clickhouse_version", low_cardinality_string, "Version of the ClickHouse server that produced the row."},
         {"system_processor", low_cardinality_string, "CPU architecture of the ClickHouse server that produced the row."},
         {"type", std::move(query_status_datatype), "Type of an event that occurred when executing the query. Values: `QueryStart` — successful start of query execution, `QueryFinish` — successful end of query execution, `ExceptionBeforeStart` — exception before the start of query execution, `ExceptionWhileProcessing` — exception during the query execution."},
-        {"event_date", std::make_shared<DataTypeDate>(), "Query starting date."},
-        {"event_time", std::make_shared<DataTypeDateTime>(), "Query starting time."},
-        {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Query starting time with microseconds precision."},
-        {"query_start_time", std::make_shared<DataTypeDateTime>(), "Start time of query execution."},
-        {"query_start_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Start time of query execution with microsecond precision."},
-        {"query_duration_ms", std::make_shared<DataTypeUInt64>(), "Duration of query execution in milliseconds."},
+        {"event_date", make_intrusive<DataTypeDate>(), "Query starting date."},
+        {"event_time", make_intrusive<DataTypeDateTime>(), "Query starting time."},
+        {"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Query starting time with microseconds precision."},
+        {"query_start_time", make_intrusive<DataTypeDateTime>(), "Start time of query execution."},
+        {"query_start_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Start time of query execution with microsecond precision."},
+        {"query_duration_ms", make_intrusive<DataTypeUInt64>(), "Duration of query execution in milliseconds."},
 
-        {"read_rows", std::make_shared<DataTypeUInt64>(), "Total number of rows read from all tables and table functions participated in query. It includes usual subqueries, subqueries for IN and JOIN. For distributed queries read_rows includes the total number of rows read at all replicas. Each replica sends it's read_rows value, and the server-initiator of the query summarizes all received and local values. The cache volumes do not affect this value."},
-        {"read_bytes", std::make_shared<DataTypeUInt64>(), "Total number of bytes read from all tables and table functions participated in query. It includes usual subqueries, subqueries for IN and JOIN. For distributed queries read_bytes includes the total number of rows read at all replicas. Each replica sends it's read_bytes value, and the server-initiator of the query summarizes all received and local values. The cache volumes do not affect this value."},
-        {"written_rows", std::make_shared<DataTypeUInt64>(), "The number of rows written by the query, including any rows written by downstream inserts triggered by the pipeline, such as attached materialized views. For a synchronous insert these downstream rows are recorded on the `query_kind` = `Insert` entry; for an asynchronous insert they are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the rows accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` the client-facing `Insert` entry returns before the flush and this field stays 0. For queries that do not write rows, it is 0."},
-        {"written_bytes", std::make_shared<DataTypeUInt64>(), "The number of bytes written by the query (uncompressed), including any bytes written by downstream inserts triggered by the pipeline, such as attached materialized views. For a synchronous insert these downstream bytes are recorded on the `query_kind` = `Insert` entry; for an asynchronous insert they are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the bytes accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` the client-facing `Insert` entry returns before the flush and this field stays 0. For queries that do not write data, it is 0."},
-        {"result_rows", std::make_shared<DataTypeUInt64>(), "Number of rows in the result of a SELECT query, or the number of rows written by an insert. For a synchronous insert this includes rows written by downstream inserts triggered by the pipeline (such as attached materialized views) on the `query_kind` = `Insert` entry; for an asynchronous insert those downstream rows are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the rows accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` this field stays 0."},
-        {"result_bytes", std::make_shared<DataTypeUInt64>(), "RAM volume in bytes used to store a query result."},
-        {"memory_usage", std::make_shared<DataTypeUInt64>(), "Memory consumption by the query."},
+        {"read_rows", make_intrusive<DataTypeUInt64>(), "Total number of rows read from all tables and table functions participated in query. It includes usual subqueries, subqueries for IN and JOIN. For distributed queries read_rows includes the total number of rows read at all replicas. Each replica sends it's read_rows value, and the server-initiator of the query summarizes all received and local values. The cache volumes do not affect this value."},
+        {"read_bytes", make_intrusive<DataTypeUInt64>(), "Total number of bytes read from all tables and table functions participated in query. It includes usual subqueries, subqueries for IN and JOIN. For distributed queries read_bytes includes the total number of rows read at all replicas. Each replica sends it's read_bytes value, and the server-initiator of the query summarizes all received and local values. The cache volumes do not affect this value."},
+        {"written_rows", make_intrusive<DataTypeUInt64>(), "The number of rows written by the query, including any rows written by downstream inserts triggered by the pipeline, such as attached materialized views. For a synchronous insert these downstream rows are recorded on the `query_kind` = `Insert` entry; for an asynchronous insert they are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the rows accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` the client-facing `Insert` entry returns before the flush and this field stays 0. For queries that do not write rows, it is 0."},
+        {"written_bytes", make_intrusive<DataTypeUInt64>(), "The number of bytes written by the query (uncompressed), including any bytes written by downstream inserts triggered by the pipeline, such as attached materialized views. For a synchronous insert these downstream bytes are recorded on the `query_kind` = `Insert` entry; for an asynchronous insert they are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the bytes accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` the client-facing `Insert` entry returns before the flush and this field stays 0. For queries that do not write data, it is 0."},
+        {"result_rows", make_intrusive<DataTypeUInt64>(), "Number of rows in the result of a SELECT query, or the number of rows written by an insert. For a synchronous insert this includes rows written by downstream inserts triggered by the pipeline (such as attached materialized views) on the `query_kind` = `Insert` entry; for an asynchronous insert those downstream rows are recorded on the `query_kind` = `AsyncInsertFlush` entry, while the client-facing `Insert` entry records only the rows accepted from the client, and only when `wait_for_async_insert = 1` makes it wait for that flush result; with `wait_for_async_insert = 0` this field stays 0."},
+        {"result_bytes", make_intrusive<DataTypeUInt64>(), "RAM volume in bytes used to store a query result."},
+        {"memory_usage", make_intrusive<DataTypeUInt64>(), "Memory consumption by the query."},
 
         {"current_database", low_cardinality_string, "Name of the current database."},
-        {"query", std::make_shared<DataTypeString>(), " Query string."},
-        {"formatted_query", std::make_shared<DataTypeString>(), "Formatted query string."},
-        {"normalized_query_hash", std::make_shared<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
+        {"query", make_intrusive<DataTypeString>(), " Query string."},
+        {"formatted_query", make_intrusive<DataTypeString>(), "Formatted query string."},
+        {"normalized_query_hash", make_intrusive<DataTypeUInt64>(), "A numeric hash value, such as it is identical for queries differ only by values of literals."},
         {"query_kind", low_cardinality_string, "Type of the query."},
         {"databases", array_low_cardinality_string, "Names of the databases present in the query."},
         {"tables", array_low_cardinality_string, "Names of the tables present in the query."},
@@ -99,54 +99,54 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"projections", array_low_cardinality_string, "Names of the projections used during the query execution."},
         {"used_data_skipping_indices", array_low_cardinality_string, "Names of the data skipping indexes that excluded granules from the read, in the form `database.table.index`."},
         {"views", array_low_cardinality_string, "Names of the (materialized or live) views present in the query."},
-        {"exception_code", std::make_shared<DataTypeInt32>(), "Code of an exception."},
-        {"exception", std::make_shared<DataTypeString>(), "Exception message."},
-        {"stack_trace", std::make_shared<DataTypeString>(), "Stack trace. An empty string, if the query was completed successfully."},
+        {"exception_code", make_intrusive<DataTypeInt32>(), "Code of an exception."},
+        {"exception", make_intrusive<DataTypeString>(), "Exception message."},
+        {"stack_trace", make_intrusive<DataTypeString>(), "Stack trace. An empty string, if the query was completed successfully."},
 
-        {"is_initial_query", std::make_shared<DataTypeUInt8>(), "Whether the query is initial. Possible values: 1 — an initial (top-level) query, 0 — a child query initiated by another query, including queries for distributed execution and internal subqueries."},
+        {"is_initial_query", make_intrusive<DataTypeUInt8>(), "Whether the query is initial. Possible values: 1 — an initial (top-level) query, 0 — a child query initiated by another query, including queries for distributed execution and internal subqueries."},
         {"connection_address", DataTypeFactory::instance().get("IPv6"), "The client IP address from which the connection was made. When connected through a proxy, this will be the address of the proxy."},
-        {"connection_port", std::make_shared<DataTypeUInt16>(), "The client port from which the connection was made. When connected through a proxy, this will be the port of the proxy."},
+        {"connection_port", make_intrusive<DataTypeUInt16>(), "The client port from which the connection was made. When connected through a proxy, this will be the port of the proxy."},
         {"user", low_cardinality_string, "Name of the user who initiated the current query."},
-        {"query_id", std::make_shared<DataTypeString>(), "ID of the query."},
+        {"query_id", make_intrusive<DataTypeString>(), "ID of the query."},
         {"address", DataTypeFactory::instance().get("IPv6"), "IP address that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the address of the client instead of the proxy."},
-        {"port", std::make_shared<DataTypeUInt16>(), "The client port that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the port of the client instead of the proxy."},
+        {"port", make_intrusive<DataTypeUInt16>(), "The client port that was used to make the query. When connected through a proxy and `auth_use_forwarded_address` is set, this will be the port of the client instead of the proxy."},
         {"initial_user", low_cardinality_string, "Name of the user who ran the initial query in the same query chain."},
-        {"initial_query_id", std::make_shared<DataTypeString>(), "ID of the initial query in the same query chain."},
+        {"initial_query_id", make_intrusive<DataTypeString>(), "ID of the initial query in the same query chain."},
         {"initial_address", DataTypeFactory::instance().get("IPv6"), "IP address from which the initial query in the same query chain was launched."},
-        {"initial_port", std::make_shared<DataTypeUInt16>(), "Client port from which the initial query in the same query chain was launched."},
-        {"initial_query_start_time", std::make_shared<DataTypeDateTime>(), "Start time of the initial query in the same query chain."},
-        {"initial_query_start_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Start time of the initial query in the same query chain, with microsecond precision."},
+        {"initial_port", make_intrusive<DataTypeUInt16>(), "Client port from which the initial query in the same query chain was launched."},
+        {"initial_query_start_time", make_intrusive<DataTypeDateTime>(), "Start time of the initial query in the same query chain."},
+        {"initial_query_start_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Start time of the initial query in the same query chain, with microsecond precision."},
         {"authenticated_user", low_cardinality_string, "Name of the user who was authenticated in the session."},
         {"interface", getReportedClientInterfaceEnum(), "Interface that the query was initiated from, as reported by the client. `Unknown` if the reported interface is not one this server recognizes."},
-        {"is_secure", std::make_shared<DataTypeUInt8>(), "The flag whether a query was executed over a secure interface"},
+        {"is_secure", make_intrusive<DataTypeUInt8>(), "The flag whether a query was executed over a secure interface"},
         {"os_user", low_cardinality_string, "Operating system username who runs clickhouse-client."},
         {"client_hostname", low_cardinality_string, "Hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", low_cardinality_string, "The clickhouse-client or another TCP client name."},
         {"client_agent", low_cardinality_string, "The AI coding agent that invoked the client (e.g. `claude-code`, `cursor`), detected from environment variables. Empty if no agent was detected."},
-        {"client_revision", std::make_shared<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
-        {"client_version_major", std::make_shared<DataTypeUInt32>(), "Major version of the clickhouse-client or another TCP client."},
-        {"client_version_minor", std::make_shared<DataTypeUInt32>(), "Minor version of the clickhouse-client or another TCP client."},
-        {"client_version_patch", std::make_shared<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
-        {"script_query_number", std::make_shared<DataTypeUInt32>(), "The query number in a script with multiple queries for clickhouse-client."},
-        {"script_line_number", std::make_shared<DataTypeUInt32>(), "The line number of the query start in a script with multiple queries for clickhouse-client."},
+        {"client_revision", make_intrusive<DataTypeUInt32>(), "Revision of the clickhouse-client or another TCP client."},
+        {"client_version_major", make_intrusive<DataTypeUInt32>(), "Major version of the clickhouse-client or another TCP client."},
+        {"client_version_minor", make_intrusive<DataTypeUInt32>(), "Minor version of the clickhouse-client or another TCP client."},
+        {"client_version_patch", make_intrusive<DataTypeUInt32>(), "Patch component of the clickhouse-client or another TCP client version."},
+        {"script_query_number", make_intrusive<DataTypeUInt32>(), "The query number in a script with multiple queries for clickhouse-client."},
+        {"script_line_number", make_intrusive<DataTypeUInt32>(), "The line number of the query start in a script with multiple queries for clickhouse-client."},
         {"http_method", getClientHTTPMethodEnum(), "HTTP method that initiated the query. `UNKNOWN` if the query did not arrive over HTTP, or if the reported method is not one this server recognizes."},
         {"http_user_agent", low_cardinality_string, "HTTP header UserAgent passed in the HTTP query."},
-        {"http_referer", std::make_shared<DataTypeString>(), "HTTP header Referer passed in the HTTP query (contains an absolute or partial address of the page making the query)."},
-        {"forwarded_for", std::make_shared<DataTypeString>(), "HTTP header X-Forwarded-For passed in the HTTP query."},
-        {"quota_key", std::make_shared<DataTypeString>(), "The quota key specified in the quotas setting (see keyed)."},
-        {"distributed_depth", std::make_shared<DataTypeUInt64>(), "How many times a query was forwarded between servers."},
+        {"http_referer", make_intrusive<DataTypeString>(), "HTTP header Referer passed in the HTTP query (contains an absolute or partial address of the page making the query)."},
+        {"forwarded_for", make_intrusive<DataTypeString>(), "HTTP header X-Forwarded-For passed in the HTTP query."},
+        {"quota_key", make_intrusive<DataTypeString>(), "The quota key specified in the quotas setting (see keyed)."},
+        {"distributed_depth", make_intrusive<DataTypeUInt64>(), "How many times a query was forwarded between servers."},
 
-        {"revision", std::make_shared<DataTypeUInt32>(), "ClickHouse revision."},
+        {"revision", make_intrusive<DataTypeUInt32>(), "ClickHouse revision."},
 
-        {"http_handler_name", std::make_shared<DataTypeString>(), "Name of the SQL-defined HTTP handler (CREATE HANDLER) that invoked the query. Empty if the query was not invoked through such a handler."},
-        {"http_request_url", std::make_shared<DataTypeString>(), "The HTTP request path (without the query string) that invoked the query. The query string is omitted so that sensitive request parameters are not persisted. Empty for non-HTTP queries."},
+        {"http_handler_name", make_intrusive<DataTypeString>(), "Name of the SQL-defined HTTP handler (CREATE HANDLER) that invoked the query. Empty if the query was not invoked through such a handler."},
+        {"http_request_url", make_intrusive<DataTypeString>(), "The HTTP request path (without the query string) that invoked the query. The query string is omitted so that sensitive request parameters are not persisted. Empty for non-HTTP queries."},
 
-        {"log_comment", std::make_shared<DataTypeString>(), "Log comment. It can be set to arbitrary string no longer than max_query_size. An empty string if it is not defined."},
+        {"log_comment", make_intrusive<DataTypeString>(), "Log comment. It can be set to arbitrary string no longer than max_query_size. An empty string if it is not defined."},
 
-        {"thread_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Thread ids that are participating in query execution. These threads may not have run simultaneously."},
-        {"peak_threads_usage", std::make_shared<DataTypeUInt64>(), "Maximum count of simultaneous threads executing the query."},
-        {"ProfileEvents", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "ProfileEvents that measure different metrics. The description of them could be found in the table system.events"},
-        {"Settings", std::make_shared<DataTypeMap>(low_cardinality_string, low_cardinality_string), "Settings that were changed when the client ran the query. To enable logging changes to settings, set the log_query_settings parameter to 1."},
+        {"thread_ids", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Thread ids that are participating in query execution. These threads may not have run simultaneously."},
+        {"peak_threads_usage", make_intrusive<DataTypeUInt64>(), "Maximum count of simultaneous threads executing the query."},
+        {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "ProfileEvents that measure different metrics. The description of them could be found in the table system.events"},
+        {"Settings", make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string), "Settings that were changed when the client ran the query. To enable logging changes to settings, set the log_query_settings parameter to 1."},
 
         {"used_aggregate_functions", array_low_cardinality_string, "Canonical names of aggregate functions, which were used during query execution."},
         {"used_aggregate_function_combinators", array_low_cardinality_string, "Canonical names of aggregate functions combinators, which were used during query execution."},
@@ -165,7 +165,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"used_privileges", array_low_cardinality_string, "Privileges which were successfully checked during query execution."},
         {"missing_privileges", array_low_cardinality_string, "Privileges that are missing during query execution."},
 
-        {"used_number_of_joins", std::make_shared<DataTypeUInt64>(), "The number of physical joins executed for this query. It is collected from the pipelines as they are built, so it reflects the joins that are left after all optimizations, not the number of JOIN clauses in the query text. A join is counted no matter how deeply it is nested: subqueries, common table expressions, views, views of views and the SELECT of a materialized view triggered by an INSERT all report into the row of the query that was sent, so this can be non-zero for a query whose own text holds no JOIN at all. A query that builds a pipeline without running it, such as EXPLAIN PIPELINE, reports the joins of the query it explains. Some pipelines are assembled more than once while a single query runs: the SELECT of a materialized view is assembled for every block of the INSERT that triggers it and by every insert stream, the recursive member of a recursive CTE is assembled for every iteration, and the relation of a loop is assembled again every time it is restarted. The joins of such a pipeline are counted once all the same, so this number describes the query and not how many times its pipelines were assembled."},
+        {"used_number_of_joins", make_intrusive<DataTypeUInt64>(), "The number of physical joins executed for this query. It is collected from the pipelines as they are built, so it reflects the joins that are left after all optimizations, not the number of JOIN clauses in the query text. A join is counted no matter how deeply it is nested: subqueries, common table expressions, views, views of views and the SELECT of a materialized view triggered by an INSERT all report into the row of the query that was sent, so this can be non-zero for a query whose own text holds no JOIN at all. A query that builds a pipeline without running it, such as EXPLAIN PIPELINE, reports the joins of the query it explains. Some pipelines are assembled more than once while a single query runs: the SELECT of a materialized view is assembled for every block of the INSERT that triggers it and by every insert stream, the recursive member of a recursive CTE is assembled for every iteration, and the relation of a loop is assembled again every time it is restarted. The joins of such a pipeline are counted once all the same, so this number describes the query and not how many times its pipelines were assembled."},
         {"used_join_algorithms", array_low_cardinality_string, "Algorithms of the joins counted in used_number_of_joins: 'HASH', 'GRACE_HASH', 'PARTIAL_MERGE', 'FULL_SORTING_MERGE', 'PARALLEL_FULL_SORTING_MERGE', 'INEQUALITY', 'BLOCK_NESTED_LOOP', 'DIRECT', 'PASTE' and 'CONSTANT', sorted and deduplicated, so an algorithm shared by several joins appears once. This is the algorithm that was chosen to execute each join, not the algorithms that the join_algorithm setting allows. A hash join is 'HASH' whether its hash table was built on one thread or on several. An algorithm can be replaced by another one in the middle of execution, in which case both are reported."},
         {"used_join_kinds", array_low_cardinality_string, "Kinds of the joins counted in used_number_of_joins, one element per join, so a kind shared by several joins appears several times. The elements are sorted rather than in execution order. Each kind is the one that was executed, which can differ from the query text, because the optimizer may run a join with its sides swapped and thereby turn LEFT into RIGHT."},
         {"used_join_strictness", array_low_cardinality_string, "Strictness of the joins counted in used_number_of_joins, one element per join, in the same order as used_join_kinds: the element at a given index describes the same join in both arrays."},
@@ -175,23 +175,23 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
         {"query_cache_usage", std::move(query_result_cache_usage_datatype), "Usage of the query cache during query execution. Values: 'Unknown' = Status unknown, 'None' = The query result was neither written into nor read from the query result cache, 'Write' = The query result was written into the query result cache, 'Read' = The query result was read from the query result cache."},
 
-        {"asynchronous_read_counters", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "Metrics for asynchronous reading."},
+        {"asynchronous_read_counters", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "Metrics for asynchronous reading."},
 
-        {"is_internal", std::make_shared<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
+        {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
-        {"query_plan", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+        {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
     };
 }
 
 NamesAndAliases QueryLogElement::getNamesAndAliases()
 {
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
-    auto array_low_cardinality_string = std::make_shared<DataTypeArray>(low_cardinality_string);
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto array_low_cardinality_string = make_intrusive<DataTypeArray>(low_cardinality_string);
 
     return
     {
         {"ProfileEvents.Names", array_low_cardinality_string, "mapKeys(ProfileEvents)"},
-        {"ProfileEvents.Values", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())}, "mapValues(ProfileEvents)"},
+        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"},
         {"Settings.Names", array_low_cardinality_string, "mapKeys(Settings)" },
         {"Settings.Values", array_low_cardinality_string, "mapValues(Settings)"}
     };
@@ -414,7 +414,7 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
         {
             /// A `SerializationJSON` carries mutable per-use caches, so one cannot be shared
             /// across queries.
-            const auto plan_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+            const auto plan_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
             const auto plan_serialization = plan_type->getDefaultSerialization();
 
             try

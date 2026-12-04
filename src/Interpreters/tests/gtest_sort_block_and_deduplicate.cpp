@@ -28,7 +28,7 @@ ColumnWithTypeAndName numbers(const String & name, const std::vector<UInt64> & v
     auto column = ColumnUInt64::create();
     for (const auto value : values)
         column->insertValue(value);
-    return {std::move(column), std::make_shared<DataTypeUInt64>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeUInt64>(), name};
 }
 
 ColumnWithTypeAndName strings(const String & name, const std::vector<String> & values)
@@ -36,7 +36,7 @@ ColumnWithTypeAndName strings(const String & name, const std::vector<String> & v
     auto column = ColumnString::create();
     for (const auto & value : values)
         column->insertData(value.data(), value.size());
-    return {std::move(column), std::make_shared<DataTypeString>(), name};
+    return {std::move(column), DB::make_intrusive<DataTypeString>(), name};
 }
 
 ColumnWithTypeAndName arrivals(size_t rows)
@@ -132,7 +132,7 @@ TEST(SortBlockAndDeduplicate, SortedRowsWithoutDuplicatesStayAsTheyAre)
 
 TEST(SortBlockAndDeduplicate, ConstantSortColumnLeavesOneRow)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     Block block{{ColumnConst::create(ColumnUInt64::create(1, 7), 4), type, "k"}, arrivals(4)};
     sortBlockAndDeduplicate(block, ascending({"k"}), IColumn::PermutationSortStability::Stable);
 
@@ -160,7 +160,7 @@ TEST(SortBlockAndDeduplicate, NullsAreOneKey)
         nested->insertValue(value);
         null_map->insertValue(is_null);
     }
-    auto nullable_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto nullable_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
     Block block{{ColumnNullable::create(std::move(nested), std::move(null_map)), nullable_type, "k"}, arrivals(4)};
     sortBlockAndDeduplicate(block, ascending({"k"}), IColumn::PermutationSortStability::Stable);
 
@@ -231,7 +231,7 @@ TEST(SortBlockAndDeduplicate, CompactionPreservesSharedIndexes)
 
 TEST(SortBlockAndDeduplicate, ConstantSortKeyPreservesSharedIndexes)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     Block block = blockWithSharedIndexes({ColumnConst::create(ColumnUInt64::create(1, 7), 5), type, "k"});
     checkSharedIndexes(block);
 

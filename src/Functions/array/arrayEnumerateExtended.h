@@ -62,7 +62,7 @@ public:
                                 getName(), i + 1, arguments[i]->getName());
         }
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;

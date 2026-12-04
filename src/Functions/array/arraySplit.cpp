@@ -29,8 +29,8 @@ struct ArraySplitImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeArray>(array_element)
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeArray>(array_element)
         );
     }
 

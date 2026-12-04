@@ -174,7 +174,7 @@ public:
             std::move(indexes_data), ColumnArray::ColumnOffsets::create(1, arguments_indexes.size()));
         state_arguments.push_back(std::make_shared<ConstantNode>(
             ColumnConst::create(std::move(indexes_column), 1),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())));
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())));
 
         switch (group_by_kind)
         {
@@ -188,7 +188,7 @@ public:
                 specialization_name = "__groupingForRollup";
                 state_arguments.push_back(std::make_shared<ConstantNode>(
                     ColumnConst::create(ColumnUInt64::create(1, aggregation_keys_size), 1),
-                    std::make_shared<DataTypeUInt64>()));
+                    make_intrusive<DataTypeUInt64>()));
                 break;
             }
             case GroupByKind::CUBE:
@@ -196,7 +196,7 @@ public:
                 specialization_name = "__groupingForCube";
                 state_arguments.push_back(std::make_shared<ConstantNode>(
                     ColumnConst::create(ColumnUInt64::create(1, aggregation_keys_size), 1),
-                    std::make_shared<DataTypeUInt64>()));
+                    make_intrusive<DataTypeUInt64>()));
                 break;
             }
             case GroupByKind::GROUPING_SETS:
@@ -217,14 +217,14 @@ public:
                     ColumnArray::ColumnOffsets::create(1, grouping_sets_keys_indexes.size()));
                 state_arguments.push_back(std::make_shared<ConstantNode>(
                     ColumnConst::create(std::move(sets_column), 1),
-                    std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()))));
+                    make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()))));
                 break;
             }
         }
 
         state_arguments.push_back(std::make_shared<ConstantNode>(
             ColumnConst::create(ColumnUInt8::create(1, force_grouping_standard_compatibility), 1),
-            std::make_shared<DataTypeUInt8>()));
+            make_intrusive<DataTypeUInt8>()));
 
         if (group_by_kind != GroupByKind::ORDINARY)
         {
@@ -232,7 +232,7 @@ public:
             /// expression, so its source is intentionally left empty. It is the only column node allowed
             /// to have no source; see `ColumnNode::mayHaveNoSource`.
             TableExpressionNodeWeakPtr column_source;
-            auto grouping_set_column = NameAndTypePair{String(ColumnNode::GROUPING_SET_COLUMN_NAME), std::make_shared<DataTypeUInt64>()};
+            auto grouping_set_column = NameAndTypePair{String(ColumnNode::GROUPING_SET_COLUMN_NAME), make_intrusive<DataTypeUInt64>()};
             auto grouping_set_argument_column = std::make_shared<ColumnNode>(std::move(grouping_set_column), std::move(column_source));
             function_arguments.insert(function_arguments.begin(), std::move(grouping_set_argument_column));
         }

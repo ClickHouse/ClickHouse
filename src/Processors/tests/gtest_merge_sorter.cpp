@@ -22,7 +22,7 @@ SharedHeader makeHeader(const DataTypePtr & key_type)
 {
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(key_type, "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
 }
 
 Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload)
@@ -60,12 +60,12 @@ SortDescription ascending()
 
 TEST(MergeSorter, UniqueChunksKeepFirstPayloadAcrossBatches)
 {
-    const auto numbers = std::make_shared<DataTypeUInt64>();
+    const auto numbers = DB::make_intrusive<DataTypeUInt64>();
     const std::vector<std::pair<DataTypePtr, Array>> cases{
         {numbers, {0u, 1u, 2u, 3u, 4u}},
-        {std::make_shared<DataTypeNullable>(numbers), {0u, 1u, 2u, 3u, Null{}}},
-        {std::make_shared<DataTypeString>(), {"a", "b", "c", "d", "e"}},
-        {std::make_shared<DataTypeArray>(numbers), {Array{0u}, Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
+        {DB::make_intrusive<DataTypeNullable>(numbers), {0u, 1u, 2u, 3u, Null{}}},
+        {DB::make_intrusive<DataTypeString>(), {"a", "b", "c", "d", "e"}},
+        {DB::make_intrusive<DataTypeArray>(numbers), {Array{0u}, Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
 
     for (const auto & [type, keys] : cases)
     {
@@ -92,7 +92,7 @@ TEST(MergeSorter, UniqueChunksKeepFirstPayloadAcrossBatches)
 
 TEST(MergeSorter, DuplicateBatchPrefixKeepsRemainingRange)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const size_t block_size : {2, 3, 64})
     {
         Chunks chunks;
@@ -105,7 +105,7 @@ TEST(MergeSorter, DuplicateBatchPrefixKeepsRemainingRange)
 
 TEST(MergeSorter, DuplicateOnlyReadsPreserveProgress)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     Chunks chunks;
     for (size_t index = 0; index < 9; ++index)
         chunks.push_back(makeChunk(*header, {1u}, index));
@@ -130,7 +130,7 @@ TEST(MergeSorter, DuplicateOnlyReadsPreserveProgress)
 
 TEST(MergeSorter, ExhaustedDuplicateTailFinishes)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     Chunks chunks;
     chunks.push_back(makeChunk(*header, {1u}, 100));
     chunks.push_back(makeChunk(*header, {1u}, 200));
@@ -140,7 +140,7 @@ TEST(MergeSorter, ExhaustedDuplicateTailFinishes)
 
 TEST(MergeSorter, CompositeKeysAndDescendingOrder)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     SortDescription description;
     description.emplace_back("key", 1, 1);
     description.emplace_back("payload", -1, -1);
@@ -154,7 +154,7 @@ TEST(MergeSorter, CompositeKeysAndDescendingOrder)
 
 TEST(MergeSorter, CollationKeepsFirstRepresentation)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeString>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
     SortDescription description;
     description.emplace_back("key", 1, 1, std::make_shared<Collator>("en-u-ks-level2"));
     Chunks chunks;
@@ -177,7 +177,7 @@ TEST(MergeSorter, CollationKeepsFirstRepresentation)
 
 TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeFloat64>());
     const auto nan = std::numeric_limits<Float64>::quiet_NaN();
     const auto other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     Chunks chunks;
@@ -193,7 +193,7 @@ TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 
 TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::MergeUniqueChunks})
     {
         MergeSorter empty(header, {}, ascending(), 2, 0, mode);
@@ -218,7 +218,7 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
 
 TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const UInt64 limit : {0, 1, 3, 5, 8})
     {
         Chunks chunks;
@@ -234,7 +234,7 @@ TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 
 TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::MergeUniqueChunks})
     {
         Chunks chunks;
@@ -261,7 +261,7 @@ TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 
 TEST(MergeSorter, PreferredBytesRespectTheRowLimit)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const size_t row_limit : {1, 64, 1024})
     for (const size_t byte_target : {0, 1, 4096})
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::MergeUniqueChunks})

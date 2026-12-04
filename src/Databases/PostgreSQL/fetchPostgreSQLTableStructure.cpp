@@ -49,7 +49,7 @@ DataTypePtr wrapInArrays(DataTypePtr type, Int64 dimensions)
             dimensions, MAX_POSTGRESQL_ARRAY_DIMENSIONS);
 
     for (Int64 i = 0; i < dimensions; ++i)
-        type = std::make_shared<DataTypeArray>(type);
+        type = make_intrusive<DataTypeArray>(type);
     return type;
 }
 
@@ -109,26 +109,26 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
     }
 
     if (type == "smallint")
-        res = std::make_shared<DataTypeInt16>();
+        res = make_intrusive<DataTypeInt16>();
     else if (type == "integer")
-        res = std::make_shared<DataTypeInt32>();
+        res = make_intrusive<DataTypeInt32>();
     else if (type == "bigint")
-        res = std::make_shared<DataTypeInt64>();
+        res = make_intrusive<DataTypeInt64>();
     else if (type == "boolean")
-        res = std::make_shared<DataTypeUInt8>();
+        res = make_intrusive<DataTypeUInt8>();
     else if (type == "real")
-        res = std::make_shared<DataTypeFloat32>();
+        res = make_intrusive<DataTypeFloat32>();
     else if (type == "double precision")
-        res = std::make_shared<DataTypeFloat64>();
+        res = make_intrusive<DataTypeFloat64>();
     else if (type == "serial")
-        res = std::make_shared<DataTypeUInt32>();
+        res = make_intrusive<DataTypeUInt32>();
     else if (type == "oid")
         /// Object identifiers are unsigned 32-bit integers in PostgreSQL. The emulated `pg_catalog` of the
         /// PostgreSQL wire-protocol handler declares its `oid` columns with this type, so a self-connected
         /// read of a catalog view recovers them as numbers rather than falling through to `String`.
-        res = std::make_shared<DataTypeUInt32>();
+        res = make_intrusive<DataTypeUInt32>();
     else if (type == "bigserial")
-        res = std::make_shared<DataTypeUInt64>();
+        res = make_intrusive<DataTypeUInt64>();
     else if (type.starts_with("timestamp"))
     {
         /// PostgreSQL renders an explicit fractional-second precision as `timestamp(p) ...`
@@ -156,12 +156,12 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
             }
         }
 
-        res = std::make_shared<DataTypeDateTime64>(precision);
+        res = make_intrusive<DataTypeDateTime64>(precision);
     }
     else if (type == "date")
-        res = std::make_shared<DataTypeDate32>();
+        res = make_intrusive<DataTypeDate32>();
     else if (type == "uuid")
-        res = std::make_shared<DataTypeUUID>();
+        res = make_intrusive<DataTypeUUID>();
     else if (type.starts_with("numeric"))
     {
         /// Numeric and decimal will both end up here as numeric. If it has type and precision,
@@ -198,7 +198,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
                 /// `numeric` is signed, so a self-connected `UInt256` above the Int256 maximum is rejected
                 /// there (fail-closed) rather than recovered - a distinct `UInt256` mapping would collide with
                 /// this contract for real PostgreSQL sources.
-                res = std::make_shared<DataTypeInt256>();
+                res = make_intrusive<DataTypeInt256>();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Precision {} and scale {} are too big and not supported", precision, scale);
         }
@@ -206,14 +206,14 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         {
             precision = DecimalUtils::max_precision<Decimal128>;
             scale = precision / 2;
-            res = std::make_shared<DataTypeDecimal<Decimal128>>(precision, scale);
+            res = make_intrusive<DataTypeDecimal<Decimal128>>(precision, scale);
         }
     }
 
     if (!res)
-        res = std::make_shared<DataTypeString>();
+        res = make_intrusive<DataTypeString>();
     if (is_nullable && !is_array)
-        res = std::make_shared<DataTypeNullable>(res);
+        res = make_intrusive<DataTypeNullable>(res);
 
     if (is_array)
     {
@@ -223,7 +223,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         /// it. Keep the historical `attnotnull` interpretation for real PostgreSQL servers, where it is the
         /// only available signal.
         if (is_array_element_nullable || is_nullable)
-            res = std::make_shared<DataTypeNullable>(res);
+            res = make_intrusive<DataTypeNullable>(res);
 
         /// In some cases att_ndims does not return correct number of dimensions
         /// (it might return incorrect 0 number, for example, when a postgres table is created via 'as select * from table_with_arrays').
@@ -231,7 +231,7 @@ DataTypePtr convertPostgreSQLDataType(String & type, std::function<void()> reche
         if (!dimensions)
         {
             /// Return 1d array type and recheck all arrays dims with array_ndims
-            res = std::make_shared<DataTypeArray>(res);
+            res = make_intrusive<DataTypeArray>(res);
             recheck_array();
         }
         else

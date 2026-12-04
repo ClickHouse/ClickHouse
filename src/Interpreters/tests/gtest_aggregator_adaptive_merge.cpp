@@ -36,7 +36,7 @@ class TrackedMergeFunction : public IAggregateFunctionDataHelper<UInt64, Tracked
 {
 public:
     TrackedMergeFunction(MergeMode mode_, bool throws_)
-        : IAggregateFunctionDataHelper({}, {}, std::make_shared<DataTypeUInt64>()), mode(mode_), throws(throws_)
+        : IAggregateFunctionDataHelper({}, {}, DB::make_intrusive<DataTypeUInt64>()), mode(mode_), throws(throws_)
     {
     }
 
@@ -175,7 +175,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             if (count_first)
                 params.bucket_top_k = 1;
 
-            const auto type = std::make_shared<DataTypeUInt64>();
+            const auto type = DB::make_intrusive<DataTypeUInt64>();
             const Block header({{type->createColumn(), type, "k"}});
             Aggregator aggregator(header, params);
             auto session = aggregator.createAdaptiveSession(3);
@@ -243,9 +243,9 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     MainThreadStatus::getInstance();
     tryRegisterAggregateFunctions();
 
-    const auto number = std::make_shared<DataTypeUInt64>();
-    const auto string = std::make_shared<DataTypeString>();
-    const auto array = std::make_shared<DataTypeArray>(number);
+    const auto number = DB::make_intrusive<DataTypeUInt64>();
+    const auto string = DB::make_intrusive<DataTypeString>();
+    const auto array = DB::make_intrusive<DataTypeArray>(number);
     const AggregateDescriptions aggregates{makeAggregate("count", {}, {}), makeAggregate("sum", {"n"}, {number})};
     const Block header({{string->createColumn(), string, "s"}, {array->createColumn(), array, "k"}, {number->createColumn(), number, "n"}});
     Aggregator aggregator(header, makeAdaptiveParams({"s", "k"}, aggregates));

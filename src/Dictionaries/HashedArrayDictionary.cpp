@@ -1206,7 +1206,7 @@ Pipe HashedArrayDictionary<dictionary_key_type, sharded>::read(const Names & col
 
         coordinator->setKeysPerBlock(
             num_blocks,
-            [this, container_blocks, key_type = std::make_shared<DataTypeUInt64>()](size_t block)
+            [this, container_blocks, key_type = make_intrusive<DataTypeUInt64>()](size_t block)
             {
                 size_t container_index = 0;
                 while (block >= container_blocks[container_index])

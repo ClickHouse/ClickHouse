@@ -110,12 +110,12 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     static DataTypePtr createResultType(const DataTypePtr & argument)
     {
-        return std::make_shared<DataTypeArray>(getReturnTypeElement(argument));
+        return make_intrusive<DataTypeArray>(getReturnTypeElement(argument));
     }
 
     void NO_SANITIZE_UNDEFINED add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -205,11 +205,11 @@ private:
     static auto getReturnTypeElement(const DataTypePtr & argument)
     {
         if constexpr (!is_decimal<ResultT>)
-            return std::make_shared<DataTypeNumber<ResultT>>();
+            return make_intrusive<DataTypeNumber<ResultT>>();
         else
         {
             using Res = DataTypeDecimal<ResultT>;
-            return std::make_shared<Res>(Res::maxPrecision(), getDecimalScale(*argument));
+            return make_intrusive<Res>(static_cast<UInt32>(Res::maxPrecision()), getDecimalScale(*argument));
         }
     }
 };

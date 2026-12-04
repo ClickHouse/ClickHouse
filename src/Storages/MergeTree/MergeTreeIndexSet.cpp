@@ -174,7 +174,7 @@ MergeTreeIndexBulkGranulesSet::MergeTreeIndexBulkGranulesSet(
     block.insert(ColumnWithTypeAndName
     {
         ColumnUInt64::create(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt64>(),
         "_granule_num"
     });
 }
@@ -619,7 +619,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
                 if (isNullableOrLowCardinalityNullable(result_node->result_type))
                 {
                     auto false_name = calculateConstantActionNodeName(FALSE_FIELD);
-                    auto false_type = std::make_shared<DataTypeUInt8>();
+                    auto false_type = make_intrusive<DataTypeUInt8>();
                     ColumnConstPtr false_column = false_type->createColumnConst(1, FALSE_FIELD);
                     const auto & false_node = result_dag.addColumn(std::move(false_column), std::move(false_type), std::move(false_name));
 
@@ -630,7 +630,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             else
             {
                 auto name = calculateConstantActionNodeName(UNKNOWN_FIELD);
-                auto type = std::make_shared<DataTypeUInt8>();
+                auto type = make_intrusive<DataTypeUInt8>();
                 ColumnConstPtr column = type->createColumnConst(1, UNKNOWN_FIELD);
                 result_node = &result_dag.addColumn(std::move(column), std::move(type), std::move(name));
             }
@@ -638,7 +638,7 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     }
     else
     {
-        auto unknown_field_type = std::make_shared<DataTypeUInt8>();
+        auto unknown_field_type = make_intrusive<DataTypeUInt8>();
         auto unknown_field_column = unknown_field_type->createColumnConst(0, UNKNOWN_FIELD);
         result_node = &result_dag.addColumn(std::move(unknown_field_column), unknown_field_type, calculateConstantActionNodeName(UNKNOWN_FIELD));
     }

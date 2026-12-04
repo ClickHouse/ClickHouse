@@ -597,7 +597,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
             /// Now replace the "cosineDistance(vec, [1.0, 2.0...])" node in the DAG by the "_distance" node
             expression.removeFromOutputs(sort_column); /// Removes the OUTPUT cosineDistance(...) FUNCTION Node
             expression.removeUnusedActions(); /// Removes the vector column INPUT node (it is no longer needed)
-            const auto * distance_node = &expression.addInput("_distance",std::make_shared<DataTypeFloat32>());
+            const auto * distance_node = &expression.addInput("_distance",make_intrusive<DataTypeFloat32>());
 
             const String & distance_function = vector_search_parameters->distance_function;
             if (distance_function == "L2Distance") /// usearch returns L2 squared distance to save repeated sqrt computations.
@@ -607,7 +607,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
             }
             else if (distance_function == "dotProduct") /// usearch returns `1 - dotProduct`.
             {
-                auto float64_type = std::make_shared<DataTypeFloat64>();
+                auto float64_type = make_intrusive<DataTypeFloat64>();
                 const auto & one_node = expression.addColumn(float64_type->createColumnConst(1, Field(1.0)), float64_type, "1.");
                 auto minus_function = FunctionFactory::instance().get("minus", read_from_mergetree_step->getContext());
                 distance_node = &expression.addFunction(minus_function, {&one_node, distance_node}, {});

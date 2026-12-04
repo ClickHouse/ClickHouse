@@ -494,7 +494,7 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         array.name = node.name;
         array.primitive_start = array_element.primitive_start;
         array.primitive_end = primitive_columns.size();
-        array.input_type = std::make_shared<DataTypeArray>(array_element.output_type);
+        array.input_type = make_intrusive<DataTypeArray>(array_element.output_type);
         array.output_type = array.input_type;
         array.nested_columns = {*node.output_idx};
         array.rep = rep;
@@ -672,8 +672,8 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.output_type = primitive.decoded_type;
     if (primitive.output_nullable)
     {
-        primitive.output_type = std::make_shared<DataTypeNullable>(primitive.output_type);
-        inferred_type = std::make_shared<DataTypeNullable>(inferred_type);
+        primitive.output_type = make_intrusive<DataTypeNullable>(primitive.output_type);
+        inferred_type = make_intrusive<DataTypeNullable>(inferred_type);
     }
 
     output.input_type = primitive.output_type;
@@ -793,7 +793,7 @@ bool SchemaConverter::processSubtreeMap(TraversalNode & node)
         output.name = node.name;
         output.primitive_start = array.primitive_start;
         output.primitive_end = array.primitive_end;
-        output.input_type = std::make_shared<DataTypeMap>(array.output_type);
+        output.input_type = make_intrusive<DataTypeMap>(array.output_type);
         output.output_type = output.input_type;
         output.nested_columns = {array_idx};
         output.rep = array.rep;
@@ -1108,7 +1108,7 @@ bool SchemaConverter::processSubtreeDynamic(TraversalNode & node)
     output.name = node.name;
     output.primitive_start = primitive_start;
     output.primitive_end = primitive_columns.size();
-    output.input_type = read_as_json || read_as_variant ? node.type_hint : std::make_shared<DataTypeDynamic>();
+    output.input_type = read_as_json || read_as_variant ? node.type_hint : make_intrusive<DataTypeDynamic>();
     output.output_type = output.input_type;
     output.nested_columns = {output_idx_of_role[Metadata].value(), output_idx_of_role[Value].value()};
     return true;
@@ -1364,7 +1364,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     }
     else
     {
-        output_type = std::make_shared<DataTypeTuple>(types, names);
+        output_type = make_intrusive<DataTypeTuple>(types, names);
         /// The group null map is reconstructed from a physical leaf's definition levels, so a group
         /// with no leaf below it cannot be Nullable(Tuple(...)) and stays a plain Tuple.
         if (infer_nullable_group && primitive_start != primitive_columns.size())
@@ -1416,12 +1416,12 @@ static bool setPhysicalValuesDecoder(const parq::SchemaElement & element, PageDe
             converter->input_size = 1;
             converter->input_signed = false;
             decoder.fixed_size_converter = std::move(converter);
-            type = std::make_shared<DataTypeUInt8>();
+            type = make_intrusive<DataTypeUInt8>();
             return true;
         }
         case parq::Type::BYTE_ARRAY:
             decoder.string_converter = std::make_shared<TrivialStringConverter>();
-            type = std::make_shared<DataTypeString>();
+            type = make_intrusive<DataTypeString>();
             return true;
         case parq::Type::INT32: size = 4; break;
         case parq::Type::INT64: size = 8; break;
@@ -1439,7 +1439,7 @@ static bool setPhysicalValuesDecoder(const parq::SchemaElement & element, PageDe
     auto converter = std::make_shared<FixedStringConverter>();
     converter->input_size = size;
     decoder.fixed_size_converter = std::move(converter);
-    type = std::make_shared<DataTypeFixedString>(size);
+    type = make_intrusive<DataTypeFixedString>(size);
     return true;
 }
 
@@ -1492,7 +1492,7 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     primitive.decoded_type = decoded_type;
     primitive.output_type = primitive.decoded_type;
     if (primitive.output_nullable)
-        primitive.output_type = std::make_shared<DataTypeNullable>(primitive.output_type);
+        primitive.output_type = make_intrusive<DataTypeNullable>(primitive.output_type);
     for (const auto & level : leaf.levels)
         if (level.is_array)
             primitive.max_array_def = level.def;
@@ -1592,7 +1592,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     {
         if (!tuple->levels[i].is_array)
             continue;
-        DataTypePtr array_type = std::make_shared<DataTypeArray>(output_columns[output_idx].output_type);
+        DataTypePtr array_type = make_intrusive<DataTypeArray>(output_columns[output_idx].output_type);
         OutputColumnInfo & array = output_columns.emplace_back();
         array.name = column.name;
         array.primitive_start = *levels_only_primitive;
@@ -1900,7 +1900,7 @@ void SchemaConverter::processPrimitiveColumn(
 
     auto set_plain_int64_decoder = [&](bool allow_datetime_and_ipv4)
     {
-        out_inferred_type = std::make_shared<DataTypeInt64>();
+        out_inferred_type = make_intrusive<DataTypeInt64>();
         auto converter = std::make_shared<IntConverter>();
         converter->input_size = 8;
         out_decoder.allow_stats = dispatch_int_stats_converter(allow_datetime_and_ipv4, *converter);
@@ -1932,7 +1932,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         if (found && size == fixed_string_type->getN())
         {
-            out_inferred_type = std::make_shared<DataTypeFixedString>(size);
+            out_inferred_type = make_intrusive<DataTypeFixedString>(size);
             auto converter = std::make_shared<FixedStringConverter>();
             converter->input_size = size;
             out_decoder.allow_stats = type == parq::Type::FIXED_LEN_BYTE_ARRAY && !element.__isset.converted_type && !element.__isset.logicalType;
@@ -2089,21 +2089,21 @@ void SchemaConverter::processPrimitiveColumn(
         bits = std::min(bits, physical_bits);
 
         if (!is_signed && bits == 8)
-            out_inferred_type = std::make_shared<DataTypeUInt8>();
+            out_inferred_type = make_intrusive<DataTypeUInt8>();
         else if (!is_signed && bits == 16)
-            out_inferred_type = std::make_shared<DataTypeUInt16>();
+            out_inferred_type = make_intrusive<DataTypeUInt16>();
         else if (!is_signed && bits == 32)
-            out_inferred_type = std::make_shared<DataTypeUInt32>();
+            out_inferred_type = make_intrusive<DataTypeUInt32>();
         else if (!is_signed && bits == 64)
-            out_inferred_type = std::make_shared<DataTypeUInt64>();
+            out_inferred_type = make_intrusive<DataTypeUInt64>();
         else if (is_signed && bits == 8)
-            out_inferred_type = std::make_shared<DataTypeInt8>();
+            out_inferred_type = make_intrusive<DataTypeInt8>();
         else if (is_signed && bits == 16)
-            out_inferred_type = std::make_shared<DataTypeInt16>();
+            out_inferred_type = make_intrusive<DataTypeInt16>();
         else if (is_signed && bits == 32)
-            out_inferred_type = std::make_shared<DataTypeInt32>();
+            out_inferred_type = make_intrusive<DataTypeInt32>();
         else if (is_signed && bits == 64)
-            out_inferred_type = std::make_shared<DataTypeInt64>();
+            out_inferred_type = make_intrusive<DataTypeInt64>();
         else
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected integer logical type: {}", thriftToString(element));
 
@@ -2116,8 +2116,8 @@ void SchemaConverter::processPrimitiveColumn(
         if (physical_bits == 64)
         {
             out_decoded_type = is_signed
-                ? std::static_pointer_cast<IDataType>(std::make_shared<DataTypeInt64>())
-                : std::static_pointer_cast<IDataType>(std::make_shared<DataTypeUInt64>());
+                ? boost::static_pointer_cast<IDataType>(make_intrusive<DataTypeInt64>())
+                : boost::static_pointer_cast<IDataType>(make_intrusive<DataTypeUInt64>());
         }
         else if (bits == 8)
             converter->output_size = 1;
@@ -2165,7 +2165,7 @@ void SchemaConverter::processPrimitiveColumn(
         {
             /// Time64 is timezone-unaware; `isAdjustedToUTC` is intentionally ignored here
             /// because Time64 has no place to store that distinction.
-            out_inferred_type = std::make_shared<DataTypeTime64>(scale);
+            out_inferred_type = make_intrusive<DataTypeTime64>(scale);
         }
         else
         {
@@ -2174,7 +2174,7 @@ void SchemaConverter::processPrimitiveColumn(
             if (!options.format.parquet.local_time_as_utc
                 && logical.__isset.TIMESTAMP && !logical.TIMESTAMP.isAdjustedToUTC)
                 timezone = "";
-            out_inferred_type = std::make_shared<DataTypeDateTime64>(scale, timezone);
+            out_inferred_type = make_intrusive<DataTypeDateTime64>(scale, timezone);
         }
         auto converter = std::make_shared<IntConverter>();
         /// `TIMESTAMP` is always INT64. INT32 is only used for `TIME_MILLIS`
@@ -2221,9 +2221,9 @@ void SchemaConverter::processPrimitiveColumn(
         /// Skip date range check if plain integer type is requested.
         bool output_plain_int = type_hint && WhichDataType(type_hint->getTypeId()).isNativeInteger();
         if (output_plain_int)
-            out_inferred_type = std::make_shared<DataTypeInt32>();
+            out_inferred_type = make_intrusive<DataTypeInt32>();
         else
-            out_inferred_type = std::make_shared<DataTypeDate32>();
+            out_inferred_type = make_intrusive<DataTypeDate32>();
         auto converter = std::make_shared<IntConverter>();
         converter->input_size = 4;
 
@@ -2452,7 +2452,7 @@ void SchemaConverter::processPrimitiveColumn(
         if (type != parq::Type::FIXED_LEN_BYTE_ARRAY || element.type_length != 16)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected physical type for UUID column: {}", thriftToString(element));
 
-        out_inferred_type = std::make_shared<DataTypeUUID>();
+        out_inferred_type = make_intrusive<DataTypeUUID>();
         out_decoder.fixed_size_converter = std::make_shared<UUIDConverter>();
         /// (Parquet's sort order for `uuid` is unsigned big-endian byte comparison, while ClickHouse
         ///  sorts `UUID` by its second half, so the min/max pair is not an interval in the column's
@@ -2467,7 +2467,7 @@ void SchemaConverter::processPrimitiveColumn(
         if (type != parq::Type::FIXED_LEN_BYTE_ARRAY || element.type_length != 2)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected physical type for FLOAT16 column: {}", thriftToString(element));
 
-        out_inferred_type = std::make_shared<DataTypeFloat32>();
+        out_inferred_type = make_intrusive<DataTypeFloat32>();
         out_decoder.fixed_size_converter = std::make_shared<Float16Converter>();
         /// (Comment in 03263_parquet_write_bloom_filter in parquet.thrift doesn't mention sort order
         ///  for FLOAT16, so presumably it's undefined. Leaving allow_stats == false.)
@@ -2498,7 +2498,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         case parq::Type::INT32:
         {
-            out_inferred_type = std::make_shared<DataTypeInt32>();
+            out_inferred_type = make_intrusive<DataTypeInt32>();
             auto converter = std::make_shared<IntConverter>();
             converter->input_size = 4;
             out_decoder.allow_stats = dispatch_int_stats_converter(/*allow_datetime_and_ipv4=*/ true, *converter);
@@ -2513,7 +2513,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         case parq::Type::INT96:
         {
-            out_inferred_type = std::make_shared<DataTypeDateTime64>(9, "UTC");
+            out_inferred_type = make_intrusive<DataTypeDateTime64>(9, "UTC");
             auto converter = std::make_shared<Int96Converter>();
             converter->overflow_behavior = options.format.date_time_overflow_behavior;
             /// Decode at the requested precision; the rounding must match the cast to the requested type that follows.
@@ -2521,13 +2521,13 @@ void SchemaConverter::processPrimitiveColumn(
             if (dt64_hint && dt64_hint->getScale() < 9)
             {
                 converter->scale = dt64_hint->getScale();
-                out_decoded_type = std::make_shared<DataTypeDateTime64>(converter->scale, "UTC");
+                out_decoded_type = make_intrusive<DataTypeDateTime64>(converter->scale, "UTC");
             }
             else if (type_hint && WhichDataType(type_hint->getTypeId()).isDate32())
             {
                 converter->scale = 0;
                 converter->round_down = true;
-                out_decoded_type = std::make_shared<DataTypeDateTime64>(0, "UTC");
+                out_decoded_type = make_intrusive<DataTypeDateTime64>(0, "UTC");
             }
             out_decoder.fixed_size_converter = std::move(converter);
             /// (Leaving allow_stats == false because INT96 sort order is undefined.)
@@ -2535,7 +2535,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         case parq::Type::FLOAT:
         {
-            out_inferred_type = std::make_shared<DataTypeFloat32>();
+            out_inferred_type = make_intrusive<DataTypeFloat32>();
             auto converter = std::make_shared<FloatConverter<float>>();
             allow_float_stats(converter->input_size);
             out_decoder.fixed_size_converter = std::move(converter);
@@ -2543,7 +2543,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         case parq::Type::DOUBLE:
         {
-            out_inferred_type = std::make_shared<DataTypeFloat64>();
+            out_inferred_type = make_intrusive<DataTypeFloat64>();
             auto converter = std::make_shared<FloatConverter<double>>();
             allow_float_stats(converter->input_size);
             out_decoder.fixed_size_converter = std::move(converter);
@@ -2551,7 +2551,7 @@ void SchemaConverter::processPrimitiveColumn(
         }
         case parq::Type::BYTE_ARRAY:
         {
-            out_inferred_type = std::make_shared<DataTypeString>();
+            out_inferred_type = make_intrusive<DataTypeString>();
             auto converter = std::make_shared<TrivialStringConverter>();
             /// The sort order of the geospatial logical types is undefined, their min/max must be ignored.
             out_decoder.allow_stats = is_output_type_string() && !is_geospatial_logical_type;
@@ -2562,7 +2562,7 @@ void SchemaConverter::processPrimitiveColumn(
                 /// Just output ColumnString and leave json parsing to castColumn.
                 /// Alternatively, we could add a custom StringConverter to avoid copying the strings.
                 out_decoded_type = std::move(out_inferred_type);
-                out_inferred_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+                out_inferred_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
             }
             /// The json block above reassigns the inferred type, so this must be read after it.
             out_decoder.allow_hash_filters = is_output_type_string();
@@ -2598,7 +2598,7 @@ void SchemaConverter::processPrimitiveColumn(
             /// file metadata explicitly flags this column as a UUID.
             if (logical.__isset.UUID && element.type_length == 16)
             {
-                out_inferred_type = std::make_shared<DataTypeUUID>();
+                out_inferred_type = make_intrusive<DataTypeUUID>();
                 out_decoder.fixed_size_converter = std::make_shared<UUIDConverter>();
                 /// (Leaving allow_stats == false: see the `UUID` logical type branch above.)
                 return;
@@ -2606,7 +2606,7 @@ void SchemaConverter::processPrimitiveColumn(
 
             /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
             if (!out_inferred_type)
-                out_inferred_type = std::make_shared<DataTypeFixedString>(size_t(element.type_length));
+                out_inferred_type = make_intrusive<DataTypeFixedString>(size_t(element.type_length));
 
             auto converter = std::make_shared<FixedStringConverter>();
             converter->input_size = size_t(element.type_length);

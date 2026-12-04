@@ -229,11 +229,11 @@ void ReplicatedDatabaseQueryStatusSource::fillHostStatus(const String & host_id,
 Block ReplicatedDatabaseQueryStatusSource::getSampleBlock()
 {
     return Block{
-        {std::make_shared<DataTypeString>(), "shard"},
-        {std::make_shared<DataTypeString>(), "replica"},
+        {make_intrusive<DataTypeString>(), "shard"},
+        {make_intrusive<DataTypeString>(), "replica"},
         {getStatusEnum(), "status"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_remaining"},
-        {std::make_shared<DataTypeUInt64>(), "num_hosts_active"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_remaining"},
+        {make_intrusive<DataTypeUInt64>(), "num_hosts_active"},
     };
 }
 }

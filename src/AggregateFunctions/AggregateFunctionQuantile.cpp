@@ -140,7 +140,7 @@ bool haveSameQuantileStateRepresentation(const IAggregateFunction & lhs, const I
 static DataTypePtr getNormalizedQuantileStateTypeWithParams(const char * name, const DataTypes & argument_types, const Array & params)
 {
     AggregateFunctionProperties properties;
-    return std::make_shared<DataTypeAggregateFunction>(
+    return make_intrusive<DataTypeAggregateFunction>(
         AggregateFunctionFactory::instance().get(
             GatherFunctionQuantileData::toFusedNameOrSelf(name), NullsAction::EMPTY, argument_types, params, properties),
         argument_types,

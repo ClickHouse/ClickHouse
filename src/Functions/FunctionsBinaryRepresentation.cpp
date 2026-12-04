@@ -259,7 +259,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override
@@ -270,7 +270,7 @@ public:
         WhichDataType which(column->getDataType());
         if (which.isAggregateFunction())
         {
-            const ColumnPtr to_string = castColumn(arguments[0], std::make_shared<DataTypeString>());
+            const ColumnPtr to_string = castColumn(arguments[0], make_intrusive<DataTypeString>());
             const auto * str_column = checkAndGetColumn<ColumnString>(to_string.get());
             tryExecuteString(str_column, res_column);
             return res_column;
@@ -647,7 +647,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

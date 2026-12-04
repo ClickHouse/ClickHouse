@@ -84,7 +84,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeArray>(aggregate_function->getResultType());
+        return make_intrusive<DataTypeArray>(aggregate_function->getResultType());
     }
 
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
@@ -400,7 +400,7 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
+        return make_intrusive<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override

@@ -149,7 +149,7 @@ namespace
 {
     DataTypePtr rowLineageColumnType()
     {
-        return makeNullable(std::make_shared<DataTypeInt64>());
+        return makeNullable(make_intrusive<DataTypeInt64>());
     }
 
     Names getMaterializedRowLineageColumns(
@@ -588,7 +588,7 @@ static void addRequestedSubcolumns(
         }
 
         const String subcolumn_name = name.substr(source->result_name.size() + 1);
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         const auto & subcolumn_name_node = dag.addColumn(string_type->createColumnConst(1, subcolumn_name), string_type, subcolumn_name);
         dag.getOutputs().push_back(&dag.addFunction(
             FunctionFactory::instance().get("getSubcolumn", context), {source, &subcolumn_name_node}, name));
@@ -704,7 +704,7 @@ static std::shared_ptr<const ActionsDAG> getFilterOverFileColumns(const ActionsD
             if (const auto * index_hint = FunctionIndexHint::tryGet(node.function_base); index_hint && reads_changed_column(index_hint->getActions()))
                 hints_over_changed_columns.emplace(
                     &node,
-                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), std::make_shared<DataTypeUInt8>(), node.result_name});
+                    ColumnWithTypeAndName{DataTypeUInt8().createColumnConst(1, 1u), make_intrusive<DataTypeUInt8>(), node.result_name});
     filter_copy.substitute(hints_over_changed_columns);
 
     auto file_to_current = ActionsDAG::cloneSubDAG(needed, /*remove_aliases=*/ false);

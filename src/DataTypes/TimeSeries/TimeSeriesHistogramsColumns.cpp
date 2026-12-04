@@ -129,7 +129,7 @@ constexpr std::string_view getPairCountCodec(TimeSeriesHistogramsColumn column)
 
 const DataTypePtr & getDefaultTimestampType()
 {
-    static const DataTypePtr type = std::make_shared<DataTypeDateTime64>(3);
+    static const DataTypePtr type = make_intrusive<DataTypeDateTime64>(3);
     return type;
 }
 
@@ -202,7 +202,7 @@ DataTypePtr makeHistogramsArrayType(const DataTypePtr & timestamp_type)
         element_types.push_back(getDataType(column));
         element_names.emplace_back(getName(column));
     }
-    return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names)));
+    return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(std::move(element_types), std::move(element_names)));
 }
 
 DataTypePtr tryGetTimestampType(const DataTypePtr & type)
@@ -214,8 +214,8 @@ DataTypePtr tryGetTimestampType(const DataTypePtr & type)
         return nullptr;
 
     const auto & timestamp_type = tuple_type->getElements()[getTimestampPosition()];
-    if (!makeHistogramsArrayType(timestamp_type)->equals(*std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()))))
+    if (!makeHistogramsArrayType(timestamp_type)->equals(*make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()))))
         return nullptr;
     return timestamp_type;
 }

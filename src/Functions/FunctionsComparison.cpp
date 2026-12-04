@@ -117,7 +117,7 @@ struct CompiledComparisonType
 template <typename T>
 DataTypePtr createNumberType()
 {
-    return std::make_shared<DataTypeNumber<T>>();
+    return make_intrusive<DataTypeNumber<T>>();
 }
 
 template <typename... Ts>

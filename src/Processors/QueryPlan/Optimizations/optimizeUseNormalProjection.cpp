@@ -458,7 +458,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (need_parent_part_offset)
         {
             ActionsDAG rename_dag;
-            const auto * node = &rename_dag.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
+            const auto * node = &rename_dag.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
             node = &rename_dag.addAlias(*node, "_part_offset");
             rename_dag.getOutputs() = {node};
 

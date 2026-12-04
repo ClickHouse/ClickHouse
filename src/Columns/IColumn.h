@@ -8,6 +8,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 
 #include "config.h"
 
@@ -36,7 +37,6 @@ class Block;
 class ReadBuffer;
 struct StoredBlock;
 class RowDataStore;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using IColumnPermutation = PaddedPODArray<size_t>;
 using IColumnFilter = PaddedPODArray<UInt8>;
 class WriteBufferFromOwnString;

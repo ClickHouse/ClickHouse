@@ -217,7 +217,7 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return !Impl::specialImplementationForNulls(); }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
 
     /// `and`/`or` accept 2+ NativeNumber arguments, optionally Nullable or a NULL literal
     /// (they have `specialImplementationForNulls`); `xor` accepts only non-Nullable
@@ -326,7 +326,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 

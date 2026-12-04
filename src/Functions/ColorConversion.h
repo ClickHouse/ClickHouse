@@ -143,8 +143,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        auto float64_type = std::make_shared<DataTypeFloat64>();
-        auto tuple_f64_ptr = std::make_shared<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
+        auto float64_type = make_intrusive<DataTypeFloat64>();
+        auto tuple_f64_ptr = make_intrusive<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
 
         auto tuple_f64_arg = castColumn(arguments[0], tuple_f64_ptr);
         auto rgb_cols = getTupleElements(*tuple_f64_arg);
@@ -211,8 +211,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        auto float64_type = std::make_shared<DataTypeFloat64>();
-        auto tuple_f64_type = std::make_shared<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
+        auto float64_type = make_intrusive<DataTypeFloat64>();
+        auto tuple_f64_type = make_intrusive<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
 
         auto tuple_f64_arg = castColumn(arguments[0], tuple_f64_type);
         auto color_cols = getTupleElements(*tuple_f64_arg);

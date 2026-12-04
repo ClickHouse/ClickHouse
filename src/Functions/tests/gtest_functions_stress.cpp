@@ -917,7 +917,7 @@ struct Operation
                 try
                 {
                     /// Wrap the column value in array.
-                    DataTypePtr array_type = std::make_shared<DataTypeArray>(arg.type);
+                    DataTypePtr array_type = make_intrusive<DataTypeArray>(arg.type);
                     array_type_name = array_type->getName();
                     ColumnPtr column = arg.column->convertToFullIfWrapped();
                     MutableColumnPtr mutable_column = IColumn::mutate(std::move(column));
@@ -1629,7 +1629,7 @@ struct FunctionsStressTestThread
 
                 /// mask = greater(abs(res), limit)
                 ColumnsWithTypeAndName args {comparand};
-                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), std::make_shared<DataTypeUInt64>(), "limit");
+                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), make_intrusive<DataTypeUInt64>(), "limit");
                 auto func = FunctionFactory::instance().get("greater", context)->build(args);
                 mask.type = func->getResultType();
                 mask.column = func->execute(args, mask.type, options.rows_per_batch, false);
@@ -1663,7 +1663,7 @@ struct FunctionsStressTestThread
                     {
                         if (lc->getDictionaryType()->equals(*new_type))
                         {
-                            new_type = std::make_shared<DataTypeLowCardinality>(new_type);
+                            new_type = make_intrusive<DataTypeLowCardinality>(new_type);
                             auto lc_col = new_type->createColumn();
                             assert_cast<ColumnLowCardinality &>(*lc_col).insertRangeFromFullColumn(*new_column, 0, new_column->size());
                             new_column = std::move(lc_col);

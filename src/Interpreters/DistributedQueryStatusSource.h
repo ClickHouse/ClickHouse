@@ -52,7 +52,7 @@ protected:
 
     ZooKeeperRetriesInfo getRetriesInfo() const;
     static std::pair<String, UInt16> parseHostAndPort(const String & host_id);
-    static std::shared_ptr<DataTypeEnum8> getStatusEnum();
+    static boost::intrusive_ptr<DataTypeEnum8> getStatusEnum();
 
     enum class QueryStatus
     {

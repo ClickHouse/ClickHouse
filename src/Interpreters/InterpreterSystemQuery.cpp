@@ -751,9 +751,9 @@ BlockIO InterpreterSystemQuery::execute()
             getContext()->checkAccess(AccessType::SYSTEM_SYNC_FILESYSTEM_CACHE);
 
             ColumnsDescription columns{NamesAndTypesList{
-                {"cache_name", std::make_shared<DataTypeString>()},
-                {"path", std::make_shared<DataTypeString>()},
-                {"size", std::make_shared<DataTypeUInt64>()},
+                {"cache_name", make_intrusive<DataTypeString>()},
+                {"path", make_intrusive<DataTypeString>()},
+                {"size", make_intrusive<DataTypeUInt64>()},
             }};
             Block sample_block;
             for (const auto & column : columns)
@@ -1473,7 +1473,7 @@ BlockIO InterpreterSystemQuery::execute()
             Columns columns;
             columns.emplace_back(std::move(col));
             Chunk chunk(std::move(columns), 1);
-            SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "filename")});
+            SharedHeader header = std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "filename")});
             auto filename_source = std::make_shared<SourceFromSingleChunk>(std::move(header), std::move(chunk));
             result.pipeline = QueryPipeline(filename_source);
             break;

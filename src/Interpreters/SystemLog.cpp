@@ -1616,8 +1616,8 @@ ASTPtr SystemLog<LogElement>::getCreateUnionTableQuery()
         ordinary_columns.modify("metrics", [](ColumnDescription & column)
         {
             const auto & map_type = typeid_cast<const DataTypeMap &>(*column.type);
-            column.type = std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), map_type.getValueType());
+            column.type = make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), map_type.getValueType());
         });
 
         /// The per-metric columns of the `bucketed` schema are `ALIAS metrics['...']`, while the rotated

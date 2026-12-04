@@ -64,7 +64,7 @@ namespace
         for (UInt64 k : keys)
             col->insertValue(k);
         Block b;
-        b.insert({std::move(col), std::make_shared<DataTypeUInt64>(), "key"});
+        b.insert({std::move(col), DB::make_intrusive<DataTypeUInt64>(), "key"});
         return b;
     }
 
@@ -487,7 +487,7 @@ TEST_F(UniqueKeyProbeTest, DecodedRowOutOfPartBoundsThrows)
 
     StorageInMemoryMetadata metadata;
     ColumnsDescription columns;
-    columns.add(ColumnDescription("key", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("key", DB::make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
     auto order_by_ast = makeASTFunction("tuple");
     metadata.sorting_key = KeyDescription::getKeyFromAST(order_by_ast, metadata.columns, {}, context);

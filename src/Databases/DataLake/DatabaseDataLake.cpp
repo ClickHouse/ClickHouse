@@ -219,15 +219,15 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
     if (const auto * datetime = typeid_cast<const DataTypeDateTime64 *>(type.get()))
     {
         if (datetime->hasExplicitTimeZone() && datetime->getTimeZone().getTimeZone() == "UTC")
-            return std::make_shared<DataTypeDateTime64>(datetime->getScale(), timezone);
+            return make_intrusive<DataTypeDateTime64>(datetime->getScale(), timezone);
         return type;
     }
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         return makeNullable(setTimezoneForTimestamptz(nullable->getNestedType(), timezone));
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return std::make_shared<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
+        return make_intrusive<DataTypeArray>(setTimezoneForTimestamptz(array->getNestedType(), timezone));
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-        return std::make_shared<DataTypeMap>(
+        return make_intrusive<DataTypeMap>(
             setTimezoneForTimestamptz(map->getKeyType(), timezone), setTimezoneForTimestamptz(map->getValueType(), timezone));
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
@@ -235,8 +235,8 @@ DataTypePtr setTimezoneForTimestamptz(const DataTypePtr & type, const String & t
         for (const auto & element : tuple->getElements())
             elements.push_back(setTimezoneForTimestamptz(element, timezone));
         if (tuple->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
     return type;
 }

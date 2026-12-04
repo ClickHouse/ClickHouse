@@ -1573,7 +1573,7 @@ Pipe HashedDictionary<dictionary_key_type, sparse>::read(const Names & column_na
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
         auto keys_column = getColumnFromPODArray(std::move(keys));
-        key_columns = {ColumnWithTypeAndName(std::move(keys_column), std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
+        key_columns = {ColumnWithTypeAndName(std::move(keys_column), make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
     }
 
     std::shared_ptr<const IDictionary> dictionary = shared_from_this();

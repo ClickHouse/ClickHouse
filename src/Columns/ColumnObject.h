@@ -275,7 +275,7 @@ public:
     size_t getMaxDynamicPaths() const { return max_dynamic_paths; }
     size_t getMaxDynamicPathsUpperBound() const { return max_dynamic_paths_upper_bound; }
     size_t getGlobalMaxDynamicPaths() const { return global_max_dynamic_paths; }
-    DataTypePtr getDynamicType() const { return std::make_shared<DataTypeDynamic>(max_dynamic_types); }
+    DataTypePtr getDynamicType() const { return make_intrusive<DataTypeDynamic>(max_dynamic_types); }
 
     /// Try to add new dynamic path. Returns pointer to the new dynamic
     /// path column or nullptr if limit on dynamic paths is reached.

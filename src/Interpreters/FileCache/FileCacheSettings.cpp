@@ -112,7 +112,7 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "cache_name", std::make_shared<DataTypeString>(), "Cache name"));
+            "cache_name", make_intrusive<DataTypeString>(), "Cache name"));
 
     for (const auto & setting : impl.all())
     {
@@ -122,15 +122,15 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
         {
             const auto type_name = setting.getTypeName();
             if (type_name == "UInt64" || type_name == "NonZeroUInt64")
-                return std::make_shared<DataTypeUInt64>();
+                return make_intrusive<DataTypeUInt64>();
             else if (type_name == "String")
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             else if (type_name == "Bool")
-                return std::make_shared<DataTypeUInt8>();
+                return make_intrusive<DataTypeUInt8>();
             else if (type_name == "Double")
-                return std::make_shared<DataTypeFloat64>();
+                return make_intrusive<DataTypeFloat64>();
             else if (type_name == "FileCachePolicy")
-                return std::make_shared<DataTypeString>();
+                return make_intrusive<DataTypeString>();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected type: {}", type_name);
         }();
@@ -140,12 +140,12 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
 
     result.add(
         ColumnDescription(
-            "is_initialized", std::make_shared<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
+            "is_initialized", make_intrusive<DataTypeUInt8>(), "Indicates whether cache was successfully initialized"));
 
     result.add(
         ColumnDescription(
             "current_size",
-            std::make_shared<DataTypeUInt64>(),
+            make_intrusive<DataTypeUInt64>(),
             "Current cache size: the space currently charged to or held by the cache priority queue. "
             "It consists of the reserved sizes of the cache file segments plus the space temporarily held "
             "while a reservation or an eviction is in progress, so it can momentarily exceed the sum over "
@@ -154,7 +154,7 @@ ColumnsDescription FileCacheSettings::getColumnsDescription()
             "block-aligned units instead, so the value approximates the space the cache occupies on disk"));
     result.add(
         ColumnDescription(
-            "current_elements_num", std::make_shared<DataTypeUInt64>(), "Current cache elements (file segments) number"));
+            "current_elements_num", make_intrusive<DataTypeUInt64>(), "Current cache elements (file segments) number"));
 
     return result;
 }
