@@ -1123,6 +1123,21 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       is that test's move, whose part it removes on purpose: the stress phase can stop the file before its
 #       `KILL PART_MOVE_TO_SHARD`, and the upgraded server retries the move every 3 seconds. Requires the orchestrator, the
 #       fixture's destination shard and the code together, so a failed move of any other table still fails this job.
+# `Cannot quickly remove directory ... delete_tmp_... by removing files; fallback to recursive removal` + `CANNOT_RMDIR`
+#       (`Directory not empty`) for a table of the `skip_index_stale_type` tests, and the `MetadataOperationsHolder::commit`
+#       line logged for the same directory just before it: these tests fully expire a column by its TTL in a mutation, and
+#       the previous release leaves the files of that column in the new part on an object storage disk without listing
+#       them in `checksums.txt` (https://github.com/ClickHouse/ClickHouse/issues/134206). The upgraded server loads such
+#       a part as outdated and removes it: removing the listed files leaves the directory non-empty, and the part is then
+#       removed recursively. It is fixed in https://github.com/ClickHouse/ClickHouse/pull/134298, so the parts written by
+#       the upgraded server do not have it; remove both entries when the previous release has the fix. The first entry
+#       requires the tables of these tests (including the `t_absent_` ones of `04869` and `05031`), so the same error for
+#       any other table still fails this job. It accepts both variants of the reason: `strerror: Directory not empty` on
+#       an encrypted disk, where the error comes from the metadata transaction, and `the directory is not empty` on a
+#       plain object storage disk, which checks it before starting the transaction. The second one cannot name a table,
+#       because `MetadataOperationsHolder::commit` logs only the path, so it requires the removal of a `delete_tmp_`
+#       directory of a part on the `s3` disks with `Directory not empty`; such a line is always followed by the
+#       table-scoped one.
 # `ReplicatedMergeTreeAttachThread` + `TOO_MANY_UNEXPECTED_DATA_PARTS` on `t_replace_cover_rep` is the fixture of
 #       `05259_replace_partition_covers_outdated_parts_replicated`: it stops cleanup and drops a part, leaving two parts
 #       on disk that are no longer in ZooKeeper until its `REPLACE PARTITION` writes a part that covers them. An injected
@@ -1228,6 +1243,8 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/05565_part_move_to_shard_source_part_removed_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]* ([0-9a-f-]*): Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
+    | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 

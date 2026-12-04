@@ -87,11 +87,15 @@ void registerStorageBigQuery(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
+#if USE_PULSAR
+void registerStoragePulsar(StorageFactory & factory);
+#endif
+
 #if USE_RABBITMQ
 void registerStorageRabbitMQ(StorageFactory & factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
 void registerStorageNATS(StorageFactory & factory);
 #endif
 
@@ -197,6 +201,10 @@ void registerStorages()
     registerStorageKafka(factory);
 #endif
 
+#if USE_PULSAR
+    registerStoragePulsar(factory);
+#endif
+
 #if USE_FILELOG
     registerStorageFileLog(factory);
 #endif
@@ -205,7 +213,7 @@ void registerStorages()
     registerStorageRabbitMQ(factory);
 #endif
 
-#if USE_NATSIO
+#if USE_NATS
     registerStorageNATS(factory);
 #endif
 
