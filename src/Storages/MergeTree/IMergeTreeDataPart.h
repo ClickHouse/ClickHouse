@@ -3,6 +3,7 @@
 #include <array>
 #include <string_view>
 
+#include <Common/CacheBase.h>
 #include <Common/UniqueLock.h>
 
 #include <atomic>
@@ -39,7 +40,6 @@
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
 #include <base/types.h>
-#include <Poco/LRUCache.h>
 
 
 namespace zkutil
@@ -893,7 +893,8 @@ private:
     /// Sometimes we need to calculate the size of all files required to read a specific subcolumn.
     /// We do it on the first request and save it in the subcolumns_sizes_cache.
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
-    mutable Poco::LRUCache<String, ColumnSize> subcolumns_sizes_cache = Poco::LRUCache<String, ColumnSize>(1024);
+    mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
+        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
