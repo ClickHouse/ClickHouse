@@ -1193,7 +1193,6 @@ def download_binaries(
         binary.with_suffix(".identity").write_text(identity + "\n")
 
     right_identity = f"{pr_sha} {build_type}"
-    left_identity = f"{ref_sha} {build_type}"
 
     # Right binary (patched / PR)
     right_url = f"{BUILDS_BUCKET_PR}/PRs/{pr_number}/{pr_sha}/{PR_WORKFLOW_SEGMENT}/{build_type}/clickhouse"
@@ -1217,13 +1216,21 @@ def download_binaries(
         right_bin.chmod(0o755)
         record_identity(right_bin, right_identity)
 
-    # Left binary (reference / baseline) — always built off master
-    left_url = f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{build_type}/clickhouse"
+    # Left binary (reference / baseline) — always built off master. Like
+    # `find_prev_build` in ci/jobs/performance_tests.py, prefer the performance
+    # reference build, made with the PR build flags, over the official build.
+    for left_build_type in (f"{build_type}_performance_reference", build_type):
+        left_url = f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{left_build_type}/clickhouse"
+        if http_head_ok(left_url):
+            break
+    else:
+        die(f"reference binary not found for {ref_sha} (neither {build_type}_performance_reference nor {build_type})")
+    if left_build_type == build_type:
+        log("WARNING: no performance reference build, the reference is the official build")
+    left_identity = f"{ref_sha} {left_build_type}"
     if cached_identity(left_bin) == left_identity:
         log(f"reusing cached reference binary for {ref_sha[:12]}")
     else:
-        if not http_head_ok(left_url):
-            die(f"reference binary not found at {left_url}")
         download(left_url, left_bin)
         left_bin.chmod(0o755)
         record_identity(left_bin, left_identity)
