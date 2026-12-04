@@ -619,6 +619,23 @@ FROM (EXPLAIN PLAN actions=1
 SETTINGS apply_mutations_on_fly = 0;
 DROP TABLE prop_asof_mut;
 
+-- A pending mutation that cannot be applied on the fly fails only the reads of the parts it changes
+DROP TABLE IF EXISTS prop_asof_pml;
+DROP TABLE IF EXISTS prop_asof_pmr;
+CREATE TABLE prop_asof_pml (k UInt64, ts UInt64) ENGINE = MergeTree ORDER BY (k, ts);
+CREATE TABLE prop_asof_pmr (k UInt64, ts UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 10) ORDER BY k;
+INSERT INTO prop_asof_pml VALUES (17, 100);
+INSERT INTO prop_asof_pmr SELECT number, number FROM numbers(20);
+SYSTEM STOP MERGES prop_asof_pmr;
+ALTER TABLE prop_asof_pmr UPDATE ts = rand() IN PARTITION 0 WHERE 1 SETTINGS mutations_sync = 0;
+SELECT 'asof mutation not applicable on fly',
+       (SELECT count() FROM prop_asof_pml AS t ASOF JOIN (SELECT * FROM prop_asof_pmr WHERE k >= 10) AS q
+        ON t.k = q.k AND t.ts >= q.ts WHERE t.k = 17 SETTINGS join_algorithm = 'hash', apply_mutations_on_fly = 1),
+       (SELECT count() FROM prop_asof_pml AS t ALL INNER JOIN (SELECT * FROM prop_asof_pmr WHERE k >= 10) AS q
+        ON t.k = q.k WHERE t.k = 17 SETTINGS apply_mutations_on_fly = 1);
+DROP TABLE prop_asof_pml;
+DROP TABLE prop_asof_pmr;
+
 -- And for a filter the read evaluates itself
 WITH
     (SELECT count()

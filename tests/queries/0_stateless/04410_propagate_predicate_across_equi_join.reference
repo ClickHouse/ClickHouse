@@ -53,6 +53,7 @@ asof stateful default	1
 asof non-deterministic default	1	2
 asof mutation on fly	1
 asof mutation not on fly	2
+asof mutation not applicable on fly	1	1
 asof stateful prewhere	1
 asof stateful row policy	1
 asof float key	1
