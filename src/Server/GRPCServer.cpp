@@ -1899,6 +1899,8 @@ namespace
         /// is in flight. If that read brings input data, a later query info with the `cancel` field would
         /// stay unread until the query starts. To notice such cancellation, keep reading the stream ahead,
         /// but buffer a limited amount of data, because a queued query must not hold unbounded memory.
+        /// The limit covers what is buffered here, on top of the single message the in-flight read holds
+        /// anyway, as it does without reading ahead.
         static constexpr size_t max_read_ahead_bytes = 1024 * 1024;
 
         if (!isInputStreaming(call_type) || !initial_query_info_read || want_to_cancel || failed_to_read_query_info)
@@ -1907,10 +1909,14 @@ namespace
             return;
         if (!next_query_info_while_reading.next_query_info())
             return; /// The client is not going to send more.
-        if (read_ahead_bytes >= max_read_ahead_bytes)
+
+        /// Check the cost of the message that has been read before buffering it: a single large message
+        /// must not be moved to the buffer, because the next read would then hold another one on top of it.
+        /// Leave it in `next_query_info_while_reading` instead, and stop reading ahead until it is consumed.
+        size_t cost = readAheadCost(next_query_info_while_reading);
+        if (read_ahead_bytes + cost > max_read_ahead_bytes)
             return;
 
-        size_t cost = readAheadCost(next_query_info_while_reading);
         read_ahead_bytes += cost;
         read_ahead_query_infos.emplace_back(std::move(next_query_info_while_reading), cost);
         next_query_info_while_reading.Clear();
