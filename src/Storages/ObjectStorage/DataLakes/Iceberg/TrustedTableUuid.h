@@ -33,7 +33,7 @@ public:
     {
     }
 
-    std::optional<String> get() const
+    [[nodiscard]] std::optional<String> get() const
     {
         SharedLockGuard lock(mutex);
         return uuid;
@@ -49,7 +49,7 @@ public:
     /// different file at the very same path. Probing the cache with the moved UUID would then
     /// return the wrong table's metadata, so the file is only cache-keyed while it is still the
     /// one this cell has validated; otherwise the caller reads it from storage.
-    std::optional<String> getForValidatedFile(const String & metadata_file_path) const
+    [[nodiscard]] std::optional<String> getForValidatedFile(const String & metadata_file_path) const
     {
         SharedLockGuard lock(mutex);
         if (!last_validated.has_value() || last_validated->path != metadata_file_path)
@@ -107,7 +107,7 @@ public:
     ///
     /// A table with no `table-uuid` at all is never content-cached under a UUID key, so there is
     /// nothing to revalidate.
-    bool needsRevalidation(
+    [[nodiscard]] bool needsRevalidation(
         Int32 metadata_version, const String & metadata_file_path, const std::optional<MetadataFileIdentity> & identity) const
     {
         SharedLockGuard lock(mutex);

@@ -134,6 +134,7 @@ extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int TABLE_ALREADY_EXISTS;
 extern const int SUPPORT_IS_DISABLED;
 extern const int LIMIT_EXCEEDED;
+extern const int TABLE_UUID_MISMATCH;
 }
 
 namespace FailPoints
@@ -362,9 +363,9 @@ void IcebergMetadata::update(const ContextPtr & local_context)
 
     auto & trusted_table_uuid = *persistent_components.trusted_table_uuid;
 
-    const auto latest_metadata
+    auto latest_metadata
         = fetchLatestMetadata(local_context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
-    const auto & [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity]
+    const auto [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity]
         = latest_metadata;
 
     /// Publish the file this update has validated, so that the state of the query that called
@@ -393,12 +394,22 @@ void IcebergMetadata::update(const ContextPtr & local_context)
     /// Read the selected metadata file bypassing the UUID-keyed content cache: the whole point of
     /// this read is that the currently trusted UUID may belong to a previous table at this root,
     /// so probing the cache with it is exactly what would return the stale content.
-    auto metadata_object = getMetadataJSONObject(
-        metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, compression_method, std::nullopt);
+    auto read_table_uuid_uncached = [&](const Iceberg::MetadataFileWithInfo & metadata_file) -> std::optional<String>
+    {
+        auto metadata_object = getMetadataJSONObject(
+            metadata_file.path,
+            object_storage,
+            persistent_components.metadata_cache,
+            local_context,
+            log,
+            metadata_file.compression_method,
+            std::nullopt);
+        if (!metadata_object->has(f_table_uuid))
+            return std::nullopt;
+        return normalizeUuid(metadata_object->getValue<String>(f_table_uuid));
+    };
 
-    std::optional<String> actual_table_uuid;
-    if (metadata_object->has(f_table_uuid))
-        actual_table_uuid = normalizeUuid(metadata_object->getValue<String>(f_table_uuid));
+    const auto actual_table_uuid = read_table_uuid_uncached(latest_metadata);
 
     auto previous_table_uuid = trusted_table_uuid.get();
     if (trusted_table_uuid.commitValidated(actual_table_uuid, metadata_version, metadata_file_path, metadata_file_identity))
@@ -418,6 +429,29 @@ void IcebergMetadata::update(const ContextPtr & local_context)
             persistent_components.metadata_cache->remove(persistent_components.table_path);
             if (previous_table_uuid.has_value())
                 persistent_components.metadata_cache->remove(*previous_table_uuid);
+        }
+
+        /// The file validated above was selected while the previous UUID was still trusted, and
+        /// the selection itself can read metadata files through the content cache - with
+        /// `iceberg_recent_metadata_file_by_last_updated_ms_field` it ranks candidates by their
+        /// `last-updated-ms`. A file of the previous table cached at the same path then lends the
+        /// new table's file a stale timestamp, and an older file of the new table can win. Select
+        /// again now that the cache is keyed by the new UUID, and validate that selection too.
+        auto reselected_metadata
+            = fetchLatestMetadata(local_context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
+        if (reselected_metadata.path != metadata_file_path || reselected_metadata.identity != metadata_file_identity)
+        {
+            const auto reselected_table_uuid = read_table_uuid_uncached(reselected_metadata);
+            if (trusted_table_uuid.commitValidated(
+                    reselected_table_uuid, reselected_metadata.version, reselected_metadata.path, reselected_metadata.identity))
+                throw Exception(
+                    ErrorCodes::TABLE_UUID_MISMATCH,
+                    "Iceberg table at path {} was replaced again while its metadata was being refreshed: "
+                    "table UUID changed from {} to {}. Retry the query",
+                    persistent_components.table_path,
+                    actual_table_uuid.value_or("no_uuid"),
+                    reselected_table_uuid.value_or("no_uuid"));
+            latest_metadata = std::move(reselected_metadata);
         }
     }
     publish_validated_metadata();

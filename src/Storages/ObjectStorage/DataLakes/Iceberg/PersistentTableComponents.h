@@ -34,7 +34,7 @@ struct PersistentTableComponents
 
     /// The `table-uuid` currently trusted as a metadata content cache key. Always read it
     /// through this accessor - the value can be refreshed by `IcebergMetadata::update`.
-    std::optional<String> getTableUuid() const { return trusted_table_uuid->get(); }
+    [[nodiscard]] std::optional<String> getTableUuid() const { return trusted_table_uuid->get(); }
 
     /// Invalidate cached metadata for this table under both keys we may have used to cache it
     /// (`table_path` and `table_uuid`).
