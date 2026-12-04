@@ -15,11 +15,6 @@ from ci.jobs.scripts.workflow_hooks.new_tests_check import (
 )
 from ci.jobs.scripts.perf.test_discovery import changed_iceberg_tests, iceberg_code_changed
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
-from ci.jobs.scripts.workflow_hooks.review_threads import (
-    KV_OVERRIDE,
-    KV_UNRESOLVED_COUNT,
-    should_limit_pipeline,
-)
 from ci.jobs.scripts.workflow_hooks.store_data import PRODUCT_CODE_PATHS
 from ci.praktika.info import Info
 from ci.praktika.utils import Shell
@@ -90,33 +85,6 @@ BUILDS_FOR_TESTS = [
     + JobConfigs.coverage_build_jobs
     + JobConfigs.release_build_jobs
 ]
-
-# The jobs that run while the PR has unresolved review threads, besides the
-# preliminary checks and `Code Review`. The code is expected to change again, so
-# the run is limited to the cheapest useful signal: the ASan builds (they catch
-# compilation errors on both architectures), the clang-tidy builds, and one
-# targeted suite of functional and of integration tests on the `amd_asan_ubsan`
-# build. Both test jobs are core blocking jobs, so they do not wait for any of
-# the skipped jobs.
-REVIEW_THREADS_BUILD_JOBS = [j.name for j in JobConfigs.tidy_build_arm_jobs] + [
-    j.name
-    for j in JobConfigs.build_jobs
-    if j.parameter in (BuildTypes.AMD_ASAN_UBSAN, BuildTypes.ARM_ASAN_UBSAN)
-]
-REVIEW_THREADS_TEST_JOBS = [
-    j.name
-    for j in JobConfigs.functional_tests_pr_jobs
-    + JobConfigs.integration_test_targeted_pr_jobs
-    if j.parameter.startswith(f"{BuildTypes.AMD_ASAN_UBSAN}, db disk")
-    and j.parameter.endswith(", targeted")
-]
-assert (
-    len(REVIEW_THREADS_BUILD_JOBS) == len(JobConfigs.tidy_build_arm_jobs) + 2
-), f"unexpected review-threads build jobs: {REVIEW_THREADS_BUILD_JOBS}"
-assert (
-    len(REVIEW_THREADS_TEST_JOBS) == 2
-), f"expected one functional and one integration job, got: {REVIEW_THREADS_TEST_JOBS}"
-REVIEW_THREADS_JOBS = REVIEW_THREADS_BUILD_JOBS + REVIEW_THREADS_TEST_JOBS
 
 INTEGRATION_TEST_FLAKY_CHECK_JOBS = [
     "Build (amd_asan_ubsan)",
@@ -831,10 +799,7 @@ def configure_amd_release_thinlto():
     from ci.praktika.cache import Cache
 
     info = Info()
-    force_all = (
-        Labels.CI_FORCE_ALL in info.pr_labels
-        or info.get_kv_data("unresolved_review_threads_force_all") is True
-    )
+    force_all = Labels.CI_FORCE_ALL in info.pr_labels
     if (
         info.pr_number <= 0
         or info.workflow_name != SMALL_PR_WORKFLOW
@@ -1072,42 +1037,6 @@ def should_skip_job(job_name):
     if not changed_files:
         print("WARNING: no changed files found for PR - do not filter jobs")
         return False, ""
-
-    # While the PR has unresolved review threads, run only `REVIEW_THREADS_JOBS`
-    # and the preliminary checks - the code is expected to change again, so the
-    # full test suite would be wasted (https://github.com/ClickHouse/ClickHouse/issues/114724).
-    # The `Code Review` job keeps running so the AI review re-checks the new
-    # code and resolves its own addressed threads, which re-triggers the full
-    # suite via rerun_on_review_threads.yml. The kv data is stored by the
-    # review_threads.py pre-hook; when it is missing (e.g. the GitHub API was
-    # unavailable), nothing is skipped.
-    unresolved_threads = _info_cache.get_kv_data(KV_UNRESOLVED_COUNT) or 0
-    limited_by_review_threads = should_limit_pipeline(
-        unresolved_threads, bool(_info_cache.get_kv_data(KV_OVERRIDE))
-    )
-    if (
-        limited_by_review_threads
-        and job_name not in REVIEW_THREADS_JOBS
-        and job_name not in PRELIMINARY_JOBS
-        and job_name != JobNames.CODE_REVIEW
-    ):
-        if "unresolved-review-threads" not in _pipeline_note_labels:
-            _pipeline_note_labels.add("unresolved-review-threads")
-            _info_cache.add_workflow_note(
-                f"The PR has {unresolved_threads} unresolved AI review thread(s): only "
-                "the preliminary checks, the ASan and clang-tidy builds, and one targeted "
-                "ASan suite of functional and of integration tests run, and merge is blocked. Resolve the "
-                "threads before this run finishes to re-run the full test suite automatically; "
-                "otherwise re-run CI manually, or add the "
-                f"`{Labels.IGNORE_UNRESOLVED_THREADS}` label to bypass the gate."
-            )
-        return True, f"Skipped, {unresolved_threads} unresolved review thread(s)"
-
-    # The gate may only shrink the pipeline, never widen it: an allowlisted job
-    # goes on to the same decisions as in a full run, so every label and filter
-    # below that skips it (`do not test`, `ci-build`, `ci-performance`, coverage,
-    # small PRs, ...) still does. A limited run is the intersection of the
-    # allowlist and the full run.
 
     if job_name == JobNames.BUILD_PROFILE_DIFF and only_docs(changed_files):
         return True, "Skipped, only documentation changed"

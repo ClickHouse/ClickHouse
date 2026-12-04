@@ -63,6 +63,15 @@ CODE_REVIEW_BLOCKING_JOBS = [
     JobNames.FAST_TEST,
 ]
 
+# The build jobs wait for the AI `Code Review` on top of the preliminary checks: while the PR
+# has unresolved blocking review threads the review job turns red, and GitHub Actions then skips
+# every job whose `needs` sees that failure. Gating the builds therefore drops the whole expensive
+# matrix (every test consumes a build artifact, so it transitively needs the build and the review),
+# so it does not run on code that is going to change again. A resolved review (or the
+# `ignore-unresolved-threads` label) turns the job green and releases the matrix; see
+# `ci/jobs/codex_review_job.py` and `.github/workflows/rerun_on_review_threads.yml`.
+BUILD_GATE_JOBS = STYLE_AND_FAST_TESTS + [JobNames.CODE_REVIEW]
+
 REGULAR_BUILD_NAMES = [job.name for job in JobConfigs.build_jobs]
 
 PLAIN_FUNCTIONAL_TEST_JOB = [
@@ -102,31 +111,31 @@ workflow = Workflow.Config(
         *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.build_jobs_with_examples
         ],
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.extra_validation_build_jobs
         ],
         *[
-            job.set_run_after(REGULAR_BUILD_NAMES)
+            job.set_run_after(REGULAR_BUILD_NAMES + [JobNames.CODE_REVIEW])
             for job in JobConfigs.release_build_jobs
         ],
         # The other cross-compiled builds run in the merge queue, see `MERGE_QUEUE_SPECIAL_BUILD_TYPES`.
         *[
-            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES + [JobNames.CODE_REVIEW])
             for job in JobConfigs.special_build_pr_jobs
         ],
         # Gated like the regular builds rather than like the special ones: it is the only job
         # that compiles the standalone parser at all, and it needs no build artifact, so there
         # is nothing to gain by deferring it behind the functional tests.
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.wasm_parser_build_jobs
         ],
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.build_llvm_coverage_job
         ],
         # TODO: stabilize new jobs and remove set_allow_failure
@@ -277,7 +286,12 @@ workflow = Workflow.Config(
         JobConfigs.keeper_stress_job.set_name("Keeper Stress Tests (PR)").set_timeout(
             3 * 3600
         ),
-        *JobConfigs.toolchain_build_jobs,
+        # Opt-in (filtered unless labeled `ci-toolchain`), but gated like the other builds so a
+        # giant PGO+BOLT build is not spent while the review is red.
+        *[
+            job.set_run_after([JobNames.CODE_REVIEW])
+            for job in JobConfigs.toolchain_build_jobs
+        ],
     ],
     artifacts=[
         *ArtifactConfigs.unittests_binaries,
@@ -314,7 +328,6 @@ workflow = Workflow.Config(
         can_be_tested,
         "python3 ./ci/jobs/scripts/workflow_hooks/ci_links.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
-        "python3 ./ci/jobs/scripts/workflow_hooks/review_threads.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py",
         configure_performance_shards,
         configure_amd_release_thinlto,
@@ -328,7 +341,6 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/feature_docs.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/new_tests_check.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/can_be_merged.py",
-        "python3 ./ci/jobs/scripts/workflow_hooks/can_be_merged.py --review-threads",
         "python3 ./ci/jobs/scripts/workflow_hooks/check_report_messages.py",
     ],
     job_aliases={
