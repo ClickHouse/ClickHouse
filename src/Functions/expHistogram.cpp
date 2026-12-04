@@ -69,8 +69,7 @@ using GetSketch = const DDSketchDenseLogarithmic & (*)(ConstAggregateDataPtr);
 template <typename Value, bool float_return>
 GetSketch getSketchFunctionFor(const IAggregateFunction & function)
 {
-    if (typeid_cast<const FuncQuantileDD<Value, float_return> *>(&function)
-        || typeid_cast<const FuncQuantilesDD<Value, float_return> *>(&function))
+    if (typeid_cast<const AggregateFunctionQuantileDD<Value, float_return> *>(&function))
         return &getSketchImpl<Value>;
     return nullptr;
 }
