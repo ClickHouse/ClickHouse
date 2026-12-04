@@ -759,13 +759,27 @@ private:
     }
 };
 
-UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all)
+UInt128 computeKey(const std::string & pattern, bool case_insensitive, bool dot_all, bool bitstream = false)
 {
     SipHash hash;
     hash.update(pattern.data(), pattern.size());
     hash.update(case_insensitive);
     hash.update(dot_all);
+    /// The two engines share the compiled expression cache.
+    if (bitstream)
+        hash.update(std::string_view("bitstream"));
     return hash.get128();
+}
+
+/// Whether `key` has been seen at least `min_count_to_compile` times, counting this one.
+bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
+{
+    std::lock_guard lock(regexp_seen_counter_mutex);
+    /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
+    /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
+    if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
+        regexp_seen_counter.clear();
+    return regexp_seen_counter[key]++ >= min_count_to_compile;
 }
 
 std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & program)
@@ -834,15 +848,8 @@ RegexpJITMatcher getRegexpJITMatcher(
 
     const UInt128 key = computeKey(pattern, case_insensitive, dot_all);
 
-    {
-        std::lock_guard lock(regexp_seen_counter_mutex);
-        /// Keep the map bounded: if it is full and this is a new key, drop everything and start over.
-        /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
-        if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
-            regexp_seen_counter.clear();
-        if (regexp_seen_counter[key]++ < min_count_to_compile)
-            return {};
-    }
+    if (!isSeenEnough(key, min_count_to_compile))
+        return {};
 
     /// Set inside the loader, so it stays false on a cache hit, where nothing is compiled.
     bool compiled_here = false;
