@@ -119,10 +119,7 @@ class QueryAnalyzer
 {
 public:
     explicit QueryAnalyzer(
-        bool only_analyze_,
-        bool positional_arguments_already_resolved_ = false,
-        StoragePtr replaced_storage_ = nullptr,
-        bool view_source_in_subqueries_ = false);
+        bool only_analyze_, StoragePtr replaced_storage_ = nullptr, bool view_source_in_subqueries_ = false);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -278,6 +275,10 @@ private:
 
     void validateGroupByKeyType(const DataTypePtr & group_by_key_type, const IdentifierResolveScope & scope) const;
 
+    /// With `group_by_use_nulls`, replaces the GROUP BY keys converted to Nullable inside an expression that is
+    /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
+    static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
     void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
@@ -285,10 +286,6 @@ private:
     NamesAndTypes resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope);
 
     void initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope);
-
-    void replaceTableStorageForParallelReplicasReadIfNeeded(const TableNodePtr & table_node, IdentifierResolveScope & scope);
-
-    void restoreReplacedTableStoragesIfNeeded(const QueryTreeNodePtr & node);
 
     void initializeTableExpressionData(const TableExpressionNodePtr & table_expression_node, IdentifierResolveScope & scope);
 
@@ -327,17 +324,6 @@ private:
     std::unordered_set<IQueryTreeNode *> windows_in_resolve_process;
 
     std::unordered_map<IQueryTreeNode *, QueryTreeNodePtr> cte_copy_to_original_map;
-
-    struct ReplacedTableStorage
-    {
-        StoragePtr replacement;
-        StoragePtr storage;
-        StorageSnapshotPtr storage_snapshot;
-        QueryTreeNodePtr query_node;
-    };
-    std::vector<ReplacedTableStorage> replaced_table_storages;
-
-    [[nodiscard]] const ReplacedTableStorage * findReplacedTableStorage(const StoragePtr & replacement) const;
 
     /** The name of the view a table expression was inlined from, see `inlineViewSubqueryIfNeeded`.
       * An inlined view keeps behaving as a table expression with that name, exactly as it does without
@@ -382,15 +368,10 @@ private:
     std::unordered_map<QueryTreeNodePtr, IdentifierResolveScope> node_to_scope_map;
 
     /// Deduplicates the built `FunctionBase` for non-deterministic functions (e.g. `randConstant`)
-    /// by tree hash, so syntactically-identical calls fold to the same constant. For server constants
-    /// the key also holds `Context::isDistributed` of the scope, because their bases capture it.
-    /// See `resolveFunction`.
-    std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
+    /// by tree hash, so syntactically-identical calls fold to the same constant. See `resolveFunction`.
+    std::map<IQueryTreeNode::Hash, FunctionBasePtr> functions_cache;
 
     const bool only_analyze;
-
-    /// Not passed to the analyzers of inlined views and their row policies: those queries are not printed from a resolved tree.
-    const bool positional_arguments_already_resolved;
 
     /// The view source that the interpreter swaps into the query tree after the analysis.
     const StoragePtr replaced_storage;

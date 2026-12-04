@@ -1,5 +1,4 @@
 #include <Analyzer/Utils.h>
-#include <Formats/FormatSettings.h>
 
 #include <Core/Settings.h>
 
@@ -14,9 +13,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <IO/WriteHelpers.h>
-#include <IO/ReadBufferFromMemory.h>
 
-#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -51,12 +48,12 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
-#include <TableFunctions/ITableFunction.h>
 #include <Interpreters/castColumn.h>
 
 #include <Analyzer/ArrayJoinNode.h>
@@ -568,17 +565,11 @@ static ASTPtr convertIntoTableExpressionAST(
 
         const auto & sample_size_ratio = table_expression_modifiers->getSampleSizeRatio();
         if (sample_size_ratio.has_value())
-        {
             result_table_expression->sample_size = make_intrusive<ASTSampleRatio>(*sample_size_ratio);
-            result_table_expression->children.push_back(result_table_expression->sample_size);
-        }
 
         const auto & sample_offset_ratio = table_expression_modifiers->getSampleOffsetRatio();
         if (sample_offset_ratio.has_value())
-        {
             result_table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*sample_offset_ratio);
-            result_table_expression->children.push_back(result_table_expression->sample_offset);
-        }
 
         const auto & stream_settings = table_expression_modifiers->getStreamSettings();
         if (stream_settings.has_value())
@@ -946,7 +937,7 @@ public:
         has_function = function_node->getFunctionName() == function_name;
     }
 
-    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
+    bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
     {
         if (has_function)
             return false;
@@ -955,7 +946,7 @@ public:
         return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
     }
 
-    [[nodiscard]] bool hasFunction() const
+    bool hasFunction() const
     {
         return has_function;
     }
@@ -1074,7 +1065,30 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function)
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->isAggregateFunction())
@@ -1291,7 +1305,7 @@ namespace
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    [[nodiscard]] const TableExpressionNodePtr & getTableExpression() const
+    const TableExpressionNodePtr & getTableExpression() const
     {
         return table_expression;
     }
@@ -1791,33 +1805,6 @@ String decimalFieldToText(const Field & field)
     return wb.str();
 }
 
-/// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
-/// its native integer, so a value beyond the precision is sent as that integer.
-template <typename T>
-ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
-{
-    using NativeType = typename T::NativeType;
-    const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
-    const NativeType bound = DecimalUtils::scaleMultiplier<NativeType>(getDecimalPrecision(type));
-    if (raw > -bound && raw < bound)
-        return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(decimalFieldToText(field)), make_intrusive<ASTLiteral>(type.getName()));
-
-    auto native = makeASTFunction("_CAST", make_intrusive<ASTLiteral>(toString(raw)), make_intrusive<ASTLiteral>(String(TypeName<NativeType>)));
-    return makeASTFunction("reinterpret", std::move(native), make_intrusive<ASTLiteral>(type.getName()));
-}
-
-ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
-{
-    switch (field.getType())
-    {
-        case Field::Types::Decimal32: return makeDecimalLiteralASTImpl<Decimal32>(field, type);
-        case Field::Types::Decimal64: return makeDecimalLiteralASTImpl<Decimal64>(field, type);
-        case Field::Types::Decimal128: return makeDecimalLiteralASTImpl<Decimal128>(field, type);
-        case Field::Types::Decimal256: return makeDecimalLiteralASTImpl<Decimal256>(field, type);
-        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
-    }
-}
-
 ASTPtr makeASTFunctionFromList(std::string_view name, ASTs children)
 {
     auto function = make_intrusive<ASTFunction>();
@@ -1887,7 +1874,9 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
             /// Reconstruct with the value's exact decimal type so it stays a valid Variant member.
-            return makeDecimalLiteralAST((*column)[row], *type);
+            return makeASTFunction(
+                "_CAST", make_intrusive<ASTLiteral>(decimalFieldToText((*column)[row])),
+                make_intrusive<ASTLiteral>(type->getName()));
         case TypeIndex::QBit:
         {
             /// A QBit `Field` is its tuple of bit planes, which does not cast back to QBit. The bit patterns of its elements do,
@@ -2125,15 +2114,6 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
 
     return true;
 }
-
-bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context)
-{
-    auto view_source = context->getViewSource();
-    return view_source && storage == view_source && !context->isViewInnerQuery()
-        && storage_id.database_name == ITableFunction::getDatabaseName()
-        && !DatabaseCatalog::instance().isDatabaseExist(storage_id.database_name);
-}
-
 
 namespace
 {
