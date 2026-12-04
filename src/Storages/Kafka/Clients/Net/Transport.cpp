@@ -10,6 +10,40 @@
 namespace DB::Kafka::Net
 {
 
+namespace
+{
+
+/// The innermost scope of the thread.
+thread_local const InterruptionScope * current_interruption_scope = nullptr;
+
+}
+
+InterruptionScope::InterruptionScope(const std::atomic<bool> & flag_)
+    : flag(flag_)
+    , outer(current_interruption_scope)
+{
+    current_interruption_scope = this;
+}
+
+InterruptionScope::~InterruptionScope()
+{
+    current_interruption_scope = outer;
+}
+
+bool InterruptionScope::isRequested()
+{
+    for (const auto * scope = current_interruption_scope; scope; scope = scope->outer)
+        if (scope->flag.load())
+            return true;
+    return false;
+}
+
+void InterruptionScope::throwIfRequested(std::string_view operation)
+{
+    if (isRequested())
+        throw Exception(ErrorKind::Wakeup, "{} interrupted: the caller is being stopped", operation);
+}
+
 WakeupSource::WakeupSource()
 {
     int fds[2];
@@ -46,6 +80,14 @@ void WakeupSource::wakeup()
     [[maybe_unused]] ssize_t rc = ::write(write_fd, &byte, 1);
 }
 
+void WakeupSource::notify() const
+{
+    const char byte = 1;
+    /// The same write as in `wakeup`, without a new generation: the waits wake up, see that nothing
+    /// was meant for them, and continue, except for the ones whose `InterruptionScope` has its flag set.
+    [[maybe_unused]] ssize_t rc = ::write(write_fd, &byte, 1);
+}
+
 void WakeupSource::drain() const
 {
     char buf[64];
@@ -73,6 +115,7 @@ bool waitAnyReadable(const std::vector<Transport *> & transports, const Deadline
             wakeup->drain();
             throw Exception(ErrorKind::Wakeup, "Waiting for a response was interrupted by wakeup()");
         }
+        InterruptionScope::throwIfRequested("Waiting for a response");
         if (deadline.expired())
             return false;
 

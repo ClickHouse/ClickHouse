@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <variant>
@@ -75,12 +76,18 @@ public:
     /// Such a read waits for all that time, as a read from a socket does: for the tests of what the client
     /// does at the moment when the wait is over.
     bool wait_for_silent_broker = false;
+    /// Called when such a read starts to wait: for what another thread does meanwhile.
+    std::function<void()> on_wait;
 
     size_t readSome(char * data, size_t size, const Net::Deadline & deadline) override
     {
         if (actions.empty())
         {
             waits.push_back(deadline.remainingClamped(std::chrono::hours{24}));
+            if (on_wait)
+                on_wait();
+            /// As with a socket: the wait of a thread that is being stopped ends with another error.
+            Net::InterruptionScope::throwIfRequested("Read");
             while (wait_for_silent_broker && !deadline.expired())
                 std::this_thread::sleep_for(deadline.remainingClamped(std::chrono::hours{24}));
             throw Exception(ErrorKind::Timeout, "Scripted transport has no more data");

@@ -56,6 +56,8 @@ public:
     ~Cluster();
 
     void wakeup() { wakeup_source->wakeup(); }
+    /// See `Net::WakeupSource::notify`.
+    void notify() const { wakeup_source->notify(); }
     const Net::WakeupSource & getWakeupSource() const { return *wakeup_source; }
     const ClientConfig & getConfig() const { return config; }
 

@@ -69,6 +69,7 @@ void TCPTransport::waitReady(short events, const Deadline & deadline, const char
             wakeup_source->drain();
             throw Exception(ErrorKind::Wakeup, "{} interrupted by wakeup()", op);
         }
+        InterruptionScope::throwIfRequested(op);
         if (deadline.expired())
             throw Exception(ErrorKind::Timeout, "{} timed out", op);
 
@@ -126,6 +127,7 @@ void TCPTransport::connect(const String & host, UInt16 port, const Deadline & de
     /// after the deadline (the caller goes through the brokers of its list, and every one of them would
     /// wait for the resolver again), and a wakeup that comes during the resolution is not lost.
     const UInt64 start_generation = wakeup_source ? wakeup_source->getGeneration() : 0;
+    InterruptionScope::throwIfRequested("Connect");
     if (deadline.expired())
         throw Exception(ErrorKind::Timeout, "Connect to {}:{} timed out before the resolution of the name", host, port);
 

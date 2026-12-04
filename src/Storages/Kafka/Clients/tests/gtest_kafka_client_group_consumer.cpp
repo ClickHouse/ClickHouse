@@ -237,6 +237,11 @@ public:
         {
             const size_t connection = transports.size();
             transports.push_back(std::make_shared<ScriptedTransport>());
+            transports.back()->on_wait = [this]
+            {
+                if (const auto action = std::exchange(while_a_request_waits, {}))
+                    action();
+            };
             return std::make_unique<ObservedTransport>(
                 transports.back(), [this, connection](std::string_view frame) { onRequest(connection, frame); });
         };
@@ -268,6 +273,17 @@ public:
         defaults[api_key] = makeHandler<Request>(std::move(make));
         deliver(api_key);
     }
+
+    /// From now on the requests of the API are answered only when a test says how.
+    template <typename Request>
+    void neverByDefault()
+    {
+        defaults.erase(toWire(Request::api_key));
+    }
+
+    /// What happens while a request waits for an answer that the brokers do not give: once, at the first
+    /// read that finds none. It runs in the thread that waits: the brokers of the tests are for one thread.
+    void whileARequestWaits(std::function<void()> action) { while_a_request_waits = std::move(action); }
 
     void replyFetch(std::vector<FetchedData> data, Int16 error_code = BrokerError::NONE)
     {
@@ -612,6 +628,7 @@ private:
     std::deque<Seen> requests;
     std::map<Int16, std::deque<Handler>> queues;
     std::map<Int16, Handler> defaults;
+    std::function<void()> while_a_request_waits;
 };
 
 GroupConsumerConfig consumerConfig()
@@ -1537,6 +1554,41 @@ TEST(KafkaClientGroupConsumer, CloseRevokesAndLeavesTheGroup)
     EXPECT_TRUE(rig.poll().empty());
     EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]", "assigned t[0]"}));
     EXPECT_EQ(rig.brokers.sent<JoinGroupRequest>().at(1).request.member_id, "");
+}
+
+TEST(KafkaClientGroupConsumer, CloseEndsAHeartbeatThatTheCoordinatorDoesNotAnswer)
+{
+    auto config = consumerConfig();
+    config.heartbeat_interval = 1ms;
+    Rig rig(config);
+    rig.expectJoin(1, {{"t", {0}}});
+    EXPECT_TRUE(rig.poll().empty());
+
+    /// The coordinator takes the heartbeat and says nothing, and the consumer is closed while the heartbeat
+    /// waits for the answer. In a server it is another thread that closes the consumer.
+    rig.brokers.neverByDefault<HeartbeatRequest>();
+    rig.brokers.whileARequestWaits([&] { rig.consumer.close(1s); });
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+
+    /// The heartbeat did not wait for its answer until the timeout of the request: that would be an error
+    /// of the consumer.
+    EXPECT_TRUE(rig.errors.empty());
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 1);
+    EXPECT_EQ(rig.events, (Strings{"assigned t[0]", "revoked t[0]"}));
+    /// The request to leave went over another connection: the one of the heartbeat was busy.
+    const auto leaves = rig.brokers.sent<LeaveGroupRequest>();
+    ASSERT_EQ(leaves.size(), 1);
+    EXPECT_EQ(leaves[0].request.member_id, "member-1");
+
+    /// It is only for the membership that was closed. A heartbeat of the next one waits for its answer:
+    /// when there is none, it is an error as before.
+    rig.expectJoin(2, {{"t", {0}}}, "member-2");
+    EXPECT_TRUE(rig.poll().empty());
+    letAMillisecondPass();
+    rig.consumer.heartbeat();
+    EXPECT_EQ(rig.brokers.count<HeartbeatRequest>(), 2);
+    EXPECT_EQ(rig.errors, (Errors{{ErrorKind::Timeout, BrokerError::NONE}}));
 }
 
 TEST(KafkaClientGroupConsumer, CloseBeforeTheJoinIsAnsweredDoesNotLeave)

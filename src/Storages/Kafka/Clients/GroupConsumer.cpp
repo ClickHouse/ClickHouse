@@ -139,6 +139,11 @@ void GroupConsumer::wakeup()
     cluster.wakeup();
 }
 
+void GroupConsumer::notify() const
+{
+    cluster.notify();
+}
+
 void GroupConsumer::reportError(const Exception & e) const
 {
     LOG_WARNING(log, "Group '{}': {}", config.group_id, e.message());
@@ -570,10 +575,14 @@ void GroupConsumer::close(std::chrono::milliseconds timeout)
         is_leader = false;
         rejoin_needed = false;
         next_join_attempt = {};
+        heartbeat_interrupted = true;
         /// A static member keeps its identity and does not leave: this is the point of static membership.
         if (!config.group_instance_id)
             member_id.clear();
     }
+
+    /// A heartbeat that was sent before, on another thread, looks at the flag now.
+    cluster.notify();
 
     if (!leaving.empty() && !config.group_instance_id)
     {
@@ -608,6 +617,8 @@ std::chrono::milliseconds GroupConsumer::heartbeat()
         std::lock_guard lock(coordinator_mutex);
         if (state != State::Stable)
             return config.heartbeat_interval;
+        /// What follows is for the membership that the consumer has now, not for one that it has closed.
+        heartbeat_interrupted = false;
 
         const auto now = Clock::now();
         if (now - last_poll > config.max_poll_interval)
@@ -655,6 +666,10 @@ std::chrono::milliseconds GroupConsumer::heartbeat()
 
         Int16 code = BrokerError::NONE;
         {
+            /// Until the consumer is closed, see `heartbeat_interrupted`. It is for the heartbeat only, and not
+            /// for the request to leave above: `close` finds no member to ask to leave after it, so nobody else
+            /// would tell the group.
+            const Net::InterruptionScope interruption(heartbeat_interrupted);
             auto lease = cluster.acquireCoordinator(config.group_id, deadline);
             code = lease->call(request, deadline).error_code;
         }

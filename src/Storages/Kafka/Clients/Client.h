@@ -166,6 +166,10 @@ public:
     /// One-shot: calls started afterwards proceed normally.
     void wakeup();
 
+    /// Thread-safe. Makes the calls that are blocked look at the flag of the `Net::InterruptionScope`
+    /// of their thread at once: called after the flag is set. It interrupts nothing by itself.
+    void notify() const;
+
 private:
     friend class PartitionProducer;
     friend class PartitionReader;

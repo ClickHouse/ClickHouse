@@ -65,6 +65,10 @@ public:
     /// calls started after wakeup() proceed normally.
     void wakeup();
 
+    /// Makes every wait on this source look at the `InterruptionScope` of its thread at once, and not
+    /// at the end of its slice. It does not interrupt a wait by itself.
+    void notify() const;
+
     UInt64 getGeneration() const { return generation.load(); }
     /// Read end of the self-pipe, for poll().
     int getFd() const { return read_fd; }
@@ -77,9 +81,40 @@ private:
     int write_fd = -1;
 };
 
+/// Stops what the current thread does with the brokers when a flag is set: while a scope is alive and
+/// its flag is set, every wait of the thread, the one in progress and the ones that it starts, throws
+/// an `Exception` of the kind `Wakeup`.
+///
+/// It is for a sequence of calls that has to stop as a whole, like the reading of a table that is being
+/// shut down. `WakeupSource::wakeup` interrupts only the waits that are in progress: a call of a consumer
+/// is many waits (connect, send, receive, for several brokers), and a wakeup that comes between two of
+/// them is not seen by the next one, which then lasts as long as its own timeout. A flag is seen whenever
+/// it was set. The scope also says what is not to be stopped: a call outside of it, like the commit of
+/// the offsets of a block that is already written, is not affected by the flag.
+///
+/// The one who sets the flag calls `WakeupSource::notify` after it (see `Client::notify`), so that a wait
+/// that sleeps looks at the flag at once; without it the wait sees the flag at the end of its slice.
+class InterruptionScope
+{
+public:
+    explicit InterruptionScope(const std::atomic<bool> & flag_);
+    ~InterruptionScope();
+    InterruptionScope(const InterruptionScope &) = delete;
+    InterruptionScope & operator=(const InterruptionScope &) = delete;
+
+    /// True when the flag of a scope of the current thread is set.
+    [[nodiscard]] static bool isRequested();
+    /// Throws when it is: `operation` is what was going to wait.
+    static void throwIfRequested(std::string_view operation);
+
+private:
+    const std::atomic<bool> & flag;
+    const InterruptionScope * const outer;
+};
+
 /// Byte transport with deadlines. Implementations throw Exception with kind
 /// Connection (socket failure / peer closed), Timeout (deadline reached) or
-/// Wakeup (interrupted via WakeupSource).
+/// Wakeup (interrupted via WakeupSource, or by an `InterruptionScope`).
 class Transport
 {
 public:
@@ -106,8 +141,8 @@ public:
 
 /// Blocks until `readable` is true for at least one of the transports (returns true), or the
 /// deadline expires (returns false). Throws `Exception` of the kind `Wakeup` when interrupted
-/// through `wakeup` (which may be null). A consumer that fetches from several brokers waits
-/// for whichever answers first this way.
+/// through `wakeup` (which may be null) or by an `InterruptionScope`. A consumer that fetches from
+/// several brokers waits for whichever answers first this way.
 bool waitAnyReadable(const std::vector<Transport *> & transports, const Deadline & deadline, const WakeupSource * wakeup);
 
 }

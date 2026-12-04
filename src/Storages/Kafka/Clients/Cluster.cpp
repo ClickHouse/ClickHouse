@@ -475,6 +475,7 @@ void Cluster::backoff(std::chrono::milliseconds duration, const Net::Deadline & 
             wakeup_source->drain();
             throw Exception(ErrorKind::Wakeup, "Backoff interrupted by wakeup()");
         }
+        Net::InterruptionScope::throwIfRequested("Backoff");
         if (deadline.expired())
             throw Exception(ErrorKind::Timeout, "Operation timed out during retry backoff");
         if (until.expired())

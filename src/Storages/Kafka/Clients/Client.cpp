@@ -37,6 +37,11 @@ void Client::wakeup()
     impl->cluster.wakeup();
 }
 
+void Client::notify() const
+{
+    impl->cluster.notify();
+}
+
 ClusterMetadata Client::getMetadata(const std::vector<String> & topics, std::chrono::milliseconds timeout)
 {
     return Ops::getMetadata(impl->cluster, topics, Deadline::after(timeout));

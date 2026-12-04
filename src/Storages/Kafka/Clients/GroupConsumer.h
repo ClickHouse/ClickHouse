@@ -140,6 +140,10 @@ public:
     /// Thread-safe. Interrupts a blocked call on any thread, see `Client::wakeup`.
     void wakeup();
 
+    /// Thread-safe. Makes the calls that are blocked look at the flag of the `Net::InterruptionScope`
+    /// of their thread at once, see `Client::notify`.
+    void notify() const;
+
     /// Thread-safe. Sends a heartbeat when it is due, and makes the member leave the group
     /// when `poll` was not called for longer than `max_poll_interval`. Never throws for errors
     /// of the broker or of the network: they are reported through `Callbacks::on_error`, and
@@ -324,6 +328,11 @@ private:
 
     /// Membership. Changed by the consuming thread and by `heartbeat`.
     mutable std::mutex coordinator_mutex;
+    /// Set by `close` and cleared by `heartbeat` when the consumer is a member again, both under
+    /// `coordinator_mutex`: a heartbeat of a membership that the consumer has given up does not wait for its
+    /// answer. The coordinator may never answer, and the one who closes the consumers of a table waits for
+    /// the task that sends the heartbeats.
+    std::atomic<bool> heartbeat_interrupted{false};
     /// Atomic for a cheap look from `heartbeat`; changed only under `coordinator_mutex`.
     std::atomic<State> state{State::Unjoined};
     String member_id;

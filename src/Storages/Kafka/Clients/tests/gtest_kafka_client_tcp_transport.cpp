@@ -6,6 +6,7 @@
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -184,6 +185,99 @@ TEST(KafkaClientTCPTransport, WakeupInterruptsBlockedRead)
     }
 
     interrupter.join();
+    transport.close();
+    silent.join();
+}
+
+TEST(KafkaClientTCPTransport, TheFlagOfAnInterruptionScopeEndsTheWaitsOfTheThread)
+{
+    auto server = makeServer();
+    std::thread silent(
+        [&server]
+        {
+            Poco::Net::StreamSocket peer = server.acceptConnection();
+            char byte = 0;
+            try
+            {
+                peer.receiveBytes(&byte, 1);
+            }
+            catch (...) /// NOLINT(bugprone-empty-catch)
+            {
+                /// Ok: the client may abort the exchange at any point; the test server thread just exits.
+            }
+        });
+
+    auto wakeup = std::make_shared<WakeupSource>();
+    TCPTransport transport(wakeup);
+    transport.connect("127.0.0.1", server.address().port(), Deadline::after(5s));
+
+    /// How a read from the peer that sends nothing ends.
+    auto read_ends_with = [&](std::chrono::milliseconds timeout)
+    {
+        char byte = 0;
+        try
+        {
+            transport.readSome(&byte, 1, Deadline::after(timeout));
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            return e.getKind();
+        }
+        ADD_FAILURE() << "expected throw";
+        return ErrorKind::Protocol;
+    };
+
+    std::atomic<bool> stopped{false};
+    {
+        const InterruptionScope scope(stopped);
+
+        /// A notification without the flag interrupts nothing.
+        {
+            std::thread notifier(
+                [&wakeup]
+                {
+                    std::this_thread::sleep_for(20ms);
+                    wakeup->notify();
+                });
+            EXPECT_EQ(read_ends_with(200ms), ErrorKind::Timeout);
+            notifier.join();
+        }
+
+        /// The flag that is set while the read waits ends it, long before its deadline.
+        {
+            std::thread stopper(
+                [&]
+                {
+                    std::this_thread::sleep_for(50ms);
+                    stopped = true;
+                    wakeup->notify();
+                });
+            const auto started = std::chrono::steady_clock::now();
+            EXPECT_EQ(read_ends_with(60s), ErrorKind::Wakeup);
+            EXPECT_LT(std::chrono::steady_clock::now() - started, 30s);
+            stopper.join();
+        }
+
+        /// Unlike a wakeup, the flag is not for the wait that is in progress only: a wait that starts after
+        /// it was set, with no notification at all, ends at once as well. A connect is not started either.
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT_EQ(read_ends_with(60s), ErrorKind::Wakeup);
+        TCPTransport another(wakeup);
+        try
+        {
+            another.connect("127.0.0.1", server.address().port(), Deadline::after(60s));
+            ADD_FAILURE() << "expected throw";
+        }
+        catch (const DB::Kafka::Exception & e)
+        {
+            EXPECT_EQ(e.getKind(), ErrorKind::Wakeup) << e.message();
+        }
+        EXPECT_LT(std::chrono::steady_clock::now() - started, 30s);
+    }
+
+    /// The flag stops only what is done inside of the scope.
+    EXPECT_EQ(read_ends_with(50ms), ErrorKind::Timeout);
+
     transport.close();
     silent.join();
 }
