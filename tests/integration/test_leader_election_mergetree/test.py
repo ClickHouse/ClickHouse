@@ -1344,6 +1344,33 @@ def find_part_object_key_prefix(uuid, part_name):
     return None
 
 
+def corrupt_part_on_storage(uuid, part_name, payload):
+    """Overwrite, on the object storage, the object that a server reads when it opens the part, so that the
+    server classifies the part as broken.
+
+    A part in packed storage keeps its files in one object, `data.packed`, which starts with the index of the
+    files. Otherwise every file of the part is an object, and `checksums.txt` is read when the part is loaded.
+    Which storage a small part gets depends on the settings of the table and on their defaults
+    (see `min_bytes_for_full_part_storage`).
+    """
+    key_prefix = find_part_object_key_prefix(uuid, part_name)
+    assert key_prefix, f"Could not locate part {part_name} on the object storage"
+    file_names = {
+        obj.object_name[len(key_prefix) :]
+        for obj in cluster.minio_client.list_objects(cluster.minio_bucket, key_prefix)
+    }
+    file_name = "data.packed" if "data.packed" in file_names else "checksums.txt"
+    assert file_name in file_names, (
+        f"Part {part_name} has neither `data.packed` nor `checksums.txt`: {sorted(file_names)}"
+    )
+    cluster.minio_client.put_object(
+        cluster.minio_bucket,
+        key_prefix + file_name,
+        io.BytesIO(payload),
+        len(payload),
+    )
+
+
 def test_broken_part_detached_on_takeover(started_cluster):
     """
     Regression test: a broken part whose cleanup was skipped by the read-only pre-lease
@@ -1387,14 +1414,10 @@ def test_broken_part_detached_on_takeover(started_cluster):
 
         # Corrupt the part on shared storage while the server is down, so the next
         # startup's pre-lease part loading classifies it as broken.
-        key_prefix = find_part_object_key_prefix(SHARED_UUID_BROKEN, part_name)
-        assert key_prefix, f"Could not locate part {part_name} on the object storage"
-        payload = b"broken by test_broken_part_detached_on_takeover"
-        started_cluster.minio_client.put_object(
-            started_cluster.minio_bucket,
-            key_prefix + "checksums.txt",
-            io.BytesIO(payload),
-            len(payload),
+        corrupt_part_on_storage(
+            SHARED_UUID_BROKEN,
+            part_name,
+            b"broken by test_broken_part_detached_on_takeover",
         )
 
         node1.start_clickhouse()
@@ -1713,14 +1736,10 @@ def test_takeover_scan_aborts_on_stale_lease_before_cleanup(started_cluster):
 
         # Corrupt the part on shared storage, so node2's read-only pre-lease loading skips it
         # and its takeover scan is the first point that would detach it.
-        key_prefix = find_part_object_key_prefix(SHARED_UUID_TAKEOVER_SCAN, part_name)
-        assert key_prefix, f"Could not locate part {part_name} on the object storage"
-        payload = b"broken by test_takeover_scan_aborts_on_stale_lease_before_cleanup"
-        started_cluster.minio_client.put_object(
-            started_cluster.minio_bucket,
-            key_prefix + "checksums.txt",
-            io.BytesIO(payload),
-            len(payload),
+        corrupt_part_on_storage(
+            SHARED_UUID_TAKEOVER_SCAN,
+            part_name,
+            b"broken by test_takeover_scan_aborts_on_stale_lease_before_cleanup",
         )
 
         # Enable the failpoint BEFORE the table exists on node2, so every takeover attempt
@@ -5983,11 +6002,14 @@ def test_follower_query_does_not_read_reused_part_name(started_cluster, scenario
     }[scenario]
     pause_read = "merge_tree_readers_chain_pause_before_next_reader"
     pause_heartbeat = "merge_tree_leader_election_pause_heartbeat"
+    # In the variant without `checksums.txt` the files of the part must be separate objects: a part in packed
+    # storage keeps them all in `data.packed`. The other variants take the storage that the defaults give.
+    storage_settings = ", min_bytes_for_full_part_storage = 0" if without_checksums else ""
     definition = f"""
         TABLE {table} UUID '{uuid}' (x UInt64, y UInt64)
         ENGINE = MergeTree ORDER BY x
         SETTINGS {READERS_TABLE_SETTINGS}, {FAST_CLEANUP_SETTINGS}, min_bytes_for_wide_part = 0,
-            auto_statistics_types = 'basic', prewarm_statistics_cache = 0
+            auto_statistics_types = 'basic', prewarm_statistics_cache = 0{storage_settings}
         """
 
     if scenario == "statistics":
@@ -6034,6 +6056,8 @@ def test_follower_query_does_not_read_reused_part_name(started_cluster, scenario
         assert old_prefix is not None
 
         if without_checksums:
+            # The removal of a missing object succeeds, so the presence of the object is checked first.
+            cluster.minio_client.stat_object(cluster.minio_bucket, old_prefix + "checksums.txt")
             cluster.minio_client.remove_object(cluster.minio_bucket, old_prefix + "checksums.txt")
 
         follower.query(f"ATTACH {definition}")
