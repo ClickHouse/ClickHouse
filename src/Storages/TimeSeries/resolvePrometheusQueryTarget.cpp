@@ -4,7 +4,7 @@
 #include <Access/ContextAccess.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
-#include <Columns/IColumn.h>
+#include <Columns/ColumnConst.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Core/Field.h>
@@ -68,7 +68,7 @@ namespace
                 const auto * label = node.children.size() == 2 ? node.children[1] : nullptr;
                 bool is_label_value = i == 0 && label && node.type == ActionsDAG::ActionType::FUNCTION
                     && node.function_base->getName() == "arrayElement" && label->type == ActionsDAG::ActionType::COLUMN
-                    && isColumnConst(*label->column) && label->column->getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
+                    && label->column->getDataColumn().getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
                 if (!is_label_value)
                     return false;
             }
