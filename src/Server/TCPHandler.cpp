@@ -76,6 +76,7 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
@@ -171,6 +172,7 @@ namespace ProfileEvents
     extern const Event MergeTreeReadTaskRequestsSentElapsedMicroseconds;
     extern const Event MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds;
     extern const Event FileProgressCallbackInvocations;
+    extern const Event AutoParallelReplicasStatisticsReceived;
 }
 
 namespace DB::ErrorCodes
@@ -2652,6 +2654,9 @@ std::optional<ParallelReadResponse> TCPHandler::receivePartitionMergeTreeReadTas
             ParallelReadResponse response;
             response.deserialize(*in, client_parallel_replicas_protocol_version);
             state.at_packet_boundary = true;
+            if (response.dataflow_statistics
+                && getRuntimeDataflowStatisticsCache().addReceived(response.dataflow_statistics->key, response.dataflow_statistics->statistics))
+                ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
             return response;
         }
 

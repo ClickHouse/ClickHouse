@@ -30,6 +30,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -104,6 +105,26 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
     Stack stack;
     traverseQueryPlan(stack, root, [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
     return found;
+}
+
+/// The coordinators of the replicas plan send the statistics the decision stood on to the replicas, so that each of
+/// them decides alike when the query comes to it, see `ParallelReplicasDataflowStatistics`.
+void sendStatisticsToReplicas(QueryPlan::Node & root, const ParallelReplicasDataflowStatistics & statistics)
+{
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](const auto & frame_node)
+        {
+            ParallelReplicasReadingCoordinatorPtr coordinator;
+            if (const auto * query_based = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(frame_node.step.get()))
+                coordinator = query_based->getCoordinator();
+            else if (const auto * plan_based = typeid_cast<const ReadFromParallelReplicasStep *>(frame_node.step.get()))
+                coordinator = plan_based->getCoordinator();
+            if (coordinator)
+                coordinator->setDataflowStatistics(statistics);
+        });
 }
 
 /// Steps that can sit between the `Union` and the node the two plans have in common without changing
@@ -1620,6 +1641,8 @@ static bool decideAtBoundary(
                         "Skipping optimization");
                     return false;
                 }
+                sendStatisticsToReplicas(
+                    *replicas->plan->getRootNode(), {.key = single_replica_plan_boundary_hash, .statistics = *stats});
                 LOG_TRACE(
                     getLogger("AutoParallelReplicas"),
                     "Replacing the plan with the parallel replicas one for hash {}",

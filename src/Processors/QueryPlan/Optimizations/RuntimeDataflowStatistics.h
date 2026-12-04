@@ -9,6 +9,7 @@
 #include <Core/NamesAndTypes.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatisticsEntry.h>
 #include <Common/CacheBase.h>
 #include <Common/ProfileEvents.h>
 
@@ -32,30 +33,6 @@ struct AggregatedDataVariants;
 class ReadRangesRegistry;
 using ReadRangesRegistryPtr = std::shared_ptr<ReadRangesRegistry>;
 
-struct RuntimeDataflowStatistics
-{
-    /// The read parallel replicas would coordinate: they split it, so the cost model divides it by the
-    /// number of replicas.
-    size_t input_bytes = 0;
-    /// Every other read of the same subtree. Parallel replicas do not split these - each replica runs the
-    /// whole subtree, so each reads all of them. They cost the same wall-clock time either way, which is
-    /// why they are kept apart from `input_bytes` rather than added to it, but they cost the cluster
-    /// `num_replicas` times as much work, which is what the amplification gate weighs.
-    size_t duplicated_bytes = 0;
-    size_t output_bytes = 0;
-    size_t total_rows_to_read = 0;
-};
-
-inline RuntimeDataflowStatistics operator+(const RuntimeDataflowStatistics & lhs, const RuntimeDataflowStatistics & rhs)
-{
-    return RuntimeDataflowStatistics{
-        .input_bytes = lhs.input_bytes + rhs.input_bytes,
-        .duplicated_bytes = lhs.duplicated_bytes + rhs.duplicated_bytes,
-        .output_bytes = lhs.output_bytes + rhs.output_bytes,
-        .total_rows_to_read = lhs.total_rows_to_read + rhs.total_rows_to_read,
-    };
-}
-
 class RuntimeDataflowStatisticsCache
 {
 public:
@@ -73,6 +50,11 @@ public:
     [[nodiscard]] std::optional<Entry> getStats(size_t key) const;
 
     void update(size_t key, RuntimeDataflowStatistics stats);
+
+    /// Statistics another server measured and shipped with a query it ran with parallel replicas, so that this
+    /// server decides alike when the query comes to it. They never replace what this server measured itself.
+    /// Returns whether they were stored.
+    bool addReceived(size_t key, RuntimeDataflowStatistics stats);
 
     /// The keys of the single-replica plan's boundary - the node matched to the top of the replicas plan - and of
     /// the read below it that parallel replicas coordinate, both found by an earlier execution, so that a later one

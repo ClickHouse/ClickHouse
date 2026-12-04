@@ -1305,6 +1305,23 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
 
 ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelReadRequest request)
 {
+    const size_t replica_num = request.replica_num;
+    auto response = handleRequestImpl(std::move(request));
+
+    std::lock_guard lock(mutex);
+    if (dataflow_statistics && replicas_sent_dataflow_statistics.insert(replica_num).second)
+        response.dataflow_statistics = dataflow_statistics;
+    return response;
+}
+
+void ParallelReplicasReadingCoordinator::setDataflowStatistics(ParallelReplicasDataflowStatistics statistics)
+{
+    std::lock_guard lock(mutex);
+    dataflow_statistics = statistics;
+}
+
+ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequestImpl(ParallelReadRequest request)
+{
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParallelReplicasHandleRequestMicroseconds);
 
