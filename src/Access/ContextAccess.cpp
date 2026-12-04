@@ -783,6 +783,14 @@ std::shared_ptr<const AccessRights> ContextAccess::getAccessRights() const
 }
 
 
+AccessRights ContextAccess::getGrantableRights() const
+{
+    if (params.full_access)
+        return AccessRights::getFullAccess();
+    return getAccessRights()->getGrantableRights();
+}
+
+
 std::shared_ptr<const AccessRights> ContextAccess::getAccessRightsWithImplicit() const
 {
     std::lock_guard lock{mutex};

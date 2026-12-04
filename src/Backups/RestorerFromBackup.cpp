@@ -435,9 +435,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         {
             if (table_info.is_predefined_table || !table_info.create_table_query)
                 continue;
-            /// A skipped database creates none of its tables.
+            /// A skipped database creates none of its tables. Only a value in the query skips it on every host.
             const auto database_it = databases.find(table_name.database);
-            if (database_it != databases.end() && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty())
+            if (engines_replaced_to_null && database_it != databases.end()
+                && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty())
                 continue;
             const auto & create = table_info.create_table_query->as<const ASTCreateQuery &>();
             ReplacedToNullOnRestore replaced;
@@ -604,9 +605,11 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
             }
 
-            /// A skipped database creates none of its tables, so their targets are never written to.
+            /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the
+            /// query skips it on every host.
             const auto database_it = database_infos.find(table_name.database);
             const bool database_skipped = (database_it != database_infos.end())
+                && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING)
                 && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty();
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
@@ -719,7 +722,7 @@ AccessEntitiesToRestore RestorerFromBackup::getAccessEntitiesToRestore(const Str
     if (restore_settings.restore_access_entities_with_current_grants)
     {
         /// Limit restored grants to what the current user is allowed to grant (same as GRANT CURRENT GRANTS).
-        auto current_user_grantable_rights = context->getAccess()->getAccessRights()->getGrantableRights();
+        auto current_user_grantable_rights = context->getAccess()->getGrantableRights();
 
         for (auto & [id, entity] : entities.new_entities)
         {
