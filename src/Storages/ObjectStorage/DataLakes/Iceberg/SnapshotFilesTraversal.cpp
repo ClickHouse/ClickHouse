@@ -133,7 +133,7 @@ ReachableFilesResult collectReachableFiles(
     const std::shared_ptr<DataLake::ICatalog> & catalog,
     const String & table_identifier)
 {
-    auto [version, metadata_path, compression_method, _catalog_metadata_location, _identity] = getLatestMetadataFileAndVersionWithCatalog(
+    auto [version, metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_identifier,
@@ -142,7 +142,7 @@ ReachableFilesResult collectReachableFiles(
         persistent_table_components.metadata_cache,
         context,
         log.get(),
-        persistent_table_components.getTableUuid(),
+        persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
         /* ignore_metadata_pointer_overrides */ true);
 
@@ -153,7 +153,7 @@ ReachableFilesResult collectReachableFiles(
         context,
         log,
         compression_method,
-        persistent_table_components.getTableUuid());
+        persistent_table_components.table_uuid);
 
     std::unordered_set<String> reachable;
     const auto & resolver = persistent_table_components.path_resolver;

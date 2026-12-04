@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <ranges>
 
 #include <fmt/ranges.h>
 

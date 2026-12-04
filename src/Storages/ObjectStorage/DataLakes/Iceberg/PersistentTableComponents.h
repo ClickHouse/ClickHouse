@@ -7,7 +7,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/TrustedTableUuid.h>
 
 namespace DB::Iceberg
 {
@@ -24,17 +23,11 @@ struct PersistentTableComponents
     const String table_location;
     const CompressionMethod metadata_compression_method;
     const String table_path;
-    /// Shared, not copied, between all copies of this struct describing the same table, because
-    /// `IcebergMetadata::update` refreshes it when the table may have been replaced in place.
-    const TrustedTableUuidPtr trusted_table_uuid;
+    const std::optional<String> table_uuid;
     const IcebergPathResolver path_resolver;
     /// True when the resolver works against a table root deeper than `table_path`. Operations scoped
     /// to `table_path` then reach outside this table, so they must refuse to run.
     const bool table_root_was_derived;
-
-    /// The `table-uuid` currently trusted as a metadata content cache key. Always read it
-    /// through this accessor - the value can be refreshed by `IcebergMetadata::update`.
-    [[nodiscard]] std::optional<String> getTableUuid() const { return trusted_table_uuid->get(); }
 
     /// Invalidate cached metadata for this table under both keys we may have used to cache it
     /// (`table_path` and `table_uuid`).
@@ -43,7 +36,7 @@ struct PersistentTableComponents
         if (!metadata_cache)
             return;
         metadata_cache->remove(table_path);
-        if (auto table_uuid = getTableUuid())
+        if (table_uuid.has_value())
             metadata_cache->remove(*table_uuid);
     }
 };

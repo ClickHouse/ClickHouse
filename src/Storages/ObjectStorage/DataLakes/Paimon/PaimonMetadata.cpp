@@ -473,7 +473,7 @@ void PaimonMetadata::validateTableIdentity() const
             current_schema0_time_millis);
 }
 
-void PaimonMetadata::update(const ContextPtr & /*local_context*/)
+bool PaimonMetadata::update(const ContextPtr & /*local_context*/)
 {
     /// NOTE: This method only refreshes the snapshot state.  It does NOT re-evaluate
     /// use_paimon_metadata_files_cache because cache_ptr lives in the immutable
@@ -489,7 +489,7 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
     if (!new_state)
     {
         LOG_WARNING(log, "Paimon table has no snapshots yet, skip update");
-        return;
+        return true;
     }
 
     /// 2. Quick check if update is needed
@@ -497,7 +497,7 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
     if (old_state && *old_state == *new_state)
     {
         LOG_TRACE(log, "Paimon table state unchanged, snapshot_id={}", new_state->snapshot_id);
-        return;
+        return true;
     }
 
     /// 3. Atomically replace state (very short critical section)
@@ -513,6 +513,7 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
         new_state->snapshot_id,
         old_state ? old_state->schema_id : -1,
         new_state->schema_id);
+    return true;
 }
 
 NamesAndTypesList PaimonMetadata::getTableSchema(ContextPtr /*local_context*/) const

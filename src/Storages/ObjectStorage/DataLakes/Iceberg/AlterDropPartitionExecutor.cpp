@@ -288,7 +288,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
                 components.metadata_cache,
                 context,
                 log.get(),
-                components.getTableUuid(),
+                components.table_uuid,
                 components.metadata_compression_method);
             state.catalog_metadata_location = catalog_metadata_file->catalog_metadata_location;
         }
@@ -315,7 +315,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
         context,
         log,
         compression_method,
-        components.getTableUuid()));
+        components.table_uuid));
 
     const auto format_version = metadata_object->getValue<Int32>(f_format_version);
     if (format_version != 2)

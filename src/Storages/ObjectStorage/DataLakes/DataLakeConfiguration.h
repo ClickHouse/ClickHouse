@@ -170,8 +170,8 @@ public:
         assertLocalPathCorrect(object_storage, local_context);
         if (auto metadata = tryGetMetadata(); metadata && metadata->supportsUpdate())
         {
-            metadata->update(local_context);
-            return;
+            if (metadata->update(local_context))
+                return;
         }
         auto fresh = DataLakeMetadata::create(object_storage, weak_from_this(), local_context);
         /// Destroyed after the lock is released: ~IcebergMetadata waits for its background

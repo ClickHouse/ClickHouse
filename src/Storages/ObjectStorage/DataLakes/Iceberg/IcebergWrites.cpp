@@ -326,7 +326,7 @@ void IcebergWriteSession::readLatestMetadata()
     /// table never committed. The same holds for a table created with `iceberg_metadata_file_path` (e.g. for time-travel
     /// reads): a commit advances past the newest committed version, not past the specified one, otherwise the retries
     /// would keep regenerating the same target version and fail.
-    auto [last_version, metadata_path, compression_method, catalog_metadata_location, _identity] = getLatestMetadataFileAndVersionWithCatalog(
+    auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_id.getTableName(),
@@ -335,7 +335,7 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.metadata_cache,
         context,
         log.get(),
-        persistent_table_components.getTableUuid(),
+        persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
         /* ignore_metadata_pointer_overrides */ true);
     base_catalog_metadata_location = std::move(catalog_metadata_location);
@@ -350,7 +350,7 @@ void IcebergWriteSession::readLatestMetadata()
         context,
         log,
         compression_method,
-        persistent_table_components.getTableUuid()));
+        persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
     if (is_retry)
@@ -1117,7 +1117,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     persistent_table_components.metadata_cache,
                     context,
                     log.get(),
-                    persistent_table_components.getTableUuid(),
+                    persistent_table_components.table_uuid,
                     persistent_table_components.metadata_compression_method,
                     /* ignore_metadata_pointer_overrides */ true);
                 return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);

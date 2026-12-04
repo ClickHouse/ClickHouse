@@ -137,7 +137,6 @@ extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int TABLE_ALREADY_EXISTS;
 extern const int SUPPORT_IS_DISABLED;
 extern const int LIMIT_EXCEEDED;
-extern const int TABLE_UUID_MISMATCH;
 }
 
 namespace FailPoints
@@ -268,7 +267,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
 {
     const auto latest_metadata
         = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
-    const auto & [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity] = latest_metadata;
+    const auto & [metadata_version, metadata_file_path, compression_method, _] = latest_metadata;
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
     auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
     auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
@@ -294,9 +293,6 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `iceberg_timezone_for_timestamptz` must not be empty");
     auto table_path = configuration->getPathForRead().path;
     auto root_derivation = IcebergPathResolver::deriveTableRoot(table_location, table_path, metadata_file_path);
-    /// The UUID was just read from the metadata file we selected, so that file is already validated.
-    auto trusted_table_uuid = std::make_shared<TrustedTableUuid>(table_uuid);
-    trusted_table_uuid->markValidated(metadata_version, metadata_file_path, metadata_file_identity);
     PersistentTableComponents persistent_components{
         .schema_processor = std::make_shared<IcebergSchemaProcessor>(
             context_->getSettingsRef()[Setting::allow_geo_types_in_iceberg], timezone_for_timestamptz),
@@ -305,7 +301,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
         .table_location = table_location,
         .metadata_compression_method = compression_method,
         .table_path = table_path,
-        .trusted_table_uuid = std::move(trusted_table_uuid),
+        .table_uuid = table_uuid,
         .path_resolver = IcebergPathResolver(
             table_location, root_derivation.table_root, Iceberg::BlobStorageDescription::fromConfiguration(*configuration)),
         .table_root_was_derived = root_derivation.relation == IcebergPathResolver::RootRelation::AdoptedDescendant,
@@ -318,6 +314,49 @@ void IcebergMetadata::setExplicitMetadataFilePath(const String & path)
     explicit_metadata_file_path.set(std::make_unique<const String>(path));
 }
 
+bool IcebergMetadata::update(const ContextPtr & context)
+{
+    {
+        std::lock_guard lock(cached_latest_metadata_mutex);
+        cached_latest_metadata.reset();
+    }
+
+    /// The metadata cache keys the content of a metadata.json by the table UUID and the file path, and a
+    /// table dropped and recreated at the same path restarts the numbering of its metadata files. So the
+    /// cached content of the latest file is used only while the file keeps the strong `etag` it was read
+    /// with. A storage without strong etags cannot tell a rewritten file apart, so there the latest file
+    /// is read again on every update. No lock is held while the storage is accessed.
+    const auto latest_metadata = fetchLatestMetadata(context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
+    const auto object_metadata = object_storage->getObjectMetadata(latest_metadata.path, /* with_tags */ false);
+    const auto metadata_object = getMetadataJSONObject(
+        latest_metadata.path,
+        object_storage,
+        persistent_components.metadata_cache,
+        context,
+        log,
+        latest_metadata.compression_method,
+        persistent_components.table_uuid,
+        object_metadata.isEtagUsableAsCacheKey() ? object_metadata.etag : String{});
+
+    std::optional<String> file_table_uuid;
+    if (metadata_object->has(Iceberg::f_table_uuid))
+        file_table_uuid = normalizeUuid(metadata_object->getValue<String>(Iceberg::f_table_uuid));
+    if (file_table_uuid != persistent_components.table_uuid)
+    {
+        LOG_INFO(
+            log,
+            "Metadata file {} belongs to table UUID {}, not {}: the table was replaced, its metadata will be loaded anew",
+            latest_metadata.path,
+            file_table_uuid.value_or("<none>"),
+            persistent_components.table_uuid.value_or("<none>"));
+        return false;
+    }
+
+    std::lock_guard lock(cached_latest_metadata_mutex);
+    cached_latest_metadata = latest_metadata;
+    return true;
+}
+
 Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
     const ContextPtr & context, bool force_fetch_latest_metadata, bool ignore_metadata_pointer_overrides) const
 {
@@ -328,7 +367,7 @@ Iceberg::MetadataFileWithInfo IcebergMetadata::fetchLatestMetadata(
         persistent_components.metadata_cache,
         context,
         log.get(),
-        persistent_components.getTableUuid(),
+        persistent_components.table_uuid,
         persistent_components.metadata_compression_method,
         force_fetch_latest_metadata,
         ignore_metadata_pointer_overrides);
@@ -369,115 +408,6 @@ std::pair<IcebergDataSnapshotPtr, TableStateSnapshot> IcebergMetadata::getReleva
     return getState(context, metadata_file.path, metadata_file.version);
 }
 
-void IcebergMetadata::update(const ContextPtr & local_context)
-{
-    /// One update at a time per metadata object. Revalidation below is a read-modify-write of the
-    /// trusted UUID - select the metadata file, read its own `table-uuid`, commit it - and two
-    /// concurrent queries interleaving those steps could commit their observations out of order,
-    /// moving the trusted UUID back to a table that was already known to have been replaced.
-    std::lock_guard update_lock(update_mutex);
-
-    {
-        std::lock_guard lock(cached_latest_metadata_mutex);
-        cached_latest_metadata.reset();
-    }
-
-    auto & trusted_table_uuid = *persistent_components.trusted_table_uuid;
-
-    auto latest_metadata
-        = fetchLatestMetadata(local_context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
-    const auto [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, metadata_file_identity]
-        = latest_metadata;
-
-    /// Publish the file this update has validated, so that the state of the query that called
-    /// `update` is built from that very file. Listing the metadata again in `getRelevantState`
-    /// could select a file that replaced the table in between, and that file would then be read
-    /// from the content cache under a UUID that was never validated against it.
-    auto publish_validated_metadata = [&]
-    {
-        std::lock_guard lock(cached_latest_metadata_mutex);
-        cached_latest_metadata = latest_metadata;
-    };
-
-    if (!trusted_table_uuid.needsRevalidation(metadata_version, metadata_file_path, metadata_file_identity))
-    {
-        /// Either the selected version advanced strictly past the last validated one, which no
-        /// replacement restarting the numbering can do, or the selected file is the very same
-        /// unchanged file that was validated before. Either way the trusted UUID still describes
-        /// it and the extra uncached read is skipped. The file still has to become the new
-        /// watermark: leaving the watermark behind would let every later `update` take this same
-        /// branch, and a replacement reusing the version would never be revalidated at all.
-        trusted_table_uuid.markValidated(metadata_version, metadata_file_path, metadata_file_identity);
-        publish_validated_metadata();
-        return;
-    }
-
-    /// Read the selected metadata file bypassing the UUID-keyed content cache: the whole point of
-    /// this read is that the currently trusted UUID may belong to a previous table at this root,
-    /// so probing the cache with it is exactly what would return the stale content.
-    auto read_table_uuid_uncached = [&](const Iceberg::MetadataFileWithInfo & metadata_file) -> std::optional<String>
-    {
-        auto metadata_object = getMetadataJSONObject(
-            metadata_file.path,
-            object_storage,
-            persistent_components.metadata_cache,
-            local_context,
-            log,
-            metadata_file.compression_method,
-            std::nullopt);
-        if (!metadata_object->has(f_table_uuid))
-            return std::nullopt;
-        return normalizeUuid(metadata_object->getValue<String>(f_table_uuid));
-    };
-
-    const auto actual_table_uuid = read_table_uuid_uncached(latest_metadata);
-
-    auto previous_table_uuid = trusted_table_uuid.get();
-    if (trusted_table_uuid.commitValidated(actual_table_uuid, metadata_version, metadata_file_path, metadata_file_identity))
-    {
-        LOG_INFO(
-            log,
-            "Iceberg table at path {} was replaced: table UUID changed from {} to {}. Dropping its cached metadata.",
-            persistent_components.table_path,
-            previous_table_uuid.value_or("no_uuid"),
-            actual_table_uuid.value_or("no_uuid"));
-
-        /// The content cells keyed by the previous UUID are unreachable once the trusted UUID
-        /// moves, but the latest-version cells under the previous UUID and under the table path
-        /// are not - they still point at the replaced table's metadata file - so drop them.
-        if (persistent_components.metadata_cache)
-        {
-            persistent_components.metadata_cache->remove(persistent_components.table_path);
-            if (previous_table_uuid.has_value())
-                persistent_components.metadata_cache->remove(*previous_table_uuid);
-        }
-
-        /// The file validated above was selected while the previous UUID was still trusted, and
-        /// the selection itself can read metadata files through the content cache - with
-        /// `iceberg_recent_metadata_file_by_last_updated_ms_field` it ranks candidates by their
-        /// `last-updated-ms`. A file of the previous table cached at the same path then lends the
-        /// new table's file a stale timestamp, and an older file of the new table can win. Select
-        /// again now that the cache is keyed by the new UUID, and validate that selection too.
-        auto reselected_metadata
-            = fetchLatestMetadata(local_context, /* force_fetch_latest_metadata */ false, /* ignore_metadata_pointer_overrides */ false);
-        if (reselected_metadata.path != metadata_file_path || reselected_metadata.identity != metadata_file_identity)
-        {
-            const auto reselected_table_uuid = read_table_uuid_uncached(reselected_metadata);
-            if (trusted_table_uuid.commitValidated(
-                    reselected_table_uuid, reselected_metadata.version, reselected_metadata.path, reselected_metadata.identity))
-                throw Exception(
-                    ErrorCodes::TABLE_UUID_MISMATCH,
-                    "Iceberg table at path {} was replaced again while its metadata was being refreshed: "
-                    "table UUID changed from {} to {}. Retry the query",
-                    persistent_components.table_path,
-                    actual_table_uuid.value_or("no_uuid"),
-                    reselected_table_uuid.value_or("no_uuid"));
-            latest_metadata = std::move(reselected_metadata);
-        }
-    }
-    publish_validated_metadata();
-}
-
 IcebergMetadata::IcebergMetadata(
     ObjectStoragePtr object_storage_,
     StorageObjectStorageConfigurationPtr configuration_,
@@ -495,7 +425,7 @@ IcebergMetadata::IcebergMetadata(
     if (persistent_components.metadata_cache && (*data_lake_settings)[DataLakeStorageSetting::iceberg_metadata_async_prefetch_period_ms] != 0)
     {
         background_metadata_prefetch_task = context_->getIcebergSchedulePool()->createTask(
-            StorageID("", persistent_components.getTableUuid().value_or(persistent_components.table_path)),
+            StorageID("", persistent_components.table_uuid ? *persistent_components.table_uuid : persistent_components.table_path),
             "backgroundMetadataPrefetcherThread",
             [this]
             {
@@ -557,7 +487,7 @@ void IcebergMetadata::backgroundMetadataPrefetcherThread()
                  interval,
                  watch.elapsedMilliseconds(),
                  persistent_components.table_path,
-                 persistent_components.getTableUuid().value_or("no_uuid"),
+                 persistent_components.table_uuid ? *(persistent_components.table_uuid) : "no_uuid",
                  actual_table_state_snapshot.metadata_version,
                  actual_table_state_snapshot.metadata_file_path);
     }
@@ -868,7 +798,7 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
     IcebergDataSnapshotPtr data_snapshot;
     TableStateSnapshot table_state_snapshot;
     auto metadata_cell = getMetadataJSONManagedObject(
-        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.metadata_compression_method, persistent_components.getTableUuid());
+        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.metadata_compression_method, persistent_components.table_uuid);
     const auto & metadata_object = metadata_cell->getMetadataObject();
 
     insertRowToLogTable(
@@ -982,7 +912,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
     constexpr size_t max_transaction_retries = 100;
     for (size_t attempt = 0; attempt < max_transaction_retries; ++attempt)
     {
-        const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location, _identity]
+        const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location]
             = getLatestMetadataFileAndVersionWithCatalog(
                 object_storage,
                 catalog,
@@ -992,7 +922,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
                 persistent_components.metadata_cache,
                 context,
                 log.get(),
-                persistent_components.getTableUuid(),
+                persistent_components.table_uuid,
                 persistent_components.metadata_compression_method,
                 /* ignore_metadata_pointer_overrides */ true);
 
@@ -1003,7 +933,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             context,
             log,
             compression_method,
-            persistent_components.getTableUuid()));
+            persistent_components.table_uuid));
 
         /// -1 means that the table has no snapshot yet.
         Int64 parent_snapshot_id = -1;
@@ -1480,10 +1410,6 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getRelevantDataSnapshotFromTabl
     Iceberg::TableStateSnapshot table_state_snapshot, ContextPtr local_context) const
 {
     IcebergDataSnapshotPtr data_snapshot;
-    /// The pinned file is content-cached only under the UUID this cell has validated it against.
-    /// A concurrent query may have moved the trusted UUID to a table that replaced this one in
-    /// place, and a replacement can put a different file at the very same path, so keying the
-    /// cache with the moved UUID could hand the pinned query the wrong table's metadata.
     auto metadata_cell = getMetadataJSONManagedObject(
         table_state_snapshot.metadata_file_path,
         object_storage,
@@ -1491,7 +1417,7 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getRelevantDataSnapshotFromTabl
         local_context,
         log,
         persistent_components.metadata_compression_method,
-        persistent_components.trusted_table_uuid->getForValidatedFile(table_state_snapshot.metadata_file_path));
+        persistent_components.table_uuid);
     if (!table_state_snapshot.snapshot_id.has_value())
         return nullptr;
     Poco::JSON::Object::Ptr snapshot_object = traverseMetadataAndFindNecessarySnapshotObject(
@@ -1534,18 +1460,18 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
 IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_context) const
 {
-    const auto [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, _identity] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
         getMetadataLookupSettings(),
         persistent_components.metadata_cache,
         local_context,
         log.get(),
-        persistent_components.getTableUuid(),
+        persistent_components.table_uuid,
         persistent_components.metadata_compression_method);
 
     auto metadata_object
-        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, compression_method, persistent_components.getTableUuid());
+        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, compression_method, persistent_components.table_uuid);
 
     /// History
     std::vector<Iceberg::IcebergHistoryRecord> iceberg_history;
@@ -1651,14 +1577,14 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
 
 IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntries(ContextPtr local_context) const
 {
-    const auto [metadata_version, metadata_file_path, compression_method, _catalog_metadata_location, _identity] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto [metadata_version, metadata_file_path, compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_components.table_path,
         getMetadataLookupSettings(),
         persistent_components.metadata_cache,
         local_context,
         log.get(),
-        persistent_components.getTableUuid(),
+        persistent_components.table_uuid,
         persistent_components.metadata_compression_method);
 
     const auto metadata_object = getMetadataJSONObject(
@@ -1668,7 +1594,7 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
         local_context,
         log,
         compression_method,
-        persistent_components.getTableUuid());
+        persistent_components.table_uuid);
 
     using SnapshotTimestamps = std::vector<std::pair<Int64, Int64>>;
     using SnapshotsById = std::map<Int64, Poco::JSON::Object::Ptr>;
@@ -1861,7 +1787,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
 
     auto metadata_object = getMetadataJSONObject(
         table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log,
-        persistent_components.metadata_compression_method, persistent_components.getTableUuid());
+        persistent_components.metadata_compression_method, persistent_components.table_uuid);
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
@@ -2647,7 +2573,7 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableSta
         local_context,
         log,
         persistent_components.metadata_compression_method,
-        persistent_components.getTableUuid());
+        persistent_components.table_uuid);
 
     if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)
         return {};
@@ -2692,7 +2618,7 @@ DataLakeMetadataPtr IcebergMetadata::createWithDeserialization(
         .table_location = table_location,
         .metadata_compression_method = metadata_compression_method,
         .table_path = standard_persistent_components.table_path,
-        .trusted_table_uuid = standard_persistent_components.trusted_table_uuid,
+        .table_uuid = standard_persistent_components.table_uuid,
         .path_resolver = IcebergPathResolver(
             table_location,
             standard_persistent_components.table_path,
