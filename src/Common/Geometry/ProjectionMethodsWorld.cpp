@@ -104,8 +104,14 @@ struct Mollweide
         if (!arcsineTolerant(y / c_y, phi))
             return false;
         lam = x / (c_x * std::cos(phi));
-        if (!(std::fabs(lam) < PI))
-            return false;
+        /// The meridians 180 degrees from the central one are the edge of the map, and the points of the edge are points
+        /// of the map: the division can give a little more than pi for them.
+        if (!(std::fabs(lam) <= PI))
+        {
+            if (!(std::fabs(lam) <= PI + EPS10))
+                return false;
+            lam = lam < 0 ? -PI : PI;
+        }
         phi += phi;
         return arcsineTolerant((phi + std::sin(phi)) / c_p, phi);
     }

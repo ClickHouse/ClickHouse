@@ -550,8 +550,7 @@ struct ObliqueMercator
     }
 };
 
-/// Cassini-Soldner: Snyder, chapter 13. The series are the ones of PROJ, so the inverse is not the exact inverse
-/// of the forward projection far from the central meridian (and neither is the one of PostGIS).
+/// Cassini-Soldner: Snyder, chapter 13. The series are the ones of PROJ, and so is the refinement of the inverse.
 struct Cassini
 {
     Float64 es = 0;
@@ -604,38 +603,53 @@ struct Cassini
         lam = dd * (1 + t * d2 * (-1 / 3.0 + (1 + 3 * t) * d2 / 15.0)) / std::cos(ph1);
 
         /// The series of the inverse is not the exact inverse of the series of the forward projection
-        /// (millimeters at a few degrees from the central meridian). Newton's method on the forward projection makes it exact.
-        for (int i = 0; i < 10; ++i)
+        /// (millimeters at a few degrees from the central meridian). Newton's method on the forward projection makes it
+        /// exact: the method of PROJ (`pj_generic_inverse_2d`), with the derivatives by finite differences, the corrections
+        /// limited to 0.3 radian and the point kept on the sphere. Far from the central meridian, where the series
+        /// of the forward projection is not a projection any more, it does not converge: the point is outside of the range.
+        Float64 lam_by_x = 0;
+        Float64 lam_by_y = 0;
+        Float64 phi_by_x = 0;
+        Float64 phi_by_y = 0;
+        for (int i = 0; i < 15; ++i)
         {
             Float64 fx = 0;
             Float64 fy = 0;
             forward(lam, phi, fx, fy);
             const Float64 dx = fx - x;
             const Float64 dy = fy - y;
-            if (std::fabs(dx) < 1e-14 && std::fabs(dy) < 1e-14)
-                break;
-            /// The derivatives by finite differences.
-            constexpr Float64 step = 1e-6;
-            Float64 x_lam = 0;
-            Float64 y_lam = 0;
-            Float64 x_phi = 0;
-            Float64 y_phi = 0;
-            forward(lam + step, phi, x_lam, y_lam);
-            const Float64 phi_step = phi > 0 ? -step : step;
-            forward(lam, phi + phi_step, x_phi, y_phi);
-            const Float64 dx_dlam = (x_lam - fx) / step;
-            const Float64 dy_dlam = (y_lam - fy) / step;
-            const Float64 dx_dphi = (x_phi - fx) / phi_step;
-            const Float64 dy_dphi = (y_phi - fy) / phi_step;
-            const Float64 det = dx_dlam * dy_dphi - dx_dphi * dy_dlam;
-            if (det == 0 || !std::isfinite(det))
-                break;
-            lam -= (dx * dy_dphi - dy * dx_dphi) / det;
-            phi -= (dy * dx_dlam - dx * dy_dlam) / det;
-            if (!std::isfinite(lam) || !std::isfinite(phi))
-                return false;
+            if (std::fabs(dx) < 1e-12 && std::fabs(dy) < 1e-12)
+                return true;
+
+            /// The derivatives are calculated again while the point is not close to the answer.
+            if (i == 0 || std::fabs(dx) > 1e-6 || std::fabs(dy) > 1e-6)
+            {
+                Float64 x_step = 0;
+                Float64 y_step = 0;
+                const Float64 lam_step = lam > 0 ? -1e-6 : 1e-6;
+                forward(lam + lam_step, phi, x_step, y_step);
+                const Float64 dx_dlam = (x_step - fx) / lam_step;
+                const Float64 dy_dlam = (y_step - fy) / lam_step;
+                const Float64 phi_step = phi > 0 ? -1e-6 : 1e-6;
+                forward(lam, phi + phi_step, x_step, y_step);
+                const Float64 dx_dphi = (x_step - fx) / phi_step;
+                const Float64 dy_dphi = (y_step - fy) / phi_step;
+                const Float64 det = dx_dlam * dy_dphi - dx_dphi * dy_dlam;
+                if (det != 0)
+                {
+                    lam_by_x = dy_dphi / det;
+                    lam_by_y = -dx_dphi / det;
+                    phi_by_x = -dy_dlam / det;
+                    phi_by_y = dx_dlam / det;
+                }
+            }
+
+            lam -= std::max(std::min(dx * lam_by_x + dy * lam_by_y, 0.3), -0.3);
+            lam = std::max(std::min(lam, PI), -PI);
+            phi -= std::max(std::min(dx * phi_by_x + dy * phi_by_y, 0.3), -0.3);
+            phi = std::max(std::min(phi, HALF_PI), -HALF_PI);
         }
-        return true;
+        return false;
     }
 };
 

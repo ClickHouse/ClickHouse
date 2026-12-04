@@ -4,6 +4,7 @@
 #include <Common/Geometry/ProjectionMath.h>
 
 #include <cmath>
+#include <limits>
 
 /// The azimuthal projections: Lambert equal-area, stereographic (polar, oblique, the double one of the Netherlands),
 /// gnomonic, orthographic and equidistant.
@@ -202,7 +203,11 @@ struct LambertAzimuthalEqualArea
                 phi -= HALF_PI;
                 break;
         }
-        lam = (y == 0 && (aspect == Aspect::Equatorial || aspect == Aspect::Oblique)) ? 0 : std::atan2(x, y);
+        /// `y` is zero for the points 90 degrees to the east and to the west of the center, and for the center itself.
+        if (y == 0 && (aspect == Aspect::Equatorial || aspect == Aspect::Oblique))
+            lam = x == 0 ? 0 : (x < 0 ? -HALF_PI : HALF_PI);
+        else
+            lam = std::atan2(x, y);
         return std::isfinite(phi);
     }
 
@@ -634,6 +639,9 @@ struct Orthographic
     Float64 k_0 = 1;
     Float64 sin_alpha = 0;
     Float64 cos_alpha = 1;
+    /// The limb of the ellipsoid in the oblique aspect is the unit circle moved by `y_shift` and scaled by `y_scale` along Y.
+    Float64 y_shift = 0;
+    Float64 y_scale = 1;
 
     bool forward(Float64 lam, Float64 phi, Float64 & x, Float64 & y) const
     {
@@ -744,21 +752,70 @@ struct Orthographic
         if (sphere)
             return inverseSphere(x, y, lam, phi);
 
-        /// The inverse on the sphere is the first approximation; Newton's method on the two equations refines it.
-        /// The coordinates of the ellipsoid are compressed along the axis, which the first approximation takes into account
-        /// only roughly, so a point close to the limb can be outside the disk of the sphere: it is pulled inside.
-        Float64 xs = x;
-        Float64 ys = y - es * nu0 * sinph0 * cosph0;
-        const Float64 rh = std::hypot(xs, ys);
-        if (rh > 1 + 0.01)
-            return false;
-        if (rh > 0.999)
+        /// The polar and the equatorial aspects have closed forms, as in PROJ.
+        static constexpr Float64 limb_tolerance = 1e-14;
+        if (aspect == Aspect::NorthPole || aspect == Aspect::SouthPole)
         {
-            xs *= 0.999 / rh;
-            ys *= 0.999 / rh;
+            /// x = nu cos(phi) sin(lam) and y = -+ nu cos(phi) cos(lam), so x^2 + y^2 = cos^2(phi) / (1 - es sin^2(phi)).
+            /// The coordinates of the plane do not tell a point closer than a meter to the limb from the limb: there
+            /// a few units of the last place of them are a meter of the latitude. Such a point is on the limb,
+            /// so that the points of the limb are returned as they are, whatever the rounding of the projection was.
+            const Float64 rh2 = x * x + y * y;
+            if (rh2 >= 1 - limb_tolerance)
+            {
+                if (rh2 - 1 > EPS10)
+                    return false;
+                phi = 0;
+            }
+            else
+            {
+                phi = std::acos(std::sqrt(rh2 * (1 - es) / (1 - es * rh2)));
+                if (aspect == Aspect::SouthPole)
+                    phi = -phi;
+            }
+            lam = std::atan2(x, aspect == Aspect::NorthPole ? -y : y);
+            return true;
         }
-        if (!inverseSphere(xs, ys, lam, phi))
+        if (aspect == Aspect::Equatorial)
+        {
+            /// x = nu cos(phi) sin(lam) and y = nu sin(phi) (1 - es). The limb is an ellipse with the semi-axes 1 and b / a.
+            if (x * x + y * y / (1 - es) > 1 + 1e-11)
+                return false;
+            const Float64 ratio = (1 - es) / y;
+            const Float64 sin_phi2 = y == 0 ? 0 : 1 / (ratio * ratio + es);
+            /// A point closer than a meter to a pole is the pole, for the same reason. PROJ takes every point closer
+            /// than 20 meters for it.
+            if (sin_phi2 >= 1 - limb_tolerance)
+            {
+                phi = y > 0 ? HALF_PI : -HALF_PI;
+                lam = 0;
+                return true;
+            }
+            phi = std::asin(std::sqrt(sin_phi2));
+            if (y < 0)
+                phi = -phi;
+            const Float64 sin_lam = x * std::sqrt((1 - es * sin_phi2) / (1 - sin_phi2));
+            if (std::fabs(sin_lam) - 1 > -limb_tolerance)
+                lam = x > 0 ? HALF_PI : -HALF_PI;
+            else
+                lam = std::asin(sin_lam);
+            return true;
+        }
+
+        /// The oblique aspect. The limb is an ellipse: the one of the sphere, moved and compressed along the meridian
+        /// of the center. The inverse on the sphere of the point in that ellipse is the first approximation
+        /// (EPSG guidance note 7-2, 3.3.5, and PROJ); Newton's method on the two equations refines it.
+        const Float64 y_recentered = (y - y_shift) / y_scale;
+        if (x * x + y_recentered * y_recentered > 1 + 1e-11)
             return false;
+        if (!inverseSphere(x, y_recentered, lam, phi))
+            return false;
+
+        /// The residual that only rounding errors leave is a few units of the last place of coordinates that are below 1.
+        static constexpr Float64 residual_of_rounding = 1e-12;
+        Float64 best_residual = std::numeric_limits<Float64>::infinity();
+        Float64 best_lam = lam;
+        Float64 best_phi = phi;
         for (int i = 0; i < 30; ++i)
         {
             const Float64 sin_phi = std::sin(phi);
@@ -769,23 +826,60 @@ struct Orthographic
             const Float64 rho = (1 - es) * nu * nu * nu;
             const Float64 fx = nu * cos_phi * sin_lam - x;
             const Float64 fy = nu * (sin_phi * cosph0 - cos_phi * sinph0 * cos_lam) + es * (nu0 * sinph0 - nu * sin_phi) * cosph0 - y;
+
+            /// Close to the limb the determinant is small, and the corrections are the rounding errors of the residual
+            /// divided by it, which no limit on the corrections can be below. There the iteration has converged when
+            /// the residual, already as small as rounding makes it, does not decrease any more.
+            const Float64 residual = std::max(std::fabs(fx), std::fabs(fy));
+            if (residual >= best_residual && best_residual < residual_of_rounding)
+            {
+                lam = best_lam;
+                phi = best_phi;
+                return isVisible(lam, phi);
+            }
+            if (residual < best_residual)
+            {
+                best_residual = residual;
+                best_lam = lam;
+                best_phi = phi;
+            }
+
             const Float64 dx_dlam = nu * cos_phi * cos_lam;
             const Float64 dx_dphi = -rho * sin_phi * sin_lam;
             const Float64 dy_dlam = nu * cos_phi * sinph0 * sin_lam;
             const Float64 dy_dphi = rho * (cos_phi * cosph0 + sin_phi * sinph0 * cos_lam);
             const Float64 det = dx_dlam * dy_dphi - dx_dphi * dy_dlam;
             if (det == 0 || !std::isfinite(det))
-                return false;
+                break;
             const Float64 d_lam = (fx * dy_dphi - fy * dx_dphi) / det;
             const Float64 d_phi = (fy * dx_dlam - fx * dy_dlam) / det;
             lam -= d_lam;
             phi -= d_phi;
+            /// A step over a pole comes down on the other side of it.
             if (std::fabs(phi) > HALF_PI)
-                phi = phi < 0 ? -HALF_PI : HALF_PI;
+            {
+                phi = phi > 0 ? PI - phi : -PI - phi;
+                lam = wrapLongitude(lam + PI);
+            }
             if (std::fabs(d_lam) < 1e-14 && std::fabs(d_phi) < 1e-14)
-                return sinph0 * std::sin(phi) + cosph0 * std::cos(phi) * std::cos(lam) >= -EPS10;
+                return isVisible(lam, phi);
+        }
+
+        /// The determinant is zero on the limb itself, and the corrections can stay large next to it.
+        /// The best point is the answer if it is projected to the given one as exactly as the numbers allow.
+        if (best_residual < residual_of_rounding)
+        {
+            lam = best_lam;
+            phi = best_phi;
+            return isVisible(lam, phi);
         }
         return false;
+    }
+
+    /// The point is on the half of the ellipsoid that the projection shows.
+    [[nodiscard]] bool isVisible(Float64 lam, Float64 phi) const
+    {
+        return sinph0 * std::sin(phi) + cosph0 * std::cos(phi) * std::cos(lam) >= -EPS10;
     }
 };
 
@@ -820,20 +914,21 @@ struct AzimuthalEquidistant
             case Aspect::Equatorial:
             case Aspect::Oblique:
             {
-                y = aspect == Aspect::Equatorial ? cos_phi * cos_lam : sinph0 * sin_phi + cosph0 * cos_phi * cos_lam;
-                if (std::fabs(std::fabs(y) - 1) < 1e-14)
-                {
-                    /// The center itself; the opposite point is the whole boundary circle.
-                    if (y < 0)
-                        return false;
-                    x = 0;
-                    y = 0;
-                    return true;
-                }
-                y = std::acos(y);
-                y /= std::sin(y);
-                x = y * cos_phi * std::sin(lam);
-                y *= aspect == Aspect::Equatorial ? sin_phi : cosph0 * sin_phi - sinph0 * cos_phi * cos_lam;
+                /// `c` is the angular distance from the center. Its sine from `hypot` and the angle from `atan2` keep
+                /// the digits near the center and near the opposite point, where the arccosine of the cosine loses them:
+                /// 11 meters from the opposite point it is wrong by hundreds of meters (PROJ does the same since 9.9).
+                const Float64 sin_lam = std::sin(lam);
+                const Float64 cos_phi_cos_lam = cos_phi * cos_lam;
+                const Float64 cosc = aspect == Aspect::Equatorial ? cos_phi_cos_lam : sinph0 * sin_phi + cosph0 * cos_phi_cos_lam;
+                const Float64 t = aspect == Aspect::Equatorial ? sin_phi : cosph0 * sin_phi - sinph0 * cos_phi_cos_lam;
+                const Float64 sinc = std::hypot(cos_phi * sin_lam, t);
+                /// The opposite point is the whole boundary circle.
+                if (cosc < 1e-14 - 1)
+                    return false;
+                /// c / sin(c), which is 1 at the center.
+                const Float64 k = sinc == 0 ? 1 : std::atan2(sinc, cosc) / sinc;
+                x = k * cos_phi * sin_lam;
+                y = k * t;
                 return true;
             }
             case Aspect::NorthPole:
@@ -896,7 +991,11 @@ struct AzimuthalEquidistant
                 y = (cosc - sinph0 * std::sin(phi)) * c;
                 x *= sinc * cosph0;
             }
-            lam = y == 0 ? 0 : std::atan2(x, y);
+            /// `y` is zero for the points 90 degrees to the east and to the west of the center.
+            if (y == 0)
+                lam = x == 0 ? 0 : (x < 0 ? -HALF_PI : HALF_PI);
+            else
+                lam = std::atan2(x, y);
         }
         else if (aspect == Aspect::NorthPole)
         {
@@ -1118,6 +1217,8 @@ std::unique_ptr<ProjectionMethod> createAzimuthalProjectionMethod(std::string_vi
         res.cosph0 = std::cos(phi0);
         res.es = es;
         res.nu0 = 1 / std::sqrt(1 - es * res.sinph0 * res.sinph0);
+        res.y_shift = es * res.nu0 * res.sinph0 * res.cosph0;
+        res.y_scale = 1 / std::sqrt(1 - es * res.cosph0 * res.cosph0);
         res.k_0 = setup.k_0;
         const Float64 alpha = parameters.angle("alpha");
         res.sin_alpha = std::sin(alpha);

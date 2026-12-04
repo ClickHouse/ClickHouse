@@ -4,6 +4,7 @@
 #include <Common/Geometry/ProjectionMath.h>
 
 #include <cmath>
+#include <limits>
 
 /// The conic projections: Lambert conformal, Albers equal-area, equidistant, polyconic, and the oblique conic of Krovak.
 
@@ -250,14 +251,21 @@ struct Polyconic
             }
             phi = y;
             const Float64 b = x * x + y * y;
+            Float64 previous_correction = std::numeric_limits<Float64>::infinity();
             int i = 10;
             while (true)
             {
                 const Float64 tp = std::tan(phi);
                 const Float64 dphi = (y * (phi * tp + 1) - phi - 0.5 * (phi * phi + b) * tp) / ((phi - y) / tp - 1);
                 phi -= dphi;
-                if (!(std::fabs(dphi) > 1e-10))
+                const Float64 correction = std::fabs(dphi);
+                if (!(correction > 1e-10))
                     break;
+                /// Near a pole the correction is a rounding error divided by a small number, and it does not get
+                /// below the limit: the iteration has converged when a correction that small does not decrease any more.
+                if (correction < 1e-8 && correction >= previous_correction)
+                    break;
+                previous_correction = correction;
                 if (--i == 0)
                     return false;
             }
@@ -274,6 +282,7 @@ struct Polyconic
         }
         const Float64 r = y * y + x * x;
         phi = y;
+        Float64 previous_correction = std::numeric_limits<Float64>::infinity();
         int i = 20;
         for (; i > 0; --i)
         {
@@ -290,8 +299,13 @@ struct Polyconic
             const Float64 dphi = (ml + ml + c * mlb - 2 * y * (c * ml + 1))
                 / (es * s2ph * (mlb - 2 * y * ml) / c + 2 * (y - ml) * (c * mlp - 1 / s2ph) - mlp - mlp);
             phi += dphi;
-            if (!(std::fabs(dphi) > 1e-12))
+            const Float64 correction = std::fabs(dphi);
+            if (!(correction > 1e-12))
                 break;
+            /// As on the sphere: near a pole a correction that small is only rounding.
+            if (correction < 1e-9 && correction >= previous_correction)
+                break;
+            previous_correction = correction;
         }
         if (i == 0)
             return false;
