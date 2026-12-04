@@ -5,6 +5,7 @@
 
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Processors/Formats/ISchemaReader.h>
+#include <Formats/ColumnMapping.h>
 #include <Formats/FormatSettings.h>
 #include <IO/PeekableReadBuffer.h>
 
@@ -100,8 +101,56 @@ public:
     bool readFieldImpl(ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization);
     bool readFieldOrDefault(DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization);
 
+    /// Builds the specialized row reader for the column mapping of the file: one field parser per file column,
+    /// chosen from the column type, its serialization and the format settings. Builds nothing if
+    /// `input_format_csv_specialized_reader` is disabled.
+    void prepareSpecializedRow(const DataTypes & types, const Serializations & serializations, const ColumnMapping & column_mapping);
+    [[nodiscard]] bool isSpecializedRowPrepared() const { return specialized_row_prepared; }
+    [[nodiscard]] bool hasSpecializedRow() const { return !field_parsers.empty(); }
+    void resetSpecializedRow()
+    {
+        field_parsers.clear();
+        specialized_row_prepared = false;
+    }
+
+    /// Reads all fields of a row with the specialized field parsers: the same as calling `skipFieldDelimiter`,
+    /// `readField` and `skipField` for every file column, without a virtual call per field.
+    void readRowFieldsSpecialized(MutableColumns & columns, VectorWithMemoryTracking<UInt8> & read_columns);
+
 protected:
+    struct FieldParser;
+    using FieldParserFunction = bool (*)(CSVFormatReader & reader, const FieldParser & parser, IColumn & column);
+
+    /// The parser of one file column. `function` reads the field into the table column `column_index`
+    /// and returns whether the value was read from the input, as `readField` does. A file column
+    /// without a table column has `skip` set instead.
+    struct FieldParser
+    {
+        FieldParserFunction function = nullptr;
+        size_t column_index = 0;
+        bool skip = false;
+        DataTypePtr type;
+        SerializationPtr serialization;
+    };
+
+    template <typename Kind, bool skip_whitespaces, bool empty_as_default, bool null_as_default>
+    static bool readTypedField(CSVFormatReader & reader, const FieldParser & parser, IColumn & column);
+    static bool readGenericField(CSVFormatReader & reader, const FieldParser & parser, IColumn & column);
+
+    template <typename Kind>
+    static FieldParserFunction selectTypedField(bool skip_whitespaces, bool empty_as_default, bool null_as_default);
+
+    /// The typed parser for the serialization, or `nullptr` if there is none for it.
+    [[nodiscard]] FieldParserFunction chooseTypedField(const ISerialization & serialization, bool skip_whitespaces) const;
+
+    /// A field is empty if it is followed by the field delimiter or the end of the row.
+    [[nodiscard]] bool isEmptyField() const;
+
     PeekableReadBuffer * buf;
+
+    VectorWithMemoryTracking<FieldParser> field_parsers;
+    bool specialized_row_prepared = false;
+
 
     /// Whether the whitespace in front of a field has to be skipped, for every column of the header.
     /// With `input_format_csv_trim_whitespaces` disabled that whitespace is a part of the value, but

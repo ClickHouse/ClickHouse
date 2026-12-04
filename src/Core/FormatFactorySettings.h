@@ -367,6 +367,10 @@ Trims spaces and tabs (\\t) characters at the beginning and end in CSV strings
     DECLARE(Bool, input_format_csv_use_default_on_bad_values, false, R"(
 Allow to set default value to column when CSV field deserialization failed on bad value
 )", 0) \
+    DECLARE(Bool, input_format_csv_specialized_reader, true, R"(
+Read CSV rows with a reader specialized for the table schema: the parser of every column is chosen once from its type and the format settings, instead of dispatching every field through the generic path. The result is the same; disable it only to compare with the generic reader.
+)", 0, \
+        {"26.11", true, true, "New setting to read CSV rows with a reader specialized for the table schema."}) \
     DECLARE(Bool, input_format_csv_allow_variable_number_of_columns, false, R"(
 Ignore extra columns in CSV input (if file has more columns than expected) and treat missing fields in CSV input as default values
 )", 0) \

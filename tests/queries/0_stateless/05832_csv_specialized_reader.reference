@@ -1,0 +1,55 @@
+integers, quotes and whitespace
+1	-2	3	4
+5	6	7	-8
+1	-2	3	4
+5	6	7	-8
+empty fields
+0		0	1970-01-01
+1	x	2.5	2020-01-02
+0		0	1970-01-01
+1	x	2.5	2020-01-02
+	1
+	2
+	1
+	2
+null as default
+0		\N	0
+1	\\x	2	3.5
+0		\N	0
+1	\\x	2	3.5
+line endings and trailing delimiter
+1	a
+2	b
+3	c
+4	d
+1	a
+2	b
+3	c
+4	d
+all typed kinds
+-1	65535	1.5	-2250	2020-02-29	1900-01-01	2020-01-01 10:20:30	1.234	-5.6789	123456.78901	a "quoted", string
+-1	65535	1.5	-2250	2020-02-29	1900-01-01	2020-01-01 10:20:30	1.234	-5.6789	123456.78901	a "quoted", string
+whitespace in strings
+[  padded  ]	7
+[  padded  ]	7
+column mapping with names
+5		2021-03-04
+6		2021-03-05
+5		2021-03-04
+6		2021-03-05
+custom delimiter
+1	2.5	x y
+2	3	z|w
+1	2.5	x y
+2	3	z|w
+bad values
+1	a
+3	c
+1	a
+3	c
+1	a
+0	b
+3	c
+1	a
+0	b
+3	c

@@ -298,23 +298,41 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
     }
     else
     {
-        for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size(); ++file_column)
+        bool fields_read = false;
+        if constexpr (requires { format_reader->readRowFieldsSpecialized(columns, ext.read_columns); })
         {
-            if (file_column != 0)
-                format_reader->skipFieldDelimiter();
+            /// Built at the first row rather than in `readPrefix`: with parallel parsing only the parser of
+            /// the first segment reads the prefix, and the column mapping is final before any row is read.
+            if (!format_reader->isSpecializedRowPrepared()) [[unlikely]]
+                format_reader->prepareSpecializedRow(data_types, serializations, *column_mapping);
 
-            const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
-            const bool is_last_file_column = file_column + 1 == column_mapping->column_indexes_for_input_fields.size();
-            if (column_index)
-                ext.read_columns[*column_index] = format_reader->readField(
-                    *columns[*column_index],
-                    data_types[*column_index],
-                    serializations[*column_index],
-                    is_last_file_column,
-                    column_mapping->names_of_columns[file_column],
-                    *column_index);
-            else
-                format_reader->skipField(file_column);
+            if (format_reader->hasSpecializedRow())
+            {
+                format_reader->readRowFieldsSpecialized(columns, ext.read_columns);
+                fields_read = true;
+            }
+        }
+
+        if (!fields_read)
+        {
+            for (size_t file_column = 0; file_column < column_mapping->column_indexes_for_input_fields.size(); ++file_column)
+            {
+                if (file_column != 0)
+                    format_reader->skipFieldDelimiter();
+
+                const auto & column_index = column_mapping->column_indexes_for_input_fields[file_column];
+                const bool is_last_file_column = file_column + 1 == column_mapping->column_indexes_for_input_fields.size();
+                if (column_index)
+                    ext.read_columns[*column_index] = format_reader->readField(
+                        *columns[*column_index],
+                        data_types[*column_index],
+                        serializations[*column_index],
+                        is_last_file_column,
+                        column_mapping->names_of_columns[file_column],
+                        *column_index);
+                else
+                    format_reader->skipField(file_column);
+            }
         }
     }
 
@@ -363,6 +381,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
     is_header_detected = false;
+    if constexpr (requires { format_reader->resetSpecializedRow(); })
+        format_reader->resetSpecializedRow();
 }
 
 template <typename FormatReaderImpl>
