@@ -84,8 +84,8 @@ struct YTsaurusGetQuery : public IYTsaurusQuery
 
 struct YTsaurusSelectRowsOptions
 {
-    std::optional<Int64> input_row_limit;
-    std::optional<Int64> output_row_limit;
+    std::optional<UInt64> input_row_limit;
+    std::optional<UInt64> output_row_limit;
 };
 
 // https://ytsaurus.tech/docs/en/api/commands#select_rows

@@ -29,8 +29,8 @@ namespace YTsaurusSetting
     extern const YTsaurusSettingsUInt64 min_rows_for_spawn_stream;
     extern const YTsaurusSettingsUInt64 max_streams;
     extern const YTsaurusSettingsUInt64 lookup_max_rows_per_query;
-    extern const YTsaurusSettingsInt64Auto input_row_limit;
-    extern const YTsaurusSettingsInt64Auto output_row_limit;
+    extern const YTsaurusSettingsUInt64Auto input_row_limit;
+    extern const YTsaurusSettingsUInt64Auto output_row_limit;
 }
 
 YTsaurusTableSourceStaticTable::YTsaurusTableSourceStaticTable(
