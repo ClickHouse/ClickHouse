@@ -3905,7 +3905,7 @@ def test_committing_select_partitioned_overtaken_cross_partition(started_cluster
         node.query(f"DROP TABLE IF EXISTS {dst} SYNC")
 
 
-def test_committing_select_destinationless_commit_pointer_race(started_cluster):
+def test_destinationless_commit_pointer_race(started_cluster):
     """
     A destination-less ordered batch writes no processed pointer at all. If another committer
     advances that pointer after this batch's pointer snapshot but before the batch's Keeper
@@ -3916,28 +3916,31 @@ def test_committing_select_destinationless_commit_pointer_race(started_cluster):
     request per pointer node in the Keeper multi): when the checks fail, the batch is finalized
     as failed instead, so the loss is visible and no pointer is written (no regression possible).
 
-    table1 (commit_on_select, no MV) and table2 (same S3 prefix and keeper path) share one
-    ordered queue. Both tables' backgrounds park in the pausable
-    `object_storage_queue_pause_in_background` failpoint, so the committing SELECT the test
-    starts on table1 is the only consumer while they are parked: it claims and reads a.csv and
-    b.csv, then parks in the one-shot `object_storage_queue_pause_before_commit` failpoint,
-    which sits between its prepared requests (pointer snapshot: the pointer node does not
-    exist yet) and the Keeper multi. The test then puts c.csv (strictly after a.csv and b.csv),
-    attaches table2's MV, and releases the backgrounds: table2's background commits c.csv
-    (a.csv and b.csv are held by the parked SELECT), creating the processed pointer node while
-    the table1 SELECT is still parked. Releasing the table1 SELECT then fails its pointer
-    check, the batch is finalized as failed, and a.csv and b.csv must end up Failed (not
-    silently reset). The pointer must stay at c.csv (no regression), and attaching a
-    destination to table1 afterwards must never re-deliver a.csv or b.csv.
+    table1 and table2 (same S3 prefix and keeper path) share one ordered queue. table1's MV
+    activates its background, which parks in the pausable `object_storage_queue_pause_in_background`
+    failpoint right after claiming a.csv and b.csv (before the insert pipeline build). While it
+    is parked the test drops table1's MV (waiting for the catalog to reflect it) and releases the
+    batch: the pipeline is then built with zero views, so the batch commits destination-less (its
+    rows go nowhere) and parks in the one-shot `object_storage_queue_pause_before_commit`
+    failpoint, between its prepared requests (pointer snapshot: the node does not exist) and the
+    Keeper multi. The test then disables the background pause, puts c.csv (strictly after a/b)
+    and attaches table2's MV: table2's background claims c.csv (a/b are held by the parked batch)
+    and commits it with a destination, creating the processed pointer node. Releasing the parked
+    batch fails its pointer check and it is finalized as failed: a.csv and b.csv must end up
+    Failed (not silently reset), the pointer must stay at c.csv (no regression), and attaching a
+    destination to table1 afterwards must never re-deliver a.csv or b.csv (failed + hidden
+    behind the pointer).
     """
     node = started_cluster.instances["instance_without_keeper_fault_injection"]
     suffix = generate_random_string()
     table1 = f"test_race1_{suffix}"
     table2 = f"test_race2_{suffix}"
     dst = f"test_race_dst_{suffix}"
-    mv = f"test_race_mv_{suffix}"
     dst1 = f"test_race_dst1_{suffix}"
+    dst2 = f"test_race_dst2_{suffix}"
+    mv = f"test_race_mv_{suffix}"
     mv1 = f"test_race_mv1_{suffix}"
+    mv2 = f"test_race_mv2_{suffix}"
     files_path = f"test_race_{suffix}_data"
     zk_path = f"/clickhouse/test_race_shared_{suffix}"
 
@@ -3946,7 +3949,6 @@ def test_committing_select_destinationless_commit_pointer_race(started_cluster):
 
     common_settings = {
         "s3queue_processing_threads_num": 1,
-        "commit_on_select": 1,
         "enable_hash_ring_filtering": 0,
         "use_persistent_processing_nodes": False,
         "s3queue_polling_min_timeout_ms": 100,
@@ -3966,91 +3968,84 @@ def test_committing_select_destinationless_commit_pointer_race(started_cluster):
             additional_settings=common_settings,
         )
 
-    # Enable before any queue table exists: the backgrounds' first cycles must park in the
-    # failpoint before claiming a.csv and b.csv (a commit_on_select background processes and
-    # commits destination-less even without a materialized view).
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_in_background")
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_before_commit")
-    sel_errors = []
-    sel_thread = None
-    try:
-        node.query(f"CREATE TABLE {dst} (x UInt32) ENGINE = Memory")
-        create_plain_table(table1)
-        create_plain_table(table2)
-        # Both backgrounds park in the failpoint before claiming anything.
-        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_in_background PAUSE", timeout=120)
-
-        # The committing SELECT on table1 is a direct select (not a background): it is not
-        # stopped by the background pause. It claims and reads both files, then parks between
-        # its prepared requests (pointer snapshot: the node does not exist yet) and the multi.
-        def committing_select():
-            try:
-                assert "200" == node.query(
-                    f"SELECT count() FROM {table1} SETTINGS stream_like_engine_allow_direct_select = 1",
-                    timeout=120,
-                ).strip()
-            except Exception as e:
-                sel_errors.append(repr(e))
-
-        sel_thread = threading.Thread(target=committing_select)
-        sel_thread.start()
-
-        # table1's SELECT claimed and read both files and parked between its prepared
-        # requests (pointer snapshot: the pointer node does not exist yet) and the Keeper multi.
-        for file_name in ("a.csv", "b.csv"):
-            assert_eq_with_retry(
-                node,
-                f"SELECT count() FROM system.s3queue_metadata_cache "
-                f"WHERE file_name = '{file_name}' AND status = 'Processing'",
-                "1",
-                retry_count=120,
-                sleep_time=0.5,
-            )
-        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_before_commit PAUSE", timeout=120)
-
-        # c.csv is strictly after a.csv and b.csv. Attaching table2's MV gives it a
-        # destination, and releasing the backgrounds lets table2's background claim c.csv
-        # (a.csv and b.csv are held by the parked SELECT) and commit it, creating the
-        # processed pointer node while the table1 SELECT is still parked.
-        put_s3_file_content(started_cluster, f"{files_path}/c.csv", b"300\n")
-        node.query(f"CREATE MATERIALIZED VIEW {mv} TO {dst} AS SELECT * FROM {table2}")
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
-        assert_eq_with_retry(
-            node,
-            "SELECT count() FROM system.s3queue_metadata_cache "
-            "WHERE file_name = 'c.csv' AND status = 'Processed'",
-            "1",
-            retry_count=240,
-            sleep_time=0.5,
+    def cache_status(file_name, status):
+        return (
+            f"SELECT count() FROM system.s3queue_metadata_cache "
+            f"WHERE zookeeper_path = '{zk_path}' AND file_name = '{file_name}' AND status = '{status}'"
         )
 
-        # Release the table1 SELECT: its pointer check (the node must not exist) now fails,
-        # the batch is finalized as failed, and the query completes with the rows it read.
-        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_before_commit")
-        sel_thread.join(timeout=120)
-        assert not sel_thread.is_alive(), f"the committing SELECT did not finish: {sel_errors}"
-        assert not sel_errors, f"the committing SELECT failed: {sel_errors}"
+    def pointer_value():
+        return node.query(
+            f"SELECT value FROM system.zookeeper WHERE path = '{zk_path}' AND name = 'processed'"
+        ).strip()
 
-        # The pointer is now past both files, so neither can be re-read: the loss must be
-        # visible as Failed (not a silent reset). Count by status to ignore the 'None' rows
-        # table2's cache keeps for the same files (it listed them while the pointer did not
-        # exist and failed to claim them).
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_in_background")
+    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_before_commit")
+    try:
+        node.query(f"CREATE TABLE {dst} (x UInt32) ENGINE = Memory")
+        node.query(f"CREATE TABLE {dst1} (x UInt32) ENGINE = Memory")
+        node.query(f"CREATE TABLE {dst2} (x UInt32) ENGINE = Memory")
+        create_plain_table(table1)
+        create_plain_table(table2)
+        # table2 stays without an MV (its background is inactive until its MV is attached
+        # later); table1's MV activates its background, which claims a.csv and b.csv and parks.
+        node.query(f"CREATE MATERIALIZED VIEW {mv} TO {dst} AS SELECT * FROM {table1}")
+        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_in_background PAUSE", timeout=120)
+
+        # Drop the destination while the batch is parked (waiting for the catalog to reflect
+        # it) and release: the batch then claims a/b, its pipeline is built with zero views,
+        # so it commits destination-less and parks before its Keeper multi.
+        node.query(f"DROP VIEW {mv} SYNC")
+        assert_eq_with_retry(
+            node, f"SELECT count() FROM system.tables WHERE name = '{mv}'", "0",
+            retry_count=120, sleep_time=0.5,
+        )
+        time.sleep(10)  # margin: the dependent-views registry must be empty at pipeline build time
+        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_in_background")
+        node.query("SYSTEM WAIT FAILPOINT object_storage_queue_pause_before_commit PAUSE", timeout=120)
+
+        # The batch claimed both files and is parked before its destination-less multi; its
+        # rows stay 'Processing' until it is finalized (table2's own rows for the same files
+        # are not 'Processing': it never claimed them).
         for file_name in ("a.csv", "b.csv"):
             assert_eq_with_retry(
-                node,
-                f"SELECT count() FROM system.s3queue_metadata_cache "
-                f"WHERE file_name = '{file_name}' AND status = 'Failed'",
-                "1",
-                retry_count=60,
-                sleep_time=0.5,
+                node, cache_status(file_name, "Processing"), "1",
+                retry_count=120, sleep_time=0.5,
             )
 
-        # No regression: the pointer stays at c.csv, so table2 never re-reads it.
-        assert_eq_with_retry(node, f"SELECT count() FROM {dst}", "1", retry_count=10, sleep_time=0.5)
+        # table2 becomes the advancer: disable the background pause so its cycle proceeds,
+        # put c.csv (strictly after a/b) and attach its MV.
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
+        put_s3_file_content(started_cluster, f"{files_path}/c.csv", b"300\n")
+        node.query(f"CREATE MATERIALIZED VIEW {mv2} TO {dst2} AS SELECT * FROM {table2}")
+        assert_eq_with_retry(
+            node, cache_status("c.csv", "Processed"), "1",
+            retry_count=240, sleep_time=0.5,
+        )
+        assert "c.csv" in pointer_value(), f"the pointer is not at c.csv: {pointer_value()}"
 
-        # Attaching a destination to table1 must never re-deliver a.csv or b.csv (the pointer
-        # hides them); c.csv is at the pointer, so it is hidden as well: nothing is read.
-        node.query(f"CREATE TABLE {dst1} (x UInt32) ENGINE = Memory")
+        # Release the parked batch: its check (the pointer node must not exist) now fails,
+        # the batch is finalized as failed, and no pointer is written.
+        node.query("SYSTEM NOTIFY FAILPOINT object_storage_queue_pause_before_commit")
+        for file_name in ("a.csv", "b.csv"):
+            assert_eq_with_retry(
+                node, cache_status(file_name, "Failed"), "1",
+                retry_count=120, sleep_time=0.5,
+            )
+        assert_eq_with_retry(
+            node, f"SELECT count() FROM system.zookeeper WHERE path = '{zk_path}/failed'", "2",
+            retry_count=10, sleep_time=0.5,
+        )
+
+        # No regression: the pointer still names c.csv (the failed batch wrote nothing).
+        assert "c.csv" in pointer_value(), f"the pointer moved after the failed commit: {pointer_value()}"
+        # The victim's rows were discarded (its MV is gone): nothing landed in its destination.
+        assert node.query(f"SELECT count() FROM {dst}").strip() == "0"
+        # c.csv's rows went to table2's destination.
+        assert_eq_with_retry(node, f"SELECT count() FROM {dst2}", "1", retry_count=10, sleep_time=0.5)
+
+        # Attaching a destination to table1 must never re-deliver a.csv or b.csv: they are
+        # failed and hidden behind the pointer, which is at c.csv.
         node.query(f"CREATE MATERIALIZED VIEW {mv1} TO {dst1} AS SELECT * FROM {table1}")
         # Give table1's background several listing cycles: if a.csv or b.csv had become
         # visible (a pointer regression or a stale reset), they would be re-read in this window.
@@ -4058,21 +4053,17 @@ def test_committing_select_destinationless_commit_pointer_race(started_cluster):
         assert node.query(f"SELECT count() FROM {dst1}").strip() == "0"
         for file_name in ("a.csv", "b.csv"):
             assert_eq_with_retry(
-                node,
-                f"SELECT count() FROM system.s3queue_metadata_cache "
-                f"WHERE file_name = '{file_name}' AND status = 'Failed'",
-                "1",
-                retry_count=10,
-                sleep_time=0.5,
+                node, cache_status(file_name, "Failed"), "1",
+                retry_count=10, sleep_time=0.5,
             )
     finally:
-        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_before_commit")
         node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_in_background")
-        if sel_thread is not None and sel_thread.is_alive():
-            sel_thread.join(timeout=120)
+        node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_before_commit")
         node.query(f"DROP VIEW IF EXISTS {mv} SYNC")
         node.query(f"DROP VIEW IF EXISTS {mv1} SYNC")
+        node.query(f"DROP VIEW IF EXISTS {mv2} SYNC")
         node.query(f"DROP TABLE IF EXISTS {table1} SYNC")
         node.query(f"DROP TABLE IF EXISTS {table2} SYNC")
         node.query(f"DROP TABLE IF EXISTS {dst} SYNC")
         node.query(f"DROP TABLE IF EXISTS {dst1} SYNC")
+        node.query(f"DROP TABLE IF EXISTS {dst2} SYNC")

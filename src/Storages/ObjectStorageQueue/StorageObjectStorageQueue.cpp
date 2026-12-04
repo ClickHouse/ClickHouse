@@ -1360,10 +1360,11 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         bool batch_rows_persisted = false;
         for (const auto & processor : block_io.pipeline.getProcessors())
         {
+            /// Only a real (non-null) storage sink makes the batch's rows durable: dependent-view
+            /// and alias sinks are SinkToStorage instances, while generic pipeline terminals
+            /// (EmptySink) discard the data and the null sink is the explicit no-destination case.
             if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
                 batch_rows_persisted = batch_rows_persisted || dynamic_cast<NullSinkToStorage *>(sink) == nullptr;
-            else if (dynamic_cast<ISink *>(processor.get()))
-                batch_rows_persisted = true;
         }
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
@@ -1714,11 +1715,13 @@ void StorageObjectStorageQueue::commit(
         chassert(code.value() == Coordination::Error::ZOK || Coordination::isUserError(code.value()));
         if (code.value() != Coordination::Error::ZOK)
         {
-            /// ZRUNTIMEINCONSISTENCY here means a concurrent commit advanced the pointer between
-            /// this destination-less batch's snapshot and its multi; finalize it as failed (the
-            /// fallback writes no pointer, so it cannot regress one) and make the loss visible.
+            /// A destination-less ordered commit whose multi failed with a user error on the
+            /// first attempt means a concurrent commit changed the queue in between (the
+            /// pointer appeared or moved, or a processing node vanished): the batch writes no
+            /// pointer, so finalize it as failed (the fallback writes no pointer either, so it
+            /// cannot regress one) and make the loss of its rows visible.
             if (insert_succeeded
-                && code.value() == Coordination::Error::ZRUNTIMEINCONSISTENCY
+                && try_num == 1
                 && mode == ObjectStorageQueueMode::ORDERED
                 && !rows_persisted)
             {

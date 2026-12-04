@@ -1795,7 +1795,15 @@ void ObjectStorageQueueSource::prepareCommitRequests(
                     snapshot.bucket_version.value_or(-1);
         }
         for (const auto & [pointer_path, version] : pointer_versions)
-            requests.push_back(zkutil::makeCheckRequest(pointer_path, version));
+        {
+            /// A node that did not exist at snapshot time needs a check_not_exists: a plain
+            /// check with version -1 asserts that the node exists (any version).
+            auto zk_client = files_metadata->getZooKeeper();
+            if (version == -1)
+                zkutil::addCheckNotExistsRequest(requests, *zk_client, pointer_path);
+            else
+                requests.push_back(zkutil::makeCheckRequest(pointer_path, version));
+        }
     }
 }
 
