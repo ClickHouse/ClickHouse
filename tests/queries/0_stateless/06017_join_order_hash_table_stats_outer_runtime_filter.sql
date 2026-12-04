@@ -1,7 +1,7 @@
 -- Random settings limits: materialize_statistics_on_insert=(1, 1)
--- A join records the rows it built its hash table from, and join reordering reads them as the size of that input.
--- Here `b` is the build side of `a JOIN b`, and the runtime filter of the join with `c` drops 96% of its 250 rows,
--- so a run with runtime filters must not leave that count as the size of `b` for the next plan.
+-- `b` is the build side of `a JOIN b`, and the runtime filter of the join with `c` reduces its 250 rows. After a run
+-- with runtime filters, a plan without them must not take that reduced count as the size of `b`; a plan with them
+-- still reads it.
 
 SET enable_parallel_replicas = 0;
 SET explain_query_plan_default = 'legacy';
@@ -30,7 +30,14 @@ INSERT INTO t_rf_c SELECT number % 5 FROM numbers(200);
 SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1;
 
-SELECT 'after a run with runtime filters: no size below the 250 rows of b';
+SELECT 'with runtime filters: the size of b that the runtime filter of the join with c reduced';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
+SELECT 'without runtime filters: no size below the 250 rows of b';
+SET enable_join_runtime_filters = 0;
 SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
@@ -39,6 +46,7 @@ SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c
 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 0;
 
 SELECT 'after a run without runtime filters: the measured size of b';
+SET enable_join_runtime_filters = 0;
 SELECT countIf(explain LIKE '%b[cache~250]%') > 0
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
@@ -46,7 +54,14 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
 SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
 WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1;
 
-SELECT 'after another run with runtime filters: still the measured size of b';
+SELECT 'after another run with runtime filters, with them: the reduced size of b';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
+
+SELECT 'after another run with runtime filters, without them: still the measured size of b';
+SET enable_join_runtime_filters = 0;
 SELECT countIf(explain LIKE '%b[cache~250]%') > 0, countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);

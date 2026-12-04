@@ -1,5 +1,5 @@
-<!-- TPC-DS Q64 (scale factor 1) with the hash table sizes of earlier runs used for join reordering. The first query runs
-     with runtime filters and the second one without, so the second one is planned with the sizes the first one measured. -->
+<!-- TPC-DS Q64 (scale factor 1) with the hash table sizes of earlier runs used for join reordering. The setup query runs
+     Q64 once with runtime filters, and the measured query runs it without them. -->
 <test>
 
 <settings file="../benchmarks/tpc-ds/settings.json"/>
@@ -30,8 +30,7 @@
 
 <fill_query>USE tpcds</fill_query>
 <fill_query>ALTER TABLE {table} MATERIALIZE STATISTICS ALL SETTINGS mutations_sync=1</fill_query>
-
-<query><![CDATA[
+<fill_query><![CDATA[
 WITH
     cs_ui AS
     (
@@ -115,8 +114,8 @@ ORDER BY
     cs2.cnt,
     cs1.s1,
     cs2.s1
-SETTINGS enable_join_runtime_filters = 1
-]]></query>
+FORMAT Null SETTINGS enable_join_runtime_filters = 1
+]]></fill_query>
 
 <query><![CDATA[
 WITH
