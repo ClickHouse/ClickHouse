@@ -480,6 +480,8 @@ The assistant needs a model backend. It picks one in this order:
 
 If none of these is available, the first question of the session offers to set a provider up, as `? login` does.
 
+The first time you switch to the assistant with the `?` key in a session, the prompt suggests the `login` command as a hint, unless a provider is set in the client configuration file or was saved by `? login` before. Press `Tab` or `Right` to accept the hint, or type your question: the hint goes away.
+
 When the credential comes from an environment variable, the client asks for confirmation once per session before contacting the provider. The question names the variable and, when a base URL is set, where the requests are going to be sent.
 
 ### Choosing a provider interactively {#ai-sql-generation-login}

@@ -8048,6 +8048,19 @@ void ClientBase::runInteractive()
         actual_history_file_path = history_file;
     }
 
+    /// The command that chooses the AI provider is suggested where none was chosen for the client
+    /// yet: neither in its configuration nor with `? login` of an earlier session. A credential
+    /// of the environment is not such a choice - it is there for every program.
+    bool suggest_ai_login = false;
+#if USE_CLIENT_AI
+    if (!isEmbeeddedClient() && !getClientConfiguration().has("ai.provider"))
+    {
+        std::error_code ec;
+        const auto saved_provider_path = AISavedProvider::getPath();
+        suggest_ai_login = saved_provider_path.empty() || !std::filesystem::exists(saved_provider_path, ec);
+    }
+#endif
+
     auto options = ReplxxLineReader::Options
     {
         .suggest = *suggest,
@@ -8067,6 +8080,7 @@ void ClientBase::runInteractive()
         .enable_slash_commands = true,
         /// The lines of the AI-chat mode are dispatched to the agent in `processQueryText`.
         .enable_ai_chat = true,
+        .suggest_ai_login = suggest_ai_login,
         .vim = getClientConfiguration().getBool("vim", false),
         .extenders = query_extenders,
         .delimiters = query_delimiters,
