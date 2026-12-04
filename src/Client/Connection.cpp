@@ -1067,6 +1067,14 @@ void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool
     connect(timeouts);
 }
 
+void Connection::checkCanSendOverClusterSecret(const ClientInfo & client_info)
+{
+    if (client_info.is_restricted_replay && client_info.initial_user.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "A query replayed without its user (`ON CLUSTER`, a `Replicated` database, `BACKUP` or `RESTORE` `ON CLUSTER`) "
+            "cannot be sent over the interserver secret of a cluster: it would run with full access on the receiving server");
+}
+
 void Connection::sendQuery(
     const ConnectionTimeouts & timeouts,
     const String & query,
@@ -1135,10 +1143,8 @@ void Connection::sendQuery(
             client_info->initial_user, client_info->current_user);
     }
 
-    if (!cluster_secret.empty() && client_info && client_info->is_restricted_replay && client_info->initial_user.empty())
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "A query replayed without its user (`ON CLUSTER`, a `Replicated` database, `BACKUP` or `RESTORE` `ON CLUSTER`) "
-            "cannot be sent over the interserver secret of a cluster: it would run with full access on the receiving server");
+    if (!cluster_secret.empty() && client_info)
+        checkCanSendOverClusterSecret(*client_info);
 
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);

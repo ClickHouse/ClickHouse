@@ -40,6 +40,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -89,6 +90,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int BACKUP_DAMAGED;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int CANNOT_RESTORE_DATABASE;
     extern const int LOGICAL_ERROR;
@@ -399,9 +401,12 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     /// (see `BackupImpl::getBaseBackupUnlocked`). Opening them here, with the user's context, checks those rights.
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
-        auto base_backup = backup->getBaseBackup();
-        while (base_backup)
-            base_backup = base_backup->getBaseBackup();
+        UnorderedSetWithMemoryTracking<UUID> opened{backup->getUUID()};
+        for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+        {
+            if (!opened.insert(base_backup->getUUID()).second)
+                throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup->getNameForLogging());
+        }
     }
 
     /// Whether the hosts that create the objects replace them by `Null` ones. Only a value in the query reaches the hosts of
@@ -412,6 +417,55 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
             && (mode != Mode::CHECK_ACCESS_ONLY || restore_settings.core_settings.tryGet(setting_name) != nullptr);
     };
 
+    /// The definitions that this restore creates, with what of them the hosts replace by `Null`. The objects are created by
+    /// internal queries, which read the collections with full access on the hosts of `ON CLUSTER`: the initiator requires the
+    /// rights on the collections of exactly these definitions, and the hosts get exactly these rights.
+    auto for_each_created_definition = [&](const std::unordered_map<String, DatabaseInfo> & databases,
+                                           const std::map<QualifiedTableName, TableInfo> & tables, auto && function)
+    {
+        const bool engines_replaced_to_null
+            = replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
+        if (restore_settings.create_database != RestoreDatabaseCreationMode::kMustExist)
+        {
+            for (const auto & [database_name, database_info] : databases)
+            {
+                if (database_info.is_predefined_database || !database_info.create_database_query)
+                    continue;
+                if (engines_replaced_to_null && !getSkippedDatabaseEngine(database_info.create_database_query, context).empty())
+                    continue;
+                function(database_info.create_database_query->as<const ASTCreateQuery &>(), ReplacedToNullOnRestore{});
+            }
+        }
+        if (restore_settings.create_table == RestoreTableCreationMode::kMustExist)
+            return;
+        for (const auto & [table_name, table_info] : tables)
+        {
+            if (table_info.is_predefined_table || !table_info.create_table_query)
+                continue;
+            /// A skipped database creates none of its tables.
+            const auto database_it = databases.find(table_name.database);
+            if (database_it != databases.end() && !getSkippedDatabaseEngine(database_it->second.create_database_query, context).empty())
+                continue;
+            const auto & create = table_info.create_table_query->as<const ASTCreateQuery &>();
+            ReplacedToNullOnRestore replaced;
+            replaced.external_engines = table_name.database != DatabaseCatalog::TEMPORARY_DATABASE && engines_replaced_to_null;
+            /// As `setNullDictionarySourceIfExternal` does; a `clickhouse` source is kept if it is local.
+            replaced.external_dictionary_source
+                = replaced_to_null(Setting::restore_replace_external_dictionary_source_to_null, REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING)
+                && create.dictionary && create.dictionary->source
+                && Poco::toLower(create.dictionary->source->name) != "clickhouse";
+            if (create.as_table_function)
+            {
+                const auto properties = TableFunctionFactory::instance().tryGetProperties(
+                    create.as_table_function->as<const ASTFunction &>().name);
+                replaced.external_table_function
+                    = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
+                    && !(properties && properties->allow_readonly);
+            }
+            function(create, replaced);
+        }
+    };
+
     {
         std::lock_guard lock{mutex};
         /// A host of `RESTORE ... ON CLUSTER` checks and creates the objects with the rights on the named collections of their
@@ -420,18 +474,17 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
         if (context->isReplayWithNamedCollectionRights())
         {
             NamedCollectionsOfQuery collections;
-            for (const auto & [database_name, database_info] : database_infos)
+            for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
             {
-                if (database_info.create_database_query)
-                    collections.merge(getNamedCollectionsOfDefinition(database_info.create_database_query->as<const ASTCreateQuery &>()));
-            }
-            for (const auto & [table_name, table_info] : table_infos)
-            {
-                if (table_info.create_table_query)
-                    collections.merge(getNamedCollectionsOfDefinition(table_info.create_table_query->as<const ASTCreateQuery &>()));
-            }
+                collections.merge(getNamedCollectionsOfDefinition(create, replaced));
+            });
             context->addReplayNamedCollectionRights(collections.getRights());
         }
+
+        for_each_created_definition(database_infos, table_infos, [&](const ASTCreateQuery & create, const ReplacedToNullOnRestore & replaced)
+        {
+            required_access.append_range(named_collection_rights(create, replaced));
+        });
 
         for (const auto & [database_name, database_info] : database_infos)
         {
@@ -471,10 +524,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
-                    if (!skipped)
-                    {
-                        required_access.append_range(named_collection_rights(create, {}));
-                    }
                 }
             }
 
@@ -577,29 +626,6 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         required_access.emplace_back(
                             AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
                 }
-            }
-
-            /// The tables are created by internal queries, which read the collections with full access on the hosts of
-            /// `ON CLUSTER`, so the collections of the definitions that the hosts create are authorized here, as for `CREATE`.
-            if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
-            {
-                ReplacedToNullOnRestore replaced;
-                replaced.external_engines = !is_temporary
-                    && replaced_to_null(Setting::restore_replace_external_engines_to_null, REPLACE_EXTERNAL_ENGINES_TO_NULL_SETTING);
-                /// As `setNullDictionarySourceIfExternal` does; a `clickhouse` source is kept if it is local.
-                replaced.external_dictionary_source
-                    = replaced_to_null(Setting::restore_replace_external_dictionary_source_to_null, REPLACE_EXTERNAL_DICTIONARY_SOURCE_TO_NULL_SETTING)
-                    && create.dictionary && create.dictionary->source
-                    && Poco::toLower(create.dictionary->source->name) != "clickhouse";
-                if (create.as_table_function)
-                {
-                    const auto properties = TableFunctionFactory::instance().tryGetProperties(
-                        create.as_table_function->as<const ASTFunction &>().name);
-                    replaced.external_table_function
-                        = replaced_to_null(Setting::restore_replace_external_table_functions_to_null, REPLACE_EXTERNAL_TABLE_FUNCTIONS_TO_NULL_SETTING)
-                        && !(properties && properties->allow_readonly);
-                }
-                required_access.append_range(named_collection_rights(create, replaced));
             }
 
             if (is_temporary)

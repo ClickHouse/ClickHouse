@@ -5,7 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The hosts of `ON CLUSTER` run without the user. Over a cluster with an interserver secret such a query would run with
-# full access on the next server, so the hosts refuse to send it, also for a user who may read the collection.
+# full access on the next server, so the hosts refuse to send it, also for a user who may read the collection, and also
+# rows that a `Distributed` table would send later.
 
 db="${CLICKHOUSE_DATABASE}_atomic"
 nc="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
@@ -22,6 +23,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
     CREATE DATABASE $db ENGINE = Atomic;
     CREATE NAMED COLLECTION $nc AS json_str = '{\"credential\":\"secret\"}', probability = 0;
     CREATE VIEW $db.invoker SQL SECURITY INVOKER AS SELECT * FROM fuzzJSON($nc);
+    CREATE TABLE $db.target (x UInt64) ENGINE = Memory;
     CREATE USER $user;
     GRANT CREATE TABLE, INSERT, SELECT ON $db.* TO $user;
     GRANT TABLE ENGINE ON Memory TO $user;
@@ -51,3 +53,12 @@ create_table "system.named_collections" "--user $user" "system.named_collections
 
 echo "with NAMED COLLECTION"
 create_table "invoker view" "" "$db.invoker"
+
+# A `Distributed` table queues the rows that it sends later, without the replay.
+echo "queued insert: $(${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE $db.queued ON CLUSTER test_shard_localhost ENGINE = Distributed(test_cluster_interserver_secret, $db, target, x)
+    AS SELECT toUInt64(1) AS x
+    SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 0 FORMAT Null" 2>&1 \
+    | grep -o -m1 "cannot be sent over the interserver secret" | head -1)"
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH DISTRIBUTED $db.queued" 2>/dev/null
+echo "rows sent: $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM $db.target")"
