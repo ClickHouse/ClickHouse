@@ -3466,6 +3466,10 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
 {
     const auto & key_name = descriptor.getKeyNode().result_name;
     const auto & filter_id = descriptor.filter_id;
+    if (std::ranges::any_of(join_runtime_filters_for_index_analysis,
+            [&](const auto & descr) { return descr.filter_id == filter_id && descr.getKeyNode().result_name == key_name; }))
+        return;
+
     const auto & metadata = *storage_snapshot->metadata;
     if (descriptor.isGlobalRowIndex())
     {
