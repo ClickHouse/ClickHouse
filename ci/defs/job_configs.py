@@ -1969,9 +1969,12 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
         Job.ParamSet(
-            parameter="amd_release, oracle",
+            # The oracle checks correctness, not optimization, so it runs on the cheaper
+            # `amd_binary` build. This frees `amd_release` to be skipped in a PR that does
+            # not run the AMD performance comparison (see `should_skip_job`).
+            parameter="amd_binary, oracle",
             runs_on=RunnerLabels.FUNC_TESTER_AMD,
-            requires=[ArtifactNames.CH_AMD_RELEASE],
+            requires=[ArtifactNames.CH_AMD_BINARY],
         ),
     )
     ast_fuzzer_targeted_pr_jobs = Job.Config(
@@ -2292,9 +2295,12 @@ class JobConfigs:
         run_in_docker="clickhouse/stateless-test+--shm-size=16g",
     ).parametrize(
         Job.ParamSet(
-            parameter=BuildTypes.AMD_RELEASE,
+            # ClickBench checks correctness, not timings, so it runs on the cheaper
+            # `amd_binary` build. This frees `amd_release` to be skipped in a PR that does
+            # not run the AMD performance comparison (see `should_skip_job`).
+            parameter=BuildTypes.AMD_BINARY,
             runs_on=RunnerLabels.FUNC_TESTER_AMD,
-            requires=[ArtifactNames.CH_AMD_RELEASE],
+            requires=[ArtifactNames.CH_AMD_BINARY],
         ),
         Job.ParamSet(
             parameter=BuildTypes.ARM_RELEASE,

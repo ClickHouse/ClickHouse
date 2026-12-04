@@ -5755,16 +5755,16 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'AST fuzzer (amd_msan)' --workflow "MasterCI" --ci --timestamp
 
-  ast_fuzzer_amd_release_oracle:
+  ast_fuzzer_amd_binary_oracle:
     runs-on: [self-hosted, amd-medium]
     needs:
-    - build_amd_release
+    - build_amd_binary
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QVNUIGZ1enplciAoYW1kX3JlbGVhc2UsIG9yYWNsZSk=') }}
-    name: "AST fuzzer (amd_release, oracle)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QVNUIGZ1enplciAoYW1kX2JpbmFyeSwgb3JhY2xlKQ==') }}
+    name: "AST fuzzer (amd_binary, oracle)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -5792,7 +5792,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'AST fuzzer (amd_release, oracle)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'AST fuzzer (amd_binary, oracle)' --workflow "MasterCI" --ci --timestamp
 
   la_casa_del_dolor_amd_debug:
     runs-on: [self-hosted, amd-medium]
@@ -6418,16 +6418,16 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, 6/6)' --workflow "MasterCI" --ci --timestamp
 
-  clickbench_amd_release:
+  clickbench_amd_binary:
     runs-on: [self-hosted, amd-medium]
     needs:
-    - build_amd_release
+    - build_amd_binary
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q2xpY2tCZW5jaCAoYW1kX3JlbGVhc2Up') }}
-    name: "ClickBench (amd_release)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q2xpY2tCZW5jaCAoYW1kX2JpbmFyeSk=') }}
+    name: "ClickBench (amd_binary)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -6455,7 +6455,7 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'ClickBench (amd_release)' --workflow "MasterCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'ClickBench (amd_binary)' --workflow "MasterCI" --ci --timestamp
 
   clickbench_arm_release:
     runs-on: [self-hosted, arm-medium]
@@ -6655,9 +6655,9 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
+    - ast_fuzzer_amd_binary_oracle
     - ast_fuzzer_amd_debug
     - ast_fuzzer_amd_msan
-    - ast_fuzzer_amd_release_oracle
     - ast_fuzzer_amd_tsan
     - ast_fuzzer_arm_asan_ubsan
     - build_amd_asan_ubsan
@@ -6691,7 +6691,7 @@ jobs:
     - build_s390x
     - build_wasm64
     - build_wasm_parser
-    - clickbench_amd_release
+    - clickbench_amd_binary
     - clickbench_arm_release
     - compatibility_check_amd_release
     - compatibility_check_arm_release

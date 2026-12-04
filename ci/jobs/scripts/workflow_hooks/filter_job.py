@@ -798,9 +798,6 @@ def _amd_performance_skipped(info):
     return not full_suite_reason(info, "arm_release")
 
 
-# The kv data flag, set by `configure_amd_release_thinlto`, that makes `Build (amd_release)`
-# build without ThinLTO (see `ci/jobs/build_clickhouse.py`).
-AMD_RELEASE_WITHOUT_THINLTO_KV = "amd_release_without_thinlto"
 AMD_RELEASE_BUILD_JOB = f"{JobNames.BUILD} ({BuildTypes.AMD_RELEASE})"
 
 assert AMD_RELEASE_BUILD_JOB in {
@@ -808,47 +805,48 @@ assert AMD_RELEASE_BUILD_JOB in {
 }, "AMD_RELEASE_BUILD_JOB names a job that does not exist"
 
 
-def configure_amd_release_thinlto():
-    """Build `amd_release` without ThinLTO in a pull request that skips the AMD performance
-    comparison, its only consumer that depends on how the binary is optimized.
+# Paths whose change makes the packaging and image jobs that consume `amd_release`
+# (`Install packages`, `Docker server image`, `Docker keeper image`) worth running:
+# the deb/rpm/tgz layout, the install test and its image, and the docker image build.
+# A change in the product source does not: the binary it packages is already covered
+# by the functional and integration suites, and the packaging itself is unaffected
+# (`Install packages` fails on ~4 PRs and the docker images on ~60-80 PRs per two
+# months of CI, almost all for packaging or image reasons, not for the binary).
+_PACKAGING_DOCKER_PATHS = (
+    "packages/",
+    "ci/jobs/install_check.py",
+    "ci/docker/install",
+    "ci/jobs/docker_server.py",
+    "ci/jobs/scripts/docker_server",
+    "ci/jobs/scripts/buildx.py",
+    "docker/server",
+    "docker/keeper",
+)
 
-    Over 2026-11-06 to 2026-11-13, 2569 of 2983 PR `amd_release` builds (86%) had no AMD
-    performance comparison, and their median `Build ClickHouse` step took 20 minutes
-    (the non-LTO `amd_binary`: 4 minutes). Without ThinLTO the compile commands of
-    `amd_release` are the same as those of `amd_binary`, which master builds on every commit,
-    so the build is served from the compiler cache and only links (the standalone
-    `clickhouse-keeper` objects are the exception). The other consumers - packages,
-    `Install packages`, `Compatibility check`, integration tests, `ClickBench` (which checks
-    correctness, not timings) - test the same code. `arm_release` keeps ThinLTO: the ARM
-    performance comparison runs in nearly every PR, so ThinLTO stays covered in PRs.
 
-    A pre-hook, not a filter hook: `ci-force-all` bypasses the filter hooks and then runs
-    every performance job, so that case must keep ThinLTO, and the decision must be recorded
-    before the cache lookup. The build is cached under a salted digest, so that a later run
-    with the same digest that does run the AMD comparison (e.g. after adding `pr-performance`)
-    does not reuse the non-LTO binary.
+def _has_packaging_or_docker_changes(changed_files):
+    """True if a changed file is one that `Install packages`/`Docker *` depend on
+    beyond the `amd_release` binary (see `_PACKAGING_DOCKER_PATHS`)."""
+    for f in changed_files:
+        p = f.removeprefix(".").removeprefix("/")
+        if any(p.startswith(prefix) for prefix in _PACKAGING_DOCKER_PATHS):
+            return True
+    return False
+
+
+def _amd_release_consumed_in_pr(info, changed_files):
+    """True if a pull request runs any job that needs the `amd_release` packages or binary.
+
+    After the binary-only consumers (bugfix validation, AST fuzzer, ClickBench) moved to the
+    `amd_binary` build, `amd_release` is needed only by the AMD performance comparison, the
+    packaging/image jobs (`Install packages`, `Docker *`) and, under `ci-force-all`, the
+    `Upgrade check` and `Compatibility check`. `ci-force-all` is handled before this is
+    reached (it short-circuits `should_skip_job`), so a build reaching here is not forced.
+    `amd_release` is skipped - the whole job, not just its ThinLTO - when none of these run.
     """
-    from ci.praktika.cache import Cache
-
-    info = Info()
-    force_all = (
-        Labels.CI_FORCE_ALL in info.pr_labels
-        or info.get_kv_data("unresolved_review_threads_force_all") is True
+    return not _amd_performance_skipped(info) or _has_packaging_or_docker_changes(
+        changed_files
     )
-    if (
-        info.pr_number <= 0
-        or info.workflow_name != SMALL_PR_WORKFLOW
-        # Private PR builds are deployed to staging (see `flavor_cmake_options`).
-        or info.repo_name != "ClickHouse/ClickHouse"
-        or force_all
-        or not _amd_performance_skipped(info)
-    ):
-        return
-    print(f"NOTE: no AMD performance comparison - [{AMD_RELEASE_BUILD_JOB}] builds without ThinLTO")
-    info.store_kv_data(AMD_RELEASE_WITHOUT_THINLTO_KV, True)
-    salts = info.get_kv_data(Cache.DIGEST_SALTS_KV_KEY) or {}
-    salts[AMD_RELEASE_BUILD_JOB] = "without_thinlto"
-    info.store_kv_data(Cache.DIGEST_SALTS_KV_KEY, salts)
 
 
 def configure_toolchain_builds():
@@ -1315,6 +1313,36 @@ def should_skip_job(job_name):
         and _amd_performance_skipped(_info_cache)
     ):
         return True, "Skipped, not labeled with 'pr-performance'"
+
+    # `amd_release` is a full ThinLTO + PGO + BOLT build (its own `Build ClickHouse` step is the
+    # most expensive in a PR). In the main PR workflow it is needed only by the AMD performance
+    # comparison, the `amd_release` packaging/image jobs and, under `ci-force-all`, the
+    # `Upgrade`/`Compatibility` checks - the correctness consumers (bugfix validation, AST
+    # fuzzer, ClickBench) take the cheaper `amd_binary` build instead. So skip the whole job, and
+    # its packaging/image consumers, in a PR that runs none of them. `ci-force-all` is handled
+    # above, so a forced run keeps everything.
+    if _info_cache.pr_number > 0 and _info_cache.workflow_name == SMALL_PR_WORKFLOW:
+        if job_name == AMD_RELEASE_BUILD_JOB and not _amd_release_consumed_in_pr(
+            _info_cache, changed_files
+        ):
+            return True, "Skipped, no AMD performance, packaging or docker image change"
+
+        if (
+            (
+                (JobNames.INSTALL_TEST in job_name and "amd_release" in job_name)
+                or job_name in (JobNames.DOCKER_SERVER, JobNames.DOCKER_KEEPER)
+            )
+            and not _has_packaging_or_docker_changes(changed_files)
+        ):
+            return True, "Skipped, no packaging or docker image change"
+
+        if "amd_release" in job_name and (
+            JobNames.UPGRADE in job_name or JobNames.COMPATIBILITY in job_name
+        ):
+            return (
+                True,
+                "Skipped, runs in a PR only with 'ci-force-all'",
+            )
 
     # If only CI scripts changed (no product code), run a minimal set of tests
     # to validate the CI pipeline: stateless batch 1 and amd_asan_ubsan integration batch 1.
