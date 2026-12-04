@@ -8,6 +8,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
