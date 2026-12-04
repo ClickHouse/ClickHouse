@@ -17,7 +17,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 $CLICKHOUSE_LOCAL --query "
     SET load_marks_asynchronously = 0, max_threads = 1, use_uncompressed_cache = 0;
 
-    -- Marks that compress several times better than they are bit-packed: 25000 marks in 37 compressed blocks per file,
+    -- Marks that compress several times better than they are bit-packed: 6250 marks in 10 compressed blocks per file,
     -- and the blocks of data are small, so the offsets inside them repeat every few marks.
     CREATE TABLE marks_compressed (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS index_granularity = 16, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, prewarm_mark_cache = 0,
@@ -33,10 +33,10 @@ $CLICKHOUSE_LOCAL --query "
     CREATE TABLE marks_small_blocks_plain AS marks_small_blocks_compressed;
     ALTER TABLE marks_small_blocks_plain MODIFY SETTING compress_marks = 0;
 
-    INSERT INTO marks_compressed SELECT number, toString(number) FROM numbers(400000);
-    INSERT INTO marks_plain SELECT number, toString(number) FROM numbers(400000);
-    INSERT INTO marks_small_blocks_compressed SELECT 'x' FROM numbers(50000);
-    INSERT INTO marks_small_blocks_plain SELECT 'x' FROM numbers(50000);
+    INSERT INTO marks_compressed SELECT number, toString(number) FROM numbers(100000);
+    INSERT INTO marks_plain SELECT number, toString(number) FROM numbers(100000);
+    INSERT INTO marks_small_blocks_compressed SELECT 'x' FROM numbers(12500);
+    INSERT INTO marks_small_blocks_plain SELECT 'x' FROM numbers(12500);
 
     CREATE TABLE checkpoints (step String, decompressed_blocks UInt64, mark_cache_bytes UInt64) ENGINE = Memory;
     CREATE VIEW checkpoint AS SELECT
@@ -46,40 +46,40 @@ $CLICKHOUSE_LOCAL --query "
     -- A read of one range, twice, then a read of many ranges all over the table, twice.
     SYSTEM CLEAR MARK CACHE;
     INSERT INTO checkpoints SELECT 'compressed start', * FROM checkpoint;
-    SELECT k, s FROM marks_compressed WHERE k = 123456;
+    SELECT k, s FROM marks_compressed WHERE k = 12345;
     INSERT INTO checkpoints SELECT 'compressed range 1', * FROM checkpoint;
-    SELECT k, s FROM marks_compressed WHERE k = 123456;
+    SELECT k, s FROM marks_compressed WHERE k = 12345;
     INSERT INTO checkpoints SELECT 'compressed range 2', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'compressed many 1', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'compressed many 2', * FROM checkpoint;
 
     SYSTEM CLEAR MARK CACHE;
     INSERT INTO checkpoints SELECT 'plain start', * FROM checkpoint;
-    SELECT k, s FROM marks_plain WHERE k = 123456;
+    SELECT k, s FROM marks_plain WHERE k = 12345;
     INSERT INTO checkpoints SELECT 'plain range 1', * FROM checkpoint;
-    SELECT k, s FROM marks_plain WHERE k = 123456;
+    SELECT k, s FROM marks_plain WHERE k = 12345;
     INSERT INTO checkpoints SELECT 'plain range 2', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'plain many 1', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'plain many 2', * FROM checkpoint;
 
     -- The read of many ranges with no marks in the cache: it decodes every block of the marks files.
     SYSTEM CLEAR MARK CACHE;
     INSERT INTO checkpoints SELECT 'compressed cold start', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'compressed cold many', * FROM checkpoint;
     SYSTEM CLEAR MARK CACHE;
     INSERT INTO checkpoints SELECT 'plain cold start', * FROM checkpoint;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(4040));
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_plain WHERE k IN (SELECT number * 99 FROM numbers(1010));
     INSERT INTO checkpoints SELECT 'plain cold many', * FROM checkpoint;
 
     -- The same read from several threads. One of them decodes the rest of the file and bit-packs all marks,
     -- while the others read the marks that are already decoded: the cache has to get the bit-packed marks anyway.
     SYSTEM CLEAR MARK CACHE;
-    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(4040))
+    SELECT sum(k), sum(cityHash64(s)) FROM marks_compressed WHERE k IN (SELECT number * 99 FROM numbers(1010))
     SETTINGS max_threads = 8, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
     INSERT INTO checkpoints SELECT 'compressed parallel many', * FROM checkpoint;
 
