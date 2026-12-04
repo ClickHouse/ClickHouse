@@ -67,11 +67,13 @@ ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src) { memcpy(dst, src, 16)
 
 /// --- Encoder ---
 
-ALWAYS_INLINE UInt32 hash4(UInt64 value, UInt32 bits) { return (static_cast<UInt32>(value) * 2654435761U) >> (32 - bits); }
-ALWAYS_INLINE UInt32 hash5(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 24) * 889523592379ULL) >> (64 - bits)); }
-ALWAYS_INLINE UInt32 hash6(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 16) * 227718039650203ULL) >> (64 - bits)); }
-ALWAYS_INLINE UInt32 hash7(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 8) * 58295818150454627ULL) >> (64 - bits)); }
-ALWAYS_INLINE UInt32 hash8(UInt64 value, UInt32 bits) { return static_cast<UInt32>((value * 0xcf1bbcdcb7a56463ULL) >> (64 - bits)); }
+/// The hash functions of the encoders: the lowest 4 to 8 bytes of `value`, multiplied by a constant modulo 2^32 or 2^64.
+/// The multiplication wraps around on purpose.
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 hash4(UInt64 value, UInt32 bits) { return (static_cast<UInt32>(value) * 2654435761U) >> (32 - bits); }
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 hash5(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 24) * 889523592379ULL) >> (64 - bits)); }
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 hash6(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 16) * 227718039650203ULL) >> (64 - bits)); }
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 hash7(UInt64 value, UInt32 bits) { return static_cast<UInt32>(((value << 8) * 58295818150454627ULL) >> (64 - bits)); }
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 hash8(UInt64 value, UInt32 bits) { return static_cast<UInt32>((value * 0xcf1bbcdcb7a56463ULL) >> (64 - bits)); }
 
 /// Runs of literals up to this size are copied as this many bytes, if there is as much data.
 /// (There is always as much place in the output: see `maxCompressedSize`.)
@@ -990,6 +992,10 @@ constexpr size_t DECODER_HISTORY = 16;
 /// Runs of literals up to this size are copied in place, in steps of 32 bytes.
 constexpr size_t MAX_INLINE_LITERALS = 192;
 
+/// `a - b` that wraps around on purpose when `a < b`, so that `a - b <= c` checks `b <= a && a <= b + c`
+/// with one comparison.
+ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW size_t subtractWithWraparound(size_t a, size_t b) { return a - b; }
+
 /// The loop without branches counts the operations that are not short, and after this many of them
 /// it gives way to the loop with branches if there were less than three short operations for one that is not.
 constexpr size_t DECODER_SLOW_LIMIT = 16;
@@ -1693,7 +1699,8 @@ bool decompress(const UInt8 * src, size_t src_size, UInt8 * const dst, const siz
             store32(op, static_cast<UInt32>(value >> ((sizes >> 32) & 63)));
             UInt8 * const copy_op = op + literals;
 
-            if (likely(checked_offset - DECODER_HISTORY <= static_cast<size_t>(copy_op - dst_history)))
+            /// An offset below `DECODER_HISTORY` wraps around here and takes the other branch, as a wrong one does.
+            if (likely(subtractWithWraparound(checked_offset, DECODER_HISTORY) <= static_cast<size_t>(copy_op - dst_history)))
             {
                 /// Literals and a copy are the same here: up to 32 bytes from one place or from another.
                 const UInt8 * source = is_literal ? ip + 1 : copy_op - copy_offset;
