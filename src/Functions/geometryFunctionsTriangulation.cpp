@@ -264,7 +264,8 @@ Where several triangles have equal edges, as the points of a regular grid do, th
               "POLYGON((0 0,1 8,4 3,9 7,8 1,0 0))\tPOLYGON((0 0,1 8,9 7,8 1,0 0))"},
              {"Polygons",
               "SELECT asText(concaveHull('MULTIPOLYGON(((0 0,0 2,2 2,2 0,0 0)),((5 0,5 2,7 2,7 0,5 0)))', 0.5))",
-              "POLYGON((5 0,2 0,0 0,0 2,2 2,5 2,7 2,7 0,5 0))"}}));
+              "POLYGON((5 0,2 0,0 0,0 2,2 2,5 2,7 2,7 0,5 0))"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "concaveHull", {"ST_ConcaveHull"});
 
     GeometryFunctionOptions circle_options;
@@ -297,7 +298,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, the result is of th
               "FROM (SELECT maximumInscribedCircle(readWKTMultiPolygon("
               "'MULTIPOLYGON(((0 0,0 2,2 2,2 0,0 0)),((10 0,10 8,18 8,18 0,10 0)))')) AS circle)",
               "POINT(14 4)\tPOINT(10 4)\t4"}}),
-        circle_options);
+        withScaling(circle_options));
     registerPostGISAliases(factory, "maximumInscribedCircle", {"ST_MaximumInscribedCircle"});
 
     registerGeometryFunction<&largestEmptyCircleTuple, &largestEmptyCircleTupleWithTolerance, &largestEmptyCircleTupleWithBoundary>(
@@ -334,7 +335,7 @@ If the geometry arguments are of geometry data types, such as `MultiPoint`, and 
               "FROM (SELECT largestEmptyCircle(readWKTMultiPoint('MULTIPOINT((0 0),(6 0),(6 8),(0 8))'), 1, "
               "readWKTPolygon('POLYGON((0 0,30 0,30 8,0 8,0 0))')) AS circle)",
               "POINT(29.53125 4.46875)\tPOINT(6 8)\t23.794735828014566"}}),
-        circle_options);
+        withScaling(circle_options, {1}));
     registerPostGISAliases(factory, "largestEmptyCircle", {"ST_LargestEmptyCircle"});
 
     /// The result has the type of the argument, or it is empty: a `Ring` gives a `Ring`, a `MultiPolygon` stays one,
@@ -370,7 +371,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
               "SELECT asText(simplifyPolygonHull('POLYGON((0 0,0 10,4 10,5 7,6 10,10 10,10 0,5 2,0 0))', 0.5)) AS outer_hull, "
               "asText(simplifyPolygonHull('POLYGON((0 0,0 10,4 10,5 7,6 10,10 10,10 0,5 2,0 0))', 0.5, false)) AS inner_hull",
               "POLYGON((0 0,0 10,10 10,10 0,0 0))\tPOLYGON((10 0,10 10,5 7,10 0))"}}),
-        same_type);
+        withScaling(same_type));
     registerPostGISAliases(factory, "simplifyPolygonHull", {"ST_SimplifyPolygonHull"});
 
     registerGeometryFunction<&Geo::simplifyPreserveTopology>(
@@ -400,7 +401,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(simplifyPreserveTopology('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS preserved, "
               "asText(simplify('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS simplified",
               "POLYGON((10 0,0 10,10 10,10 0))\t\\N"}}),
-        same_type);
+        withScaling(same_type, {1}));
     registerPostGISAliases(factory, "simplifyPreserveTopology", {"ST_SimplifyPreserveTopology"});
 }
 

@@ -168,7 +168,8 @@ void registerPredicate(
             name + "(a, b)",
             {{"a", "The first geometry.", {"Geometry", "String"}}, {"b", "The second geometry.", {"Geometry", "String"}}},
             std::move(returned_value),
-            std::move(examples)));
+            std::move(examples)),
+        withScaling({}));
     registerPostGISAliases(factory, name, {alias});
 }
 
@@ -219,7 +220,8 @@ If one of the geometries is a constant, it is prepared once for the query: after
              {"The boundary of a closed line",
               "SELECT relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)') AS by_default, "
               "relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)', 2) AS every_end",
-              "0F1FFFFF2\tFF10FFFF2"}}));
+              "0F1FFFFF2\tFF10FFFF2"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "relateCartesian", {"ST_Relate"});
 
     registerGeometryFunction<&Geo::Relation::relateMatch>(
@@ -463,7 +465,8 @@ The intersections are found exactly; PostGIS can differ where the result depends
               "1\t0"},
              {"Points",
               "SELECT geometryIsSimple('MULTIPOINT((1 1),(2 2))') AS simple, geometryIsSimple('MULTIPOINT((1 1),(2 2),(1 1))') AS repeated",
-              "1\t0"}}));
+              "1\t0"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "geometryIsSimple", {"ST_IsSimple"});
 
     registerGeometryFunction<&isRing>(
@@ -481,7 +484,8 @@ The result for an empty geometry is `0`. An exception is thrown for a geometry t
             {{"A closed line, a line that is not closed, and a closed line that crosses itself",
               "SELECT geometryIsRing('LINESTRING(0 0,4 0,4 4,0 0)') AS ring, geometryIsRing('LINESTRING(0 0,4 0,4 4)') AS not_closed, "
               "geometryIsRing('LINESTRING(0 0,4 4,4 0,0 4,0 0)') AS crosses_itself",
-              "1\t0\t0"}}));
+              "1\t0\t0"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "geometryIsRing", {"ST_IsRing"});
 }
 

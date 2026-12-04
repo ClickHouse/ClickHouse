@@ -5,9 +5,11 @@
 #include <Common/Geometry/GeographyGeodesic.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <cmath>
 #include <limits>
+#include <type_traits>
 
 namespace DB
 {
@@ -90,11 +92,31 @@ struct LengthCalculator
             return 0;
 
         if constexpr (std::is_same_v<CoordinateSystem, Geo::Geographic>)
+        {
             return lengthOnSpheroid(geometry.parts);
-        else if (kind == GeometryKind::Ring)
-            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
+        }
         else
-            return Geo::length<CoordinateSystem>(geometry);
+        {
+            const bool is_ring = kind == GeometryKind::Ring;
+            Float64 res = lengthOf(geometry, is_ring);
+
+            /// The squares of the differences of coordinates above about 1e154 are not numbers, and below 1e-154
+            /// they are zeros: a length that is not a usual number is calculated in another unit if that is the reason.
+            if constexpr (std::is_same_v<CoordinateSystem, Geo::Cartesian>)
+            {
+                if (!Geo::TopologyDetail::isUsualLength(res)) [[unlikely]]
+                    res = Geo::TopologyDetail::measureAtUsualMagnitude(
+                        geometry, 1, res, [&](const Geo::GeometryView & shifted) { return lengthOf(shifted, is_ring); });
+            }
+            return res;
+        }
+    }
+
+    static Float64 lengthOf(const Geo::GeometryView & geometry, bool is_ring)
+    {
+        if (is_ring)
+            return geometry.parts.empty() ? 0 : Geo::lineLength<CoordinateSystem>(geometry.parts.front().points());
+        return Geo::length<CoordinateSystem>(geometry);
     }
 };
 

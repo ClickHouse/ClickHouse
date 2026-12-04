@@ -63,6 +63,9 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
         same_type);
     registerPostGISAliases(factory, "simplify", {"ST_Simplify"});
 
+    GeometryFunctionOptions of_area_tolerance = withScaling(same_type);
+    of_area_tolerance.scaling->arguments[1] = GeometryQuantity::Area;
+
     registerGeometryFunction<&Geo::simplifyVW>(
         factory,
         "simplifyVW",
@@ -88,7 +91,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
             {{"A line",
               "SELECT asText(simplifyVW('LINESTRING(5 2,3 8,6 20,7 25,10 10)', 30))",
               "LINESTRING(5 2,7 25,10 10)"}}),
-        same_type);
+        of_area_tolerance);
     registerPostGISAliases(factory, "simplifyVW", {"ST_SimplifyVW"});
 
     registerGeometryFunction<&Geo::chaikinSmoothing, &Geo::chaikinSmoothingIterations, &Geo::chaikinSmoothingPreserveEndPoints>(
@@ -148,7 +151,8 @@ The function `polygonConvexHullCartesian` calculates the same hull and returns i
               "POLYGON((0 0,0 3,2 5,4 3,4 0,0 0))"},
              {"Points on one line",
               "SELECT asText(convexHullCartesian('LINESTRING(0 0,2 2,4 4)'))",
-              "LINESTRING(0 0,4 4)"}}));
+              "LINESTRING(0 0,4 4)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "convexHullCartesian", {"ST_ConvexHull"});
 
     registerGeometryFunction<&Geo::orientedEnvelope>(
@@ -176,7 +180,8 @@ The function `polygonMinimumRotatedRectangleCartesian` calculates the same recta
               "POLYGON((10 0,0 0,0 3,10 3,10 0))"},
              {"A rotated rectangle",
               "SELECT asText(orientedEnvelope('LINESTRING(0 0,5 5,2 3)'))",
-              "POLYGON((5 5,0 0,-0.5 0.5,4.5 5.5,5 5))"}}));
+              "POLYGON((5 5,0 0,-0.5 0.5,4.5 5.5,5 5))"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "orientedEnvelope", {"ST_OrientedEnvelope"});
 
     registerGeometryFunction<&Geo::lineMerge, &Geo::lineMergeDirected>(
@@ -232,7 +237,7 @@ If both geometries are of geometry data types, such as `LineString`, and no argu
              {"A vertex and a segment of a polygon are snapped to a line",
               "SELECT asText(geometrySnap('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'LINESTRING(10.3 10.2,5 -0.5)', 1))",
               "POLYGON((0 0,5 -0.5,10 0,10.3 10.2,0 10,0 0))"}}),
-        same_type);
+        withScaling(same_type, {2}));
     registerPostGISAliases(factory, "geometrySnap", {"ST_Snap"});
 
     /// Without a seed every row gets its own points, so the function is not a constant even for constant arguments.
@@ -265,7 +270,7 @@ The polygons must be valid, and this is not checked. For a polygon that is not v
             {{"Three points in a square",
               "SELECT asText(generatePoints('POLYGON((0 0,10 0,10 10,0 10,0 0))', 3, 42), 3)",
               "MULTIPOINT((6.047 0.753),(4.307 8.5),(9.731 7.093))"}}),
-        random_points);
+        withScaling(random_points));
     registerPostGISAliases(factory, "generatePoints", {"ST_GeneratePoints"});
 }
 

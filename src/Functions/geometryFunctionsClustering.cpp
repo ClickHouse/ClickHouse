@@ -162,7 +162,7 @@ To get the geometries of every cluster, join the array of the numbers and the ar
               "GROUP BY cluster\n"
               "ORDER BY cluster",
               "0\t['POINT(0 0)','POINT(1 0)']\n1\t['POINT(10 10)','POINT(11 10)']\n\\N\t['POINT(50 50)']"}}),
-        cluster_numbers);
+        withScaling(cluster_numbers, {1}));
     registerPostGISAliases(factory, "clusterDBSCAN", {"ST_ClusterDBSCAN"});
 
     registerGeometryFunction<&clusterNumbersKMeans, &clusterNumbersKMeansWithMaxRadius>(
@@ -195,7 +195,7 @@ It is an error if `k` is greater than the number of the elements of the array. I
              {"One cluster that is divided, because it is wider than the radius",
               "SELECT clusterKMeans(['POINT(0 0)', 'POINT(1 0)', 'POINT(10 0)', 'POINT(11 0)'], 1, 2)",
               "[1,1,0,0]"}}),
-        cluster_numbers);
+        withScaling(cluster_numbers, {2}));
     registerPostGISAliases(factory, "clusterKMeans", {"ST_ClusterKMeans"});
 
     registerGeometryFunction<&clusterNumbersWithin>(
@@ -225,7 +225,7 @@ The aggregate function `ST_ClusterWithin` of PostGIS returns the clusters as geo
              {"Geometries of different types",
               "SELECT clusterWithin(['POLYGON((0 0,0 2,2 2,2 0,0 0))', 'POINT(2.5 1)', 'LINESTRING(5 0,5 5)', 'POINT(5 6)'], 1)",
               "[0,0,1,1]"}}),
-        cluster_numbers);
+        withScaling(cluster_numbers, {1}));
     registerPostGISAliases(factory, "clusterWithin", {"ST_ClusterWithinWin"});
 
     registerGeometryFunction<&clusterNumbersIntersecting>(
@@ -259,7 +259,7 @@ The aggregate function `ST_ClusterIntersecting` of PostGIS returns the clusters 
               "GROUP BY cluster\n"
               "ORDER BY cluster",
               "0\t['LINESTRING(0 0,2 2)','LINESTRING(0 2,2 0)','POINT(1 1)']\n1\t['LINESTRING(5 5,6 6)']"}}),
-        cluster_numbers);
+        withScaling(cluster_numbers));
     registerPostGISAliases(factory, "clusterIntersecting", {"ST_ClusterIntersectingWin"});
 
     const FunctionDocumentation::Argument geometry_argument{"geometry", "A geometry.", {"Geometry", "String"}};
@@ -299,7 +299,8 @@ Differences from PostGIS:
               "LINESTRING(5 5,10 10,15 5)"},
              {"A polygon that the rectangle divides",
               "SELECT asText(clipByBox2D('POLYGON((0 0,0 10,3 10,3 3,7 3,7 10,10 10,10 0,0 0))', -1, 5, 11, 11))",
-              "MULTIPOLYGON(((0 5,0 10,3 10,3 5,0 5)),((7 5,7 10,10 10,10 5,7 5)))"}}));
+              "MULTIPOLYGON(((0 5,0 10,3 10,3 5,0 5)),((7 5,7 10,10 10,10 5,7 5)))"}}),
+        withScaling({}, {1, 2, 3, 4}));
     registerPostGISAliases(factory, "clipByBox2D", {"ST_ClipByBox2D"});
 
     registerGeometryFunction<&Geo::subdivide, &subdivideByDefault>(
@@ -339,7 +340,8 @@ Differences from PostGIS:
               "['POLYGON((4 2,4 0,0 0,0 2,4 2))','POLYGON((0 2,0 4,2 4,2 2,0 2))']"},
              {"A geometry that is small enough",
               "SELECT arrayMap(piece -> asText(piece), subdivide('POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))'))",
-              "['POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))']"}}));
+              "['POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))']"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "subdivide", {"ST_Subdivide"});
 }
 

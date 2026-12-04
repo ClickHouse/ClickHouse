@@ -10,6 +10,7 @@
 #include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
 #include <Common/Geometry/TopologyOverlay.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <algorithm>
 #include <array>
@@ -2585,8 +2586,18 @@ std::optional<bool> pointInsideCircle(const GeometryView & point, Float64 center
         return std::nullopt;
 
     for (const Part & part : point.parts)
-        if (part.size != 0)
-            return pointDistance(part.data[0], Point(center_x, center_y)) < radius;
+    {
+        if (part.size == 0)
+            continue;
+
+        /// The center is given by numbers, which can be of another magnitude than the point is. If the squares
+        /// of the differences are not numbers or have lost their digits, the distance is calculated without them.
+        const Point center(center_x, center_y);
+        const Float64 distance = pointDistance(part.data[0], center);
+        if (TopologyDetail::isUsualLength(distance)) [[likely]]
+            return distance < radius;
+        return std::hypot(part.data[0].x - center.x, part.data[0].y - center.y) < radius;
+    }
     return std::nullopt;
 }
 

@@ -541,7 +541,7 @@ The orientation of a ring is the sign of its area; a ring without area is not cl
             {{"A clockwise polygon and a counterclockwise one",
               "SELECT isPolygonCW('POLYGON((0 0,0 10,10 10,0 0))'), isPolygonCW('POLYGON((0 0,10 10,0 10,0 0))')",
               "1\t0"}}),
-        values);
+        withScaling(values));
     registerPostGISAliases(factory, "isPolygonCW", {"ST_IsPolygonCW"});
 
     registerGeometryFunction<&Geo::isPolygonCCW>(
@@ -559,7 +559,7 @@ The orientation of a ring is the sign of its area; a ring without area is not cl
             {{"A counterclockwise polygon and a clockwise one",
               "SELECT isPolygonCCW('POLYGON((0 0,10 10,0 10,0 0))'), isPolygonCCW('POLYGON((0 0,0 10,10 10,0 0))')",
               "1\t0"}}),
-        values);
+        withScaling(values));
     registerPostGISAliases(factory, "isPolygonCCW", {"ST_IsPolygonCCW"});
 
     registerGeometryFunction<&Geo::summary>(

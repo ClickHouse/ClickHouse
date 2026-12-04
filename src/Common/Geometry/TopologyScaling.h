@@ -26,8 +26,14 @@
   * four (the triangulations and what is built on them, the simplification, the buffer): the latter compute geometries
   * between 2^-192 and 2^193 (about 1e-58 and 1e58) as they are. A function that needs such a product in one place only
   * moves the numbers of that place instead (the distance to a line in `lineLocatePoint`, the discriminant
-  * in `dFullyWithin`). The functions that multiply two coordinates need nothing: the range of all of them is the one
-  * where the squares of the coordinates are numbers, from about 1e-154 to 1e154.
+  * in `dFullyWithin`).
+  *
+  * The functions that multiply two coordinates (a distance, a length, the side of a line a point is on) compute
+  * geometries between 2^-100 and 2^451 (about 1e-30 and 1e135) as they are, and they are not called with other ones:
+  * the SQL functions move the geometries of such a row themselves, all of them by one power of two, with the lengths
+  * among the other arguments (`GeometryFunctionScaling` in `Functions/geometryFunctions.h`). So the kernel has
+  * no check of the magnitude on the way of the usual data, where a function like a distance between two points
+  * is a few operations.
   *
   * What is not exact: if a geometry has coordinates above 1e77 and other coordinates more than 380 orders of magnitude
   * less than its largest one, the small ones lose digits or become zeros, and a result in the range of the denormal
@@ -48,6 +54,13 @@ constexpr int usual_exponent_of_three = 256;
 /// of a cross product), and of four differences of coordinates that are 2^-52 of the largest coordinate.
 constexpr int usual_exponent_of_four = 192;
 
+/// The same for a product of two coordinates (a squared distance, a cross product): the square of a coordinate
+/// up to 2^451 is a number, and a sum of any number of such squares is. The least coordinates of the usual range are
+/// far above the ones whose squares lose their digits (2^-511), so that a difference of coordinates that is
+/// a hundred orders of magnitude less than the coordinates themselves has an exact square too.
+constexpr int usual_exponent_of_two = 450;
+constexpr int least_usual_exponent_of_two = -100;
+
 /// The exponent of the power of two to multiply the coordinates by, for the largest absolute value of them:
 /// the least change that moves this value into the usual range. Zero if the coordinates stay as they are.
 inline int extremeShift(Float64 magnitude, int usual_exponent = usual_exponent_of_three)
@@ -59,6 +72,22 @@ inline int extremeShift(Float64 magnitude, int usual_exponent = usual_exponent_o
         return usual_exponent - exponent;
     if (exponent < -usual_exponent)
         return -usual_exponent - exponent;
+    return 0;
+}
+
+/// The same for the functions that multiply two coordinates. Large coordinates are moved by the least change,
+/// which keeps the most of the much smaller coordinates next to them. Small ones are moved to about 1: it loses
+/// nothing, the squares of the differences of the coordinates keep their digits as they do for the usual data,
+/// and the lengths among the other arguments, which are moved with them, fit into the numbers.
+inline int extremeShiftOfTwo(Float64 magnitude)
+{
+    if (!(magnitude > 0) || !std::isfinite(magnitude))
+        return 0;
+    const int exponent = std::ilogb(magnitude);
+    if (exponent > usual_exponent_of_two)
+        return usual_exponent_of_two - exponent;
+    if (exponent < least_usual_exponent_of_two)
+        return -exponent;
     return 0;
 }
 
@@ -156,6 +185,27 @@ struct ShiftedGeometry
     ShiftedGeometry(const ShiftedGeometry &) = delete;
     ShiftedGeometry & operator=(const ShiftedGeometry &) = delete;
 };
+
+/// A length (`degree` 1) or an area (2) of a geometry whose plain calculation `as_it_is` is not a usual number:
+/// if it is because of the magnitude of the coordinates, it is calculated for a copy of the geometry in another unit.
+/// It is for the measures that are a few operations for a point, so that they look at their result and not
+/// at the magnitude of every geometry.
+template <typename Measure>
+Float64 measureAtUsualMagnitude(const GeometryView & geometry, int degree, Float64 as_it_is, Measure && measure)
+{
+    const int shift = extremeShiftOfTwo(magnitudeOf(geometry));
+    if (shift == 0)
+        return as_it_is;
+    const ShiftedGeometry shifted(geometry, shift);
+    return std::scalbn(measure(shifted.view), -degree * shift);
+}
+
+/// Whether a length that was calculated from squares of coordinates can be trusted: it is not if the squares
+/// were not numbers (the sum is infinite or NaN) or lost their digits (the sum is below the usual range or zero).
+inline bool isUsualLength(Float64 length)
+{
+    return length >= 0x1p-450 && length <= std::numeric_limits<Float64>::max();
+}
 
 /// Copies of geometries with the coordinates multiplied by a power of two. The memory is reused between calls.
 struct ShiftedGeometries

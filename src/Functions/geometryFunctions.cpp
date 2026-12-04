@@ -11,6 +11,7 @@
 #include <Common/Geometry/Formats.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyScaling.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -22,6 +23,7 @@
 #include <Functions/geometry.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -102,25 +104,61 @@ bool isNaNPoint(const Geo::Point & point)
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "A coordinate of a geometry must not be NaN or infinite");
 }
 
+/// The absolute value of a coordinate as the bits of the number. Numbers without a sign are in the order of their bits,
+/// the infinity is above all of them and every NaN is above the infinity: so the largest of the bits of the coordinates
+/// says both whether all of them are finite and how large they are, and it is found for several of them at once.
+constexpr UInt64 without_sign = ~(1ULL << 63);
+constexpr UInt64 infinity_bits = 0x7FFULL << 52;
+
+inline UInt64 magnitudeOfCoordinate(Float64 value)
+{
+    return std::bit_cast<UInt64>(value) & without_sign;
+}
+
+/// The largest coordinates of a row that a function with `GeometryFunctionScaling` computes as it is:
+/// see `usual_exponent_of_two`.
+constexpr UInt64 least_usual_magnitude = static_cast<UInt64>(1023 + Geo::TopologyDetail::least_usual_exponent_of_two) << 52;
+constexpr UInt64 usual_magnitude_end = static_cast<UInt64>(1023 + Geo::TopologyDetail::usual_exponent_of_two + 1) << 52;
+
+/// A row of zeros and of empty geometries has no magnitude: it is computed as it is.
+inline bool isOfUsualMagnitude(UInt64 magnitude)
+{
+    return magnitude - least_usual_magnitude < usual_magnitude_end - least_usual_magnitude || magnitude == 0;
+}
+
+/// Closes and orients the rings of an areal geometry. `buffer` is the memory for the corrected geometry.
+void correctRings(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrection correction);
+
 /// Brings a geometry that was read from a string to the form the geometries of columns are given in:
 /// a point with a NaN coordinate is an empty point, the coordinates are finite, the rings are corrected.
-/// `buffer` is the memory for the corrected geometry.
-void prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrection correction, bool check_finite)
+/// `buffer` is the memory for the corrected geometry. Returns the largest absolute value of the coordinates
+/// (see `magnitudeOfCoordinate`) if they are checked, and zero if they are not.
+UInt64 prepareParsedGeometry(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrection correction, bool check_finite)
 {
     if (geometry.type == GeometryKind::Point && !geometry.points.empty() && isNaNPoint(geometry.points[0]))
         geometry.points.clear();
 
+    UInt64 magnitude = 0;
     if (check_finite)
     {
-        bool all_finite = true;
+        UInt64 largest_x = 0;
+        UInt64 largest_y = 0;
         Geo::forEachWithInterrupt(geometry.points, [&](const Geo::Point & point)
         {
-            all_finite &= std::isfinite(point.x) && std::isfinite(point.y);
+            largest_x = std::max(largest_x, magnitudeOfCoordinate(point.x));
+            largest_y = std::max(largest_y, magnitudeOfCoordinate(point.y));
         });
-        if (!all_finite)
+        magnitude = std::max(largest_x, largest_y);
+        if (magnitude >= infinity_bits)
             throwNotFinite();
     }
 
+    correctRings(geometry, buffer, correction);
+    return magnitude;
+}
+
+void correctRings(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrection correction)
+{
     if (correction == RingCorrection::None || !isAreal(geometry.type) || geometry.points.empty())
         return;
 
@@ -240,6 +278,9 @@ struct GeometryArgument::Impl
     /// The coordinates of a column are checked here and not while the column is converted,
     /// so that the exception is the same for every form of a geometry argument.
     size_t checked_row = no_row;
+
+    /// The largest absolute value of the coordinates of the last geometry, which the check finds.
+    UInt64 magnitude = 0;
 };
 
 GeometryArgument::GeometryArgument(
@@ -324,7 +365,7 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
             const size_t parsed_size
                 = state.parsed.points.size() + state.parsed.part_ends.size() + state.parsed.polygon_ends.size();
             Geo::checkInterruptAfterPass(parsed_size);
-            prepareParsedGeometry(state.parsed, state.buffer, state.correction, state.check_finite);
+            state.magnitude = prepareParsedGeometry(state.parsed, state.buffer, state.correction, state.check_finite);
             Geo::checkInterruptAfterPass(parsed_size);
             state.parsed_view = state.parsed.view(state.parsed_parts);
             Geo::checkInterruptAfterPass(parsed_size);
@@ -363,17 +404,31 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
     {
         const Geo::Point & point = view.parts[0].data[0];
         if (isNaNPoint(point))
+        {
             view.parts = std::span<const Geo::Part>(&state.empty_part, 1);
-        else if (state.check_finite && !(std::isfinite(point.x) && std::isfinite(point.y)))
-            throwNotFinite();
+            state.magnitude = 0;
+        }
+        else if (state.check_finite)
+        {
+            state.magnitude = std::max(magnitudeOfCoordinate(point.x), magnitudeOfCoordinate(point.y));
+            if (state.magnitude >= infinity_bits)
+                throwNotFinite();
+        }
     }
     else if (state.check_finite && row != state.checked_row)
     {
-        bool all_finite = true;
+        UInt64 largest_x = 0;
+        UInt64 largest_y = 0;
         for (const Geo::Part & part : view.parts)
+        {
             for (size_t i = 0; i < part.size; ++i)
-                all_finite &= std::isfinite(part.data[i].x) && std::isfinite(part.data[i].y);
-        if (!all_finite)
+            {
+                largest_x = std::max(largest_x, magnitudeOfCoordinate(part.data[i].x));
+                largest_y = std::max(largest_y, magnitudeOfCoordinate(part.data[i].y));
+            }
+        }
+        state.magnitude = std::max(largest_x, largest_y);
+        if (state.magnitude >= infinity_bits)
             throwNotFinite();
         state.checked_row = row;
     }
@@ -384,6 +439,11 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
 Int32 GeometryArgument::getSRID() const
 {
     return impl->strings ? impl->parsed_srid : 0;
+}
+
+UInt64 GeometryArgument::getMagnitude() const
+{
+    return impl->magnitude;
 }
 
 
@@ -758,6 +818,10 @@ public:
         return std::span<const Geo::GeometryView>(views.data(), size);
     }
 
+    /// The largest absolute value of the coordinates of the array that the last call returned:
+    /// see `GeometryArgument::getMagnitude`.
+    [[nodiscard]] UInt64 getMagnitude() const { return magnitude; }
+
 private:
     ColumnPtr holder;
     bool is_const = false;
@@ -768,6 +832,7 @@ private:
     /// The geometries of the row: an element is a view into memory that the next one reuses, so they are copied.
     size_t converted_row = no_row;
     size_t size = 0;
+    UInt64 magnitude = 0;
     Geo::Vector<Geo::Geometry> copies;
     Geo::Vector<Geo::Vector<Geo::Part>> parts;
     Geo::Vector<Geo::GeometryView> views;
@@ -789,13 +854,17 @@ private:
         }
 
         size = 0;
+        magnitude = 0;
         Geo::GeometryView view;
         for (size_t i = begin; i < end; ++i)
         {
             /// An array can have millions of geometries: an element is a step.
             Geo::checkInterrupt();
             if (elements->get(i, view))
+            {
                 copies[size].assign(view);
+                magnitude = std::max(magnitude, elements->getMagnitude());
+            }
             else if (null_elements_as_empty)
                 copies[size].clear(GeometryKind::Point);
             else
@@ -829,6 +898,233 @@ String describeOverload(const GeometryFunctionOverload & overload)
     res += ")";
     return res;
 }
+
+/// Multiplies the coordinates of a result by a power of two, on their way back from another unit. A coordinate that
+/// does not fit into a number is an exception: the result reaches further than the numbers do.
+void shiftResultPoints(std::span<Geo::Point> points, int shift, const String & function_name)
+{
+    bool fits = true;
+    Geo::forEachIndexWithInterrupt(0, points.size(), [&](size_t i)
+    {
+        const Geo::Point shifted(std::scalbn(points[i].x, shift), std::scalbn(points[i].y, shift));
+        fits &= !std::isinf(shifted.x) && !std::isinf(shifted.y);
+        points[i] = shifted;
+    });
+    if (!fits)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The result of function {} has coordinates that are not finite", function_name);
+}
+
+/// The same for the values of the rows `[begin, end)` of a column of the result of a function that writes it itself:
+/// every `Float64` of them is a coordinate or a length. A length that does not fit is infinite.
+void shiftFloatsOfColumn(IColumn & column, size_t begin, size_t end, int shift)
+{
+    if (auto * tuple = typeid_cast<ColumnTuple *>(&column))
+    {
+        for (size_t i = 0; i < tuple->tupleSize(); ++i)
+            shiftFloatsOfColumn(tuple->getColumn(i), begin, end, shift);
+    }
+    else if (auto * array = typeid_cast<ColumnArray *>(&column))
+    {
+        const auto & offsets = array->getOffsets();
+        shiftFloatsOfColumn(array->getData(), begin == 0 ? 0 : offsets[begin - 1], end == 0 ? 0 : offsets[end - 1], shift);
+    }
+    else if (auto * nullable = typeid_cast<ColumnNullable *>(&column))
+    {
+        shiftFloatsOfColumn(nullable->getNestedColumn(), begin, end, shift);
+    }
+    else if (auto * numbers = typeid_cast<ColumnFloat64 *>(&column))
+    {
+        auto & data = numbers->getData();
+        Geo::forEachIndexWithInterrupt(begin, end, [&](size_t i) { data[i] = std::scalbn(data[i], shift); });
+    }
+}
+
+/** A row of a function with `GeometryFunctionScaling` in another unit of the coordinates: the geometries and
+  * the numbers of the row are copied with the coordinates, the lengths and the areas multiplied by a power of two,
+  * the function is called for the copies, and the result is multiplied back.
+  *
+  * It is for the rows whose coordinates are far from the middle of the range of the numbers, which real data
+  * does not have: so nothing here is prepared for many such rows. The function gets a state of its own that knows
+  * no constant argument, as a constant is another geometry in every unit.
+  */
+class ShiftedRow
+{
+public:
+    ShiftedRow(const GeometryFunctionOverload & overload_, const GeometryFunctionOptions & options_, const String & function_name_)
+        : overload(overload_), options(options_), function_name(function_name_), arity(overload_.arguments.size())
+    {
+        geometries.resize(arity);
+        parts.resize(arity);
+        views.resize(arity);
+        array_copies.resize(arity);
+        arrays.resize(arity);
+        columns.resize(arity, nullptr);
+
+        if (overload.create_state)
+        {
+            state = overload.create_state();
+            no_constants.resize(arity, nullptr);
+            GeometryFunctionBlock block;
+            block.constant_geometries = no_constants;
+            state->beginBlock(block);
+        }
+    }
+
+    /// Returns false if the row has no result.
+    bool invoke(GeometryFunctionRow & row, int shift)
+    {
+        const GeometryFunctionScaling & scaling = *options.scaling;
+
+        holders.clear();
+        for (size_t position = 0; position < arity; ++position)
+        {
+            switch (overload.arguments[position])
+            {
+                case GeometryFunctionArgument::Geometry:
+                    copy(row.geometries[position], shift, geometries[position]);
+                    views[position] = geometries[position].view(parts[position]);
+                    break;
+                case GeometryFunctionArgument::GeometryArray:
+                    copyArray(row.geometry_arrays[position], shift, array_copies[position]);
+                    arrays[position] = std::span<const Geo::GeometryView>(array_copies[position].views);
+                    break;
+                case GeometryFunctionArgument::Float64:
+                {
+                    const GeometryQuantity quantity
+                        = position < scaling.arguments.size() ? scaling.arguments[position] : GeometryQuantity::Other;
+                    if (quantity == GeometryQuantity::Other)
+                    {
+                        holders.push_back(row.columns[position]->cut(row.row, 1));
+                    }
+                    else
+                    {
+                        const Float64 value = row.columns[position]->getFloat64(row.row);
+                        const int degree = quantity == GeometryQuantity::Area ? 2 : 1;
+                        holders.push_back(ColumnFloat64::create(1, Geo::TopologyDetail::shiftLength(value, degree * shift)));
+                    }
+                    columns[position] = holders.back().get();
+                    break;
+                }
+                case GeometryFunctionArgument::Int64:
+                case GeometryFunctionArgument::UInt64:
+                case GeometryFunctionArgument::Bool:
+                case GeometryFunctionArgument::String:
+                    holders.push_back(row.columns[position]->cut(row.row, 1));
+                    columns[position] = holders.back().get();
+                    break;
+            }
+        }
+
+        const Geo::GeometryView * const row_geometries = row.geometries;
+        const std::span<const Geo::GeometryView> * const row_arrays = row.geometry_arrays;
+        const IColumn * const * const row_columns = row.columns;
+        const size_t row_number = row.row;
+        GeometryFunctionState * const row_state = row.state;
+
+        row.geometries = views.data();
+        row.geometry_arrays = arrays.data();
+        row.columns = columns.data();
+        row.row = 0;
+        row.state = state.get();
+
+        const size_t custom_rows = row.result_column ? row.result_column->size() : 0;
+        const bool has_result = overload.invoke(row);
+
+        row.geometries = row_geometries;
+        row.geometry_arrays = row_arrays;
+        row.columns = row_columns;
+        row.row = row_number;
+        row.state = row_state;
+
+        if (!has_result)
+            return false;
+
+        switch (overload.result)
+        {
+            case GeometryFunctionResult::Geometry:
+                shiftResultPoints(row.result_geometry->points, -shift, function_name);
+                break;
+            case GeometryFunctionResult::Point:
+                shiftResultPoints(std::span<Geo::Point>(&row.result_point, 1), -shift, function_name);
+                break;
+            case GeometryFunctionResult::GeometryArray:
+                for (Geo::Geometry & geometry : *row.result_geometries)
+                {
+                    Geo::checkInterrupt();
+                    shiftResultPoints(geometry.points, -shift, function_name);
+                }
+                break;
+            case GeometryFunctionResult::Float64:
+                if (scaling.result == GeometryQuantity::Length)
+                    row.result_float64 = std::scalbn(row.result_float64, -shift);
+                else if (scaling.result == GeometryQuantity::Area)
+                    row.result_float64 = std::scalbn(row.result_float64, -2 * shift);
+                break;
+            case GeometryFunctionResult::Custom:
+                shiftFloatsOfColumn(*row.result_column, custom_rows, row.result_column->size(), -shift);
+                break;
+            case GeometryFunctionResult::Int64:
+            case GeometryFunctionResult::UInt64:
+            case GeometryFunctionResult::Bool:
+            case GeometryFunctionResult::String:
+                break;
+        }
+        return true;
+    }
+
+private:
+    struct ArrayCopy
+    {
+        Geo::Vector<Geo::Geometry> geometries;
+        Geo::Vector<Geo::Vector<Geo::Part>> parts;
+        Geo::Vector<Geo::GeometryView> views;
+    };
+
+    const GeometryFunctionOverload & overload;
+    const GeometryFunctionOptions & options;
+    const String & function_name;
+    const size_t arity;
+
+    /// By the position of the argument.
+    VectorWithMemoryTracking<Geo::Geometry> geometries;
+    VectorWithMemoryTracking<Geo::Vector<Geo::Part>> parts;
+    VectorWithMemoryTracking<Geo::GeometryView> views;
+    VectorWithMemoryTracking<ArrayCopy> array_copies;
+    VectorWithMemoryTracking<std::span<const Geo::GeometryView>> arrays;
+    VectorWithMemoryTracking<const IColumn *> columns;
+    Columns holders;
+
+    Geo::Geometry buffer;
+    std::unique_ptr<GeometryFunctionState> state;
+    VectorWithMemoryTracking<const Geo::GeometryView *> no_constants;
+
+    /// The rings were oriented by the sign of an area that is not a number for such coordinates:
+    /// they are oriented again in the unit where it is.
+    void copy(const Geo::GeometryView & source, int shift, Geo::Geometry & result)
+    {
+        result.assign(source);
+        Geo::TopologyDetail::shiftPoints(result.points, shift);
+        correctRings(result, buffer, options.correction);
+    }
+
+    void copyArray(std::span<const Geo::GeometryView> source, int shift, ArrayCopy & result)
+    {
+        /// The views refer to the geometries and to the lists of their parts, so these do not move below.
+        if (result.geometries.size() < source.size())
+        {
+            result.geometries.resize(source.size());
+            result.parts.resize(source.size());
+        }
+        result.views.clear();
+        result.views.reserve(source.size());
+        for (size_t i = 0; i < source.size(); ++i)
+        {
+            Geo::checkInterrupt();
+            copy(source[i], shift, result.geometries[i]);
+            result.views.push_back(result.geometries[i].view(result.parts[i]));
+        }
+    }
+};
 
 class FunctionGeometryGeneric final : public IFunction
 {
@@ -969,6 +1265,7 @@ public:
 
         /// A constant geometry is the same in every row: it is taken once, and the rows ask only for the other ones.
         /// If it is NULL or of a type that the function does not work with, no row has a result.
+        UInt64 constant_magnitude = 0;
         VectorWithMemoryTracking<size_t> varying_geometry_positions;
         varying_geometry_positions.reserve(geometry_positions.size());
         for (const size_t position : geometry_positions)
@@ -983,6 +1280,7 @@ public:
             if (!geometry_arguments[position]->get(0, views[position]) || !(masks[position] & kindMask(views[position].type)))
                 always_null = true;
             srids[position] = geometry_arguments[position]->getSRID();
+            constant_magnitude = std::max(constant_magnitude, geometry_arguments[position]->getMagnitude());
         }
 
         /// The result.
@@ -1085,9 +1383,14 @@ public:
         /// and a geometry of many parts is as many steps.
         size_t pending_steps = 0;
 
+        /// See `GeometryFunctionScaling`.
+        const bool has_scaling = options.scaling.has_value();
+        std::optional<ShiftedRow> shifted_row;
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             bool has_result = !always_null;
+            UInt64 magnitude = constant_magnitude;
 
             for (const size_t position : nullable_positions)
                 has_result &= !(*null_maps[position])[i];
@@ -1098,6 +1401,7 @@ public:
                 has_result = geometry_arguments[position]->get(i, views[position])
                     && (masks[position] & kindMask(views[position].type));
                 srids[position] = geometry_arguments[position]->getSRID();
+                magnitude = std::max(magnitude, geometry_arguments[position]->getMagnitude());
                 pending_steps += views[position].parts.size();
             }
 
@@ -1110,7 +1414,10 @@ public:
             if (has_result)
             {
                 for (const size_t position : array_positions)
+                {
                     arrays[position] = array_arguments[position]->get(i);
+                    magnitude = std::max(magnitude, array_arguments[position]->getMagnitude());
+                }
 
                 row.row = i;
                 if (result_kind == GeometryFunctionResult::GeometryArray)
@@ -1118,7 +1425,20 @@ public:
                 else if (result_kind == GeometryFunctionResult::String)
                     result_string.clear();
 
-                has_result = overload.invoke(row);
+                int shift = 0;
+                if (has_scaling && !isOfUsualMagnitude(magnitude)) [[unlikely]]
+                    shift = Geo::TopologyDetail::extremeShiftOfTwo(std::bit_cast<Float64>(magnitude));
+
+                if (shift == 0) [[likely]]
+                {
+                    has_result = overload.invoke(row);
+                }
+                else
+                {
+                    if (!shifted_row)
+                        shifted_row.emplace(overload, options, definition->name);
+                    has_result = shifted_row->invoke(row, shift);
+                }
             }
 
             switch (result_kind)
@@ -1463,6 +1783,10 @@ ColumnPtr parseGeometryColumn(const ColumnWithTypeAndName & argument, size_t row
 
 void registerGeometryFunction(FunctionFactory & factory, GeometryFunctionDefinition definition, FunctionDocumentation documentation)
 {
+    if (definition.options.scaling && !definition.options.check_finite)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Function {} with `scaling` must check that the coordinates are finite", definition.name);
+
     auto shared_definition = std::make_shared<const GeometryFunctionDefinition>(std::move(definition));
     const String name = shared_definition->name;
     factory.registerFunction(

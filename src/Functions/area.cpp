@@ -3,8 +3,10 @@
 #include <Functions/geometry.h>
 
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <cmath>
+#include <type_traits>
 
 namespace DB
 {
@@ -22,6 +24,20 @@ struct AreaCalculator
         if (geometry.dimension != Geo::Dimension::Areal)
             return 0;
 
+        Float64 res = areaOf(geometry);
+
+        /// The products of coordinates above about 1e154 are not numbers, and the sum of them is not one either:
+        /// then the area is calculated in another unit, and it is infinite if it does not fit into a number.
+        if constexpr (std::is_same_v<CoordinateSystem, Geo::Cartesian>)
+        {
+            if (!std::isfinite(res)) [[unlikely]]
+                res = Geo::TopologyDetail::measureAtUsualMagnitude(geometry, 2, res, &areaOf);
+        }
+        return res;
+    }
+
+    static Float64 areaOf(const Geo::GeometryView & geometry)
+    {
         Float64 res = 0;
         for (const Geo::Part & ring : geometry.parts)
         {

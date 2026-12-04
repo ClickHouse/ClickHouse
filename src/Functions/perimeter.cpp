@@ -3,6 +3,9 @@
 #include <Functions/geometry.h>
 
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyScaling.h>
+
+#include <type_traits>
 
 namespace DB
 {
@@ -15,6 +18,20 @@ struct PerimeterCalculator
     static constexpr RingCorrection ring_correction = RingCorrection::Close;
 
     Float64 operator()(const Geo::GeometryView & geometry, GeometryKind)
+    {
+        Float64 res = perimeterOf(geometry);
+
+        /// The squares of the differences of coordinates above about 1e154 are not numbers, and below 1e-154
+        /// they are zeros: a perimeter that is not a usual number is calculated in another unit if that is the reason.
+        if constexpr (std::is_same_v<CoordinateSystem, Geo::Cartesian>)
+        {
+            if (geometry.dimension != Geo::Dimension::Pointlike && !Geo::TopologyDetail::isUsualLength(res)) [[unlikely]]
+                res = Geo::TopologyDetail::measureAtUsualMagnitude(geometry, 1, res, &perimeterOf);
+        }
+        return res;
+    }
+
+    static Float64 perimeterOf(const Geo::GeometryView & geometry)
     {
         /// The perimeter of a line is its length.
         if (geometry.dimension == Geo::Dimension::Linear)

@@ -209,7 +209,8 @@ The centroid of a geometry that is not convex can be outside of it: see `pointOn
               "POINT(7.5 2.5)"},
              {"Points",
               "SELECT asText(centroidCartesian('MULTIPOINT((0 0),(10 0),(5 6))'))",
-              "POINT(5 2)"}}));
+              "POINT(5 2)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "centroidCartesian", {"ST_Centroid"});
 
     registerGeometryFunction<&pointOnSurface>(
@@ -234,7 +235,8 @@ The result for an empty geometry is an empty point.
               "POINT(1 5)"},
              {"A line",
               "SELECT asText(pointOnSurface('LINESTRING(0 0,5 1,10 0)'))",
-              "POINT(5 1)"}}));
+              "POINT(5 1)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "pointOnSurface", {"ST_PointOnSurface"});
 
     /// The nearest points.
@@ -260,7 +262,8 @@ The function is fast when one of the arguments is a constant and the other one i
              {"A point inside a polygon and a point outside of it",
               "SELECT distanceCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POINT(2 2)') AS inside, "
               "distanceCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POINT(7 8)') AS outside",
-              "0\t5"}}));
+              "0\t5"}}),
+        withScaling({}, {}, GeometryQuantity::Length));
     registerPostGISAliases(factory, "distanceCartesian", {"ST_Distance"});
 
     registerGeometryFunction<&closestPoint>(
@@ -281,7 +284,8 @@ The result is `NULL` if one of the geometries is empty.
             {{"A line and a point",
               "SELECT asText(closestPointCartesian('LINESTRING(0 0,10 0)', 'POINT(3 4)')) AS on_line, "
               "asText(closestPointCartesian('POINT(3 4)', 'LINESTRING(0 0,10 0)')) AS on_point",
-              "POINT(3 0)\tPOINT(3 4)"}}));
+              "POINT(3 0)\tPOINT(3 4)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "closestPointCartesian", {"ST_ClosestPoint"});
 
     GeometryFunctionOptions returns_line;
@@ -308,7 +312,7 @@ The result is `NULL` if one of the geometries is empty.
              {"Two polygons",
               "SELECT asText(shortestLineCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POLYGON((6 2,9 0,9 5,6 2))'))",
               "LINESTRING(4 2,6 2)"}}),
-        returns_line);
+        withScaling(returns_line));
     registerPostGISAliases(factory, "shortestLineCartesian", {"ST_ShortestLine"});
 
     registerGeometryFunction<&isWithinDistance>(
@@ -328,7 +332,8 @@ The result is false if one of the geometries is empty. A negative `distance` is 
             {{"A point and a line at the distance 4",
               "SELECT dWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 4) AS within_4, "
               "dWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 3.9) AS within_3_9",
-              "1\t0"}}));
+              "1\t0"}}),
+        withScaling({}, {2}));
     registerPostGISAliases(factory, "dWithinCartesian", {"ST_DWithin"});
 
     registerGeometryFunction<&isFullyWithinDistance>(
@@ -350,7 +355,8 @@ The result is false if one of the geometries is empty. A negative `distance` is 
             {{"A point and a line whose farthest point is at the distance 17.03",
               "SELECT dFullyWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 20) AS within_20, "
               "dFullyWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 10) AS within_10",
-              "1\t0"}}));
+              "1\t0"}}),
+        withScaling({}, {2}));
     registerPostGISAliases(factory, "dFullyWithinCartesian", {"ST_DFullyWithin"});
 
     GeometryFunctionOptions point_only;
@@ -399,7 +405,8 @@ Of a polygon only the exterior ring is taken. The result is `NULL` if one of the
               "2"},
              {"The diagonal of a rectangle",
               "SELECT maxDistanceCartesian('POLYGON((0 0,4 0,4 3,0 3,0 0))')",
-              "5"}}));
+              "5"}}),
+        withScaling({}, {}, GeometryQuantity::Length));
     registerPostGISAliases(factory, "maxDistanceCartesian", {"ST_MaxDistance"});
 
     registerGeometryFunction<&longestLine, &longestLineOfOne>(
@@ -423,7 +430,7 @@ The length of the line is `maxDistanceCartesian` of the geometries. Of a polygon
              {"The two vertices of a polygon that are the farthest apart",
               "SELECT asText(longestLineCartesian('POLYGON((0 0,5 0,4 3,0 3,0 0))'))",
               "LINESTRING(0 3,5 0)"}}),
-        returns_line);
+        withScaling(returns_line));
     registerPostGISAliases(factory, "longestLineCartesian", {"ST_LongestLine"});
 
     /// Measures of similarity.
@@ -450,7 +457,8 @@ The result is `NULL` if one of the geometries is empty.
             {{"Two lines, without and with additional points",
               "SELECT hausdorffDistanceCartesian('LINESTRING(130 0,0 0,0 150)', 'LINESTRING(10 10,10 150,130 10)') AS vertices, "
               "hausdorffDistanceCartesian('LINESTRING(130 0,0 0,0 150)', 'LINESTRING(10 10,10 150,130 10)', 0.5) AS densified",
-              "14.142135623730951\t70"}}));
+              "14.142135623730951\t70"}}),
+        withScaling({}, {}, GeometryQuantity::Length));
     registerPostGISAliases(factory, "hausdorffDistanceCartesian", {"ST_HausdorffDistance"});
 
     registerGeometryFunction<static_cast<NumberOfTwo>(&Geo::frechetDistance), static_cast<NumberOfTwoAndNumber>(&Geo::frechetDistance)>(
@@ -477,7 +485,8 @@ The result is `NULL` if one of the geometries is empty.
             {{"Two lines, without and with additional points",
               "SELECT frechetDistanceCartesian('LINESTRING(0 0,100 0)', 'LINESTRING(0 0,50 50,100 0)') AS vertices, "
               "frechetDistanceCartesian('LINESTRING(0 0,100 0)', 'LINESTRING(0 0,50 50,100 0)', 0.5) AS densified",
-              "70.71067811865476\t50"}}));
+              "70.71067811865476\t50"}}),
+        withScaling({}, {}, GeometryQuantity::Length));
     registerPostGISAliases(factory, "frechetDistanceCartesian", {"ST_FrechetDistance"});
 
     registerGeometryFunction<&Geo::minimumClearance>(
@@ -494,7 +503,8 @@ It is the smallest of the distances between two different vertices of the geomet
             {"The minimum clearance, or `inf` if the geometry has none.", {"Float64", "Nullable(Float64)"}},
             {{"A polygon with a vertex near its opposite side",
               "SELECT minimumClearance('POLYGON((0 0,1 0,1 1,0.5 3.2e-4,0 0))')",
-              "0.00032"}}));
+              "0.00032"}}),
+        withScaling({}, {}, GeometryQuantity::Length));
     registerPostGISAliases(factory, "minimumClearance", {"ST_MinimumClearance"});
 
     registerGeometryFunction<&Geo::minimumClearanceLine>(
@@ -512,7 +522,7 @@ If the geometry has no minimum clearance (it is a point or is empty), the result
             {{"A polygon with a vertex near its opposite side",
               "SELECT asText(minimumClearanceLine('POLYGON((0 0,1 0,1 1,0.5 3.2e-4,0 0))'))",
               "LINESTRING(0.5 0.00032,0.5 0)"}}),
-        returns_line);
+        withScaling(returns_line));
     registerPostGISAliases(factory, "minimumClearanceLine", {"ST_MinimumClearanceLine"});
 
     /// Positions along a line.
@@ -532,7 +542,8 @@ The fraction is from 0 (the first point of the line) to 1 (the last point). The 
             {{"A quarter and three quarters of a line",
               "SELECT asText(lineInterpolatePointCartesian('LINESTRING(0 0,10 0,10 10)', 0.25)) AS quarter, "
               "asText(lineInterpolatePointCartesian('LINESTRING(0 0,10 0,10 10)', 0.75)) AS three_quarters",
-              "POINT(5 0)\tPOINT(10 5)"}}));
+              "POINT(5 0)\tPOINT(10 5)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "lineInterpolatePointCartesian", {"ST_LineInterpolatePoint"});
 
     GeometryFunctionOptions returns_points;
@@ -562,7 +573,7 @@ The geometry must be a `LineString`: another type is an error, and so is a fract
              {"Only the first point",
               "SELECT asText(lineInterpolatePointsCartesian('LINESTRING(0 0,10 0)', 0.25, false))",
               "POINT(2.5 0)"}}),
-        returns_points);
+        withScaling(returns_points));
     registerPostGISAliases(factory, "lineInterpolatePointsCartesian", {"ST_LineInterpolatePoints"});
 
     registerGeometryFunction<&Geo::lineLocatePoint>(
@@ -582,7 +593,8 @@ The first geometry must be a `LineString` and the second one a `Point`: other ty
             {{"A point of the line and a point beside it",
               "SELECT lineLocatePointCartesian('LINESTRING(0 0,10 0,10 10)', 'POINT(10 4)') AS on_line, "
               "lineLocatePointCartesian('LINESTRING(0 0,10 0,10 10)', 'POINT(5 3)') AS beside",
-              "0.7\t0.25"}}));
+              "0.7\t0.25"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "lineLocatePointCartesian", {"ST_LineLocatePoint"});
 
     registerGeometryFunction<&Geo::lineSubstring>(
@@ -608,7 +620,8 @@ Other types of geometries are an error. The result is `NULL` for an empty line.
               "LINESTRING(5 0,10 0,10 5)"},
              {"The middle half of two lines",
               "SELECT asText(lineSubstringCartesian('MULTILINESTRING((0 0,10 0),(20 0,30 0))', 0.25, 0.75))",
-              "MULTILINESTRING((5 0,10 0),(20 0,25 0))"}}));
+              "MULTILINESTRING((5 0,10 0),(20 0,25 0))"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "lineSubstringCartesian", {"ST_LineSubstring"});
 
     /// Directions.
@@ -630,7 +643,8 @@ The result is in [0, 2π). It is `NULL` if the points are equal. Both geometries
             {{"North-east, east and south",
               "SELECT azimuthCartesian('POINT(0 0)', 'POINT(1 1)') AS north_east, azimuthCartesian('POINT(0 0)', 'POINT(1 0)') AS east, "
               "azimuthCartesian('POINT(0 0)', 'POINT(0 -1)') AS south",
-              "0.7853981633974483\t1.5707963267948966\t3.141592653589793"}}));
+              "0.7853981633974483\t1.5707963267948966\t3.141592653589793"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "azimuthCartesian", {"ST_Azimuth"});
 
     registerGeometryFunction<
@@ -657,7 +671,8 @@ The result is `NULL` if a direction is not defined (its two points are equal). W
               "SELECT angleCartesian('POINT(0 1)', 'POINT(0 0)', 'POINT(1 0)') AS three_points, "
               "angleCartesian('LINESTRING(0 0,0 1)', 'LINESTRING(0 0,1 0)') AS two_lines, "
               "angleCartesian('POINT(0 0)', 'POINT(0 1)', 'POINT(5 5)', 'POINT(6 5)') AS four_points",
-              "1.5707963267948966\t1.5707963267948966\t1.5707963267948966"}}));
+              "1.5707963267948966\t1.5707963267948966\t1.5707963267948966"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "angleCartesian", {"ST_Angle"});
 
     registerGeometryFunction<
@@ -716,7 +731,7 @@ The function `minimumBoundingCircle` returns the circle as a polygon.
               "SELECT asText(tupleElement(minimumBoundingRadius('MULTIPOINT((0 0),(4 0),(2 1))') AS circle, 'center')) AS center, "
               "tupleElement(circle, 'radius') AS radius",
               "POINT(2 0)\t2"}}),
-        returns_center_and_radius);
+        withScaling(returns_center_and_radius));
     registerPostGISAliases(factory, "minimumBoundingRadius", {"ST_MinimumBoundingRadius"});
 
     registerGeometryFunction<
@@ -744,7 +759,8 @@ If the geometry is one point (the radius is zero), the result is that point. The
               "0.833333,0.341705 2.491628,2 3.178516))"},
              {"A point",
               "SELECT asText(minimumBoundingCircle('POINT(1 2)'))",
-              "POINT(1 2)"}}));
+              "POINT(1 2)"}}),
+        withScaling({}));
     registerPostGISAliases(factory, "minimumBoundingCircle", {"ST_MinimumBoundingCircle"});
 
     registerGeometryFunction<&geometricMedian, &geometricMedianWithTolerance, &geometricMedianWithIterations, &geometricMedianWithAll>(
@@ -772,7 +788,8 @@ The geometry must be a `Point` or a `MultiPoint`: other types are an error, and 
               "POINT(1.976155 1.976155)\tPOINT(50.75 50.75)"},
              {"Three iterations",
               "SELECT asText(geometricMedian('MULTIPOINT((0 0),(1 1),(2 2),(200 200))', 0.1, 3), 6)",
-              "POINT(3.49629 3.49629)"}}));
+              "POINT(3.49629 3.49629)"}}),
+        withScaling({}, {1}));
     registerPostGISAliases(factory, "geometricMedian", {"ST_GeometricMedian"});
 }
 

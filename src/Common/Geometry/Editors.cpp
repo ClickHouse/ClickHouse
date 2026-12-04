@@ -6,6 +6,7 @@
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/MessageExcerpt.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <algorithm>
 #include <bit>
@@ -684,10 +685,31 @@ Int64 digitBits(Int64 precision)
 /// The point at the distance from `end` on the continuation of the segment from `previous` to `end`.
 Point extendSegment(const Point & previous, const Point & end, Float64 distance)
 {
-    const Float64 dx = end.x - previous.x;
-    const Float64 dy = end.y - previous.y;
-    const Float64 ratio = distance / std::sqrt(dx * dx + dy * dy);
-    return Point(end.x + dx * ratio, end.y + dy * ratio);
+    Float64 dx = end.x - previous.x;
+    Float64 dy = end.y - previous.y;
+    const Float64 length = std::sqrt(dx * dx + dy * dy);
+    const Float64 ratio = distance / length;
+    if (TopologyDetail::isUsualLength(length) && TopologyDetail::isUsualLength(ratio)) [[likely]]
+        return Point(end.x + dx * ratio, end.y + dy * ratio);
+
+    /// The square of a tiny or of a huge difference of coordinates is not a number, and neither is the ratio
+    /// of a distance to a length of another magnitude (a line of the length 1e-300 that is extended by 1).
+    /// Only the direction of the segment matters, so the differences are divided by a power of two, and the distance
+    /// by another one: these are the same operations with the same digits, and the result is the one of the formula
+    /// above wherever that one has a result. A half of a huge difference is a number when the difference is not.
+    if (!std::isfinite(dx) || !std::isfinite(dy))
+    {
+        dx = end.x * 0.5 - previous.x * 0.5;
+        dy = end.y * 0.5 - previous.y * 0.5;
+    }
+    const int exponent_of_segment = std::ilogb(std::max(std::abs(dx), std::abs(dy)));
+    const int exponent_of_distance = std::ilogb(distance);
+    dx = std::scalbn(dx, -exponent_of_segment);
+    dy = std::scalbn(dy, -exponent_of_segment);
+    const Float64 unit_ratio = std::scalbn(distance, -exponent_of_distance) / std::sqrt(dx * dx + dy * dy);
+    return Point(
+        end.x + std::scalbn(dx * unit_ratio, exponent_of_distance),
+        end.y + std::scalbn(dy * unit_ratio, exponent_of_distance));
 }
 
 void forceOrientation(const GeometryView & geometry, bool exterior_clockwise, Geometry & result)
@@ -1285,17 +1307,12 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
 
     result.clear(GeometryType::LineString);
 
-    /// The lengths are added in the order of the segments.
-    Float64 length = 0;
-    forEachIndexWithInterrupt(1, points.size(), [&](size_t i)
-    {
-        const Float64 dx = points[i].x - points[i - 1].x;
-        const Float64 dy = points[i].y - points[i - 1].y;
-        length += std::sqrt(dx * dx + dy * dy);
-    });
     /// A line without length has no direction, and it is returned whatever the distances are, as PostGIS does.
-    /// (Not for NaN: PostGIS extends such a line, to a point with NaN.)
-    if (length <= 0)
+    /// It is a line whose points are all equal: the sum of the lengths of the segments is not asked, because
+    /// the length of a segment of 1e-200 is zero for it.
+    bool has_length = false;
+    forEachIndexWithInterrupt(1, points.size(), [&](size_t i) { has_length |= !(points[i] == points.front()); });
+    if (!has_length)
     {
         result.add(points);
         return true;
@@ -1304,6 +1321,16 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
     if (distance_forward < 0 || distance_backward < 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The distances to extend a line by must not be negative, got {} and {}", distance_forward, distance_backward);
+
+    /// A line that is extended further than the numbers reach has no last point.
+    auto add_extension = [&](const Point & previous, const Point & end, Float64 distance)
+    {
+        const Point extension = extendSegment(previous, end, distance);
+        if (!std::isfinite(extension.x) || !std::isfinite(extension.y))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The line that is extended by {} has coordinates that are not finite", distance);
+        result.add(extension);
+    };
 
     result.points.reserve(points.size() + 2);
     if (distance_backward > 0)
@@ -1314,7 +1341,7 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
             checkInterruptAtStep(i);
             if (!(points[i] == points.front()))
             {
-                result.add(extendSegment(points[i], points.front(), distance_backward));
+                add_extension(points[i], points.front(), distance_backward);
                 break;
             }
         }
@@ -1327,7 +1354,7 @@ bool lineExtendBoth(const GeometryView & line, Float64 distance_forward, Float64
             checkInterruptAtStep(i);
             if (!(points[i - 1] == points.back()))
             {
-                result.add(extendSegment(points[i - 1], points.back(), distance_forward));
+                add_extension(points[i - 1], points.back(), distance_forward);
                 break;
             }
         }

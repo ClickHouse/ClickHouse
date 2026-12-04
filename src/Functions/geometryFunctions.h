@@ -8,6 +8,7 @@
 
 #include <array>
 #include <concepts>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -174,6 +175,45 @@ struct GeometryFunctionOverload
     std::unique_ptr<GeometryFunctionState> (*create_state)() = nullptr;
 };
 
+/// What a number of a function is, by how it changes when the unit of the coordinates does.
+enum class GeometryQuantity : UInt8
+{
+    /// It does not change: a flag, a count, a fraction, an angle. Also for the arguments that are not numbers.
+    Other,
+    /// A coordinate, a distance, a tolerance, a size of a grid.
+    Length,
+    Area,
+};
+
+/** For a function of the plane that multiplies coordinates by each other (a distance, an area, a test of the side
+  * of a line a point is on): how its numbers depend on the unit of the coordinates.
+  *
+  * Such a function loses the squares of coordinates above about 1e154 and below 1e-154, and gives a wrong result
+  * without any notice. So a row whose largest coordinate is not between 2^-100 and 2^451 (about 1e-30 and 1e135)
+  * is computed in another unit: the coordinates of all its geometries, and the arguments that are lengths or areas,
+  * are multiplied by a power of two, which changes no digit of them, and the coordinates, the length or the area
+  * of the result are multiplied back (`Geo::TopologyDetail::extremeShiftOfTwo`). The other rows are computed
+  * as they are.
+  *
+  * A length that does not fit into the numbers of the other unit is infinite there, and one that is too small for them
+  * is the least number: it is what a tolerance or a limit of a distance means for geometries of another magnitude,
+  * but not what a distance that the result is made of does. A function of that kind (`lineExtend`) does not have it
+  * and looks after the magnitudes itself.
+  *
+  * A function that has it must be given finite coordinates (`check_finite`), as the largest coordinate of a row
+  * is found while they are checked. The result can be a geometry, a point, an array of geometries, a number
+  * of the degree `result`, a Bool, an integer, a `String` that does not depend on the unit, or a value of its own type:
+  * in that one every `Float64` is taken as a coordinate or a length.
+  */
+struct GeometryFunctionScaling
+{
+    /// By the position of the argument of the SQL function, for the `Float64` arguments. One list is for all
+    /// the overloads: an argument of another type at a position is as it is.
+    std::array<GeometryQuantity, 8> arguments{};
+    /// What a `Float64` result is.
+    GeometryQuantity result = GeometryQuantity::Other;
+};
+
 struct GeometryFunctionOptions
 {
     /// The rings of areal arguments: closed (`Close`), also oriented, the exterior rings clockwise (`Cartesian`),
@@ -216,8 +256,27 @@ struct GeometryFunctionOptions
     /// The data type of the result of a function that writes it to `IColumn &`.
     DataTypePtr (*custom_result_type)() = nullptr;
 
+    /// The function multiplies coordinates by each other: see `GeometryFunctionScaling`.
+    std::optional<GeometryFunctionScaling> scaling;
+
     bool is_deterministic = true;
 };
+
+/// The options of a function that multiplies coordinates by each other, see `GeometryFunctionScaling`: `lengths` are
+/// the positions of the arguments of the SQL function that are coordinates, distances or tolerances, and `result`
+/// is what a `Float64` result is.
+inline GeometryFunctionOptions withScaling(
+    GeometryFunctionOptions options,
+    std::initializer_list<size_t> lengths = {},
+    GeometryQuantity result = GeometryQuantity::Other)
+{
+    GeometryFunctionScaling scaling;
+    for (const size_t position : lengths)
+        scaling.arguments.at(position) = GeometryQuantity::Length;
+    scaling.result = result;
+    options.scaling = scaling;
+    return options;
+}
 
 struct GeometryFunctionDefinition
 {
@@ -551,6 +610,10 @@ public:
 
     /// The spatial reference identifier of the geometry that the last call returned: zero if it has none.
     [[nodiscard]] Int32 getSRID() const;
+
+    /// The largest absolute value of the coordinates of the geometry that the last call returned, as the bits
+    /// of the number: it is found while the coordinates are checked, and it is zero if they are not (`check_finite`).
+    [[nodiscard]] UInt64 getMagnitude() const;
 
 private:
     struct Impl;
