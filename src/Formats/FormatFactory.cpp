@@ -1012,6 +1012,11 @@ public:
         return schema_reader->getNumRowsRead();
     }
 
+    [[nodiscard]] size_t getNumBytesRead() const override
+    {
+        return schema_reader->getNumBytesRead();
+    }
+
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override
     {
         schema_reader->transformTypesIfNeeded(type, new_type);

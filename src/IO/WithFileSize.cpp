@@ -161,4 +161,30 @@ size_t getDataOffsetMaybeCompressed(const ReadBuffer & in)
     return getDataOffsetAndRawnessMaybeCompressed(in).first;
 }
 
+bool canUseDirectCountForDataOffset(const ReadBuffer & in)
+{
+    if (const auto * delegate = dynamic_cast<const ReadBufferFromFileDecorator *>(&in))
+    {
+        return canUseDirectCountForDataOffset(delegate->getWrappedReadBuffer());
+    }
+    if (dynamic_cast<const CompressedReadBufferWrapper *>(&in))
+    {
+        return false;
+    }
+    if (const auto * utf_converting = dynamic_cast<const UTFConvertingReadBuffer *>(&in))
+    {
+        if (!utf_converting->isPassthroughUTF8())
+        {
+            return false;
+        }
+        return canUseDirectCountForDataOffset(utf_converting->getWrappedReadBuffer());
+    }
+    if (const auto * peekable = dynamic_cast<const PeekableReadBuffer *>(&in))
+    {
+        return canUseDirectCountForDataOffset(peekable->getSubBuffer());
+    }
+
+    return true;
+}
+
 }

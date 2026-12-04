@@ -20,6 +20,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+size_t ISchemaReader::getNumBytesRead() const
+{
+    return getDataOffsetMaybeCompressed(in);
+}
+
 void checkFinalInferredType(
     DataTypePtr & type,
     const String & name,
@@ -161,7 +166,8 @@ NamesAndTypesList IRowSchemaReader::readSchema()
             data_types[i] = hint_it->second;
     }
 
-    for (rows_read = 1; rows_read < max_rows_to_read && getDataOffsetMaybeCompressed(in) < max_bytes_to_read; ++rows_read)
+    const bool use_direct_count = canUseDirectCountForDataOffset(in);
+    for (rows_read = 1; rows_read < max_rows_to_read && (use_direct_count ? in.count() : getDataOffsetMaybeCompressed(in)) < max_bytes_to_read; ++rows_read)
     {
         auto new_data_types_maybe = readRowAndGetDataTypes();
         if (!new_data_types_maybe)
@@ -292,7 +298,8 @@ NamesAndTypesList IRowWithNamesSchemaReader::readSchema()
         names_order.push_back(name);
     }
 
-    for (rows_read = 1; rows_read < max_rows_to_read && getDataOffsetMaybeCompressed(in) < max_bytes_to_read; ++rows_read)
+    const bool use_direct_count = canUseDirectCountForDataOffset(in);
+    for (rows_read = 1; rows_read < max_rows_to_read && (use_direct_count ? in.count() : getDataOffsetMaybeCompressed(in)) < max_bytes_to_read; ++rows_read)
     {
         auto new_names_and_types = readRowAndGetNamesAndDataTypes(eof);
         if (eof)

@@ -301,7 +301,7 @@ try
                         size_t rows_read = schema_reader->getNumRowsRead();
                         chassert(rows_read <= max_rows_to_read);
                         max_rows_to_read -= schema_reader->getNumRowsRead();
-                        size_t bytes_read = iterator_data.buf->count();
+                        size_t bytes_read = std::max(iterator_data.buf->count(), schema_reader->getNumBytesRead());
                         /// We could exceed max_bytes_to_read a bit to complete row parsing.
                         max_bytes_to_read -= std::min(bytes_read, max_bytes_to_read);
                         if (rows_read != 0 && (max_rows_to_read == 0 || max_bytes_to_read == 0))

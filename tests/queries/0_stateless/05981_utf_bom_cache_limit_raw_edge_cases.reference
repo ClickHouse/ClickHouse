@@ -13,3 +13,6 @@ c1	Nullable(Int64)
 41
 FFFE41000A00
 00
+failed_as_expected_10
+failed_as_expected_11
+x	Nullable(Int64)
