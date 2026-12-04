@@ -29,6 +29,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -777,7 +778,7 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 bool appliesJoinRuntimeFilterBuiltOutside(const QueryPlan::Node & subtree)
 {
     VectorWithMemoryTracking<RuntimeFilterApplication> applied;
-    NameSet built;
+    UnorderedSetWithMemoryTracking<String> built;
     VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{&subtree};
     while (!nodes_to_visit.empty())
     {
