@@ -1,7 +1,9 @@
 -- A PARTITION BY window under make_distributed_plan must run per bucket also when the argument of the
 -- window function is an expression: the plan scatters by the partition key and the window is below
--- the sorted gather, the same as for a plain column argument. Each query is then run distributed and
--- local, the two result lines per case must show the same value in the reference.
+-- the sorted gather, the same as for a plain column argument. An argument whose value depends on the
+-- position of the row in the whole stream (rowNumberInAllBlocks) must not be computed per bucket, so
+-- such a window stays above the gather. Each query is then run distributed and local, the two result
+-- lines per case must show the same value in the reference.
 
 CREATE TABLE t_window_argument (a UInt32, v UInt32)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 256, index_granularity_bytes = 10485760;
@@ -23,3 +25,8 @@ SELECT '-- expression argument';
 EXPLAIN compact = 0, pretty = 1, actions = 0 SELECT sum(v * 2) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument;
 SELECT sum(cityHash64(v, s)) FROM (SELECT v, sum(v * 2) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument) SETTINGS distributed_plan_fallback_to_local_execution = 0;
 SELECT sum(cityHash64(v, s)) FROM (SELECT v, sum(v * 2) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument) SETTINGS make_distributed_plan = 0;
+
+SELECT '-- argument that depends on the row position in the whole stream';
+EXPLAIN compact = 0, pretty = 1, actions = 0 SELECT sum(rowNumberInAllBlocks()) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument;
+SELECT sum(cityHash64(v, s)) FROM (SELECT v, sum(rowNumberInAllBlocks()) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+SELECT sum(cityHash64(v, s)) FROM (SELECT v, sum(rowNumberInAllBlocks()) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_argument) SETTINGS make_distributed_plan = 0;

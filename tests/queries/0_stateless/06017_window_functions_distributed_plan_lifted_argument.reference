@@ -23,3 +23,15 @@ Expression ((Project names + Projection))
                   └──ReadFromMergeTree (default.t_window_argument)
 4852534641101474762
 4852534641101474762
+-- argument that depends on the row position in the whole stream
+Output: sum(rowNumberInAllBlocks()) OVER (PARTITION BY a ORDER BY v ASC)
+
+Expression ((Project names + Projection))
+└──Window (Window step for window \'PARTITION BY a ORDER BY v ASC\')
+   └──Expression ((Before WINDOW + Change column names to column identifiers) [lifted up part])
+      └──GatherExchange (sorted by (a ASC, v ASC))
+         └──Sorting (Sorting for window \'PARTITION BY a ORDER BY v ASC\')
+            └──Expression ((Before WINDOW + Change column names to column identifiers))
+               └──ReadFromMergeTree (default.t_window_argument)
+804386342000879683
+804386342000879683
