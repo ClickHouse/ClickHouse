@@ -1,9 +1,11 @@
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <memory>
 #include <DataTypes/DataTypeArray.h>
 #include <mutex>
+#include <optional>
 
 #include <IO/EmptyReadBuffer.h>
 #include <Interpreters/QueryExecutionCounters.h>
@@ -137,6 +139,17 @@ public:
     explicit TemporaryFileInLocalCache(FileCache & file_cache,
                                        size_t reserve_size,
                                        const TemporaryDataOnDiskSettings & settings)
+        : TemporaryFileInLocalCache(file_cache, reserve_size, settings, /* allow_no_space_left_on_device = */ false)
+    {
+    }
+
+protected:
+    /// With `allow_no_space_left_on_device`, the file is created even if the filesystem of the cache has no space
+    /// for the directory of the file: `no_space_for_directory` then has the reason, and the file must not be written to the cache.
+    TemporaryFileInLocalCache(FileCache & file_cache,
+                              size_t reserve_size,
+                              const TemporaryDataOnDiskSettings & settings,
+                              bool allow_no_space_left_on_device)
         : TemporaryFileHolder(settings.metrics)
         , buffer_size(settings.buffer_size)
     {
@@ -148,8 +161,16 @@ public:
 
         chassert(segment_holder->size() == 1);
         if (auto ec = segment_holder->front().getKeyMetadata()->createBaseDirectory(); ec)
-            throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
+        {
+            const bool is_no_space = ec.category() == std::generic_category() && (ec.value() == ENOSPC || ec.value() == EDQUOT);
+            if (!allow_no_space_left_on_device || !is_no_space)
+                throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
+            no_space_for_directory = PreformattedMessage::create(
+                "No space left on the filesystem of the cache for the directory of {}: {}", key, ec.message());
+        }
     }
+
+public:
 
     std::unique_ptr<WriteBuffer> write() override
     {
@@ -169,6 +190,7 @@ public:
 protected:
     FileSegmentsHolderPtr segment_holder;
     size_t buffer_size;
+    std::optional<PreformattedMessage> no_space_for_directory;
 };
 
 #if ENABLE_DISTRIBUTED_CACHE
@@ -388,9 +410,12 @@ public:
     /// Creates the fallback file. Called once, with the reason, when the cache has no space for the data.
     using FallbackCreator = std::function<std::unique_ptr<WriteBuffer>(const PreformattedMessage & reason)>;
 
-    WriteBufferToFileSegmentWithFallback(FileSegment * file_segment_, size_t buffer_size, FallbackCreator create_fallback_)
+    /// `no_space_` is the reason why the file segment cannot take any data, if it is known from the start.
+    WriteBufferToFileSegmentWithFallback(
+        FileSegment * file_segment_, size_t buffer_size, FallbackCreator create_fallback_, std::optional<PreformattedMessage> no_space_)
         : WriteBufferToFileSegment(file_segment_, buffer_size)
         , create_fallback(std::move(create_fallback_))
+        , no_space_from_start(std::move(no_space_))
     {
     }
 
@@ -400,7 +425,11 @@ public:
         if (!fallback_out)
         {
             /// The filesystem of the cache can have less space than the cache takes, e.g. when it is shared with other files.
-            auto no_space = tryWriteToFileSegment(/* stop_on_no_space_left_on_device = */ true);
+            std::optional<NoSpace> no_space;
+            if (no_space_from_start)
+                no_space = NoSpace{std::move(*no_space_from_start)};
+            else
+                no_space = tryWriteToFileSegment(/* stop_on_no_space_left_on_device = */ true);
             if (!no_space)
                 return;
             written_to_file_segment = no_space->written_bytes;
@@ -444,6 +473,7 @@ private:
     }
 
     FallbackCreator create_fallback;
+    std::optional<PreformattedMessage> no_space_from_start;
     std::unique_ptr<WriteBuffer> fallback_out;
 };
 
@@ -550,7 +580,7 @@ class TemporaryFileInLocalCacheWithFallback final : public TemporaryFileInLocalC
 public:
     TemporaryFileInLocalCacheWithFallback(
         FileCache & file_cache, VolumePtr fallback_volume_, size_t reserve_size_, const TemporaryDataOnDiskSettings & settings_)
-        : TemporaryFileInLocalCache(file_cache, reserve_size_, settings_)
+        : TemporaryFileInLocalCache(file_cache, reserve_size_, settings_, /* allow_no_space_left_on_device = */ true)
         , fallback_volume(std::move(fallback_volume_))
         , reserve_size(reserve_size_)
     {
@@ -559,13 +589,19 @@ public:
     std::unique_ptr<WriteBuffer> write() override
     {
         return std::make_unique<WriteBufferToFileSegmentWithFallback>(
-            &segment_holder->front(), buffer_size, [this](const PreformattedMessage & reason) { return startTail(reason); });
+            &segment_holder->front(), buffer_size, [this](const PreformattedMessage & reason) { return startTail(reason); },
+            no_space_for_directory);
     }
 
     [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
     {
         if (!tail)
+        {
+            /// The file is empty, and there is no file in the cache.
+            if (no_space_for_directory)
+                return std::make_unique<ReadBufferFromEmptyFile>();
             return TemporaryFileInLocalCache::read(buffer_size_);
+        }
 
         const size_t head_size = segment_holder->front().getDownloadedSize();
         if (!head_size)
@@ -597,10 +633,10 @@ private:
             "The cache has no space for temporary file {}, writing the rest of it to volume '{}': {}",
             TemporaryFileInLocalCache::describeFilePath(), fallback_volume->getName(), reason.text);
 
-        /// The reserved size is the estimate of the whole file, and its head is already in the cache.
-        const size_t head_size = segment_holder->front().getDownloadedSize();
-        const size_t tail_reserve_size = reserve_size - std::min(reserve_size, head_size);
-        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, tail_reserve_size, buffer_size);
+        /// The reserved size includes `min_free_disk_space_for_temporary_data` and is not always an estimate
+        /// of the whole file, so the head that is already in the cache is not subtracted from it: the volume
+        /// must have as much space as it would need for the whole file without the cache.
+        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, reserve_size, buffer_size);
         auto out = file->write();
 
         /// The file has its tail from now on.
