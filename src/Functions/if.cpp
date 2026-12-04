@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
@@ -31,6 +32,7 @@
 #include <Functions/GatherUtils/Algorithms.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/LowCardinalityOfKnownValues.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/assert_cast.h>
@@ -516,20 +518,25 @@ private:
         {
             right_column = executeConstRightType<T0, T1, ColVecT0, ColVecT1>(cond_col, arguments, col_const_left);
         }
-        else if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
+        else if constexpr (std::is_same_v<T0, T1>)
         {
-            if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+            /// Arrays of numbers of different types do not get here: `executeImpl` converts them to the type of the result.
+            /// So the loops over arrays are compiled for every type, and not for every pair of types.
+            if (const auto * col_arr_left = checkAndGetColumn<ColumnArray>(col_left_untyped))
             {
-                right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                if (auto col_arr_left_elems = checkAndGetColumn<ColVecT0>(&col_arr_left->getData()))
+                {
+                    right_column = executeRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_arr_left, input_rows_count);
+                }
             }
-        }
-        else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
-        {
-            if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+            else if (const auto * col_const_arr_left = checkAndGetColumnConst<ColumnArray>(col_left_untyped))
             {
-                right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
-                    cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                if (checkColumn<ColVecT0>(&assert_cast<const ColumnArray &>(col_const_arr_left->getDataColumn()).getData()))
+                {
+                    right_column = executeConstRightTypeArray<T0, T1, ColVecT0, ColVecT1>(
+                        cond_col, arguments, result_type, col_const_arr_left, input_rows_count);
+                }
             }
         }
 
@@ -648,7 +655,13 @@ private:
             auto res = result_type->createColumn();
             auto * col_res = assert_cast<ColumnArray *>(res.get());
 
-            if (col_arr_then && col_arr_else)
+            if (typeid_cast<const ColumnString *>(&col_res->getData()))
+            {
+                const ColumnArray & then_array = col_arr_then ? *col_arr_then : assert_cast<const ColumnArray &>(col_arr_then_const->getDataColumn());
+                const ColumnArray & else_array = col_arr_else ? *col_arr_else : assert_cast<const ColumnArray &>(col_arr_else_const->getDataColumn());
+                executeArraysOfStrings(cond_data, then_array, col_arr_then_const != nullptr, else_array, col_arr_else_const != nullptr, *col_res);
+            }
+            else if (col_arr_then && col_arr_else)
                 conditional(GenericArraySource(*col_arr_then), GenericArraySource(*col_arr_else), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
             else if (col_arr_then && col_arr_else_const)
                 conditional(GenericArraySource(*col_arr_then), ConstSource<GenericArraySource>(*col_arr_else_const), GenericArraySink(col_res->getData(), col_res->getOffsets(), rows), cond_data);
@@ -662,6 +675,66 @@ private:
         }
 
         return nullptr;
+    }
+
+    static void executeArraysOfStrings(
+        const PaddedPODArray<UInt8> & cond,
+        const ColumnArray & then_array,
+        bool then_is_const,
+        const ColumnArray & else_array,
+        bool else_is_const,
+        ColumnArray & res)
+    {
+        const auto & then_strings = assert_cast<const ColumnString &>(then_array.getData());
+        const auto & else_strings = assert_cast<const ColumnString &>(else_array.getData());
+        const auto & then_offsets = then_array.getOffsets();
+        const auto & else_offsets = else_array.getOffsets();
+
+        auto & res_offsets = res.getOffsets();
+        const size_t rows = cond.size();
+        res_offsets.resize(rows);
+
+        size_t elements = 0;
+        size_t chars = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const auto & string_offsets = from_then ? then_strings.getOffsets() : else_strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+            elements += offsets[row] - offsets[row - 1];
+            chars += string_offsets[ssize_t(offsets[row]) - 1] - string_offsets[ssize_t(offsets[row - 1]) - 1];
+            res_offsets[i] = elements;
+        }
+
+        auto & res_strings = assert_cast<ColumnString &>(res.getData());
+        auto & res_chars = res_strings.getChars();
+        auto & res_string_offsets = res_strings.getOffsets();
+        res_chars.resize_exact(chars);
+        res_string_offsets.resize_exact(elements);
+
+        UInt8 * out_chars = res_chars.data();
+        ColumnString::Offset * out_offsets = res_string_offsets.data();
+        ColumnString::Offset out_chars_offset = 0;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool from_then = cond[i];
+            const auto & offsets = from_then ? then_offsets : else_offsets;
+            const ColumnString & strings = from_then ? then_strings : else_strings;
+            const auto & string_offsets = strings.getOffsets();
+            const ssize_t row = (from_then ? then_is_const : else_is_const) ? 0 : i;
+
+            const ssize_t begin = offsets[row - 1];
+            const size_t size = offsets[row] - offsets[row - 1];
+            const size_t chars_begin = string_offsets[begin - 1];
+            const size_t chars_size = string_offsets[begin + ssize_t(size) - 1] - chars_begin;
+
+            memcpy(out_chars + out_chars_offset, strings.getChars().data() + chars_begin, chars_size);
+            for (size_t k = 0; k < size; ++k)
+                out_offsets[k] = string_offsets[begin + ssize_t(k)] - chars_begin + out_chars_offset;
+            out_offsets += size;
+            out_chars_offset += chars_size;
+        }
     }
 
     [[nodiscard]] ColumnPtr executeTuple(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
@@ -804,6 +877,16 @@ private:
         return ColumnMap::create(std::move(nested_column));
     }
 
+    static void insertFromThenOrElse(
+        IColumn & result, const PaddedPODArray<UInt8> & cond, const IColumn & then_col, const IColumn & else_col)
+    {
+        const bool then_is_const = isColumnConst(then_col);
+        const bool else_is_const = isColumnConst(else_col);
+        const IColumn & then_source = then_is_const ? assert_cast<const ColumnConst &>(then_col).getDataColumn() : then_col;
+        const IColumn & else_source = else_is_const ? assert_cast<const ColumnConst &>(else_col).getDataColumn() : else_col;
+        result.insertFromEither(then_source, then_is_const, else_source, else_is_const, cond);
+    }
+
     static ColumnPtr executeGenericWithType(
         const ColumnUInt8 * cond_col, const ColumnsWithTypeAndName & arguments, size_t input_rows_count, const DataTypePtr & common_type)
     {
@@ -817,59 +900,7 @@ private:
         MutableColumnPtr result_column = common_type->createColumn();
         result_column->reserve(input_rows_count);
 
-        bool then_is_const = isColumnConst(*col_then);
-        bool else_is_const = isColumnConst(*col_else);
-
-        const auto & cond_array = cond_col->getData();
-
-        if (then_is_const && else_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else if (then_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-        else if (else_is_const)
-        {
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-
+        insertFromThenOrElse(*result_column, cond_col->getData(), *col_then, *col_else);
         return result_column;
     }
 
@@ -894,59 +925,7 @@ private:
         MutableColumnPtr result_column = result_type->createColumn();
         result_column->reserve(input_rows_count);
 
-        bool then_is_const = isColumnConst(*col_then);
-        bool else_is_const = isColumnConst(*col_else);
-
-        const auto & cond_array = cond_col->getData();
-
-        if (then_is_const && else_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else if (then_is_const)
-        {
-            const IColumn & then_nested_column = assert_cast<const ColumnConst &>(*col_then).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(then_nested_column, 0);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-        else if (else_is_const)
-        {
-            const IColumn & else_nested_column = assert_cast<const ColumnConst &>(*col_else).getDataColumn();
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(else_nested_column, 0);
-            }
-        }
-        else
-        {
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                if (cond_array[i])
-                    result_column->insertFrom(*col_then, i);
-                else
-                    result_column->insertFrom(*col_else, i);
-            }
-        }
-
+        insertFromThenOrElse(*result_column, cond_col->getData(), *col_then, *col_else);
         return result_column;
     }
 
@@ -1503,6 +1482,77 @@ public:
         return getLeastSupertype(DataTypes{arguments[1], arguments[2]}, allow_lossy_numeric_supertype);
     }
 
+    /// The `LowCardinality(String)` result for constant string branches (see `tryGetLowCardinalityReturnType`):
+    /// the dictionary holds the two branches, and the index of each row is chosen by the condition.
+    /// Returns nullptr when the branches turned out not constant or the condition constant at execution time.
+    [[nodiscard]] ColumnPtr executeForLowCardinalityResultImpl(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        const auto & arg_then = arguments[1];
+        const auto & arg_else = arguments[2];
+        if (!arg_then.column || !arg_else.column || !isColumnConst(*arg_then.column) || !isColumnConst(*arg_else.column))
+            return nullptr;
+
+        ColumnPtr cond_col = arguments[0].column->convertToFullColumnIfLowCardinality();
+        if (isColumnConst(*cond_col) || cond_col->onlyNull())
+            return nullptr;
+
+        const ColumnUInt8 * cond_data_col = nullptr;
+        const NullMap * cond_null_map = nullptr;
+        if (const auto * cond_nullable = checkAndGetColumn<ColumnNullable>(cond_col.get()))
+        {
+            cond_data_col = checkAndGetColumn<ColumnUInt8>(&cond_nullable->getNestedColumn());
+            cond_null_map = &cond_nullable->getNullMapData();
+        }
+        else
+            cond_data_col = checkAndGetColumn<ColumnUInt8>(cond_col.get());
+
+        if (!cond_data_col)
+            return nullptr;
+
+        const auto & low_cardinality_type = assert_cast<const DataTypeLowCardinality &>(*result_type);
+        const auto & dictionary_type = low_cardinality_type.getDictionaryType();
+
+        /// First, whether each row takes the `then` branch.
+        auto indexes = ColumnUInt8::create(input_rows_count);
+        UInt8 * __restrict res = indexes->getData().data();
+        const UInt8 * __restrict cond = cond_data_col->getData().data();
+        if (cond_null_map)
+        {
+            const UInt8 * __restrict null_map = cond_null_map->data();
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res[i] = (cond[i] != 0) & (null_map[i] == 0);
+        }
+        else
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+                res[i] = cond[i] != 0;
+        }
+
+        /// The dictionary holds only the branches that some row takes (see `LowCardinalityOfKnownValues`).
+        const bool has_then = input_rows_count && memchr(res, 1, input_rows_count) != nullptr;
+        const bool has_else = input_rows_count && memchr(res, 0, input_rows_count) != nullptr;
+
+        auto values = dictionary_type->createColumn();
+        for (const auto & [arg, is_taken] : {std::pair{&arg_then, has_then}, std::pair{&arg_else, has_else}})
+        {
+            if (!is_taken)
+                continue;
+            auto value = castColumn(*arg, dictionary_type);
+            values->insertFrom(assert_cast<const ColumnConst &>(*value).getDataColumn(), 0);
+        }
+        LowCardinalityOfKnownValues known_values(low_cardinality_type, *values);
+        /// The dictionary has at most four values: the default value, NULL and the two branches.
+        size_t num_taken = 0;
+        const UInt8 then_index = has_then ? static_cast<UInt8>(known_values.positions[num_taken++]) : 0;
+        const UInt8 else_index = has_else ? static_cast<UInt8>(known_values.positions[num_taken]) : 0;
+
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res[i] = res[i] ? then_index : else_index;
+
+        return ColumnLowCardinality::create(MutableColumnPtr(std::move(known_values.dictionary)), MutableColumnPtr(std::move(indexes)), /*is_shared=*/false);
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnsWithTypeAndName arguments = args;
@@ -1562,11 +1612,44 @@ public:
         DataTypePtr left_type = arg_then.type;
         DataTypePtr right_type = arg_else.type;
 
-        if (const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get()))
+        const auto * left_array = checkAndGetDataType<DataTypeArray>(arg_then.type.get());
+        const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get());
+
+        if (left_array)
             left_type = left_array->getNestedType();
 
-        if (const auto * right_array = checkAndGetDataType<DataTypeArray>(arg_else.type.get()))
+        if (right_array)
             right_type = right_array->getNestedType();
+
+        /// The typed implementations below select the values as they are stored. In two cases the arguments are converted
+        /// to the type of the result first, and then the implementation for two arguments of the same type does the rest:
+        /// - Decimals with different scales, in arrays or not: their values cannot be selected as they are stored.
+        /// - Arrays of numbers that are stored differently (`Array(UInt8)` and `Array(Int32)`). The loops over arrays
+        ///   are compiled for every type, and not for every pair of types: it would be a lot of code for a rare case.
+        const bool different_scales = isDecimal(left_type) && isDecimal(right_type) && getDecimalScale(*left_type) != getDecimalScale(*right_type);
+
+        bool convert_to_result_type = false;
+        if (left_array && right_array)
+        {
+            /// The types that `callOnBasicTypes` below dispatches.
+            auto is_basic_type = [](const DataTypePtr & type) { return isNumber(type) || isEnum(type); };
+
+            convert_to_result_type = isArray(result_type) && is_basic_type(left_type) && is_basic_type(right_type)
+                && (left_type->getTypeId() != right_type->getTypeId() || different_scales);
+        }
+        else if (!left_array && !right_array)
+        {
+            convert_to_result_type = isDecimal(result_type) && different_scales;
+        }
+
+        if (convert_to_result_type)
+        {
+            arguments[1] = ColumnWithTypeAndName(castColumn(arg_then, result_type), result_type, arg_then.name);
+            arguments[2] = ColumnWithTypeAndName(castColumn(arg_else, result_type), result_type, arg_else.name);
+
+            left_type = left_array ? assert_cast<const DataTypeArray &>(*result_type).getNestedType() : result_type;
+            right_type = left_type;
+        }
 
         /// Special case when one column is Integer and another is UInt64 that can be actually Int64.
         /// The result type for this case is Int64 and we need to change UInt64 type to Int64
