@@ -1111,7 +1111,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
     if (ast.getKind() != ASTExplainQuery::Analyze)
     {
-        explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
+        /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
+        if (ast.getKind() != ASTExplainQuery::WhatIf)
+            explain_query_context->setSetting("use_skip_indexes_on_data_read", false);
         explain_query_context->setSetting("use_query_condition_cache", false);
     }
 
