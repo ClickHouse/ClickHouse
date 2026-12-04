@@ -38,13 +38,6 @@ constexpr UInt64 default_min_bytes_for_wide_part = 10485760lu;
 constexpr UInt64 default_min_bytes_for_wide_part = 1024lu * 1024lu * 1024lu;
 #endif
 
-/// ClickHouse Cloud configures the part formats for object storage on its own.
-#if !CLICKHOUSE_CLOUD
-constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 1024lu * 1024lu * 1024lu;
-#else
-constexpr UInt64 default_min_bytes_for_full_part_storage_on_object_storage = 0;
-#endif
-
 namespace DB
 {
 
@@ -262,29 +255,6 @@ bytes) with some gap to avoid filesystem errors.
     DECLARE(UInt64, min_bytes_for_full_part_storage, 0, R"(
     Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
     )", 0) \
-    DECLARE(UInt64, min_bytes_for_full_part_storage_on_object_storage, default_min_bytes_for_full_part_storage_on_object_storage, R"(
-The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
-that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
-in its first volume, where inserts go.
-
-On object storage every file of a data part is a separate object, and reading or writing it takes a
-separate request. A part in packed storage keeps most of its files in a single object, so by default
-such a table keeps the parts smaller than 1 GiB in packed storage.
-
-For such a table this setting is used instead of `min_bytes_for_full_part_storage`, unless
-`min_bytes_for_full_part_storage` is set explicitly (in the `SETTINGS` of the table or in the
-`merge_tree` section of the server configuration) and this setting is not.
-`0` means that there is no separate threshold for object storage.
-
-A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
-cannot be shared with the new part one by one.
-
-The data of a part in packed storage is kept in memory until the part is written completely, so an
-insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
-the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
-temporary files.
-)", 0, \
-        {"26.12", 0, default_min_bytes_for_full_part_storage_on_object_storage, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
     )", 0, \

@@ -819,10 +819,8 @@ def test_no_key_found_disk(cluster, broken_s3):
             id Int64
         ) ENGINE=MergeTree()
         ORDER BY id
-        -- min_bytes_for_full_part_storage=0: the test removes the `.bin` objects of the part, and on object
-        -- storage a small part is in packed storage by default, with no separate `.bin` objects.
         SETTINGS
-            storage_policy='s3', min_bytes_for_full_part_storage=0
+            storage_policy='s3'
         """
     )
 
