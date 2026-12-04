@@ -9,13 +9,6 @@ from helpers.blobs import wait_blobs_count_synchronization
 cluster = ClickHouseCluster(__file__)
 
 
-def list_object_names(minio, prefix):
-    return {
-        obj.object_name
-        for obj in minio.list_objects(cluster.minio_bucket, prefix, recursive=True)
-    }
-
-
 @pytest.fixture(scope="module")
 def start_cluster():
     try:
@@ -111,11 +104,14 @@ def test_merge_tree_disk_setting(start_cluster):
         """
         )
 
-        objects = list_object_names(minio, "data/")
+        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
 
         node1.query(f"INSERT INTO {TABLE_NAME} SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
-        assert list_object_names(minio, "data/") - objects
+        assert (
+            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+            > count
+        )
 
         node1.query(
             f"""
@@ -215,16 +211,16 @@ def test_merge_tree_custom_disk_setting(start_cluster):
         """
         )
 
-        # Check that data was indeed created on s3 with the needed path in s3.
-        # The names of the objects are compared, and not their number: blobs are removed asynchronously
-        # (`disk_transaction_wait_for_blob_removal` is disabled in the tests), so the file of the access check
-        # of the new disk can disappear between the two listings, and a part in the packed storage is one object.
+        # Check that data was indeed created on s3 with the needed path in s3
 
-        objects = list_object_names(minio, "data/")
+        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
 
         node1.query(f"INSERT INTO {TABLE_NAME} SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}")) == 100
-        assert list_object_names(minio, "data/") - objects
+        assert (
+            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+            > count
+        )
 
         # Check that data for the second table was created on the same disk on the same path
 
@@ -242,10 +238,13 @@ def test_merge_tree_custom_disk_setting(start_cluster):
         """
         )
 
-        objects = list_object_names(minio, "data/")
+        count = len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
         node1.query(f"INSERT INTO {TABLE_NAME}_2 SELECT number FROM numbers(100)")
         assert int(node1.query(f"SELECT count() FROM {TABLE_NAME}_2")) == 100
-        assert list_object_names(minio, "data/") - objects
+        assert (
+            len(list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True)))
+            > count
+        )
 
         # Check that data for a disk with a different path was created on the different path
 
@@ -262,11 +261,6 @@ def test_merge_tree_custom_disk_setting(start_cluster):
                     secret_access_key='{minio_secret_key}');
         """
         )
-
-        for disk in node1.query(
-            f"SELECT DISTINCT disk_name FROM system.parts WHERE table IN ('{TABLE_NAME}', '{TABLE_NAME}_2')"
-        ).split():
-            node1.query(f"SYSTEM WAIT BLOBS CLEANUP '{disk}'")
 
         list1 = list(minio.list_objects(cluster.minio_bucket, "data/", recursive=True))
         count1 = len(list1)

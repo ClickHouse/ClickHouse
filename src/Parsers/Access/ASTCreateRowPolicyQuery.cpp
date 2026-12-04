@@ -184,17 +184,6 @@ void ASTCreateRowPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSetting
 }
 
 
-bool ASTCreateRowPolicyQuery::hasSecretParts() const
-{
-    for (const auto & [_, filter] : filters)
-    {
-        if (filter && filter->hasSecretParts())
-            return true;
-    }
-    return childrenHaveSecretParts();
-}
-
-
 void ASTCreateRowPolicyQuery::replaceCurrentUserTag(const String & current_user_name) const
 {
     if (roles)

@@ -16,13 +16,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-bool ASTShowColumnsQuery::hasSecretParts() const
-{
-    return (where_expression && where_expression->hasSecretParts())
-        || (limit_length && limit_length->hasSecretParts())
-        || childrenHaveSecretParts();
-}
-
 ASTPtr ASTShowColumnsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowColumnsQuery>(*this);
