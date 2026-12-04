@@ -7820,33 +7820,33 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
         });
     };
 
-    /// the needed columns by name, and the names of the needed subcolumns
-    MapWithMemoryTracking<String, ColumnsToSubcolumns::const_iterator> needed_columns;
+    /// positions of the needed columns by name, and the names of the needed subcolumns
+    MapWithMemoryTracking<String, size_t> positions;
     NameSet needed_subcolumns;
-    for (auto it = needed.begin(); it != needed.end(); ++it)
+    for (const auto & [position, subcolumns] : needed)
     {
-        const auto & column = output_header->getByPosition(it->first).name;
-        needed_columns.emplace(column, it);
-        for (const auto & subcolumn : it->second)
+        const auto & column = output_header->getByPosition(position).name;
+        positions.emplace(column, position);
+        for (const auto & subcolumn : subcolumns)
             needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
     }
 
     /// read each name once, two columns can ask for the same subcolumn
-    NameSet read(all_column_names.begin(), all_column_names.end());
+    NameSet read(std::from_range, all_column_names);
     ReplacedColumns replaced;
     Names column_names;
     for (const auto & column : all_column_names)
     {
         /// a column reused as another one's subcolumn stays whole
-        const auto it = needed_columns.find(column);
-        if (it == needed_columns.end() || needed_subcolumns.contains(column) || !can_read(column, it->second->second))
+        const auto it = positions.find(column);
+        if (it == positions.end() || needed_subcolumns.contains(column) || !can_read(column, needed.at(it->second)))
         {
             column_names.push_back(column);
             continue;
         }
 
-        const auto & [position, subcolumns] = *it->second;
-        for (const auto & subcolumn : subcolumns)
+        const size_t position = it->second;
+        for (const auto & subcolumn : needed.at(position))
         {
             auto subcolumn_name = Nested::concatenateName(column, subcolumn);
             if (read.insert(subcolumn_name).second)

@@ -46,7 +46,7 @@ bool removeUnusedSubcolumns(QueryPlan::Node & root)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Step {} needs subcolumns of {} children, it has {}", node.step->getName(), needed_of_children.size(), node.children.size());
 
-        stack.push({&node, std::move(needed), std::move(needed_of_children), {}});
+        stack.emplace(&node, std::move(needed), std::move(needed_of_children));
     };
 
     /// a sink has no output header

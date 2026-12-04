@@ -28,6 +28,7 @@
 #include <Common/scope_guard_safe.h>
 
 #include <algorithm>
+#include <ranges>
 #include <memory>
 #include <optional>
 
@@ -261,10 +262,9 @@ void SortingStep::updateOutputHeader()
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
 {
-    NameSet read(limit_by_columns.begin(), limit_by_columns.end());
+    NameSet read(std::from_range, limit_by_columns);
     for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
-        for (const auto & column : *description)
-            read.insert(column.column_name);
+        read.insert_range(*description | std::views::transform(&SortColumnDescription::column_name));
 
     auto needed_of_input = needed;
     std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
