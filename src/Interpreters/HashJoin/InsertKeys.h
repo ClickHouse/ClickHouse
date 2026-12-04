@@ -166,12 +166,18 @@ ALWAYS_INLINE bool emplaceWithPrefetch(Map & map, KeyGetter & key_getter_, const
                 continue;
         }
 
-        if constexpr (with_hashes)
-            store(ind, key_getter.emplaceKeyWithHash(map, ind, pool, map_hashes[ind]));
-        else
-            store(ind, key_getter.emplaceKey(map, ind, pool));
+        auto emplace_result = [&]() __attribute__((always_inline))
+        {
+            if constexpr (with_hashes)
+                return key_getter.emplaceKeyWithHash(map, ind, pool, map_hashes[ind]);
+            else
+                return key_getter.emplaceKey(map, ind, pool);
+        }();
+        const bool inserted = emplace_result.isInserted();
+        store(ind, emplace_result);
 
-        if (growth_stop && unlikely(growth_stop->refused))
+        /// Only a new key can find its bucket full.
+        if (inserted && growth_stop && unlikely(growth_stop->refused))
             break;
     }
     return skipped_null_key;
