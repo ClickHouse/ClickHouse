@@ -1,6 +1,7 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Common/memcpySmall.h>
 
 namespace DB
@@ -419,7 +420,13 @@ static size_t getCopiedRightKeysBytesPerRow(const Block & block, const HashJoinR
             continue;
 
         const auto & source = block.getByName(properties.required_right_keys_sources[i]);
-        bytes += getMaterializedByteSize(*source.column);
+        size_t key_bytes = getMaterializedByteSize(*source.column);
+        /// A nullability change is not a cast, but a cast to a fixed-size type can widen every value,
+        /// e.g. String to FixedString.
+        const auto right_key_type = removeNullableOrLowCardinalityNullable(right_key.type);
+        if (right_key_type->haveMaximumSizeOfValue() && !right_key_type->equals(*removeNullableOrLowCardinalityNullable(source.type)))
+            key_bytes = std::max(key_bytes, right_key_type->getMaximumSizeOfValueInMemory() * block.rows());
+        bytes += key_bytes;
         if (right_key.type->isNullable() && !source.type->isNullable())
             bytes += block.rows();
     }
