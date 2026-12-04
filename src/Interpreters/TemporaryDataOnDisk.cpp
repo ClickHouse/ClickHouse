@@ -529,9 +529,11 @@ size_t TemporaryDataBuffer::startNewBlock()
     return out_compressed_buf.getHolder()->count();
 }
 
-std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position)
+std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position, size_t until_position)
 {
     auto in = readRaw();
+    if (until_position)
+        in->setReadUntilPosition(until_position);
     in->seek(position, SEEK_SET);
     return std::make_unique<TemporaryDataReadBuffer>(std::move(in));
 }
@@ -666,6 +668,13 @@ TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream() con
     if (!holder)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary block stream is not initialized");
     return TemporaryBlockStreamReaderHolder(holder->read(), header, DBMS_TCP_PROTOCOL_VERSION);
+}
+
+TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream(size_t position, size_t until_position) const
+{
+    if (!holder)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary block stream is not initialized");
+    return TemporaryBlockStreamReaderHolder(holder->readFromPosition(position, until_position), header, DBMS_TCP_PROTOCOL_VERSION);
 }
 
 TemporaryDataBuffer::~TemporaryDataBuffer()

@@ -162,7 +162,7 @@ This shows the exact revision, build ID, and PID. Compare with what you expect â
 
 The perf job writes `right-trace-log.tsv` and `left-trace-log.tsv`, exports of `system.trace_log` from each server, containing CPU and real-time stack samples for every query.
 
-Two limits to know before reaching for these files. They are NOT shipped in `logs.tar.zst` (the archive excludes `*-trace-log.tsv`), and the dump holds only the four columns the report reads: `query_id`, `trace`, `trace_type`, `size`. There is no `symbols` column; addresses are symbolized separately through `*-addresses.tsv`.
+Two limits to know before reaching for these files. They are NOT shipped in `logs.tar.zst` (the archive excludes `*-trace-log.tsv`), and the dump holds one row per query, trace type and stack, with `query_id`, `trace`, `trace_type`, `samples` and `bytes` (deallocations dropped). There is no `symbols` column; addresses are symbolized separately through `*-addresses.tsv`.
 
 **Use the report's collapsed stacks instead.** `report/stacks.$version.tsv` already carries symbolized, collapsed stacks per query, and it is what the report's own flamegraphs are built from. It has no header; its first three columns are `test`, `query_index` and `trace_type`, so select a query by those three fields (the `math.queryN` spelling is a query id and never appears in this file). Keep the trace types apart: `CPU` and `Real` count samples while `MemorySample` and `JemallocSample` sum bytes, so folding them together mixes units.
 

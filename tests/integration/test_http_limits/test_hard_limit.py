@@ -57,10 +57,14 @@ def test_disk_hard_limit_hit(clickhouse_cluster):
         ORDER BY id
         -- auto_statistics_types='': otherwise the new materialize_statistics_on_insert default writes an
         -- extra statistics file on INSERT, needing one more S3 connection that trips the hard limit.
-        SETTINGS storage_policy = 's3', min_bytes_for_wide_part=1000000, auto_statistics_types='';
+        -- min_bytes_for_full_part_storage=0: the test counts on one upload per file of a wide part, and on
+        -- object storage a small part is in packed storage by default, in a single object.
+        SETTINGS storage_policy = 's3', min_bytes_for_wide_part=1000000, auto_statistics_types='', min_bytes_for_full_part_storage=0;
     """)
 
     node.query("SYSTEM STOP MERGES test_table")
+    # Blobs are removed in background in the tests; wait, so that no removal competes for the hard limit.
+    node.query("SYSTEM WAIT BLOBS CLEANUP 's3'")
 
     insert_query_id = f"insert_compact_{int(random.random() * 1000000)}"
     node.query(

@@ -28,7 +28,7 @@
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/DNSResolver.h>
 #include <Common/makeSocketAddress.h>
 #include <Common/StringUtils.h>
@@ -41,6 +41,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/ProfileEventsExt.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/ISink.h>
@@ -255,6 +256,8 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
 
         try
         {
+            /// Set only now, so a failure in the local setup above is not reported as this peer's.
+            current_resolved_address = *it;
             if (async_callback)
             {
                 address_connect_timeout_expired = false;
@@ -267,7 +270,7 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
                 }
 
                 if (auto err = socket->impl()->socketError())
-                    socket->impl()->error(err); // Throws an exception /// NOLINT(readability-static-accessed-through-instance)
+                    Poco::Net::SocketImpl::error(err, it->toString());
 
                 socket->setBlocking(true);
             }
@@ -276,7 +279,6 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
                 socket->connect(*it, connection_timeout);
             }
 
-            current_resolved_address = *it;
             have_more_addresses_to_connect = false;
             break;
         }
@@ -309,6 +311,19 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 {
     /// if connection was broken it is necessary to cancel it before reconnecting
     disconnect();
+    current_resolved_address.reset();
+    setDescription();
+
+    /// The socket error names the dialled address in its canonical form (IPv6 literals are bracketed).
+    /// Suppress the duplicate only when the configured host is that very address, not a name resolving to it.
+    const auto endpoint_already_named = [this](const String & message)
+    {
+        if (!current_resolved_address || port != current_resolved_address->port())
+            return false;
+        const auto address = current_resolved_address->host().toString();
+        return (host == address || host == "[" + address + "]")
+            && message.contains(current_resolved_address->toString());
+    };
 
     ProfileEvents::increment(ProfileEvents::DistributedConnectionConnectCount);
 
@@ -363,7 +378,7 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
         {
             /// The buffers live as long as the connection, which outlives the query that connects it. Only here: the
             /// I/O around can suspend the coroutine that connects, and a blocker left active would block its thread.
-            MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
+            ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
             in = std::make_shared<ReadBufferFromPocoSocketChunked>(*socket);
             in->setAsyncCallback(async_callback);
 
@@ -371,6 +386,7 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
             out->setAsyncCallback(async_callback);
         }
         connected = true;
+        ++number_of_established_connections;
         setDescription();
 
         sendHello();
@@ -444,8 +460,9 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// Add server address to exception. Exception will preserve stack trace.
-        e.addMessage("({})", getDescription(/*with_extra*/ true));
+        /// Add server address to exception unless the error already names it. Exception will preserve stack trace.
+        if (!endpoint_already_named(e.displayText()))
+            e.addMessage("({})", getDescription(/*with_extra*/ true));
         throw;
     }
     catch (Poco::Net::NetException & e)
@@ -454,7 +471,10 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// Add server address to exception. Also Exception will remember new stack trace. It's a pity that more precise exception type is lost.
+        /// Add server address to exception unless the error already names it. Exception will remember new stack trace.
+        /// It's a pity that more precise exception type is lost.
+        if (endpoint_already_named(e.displayText()))
+            throw NetException(ErrorCodes::NETWORK_ERROR, "{}", e.displayText());
         throw NetException(ErrorCodes::NETWORK_ERROR, "{} ({})", e.displayText(), getDescription(/*with_extra*/ true));
     }
     catch (Poco::TimeoutException & e)
@@ -463,9 +483,11 @@ void Connection::connect(const ConnectionTimeouts & timeouts)
 
         remove_stale_entries_from_dns_cache();
 
-        /// Add server address to exception. Also Exception will remember new stack trace. It's a pity that more precise exception type is lost.
-        /// This exception can only be thrown from socket->connect(), so add information about connection timeout.
+        /// This exception can only be thrown from socket->connect(), so add the connection timeout.
         const auto & connection_timeout = static_cast<bool>(secure) ? timeouts.secure_connection_timeout : timeouts.connection_timeout;
+        if (endpoint_already_named(e.displayText()))
+            throw NetException(
+                ErrorCodes::SOCKET_TIMEOUT, "{} (connection timeout {} ms)", e.displayText(), connection_timeout.totalMilliseconds());
         throw NetException(
             ErrorCodes::SOCKET_TIMEOUT,
             "{} ({}, connection timeout {} ms)",
@@ -499,7 +521,7 @@ void Connection::reset() noexcept
     maybe_compressed_out.reset();
     {
         /// Allocated by `connect`, not charged to any query.
-        MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
+        ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
         out.reset();
     }
     socket.reset();
@@ -513,7 +535,7 @@ void Connection::disconnect()
 {
     {
         /// Allocated by `connect`, not charged to any query.
-        MemoryTrackerBlockerInThread connection_buffers_not_charged_to_the_query;
+        ServerOwnedMemoryScope connection_buffers_not_charged_to_the_query;
         in.reset();
     }
     last_input_packet_type.reset();
@@ -1004,6 +1026,46 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
 }
 
 
+void Connection::reconnectIfNeeded(const ConnectionTimeouts & timeouts)
+{
+    reconnectIfNeededImpl(timeouts, /*reconnect_allowed=*/ true);
+}
+
+void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool reconnect_allowed)
+{
+#if USE_JWT_CPP && USE_SSL
+    if (jwt_provider && !jwt.empty())
+    {
+        if (JWTProvider::getJwtExpiry(jwt) < (Poco::Timestamp() + Poco::Timespan(30, 0)))
+        {
+            String new_jwt = jwt_provider->getJWT();
+            if (!new_jwt.empty())
+            {
+                jwt = new_jwt;
+                // We have a new token, so we need to reconnect.
+                // The current connection is still using the old token.
+                disconnect();
+            }
+        }
+    }
+#endif
+
+    if (connected)
+        return;
+
+    /// The caller checked the query against the session of the connection that is gone now (it was
+    /// closed, or the renewed token above closed it), and a new connection is another session,
+    /// possibly on another server. It stays closed, for the owner to connect again and to see it.
+    if (!reconnect_allowed)
+        throw Exception(
+            ErrorCodes::NETWORK_ERROR,
+            "The connection to {} has to be established again before the query can be sent, "
+            "and the query was to be sent only on the connection that already existed",
+            getDescription());
+
+    connect(timeouts);
+}
+
 void Connection::sendQuery(
     const ConnectionTimeouts & timeouts,
     const String & query,
@@ -1037,25 +1099,7 @@ void Connection::sendQuery(
         client_info = &new_client_info;
     }
 
-#if USE_JWT_CPP && USE_SSL
-    if (jwt_provider && !jwt.empty())
-    {
-        if (JWTProvider::getJwtExpiry(jwt) < (Poco::Timestamp() + Poco::Timespan(30, 0)))
-        {
-            String new_jwt = jwt_provider->getJWT();
-            if (!new_jwt.empty())
-            {
-                jwt = new_jwt;
-                // We have a new token, so we need to reconnect.
-                // The current connection is still using the old token.
-                disconnect();
-            }
-        }
-    }
-#endif
-
-    if (!connected)
-        connect(timeouts);
+    reconnectIfNeededImpl(timeouts, reconnect_in_send_query_allowed);
 
     /// Query is not executed within sendQuery() function.
     ///
@@ -1113,6 +1157,11 @@ void Connection::sendQuery(
             modified_settings.emplace(*settings);
             for (const SettingChange & change : settings_from_server)
             {
+                /// The caller relies on this value being in force for the query, and the session
+                /// may hold another one by now - see `setSettingsAlwaysSent`.
+                if (settings_always_sent.contains(change.name))
+                    continue;
+
                 Field value;
                 if (settings->tryGet(change.name, value) && value == change.value)
                 {
@@ -1734,7 +1783,16 @@ Block Connection::receiveDataImpl(NativeReader & reader)
 Block Connection::receiveProfileEvents()
 {
     initBlockProfileEventsInput();
-    return receiveDataImpl(*block_profile_events_in);
+    Block block = receiveDataImpl(*block_profile_events_in);
+
+    /// The servers before this revision report the counters in another form (total values instead of
+    /// increments, in a block of another structure), which nothing reads: what they have sent is skipped.
+    if (server_revision < DBMS_MIN_PROTOCOL_VERSION_WITH_INCREMENTAL_PROFILE_EVENTS)
+        return ProfileEvents::getSampleBlock();
+
+    /// The structure of the block is chosen by the server, and the consumers of the packet rely on it.
+    ProfileEvents::checkBlockStructure(block);
+    return block;
 }
 
 
