@@ -45,7 +45,7 @@ public:
     {
     }
 
-    String getName() const override { return "ReadFromPreparedSource"; }
+    [[nodiscard]] String getName() const override { return "ReadFromPreparedSource"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
