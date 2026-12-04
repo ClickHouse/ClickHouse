@@ -140,7 +140,7 @@ ColumnsDescription Converter::getResultColumns() const
 ASTPtr Converter::getSQL() const
 {
     auto promql_tree_to_convert = settings.push_down_label_matchers ? pushDownLabelMatchers(promql_tree) : promql_tree;
-    ConverterContext context{promql_tree_to_convert, settings};
+    ConverterContext context{promql_tree_to_convert, settings, getResultColumns()};
     auto query_piece = visitNode(promql_tree_to_convert->getRoot(), context);
     query_piece.type = result_type;
     return finalizeSQL(std::move(query_piece), context);
