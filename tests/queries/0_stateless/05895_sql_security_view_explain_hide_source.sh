@@ -30,6 +30,10 @@ ENGINE = MergeTree ORDER BY x;
 INSERT INTO $db.private_src VALUES (1, 'a');
 GRANT SELECT ON $db.private_src TO $definer;
 
+CREATE TABLE $db.public_t (x UInt8, y String) ENGINE = MergeTree ORDER BY x;
+INSERT INTO $db.public_t VALUES (1, 'b');
+GRANT SELECT ON $db.public_t TO $reader;
+
 CREATE VIEW $db.definer_view DEFINER = $definer SQL SECURITY DEFINER AS SELECT x, s FROM $db.private_src;
 CREATE VIEW $db.none_view SQL SECURITY NONE AS SELECT x, s FROM $db.private_src;
 
@@ -70,7 +74,9 @@ for view in definer_view none_view; do
         "EXPLAIN WHATIF SELECT * FROM $db.$view WHERE x = 1" \
         "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a')" \
         "EXPLAIN actions = 1 SELECT * FROM $db.$view WHERE hasToken(s, 'a') SETTINGS optimize_move_to_prewhere = 0" \
-        "EXPLAIN SELECT count() FROM $db.$view WHERE hasToken(s, 'a')"; do
+        "EXPLAIN SELECT count() FROM $db.$view WHERE hasToken(s, 'a')" \
+        "EXPLAIN SELECT * FROM $db.public_t WHERE EXISTS (SELECT 1 FROM $db.$view WHERE $view.x = public_t.x)" \
+        "EXPLAIN SELECT * FROM (SELECT * FROM $db.$view) JOIN $db.public_t USING (x) SETTINGS joined_subquery_requires_alias = 0"; do
         leaks "$reader" "$query"
     done
 
@@ -94,4 +100,4 @@ echo "-- the definer sees the table"
 has "$definer" "ReadFromMergeTree ($db.private_src)" "EXPLAIN SELECT * FROM $db.definer_view"
 ${CLICKHOUSE_CLIENT} --user "$definer" --query "EXPLAIN ESTIMATE SELECT * FROM $db.definer_view" | cut -f 2
 
-${CLICKHOUSE_CLIENT} --query "DROP VIEW $db.definer_view; DROP VIEW $db.none_view; DROP TABLE $db.private_src; DROP USER $definer, $reader"
+${CLICKHOUSE_CLIENT} --query "DROP VIEW $db.definer_view; DROP VIEW $db.none_view; DROP TABLE $db.private_src; DROP TABLE $db.public_t; DROP USER $definer, $reader"
