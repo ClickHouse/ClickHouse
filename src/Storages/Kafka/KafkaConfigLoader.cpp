@@ -1729,6 +1729,12 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
             largest_fetch_response,
             fetch_max_bytes,
             response_overhead);
+    LOG_DEBUG(
+        params.log,
+        "Consumer fetches up to {} bytes at once, up to {} bytes of a partition, and takes a response of up to {} bytes",
+        group.fetch_max_bytes,
+        group.max_partition_fetch_bytes,
+        res.client.receive_message_max_bytes);
 
     group.client_rack = properties.getString("client.rack");
     /// The engine that keeps the offsets in Keeper reads without a consumer group, with this part of the configuration.

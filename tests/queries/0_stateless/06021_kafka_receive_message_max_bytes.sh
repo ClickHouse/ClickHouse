@@ -6,7 +6,8 @@
 # The Kafka property `receive.message.max.bytes` is the largest response that a consumer takes from a broker:
 # - a consumer does not read a message that needs a larger response, and its error names the property;
 # - a consumer with a limit that has room for the message reads it;
-# - a limit that is set and has no room for a fetch of the configuration (`fetch.max.bytes`) is refused,
+# - a limit that is not set has room for a fetch of the configuration (`fetch.max.bytes`);
+# - a limit that is set and has no room for a fetch of the configuration is refused,
 #   and the size for one partition (`fetch.message.max.bytes`) does not count;
 # - a fetch that is not set is at least a message of the maximum size (`message.max.bytes`)
 #   and at most the queue of a consumer (`queued.max.messages.kbytes`);
@@ -35,6 +36,7 @@ cleanup()
         DROP TABLE IF EXISTS ${name}_high_mv;
         DROP TABLE IF EXISTS ${name}_low_kafka;
         DROP TABLE IF EXISTS ${name}_high_kafka;
+        DROP TABLE IF EXISTS ${name}_room_kafka;
         DROP TABLE IF EXISTS ${name}_large_fetch_kafka;
         DROP TABLE IF EXISTS ${name}_large_message_kafka;
         DROP TABLE IF EXISTS ${name}_small_queue_kafka;
@@ -44,6 +46,7 @@ cleanup()
         DROP TABLE IF EXISTS ${name}_high_dst;
         DROP NAMED COLLECTION IF EXISTS ${name}_low;
         DROP NAMED COLLECTION IF EXISTS ${name}_high;
+        DROP NAMED COLLECTION IF EXISTS ${name}_room;
         DROP NAMED COLLECTION IF EXISTS ${name}_large_fetch;
         DROP NAMED COLLECTION IF EXISTS ${name}_large_message;
         DROP NAMED COLLECTION IF EXISTS ${name}_small_queue;
@@ -163,10 +166,11 @@ done
 echo "consumers with the error about the limit: $error"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM ${name}_low_dst"
 
-# Prints the given part of the error of a consumer with the given properties.
-refused()
+# Creates a consumer with the given properties and prints the given part of what it says: of its error,
+# or of the line of the log about the sizes that it works with.
+consumer_says()
 {
-    local suffix=$1 properties=$2 error=$3
+    local suffix=$1 properties=$2 text=$3
 
     $CLICKHOUSE_CLIENT -q "
         CREATE NAMED COLLECTION ${name}_${suffix} AS
@@ -178,26 +182,31 @@ refused()
 
         CREATE TABLE ${name}_${suffix}_kafka (id UInt64, payload String) ENGINE = Kafka(${name}_${suffix});
     "
-    $CLICKHOUSE_CLIENT -q "SELECT count() FROM ${name}_${suffix}_kafka SETTINGS stream_like_engine_allow_direct_select = 1" 2>&1 \
-        | grep -o -F -m1 "$error"
+    $CLICKHOUSE_CLIENT --send_logs_level=debug \
+        -q "SELECT count() FROM ${name}_${suffix}_kafka SETTINGS stream_like_engine_allow_direct_select = 1" 2>&1 \
+        | grep -o -F "$text" | sort -u
 }
 
+echo "--- A limit that is not set has room for a fetch ---"
+consumer_says room "\`kafka.fetch_max_bytes\` = '600000000'" \
+    "fetches up to 600000000 bytes at once, up to 1048576 bytes of a partition, and takes a response of up to 600000512 bytes"
+
 echo "--- A limit without room for a fetch ---"
-refused large_fetch "\`kafka.fetch_max_bytes\` = '600000000', \`kafka.receive_message_max_bytes\` = '600000000'" \
+consumer_says large_fetch "\`kafka.fetch_max_bytes\` = '600000000', \`kafka.receive_message_max_bytes\` = '600000000'" \
     "\`receive.message.max.bytes\` (600000000) must be at least 600000512: \`fetch.max.bytes\` (600000000)"
 
 echo "--- A fetch is at least a message of the maximum size ---"
-refused large_message "\`kafka.message_max_bytes\` = '200000000', \`kafka.receive_message_max_bytes\` = '150000000'" \
+consumer_says large_message "\`kafka.message_max_bytes\` = '200000000', \`kafka.receive_message_max_bytes\` = '150000000'" \
     "\`receive.message.max.bytes\` (150000000) must be at least 200000512: \`fetch.max.bytes\` (200000000)"
 
 echo "--- A fetch is at most the queue of a consumer ---"
-refused small_queue "\`kafka.queued_max_messages_kbytes\` = '2048', \`kafka.receive_message_max_bytes\` = '1000000'" \
+consumer_says small_queue "\`kafka.queued_max_messages_kbytes\` = '2048', \`kafka.receive_message_max_bytes\` = '1000000'" \
     "\`receive.message.max.bytes\` (1000000) must be at least 2097664: \`fetch.max.bytes\` (2097152)"
 
 echo "--- A fetch below a message of the maximum size ---"
-refused small_fetch "\`kafka.fetch_max_bytes\` = '1024'" \
+consumer_says small_fetch "\`kafka.fetch_max_bytes\` = '1024'" \
     "\`fetch.max.bytes\` (1024) must not be less than \`message.max.bytes\` (1000000)"
 
 echo "--- A fetch that does not wait for the data ---"
-refused no_wait "\`kafka.fetch_min_bytes\` = '0'" \
+consumer_says no_wait "\`kafka.fetch_min_bytes\` = '0'" \
     "\`fetch.min.bytes\` of a consumer must be between 1 and 100000000, got 0"
