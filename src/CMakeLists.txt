@@ -222,6 +222,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Common)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Iceberg)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/DeltaLake)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes/Paimon)
+add_headers_and_sources(dbms Common/ColumnsHashing)
 add_headers_and_sources(dbms Common/NamedCollections)
 add_headers_and_sources(dbms Common/SQLDefinedHandlers)
 add_headers_and_sources(dbms Common/OOMCanary)
@@ -839,6 +840,14 @@ endif ()
 
 if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
+endif ()
+
+if (TARGET ch_rust::dwarf)
+    target_link_libraries(dbms PRIVATE ch_rust::dwarf)
+    set_source_files_properties(
+        Processors/Formats/Impl/DWARFBlockInputFormat.cpp
+        PROPERTIES INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/dwarf-cmake/include"
+    )
 endif ()
 
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
