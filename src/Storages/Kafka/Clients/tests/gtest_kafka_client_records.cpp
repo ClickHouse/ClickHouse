@@ -1,6 +1,7 @@
 #include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
+#include <Storages/Kafka/Clients/tests/MemoryPeak.h>
 
 #include <gtest/gtest.h>
 
@@ -111,6 +112,23 @@ String rawBatch(Int32 record_count, std::string_view records)
     return w.take();
 }
 
+/// A record without a key and a value that declares `header_count` headers and has `headers` as their bytes.
+String recordWithHeaderCount(Int32 header_count, std::string_view headers)
+{
+    Writer body;
+    body.writeInt8(0); /// attributes
+    body.writeVarlong(0); /// timestampDelta
+    body.writeVarint(0); /// offsetDelta
+    body.writeVarint(-1); /// no key
+    body.writeVarint(-1); /// no value
+    body.writeVarint(header_count);
+    body.writeRaw(headers);
+    Writer record;
+    record.writeVarint(static_cast<Int32>(body.view().size()));
+    record.writeRaw(body.view());
+    return record.take();
+}
+
 String protocolErrorOf(const String & bytes)
 {
     Reader r(bytes);
@@ -157,36 +175,79 @@ TEST(KafkaClientRecords, ARecordCountThatTheBytesCannotHoldIsRejected)
 
 TEST(KafkaClientRecords, AHeaderCountThatTheRecordCannotHoldIsRejected)
 {
-    auto record_with_header_count = [](Int32 header_count, std::string_view headers)
-    {
-        Writer body;
-        body.writeInt8(0); /// attributes
-        body.writeVarlong(0); /// timestampDelta
-        body.writeVarint(0); /// offsetDelta
-        body.writeVarint(-1); /// no key
-        body.writeVarint(-1); /// no value
-        body.writeVarint(header_count);
-        body.writeRaw(headers);
-        Writer record;
-        record.writeVarint(static_cast<Int32>(body.view().size()));
-        record.writeRaw(body.view());
-        return record.take();
-    };
-
-    const String no_headers = rawBatch(1, record_with_header_count(std::numeric_limits<Int32>::max(), {}));
+    const String no_headers = rawBatch(1, recordWithHeaderCount(std::numeric_limits<Int32>::max(), {}));
     EXPECT_TRUE(protocolErrorOf(no_headers).contains("Record header count 2147483647 exceeds")) << protocolErrorOf(no_headers);
 
     /// The smallest header takes two bytes: an empty key and no value.
     Writer header;
     header.writeVarint(0);
     header.writeVarint(-1);
-    EXPECT_TRUE(protocolErrorOf(rawBatch(1, record_with_header_count(2, header.view()))).contains("Record header count 2 exceeds"));
+    EXPECT_TRUE(protocolErrorOf(rawBatch(1, recordWithHeaderCount(2, header.view()))).contains("Record header count 2 exceeds"));
 
-    const String valid = rawBatch(1, record_with_header_count(1, header.view()));
+    const String valid = rawBatch(1, recordWithHeaderCount(1, header.view()));
     Reader r(valid);
     const auto batch = RecordBatch::decode(r);
     ASSERT_EQ(batch.records.size(), 1);
     EXPECT_EQ(batch.records[0].headers, (std::vector<RecordHeader>{{"", std::nullopt}}));
+}
+
+TEST(KafkaClientRecords, ACountDoesNotSizeTheAllocationBeyondTheBytesOfTheBatch)
+{
+    /// The largest counts that the bytes can hold are not refused at once, and an element in memory is many
+    /// times larger than its smallest encoding. The bytes are one valid element and a megabyte that is not
+    /// elements at all: the decoding fails at the second element, and what was reserved before it is seen
+    /// only in the peak of the memory.
+    constexpr size_t payload_size = 1 << 20;
+    const String garbage(payload_size, '\x7F');
+
+    auto peak_of_decoding = [](const String & bytes, const char * error)
+    {
+        return DB::Kafka::Tests::peakMemoryOf([&]
+        {
+            const String message = protocolErrorOf(bytes);
+            EXPECT_TRUE(message.contains(error)) << message;
+        });
+    };
+
+    /// Records of 7 bytes: a reservation by the count would take 15 times the bytes.
+    {
+        Writer records;
+        records.writeRaw(recordWithHeaderCount(0, {}));
+        ASSERT_EQ(records.view().size(), 7);
+        records.writeRaw(garbage);
+        const auto count = static_cast<Int32>(records.view().size() / 7);
+        EXPECT_LE(peak_of_decoding(rawBatch(count, records.view()), "Negative record length"), static_cast<Int64>(2 * payload_size));
+    }
+
+    /// Headers of 2 bytes: a reservation by the count would take 28 times the bytes.
+    {
+        Writer headers;
+        headers.writeVarint(0);
+        headers.writeVarint(-1);
+        headers.writeRaw(garbage);
+        const auto count = static_cast<Int32>(headers.view().size() / 2);
+        EXPECT_LE(
+            peak_of_decoding(rawBatch(1, recordWithHeaderCount(count, headers.view())), "Null record header key"),
+            static_cast<Int64>(2 * payload_size));
+    }
+}
+
+TEST(KafkaClientRecords, AFewHeadersTakeOneAllocation)
+{
+    /// Three headers of two bytes are less than one `RecordHeader` in memory: the bytes alone would reserve
+    /// nothing, and the array would grow three times, for every record.
+    Writer headers;
+    for (size_t i = 0; i < 3; ++i)
+    {
+        headers.writeVarint(0);
+        headers.writeVarint(-1);
+    }
+    const String bytes = rawBatch(1, recordWithHeaderCount(3, headers.view()));
+    Reader r(bytes);
+    const auto batch = RecordBatch::decode(r);
+    ASSERT_EQ(batch.records.size(), 1);
+    EXPECT_EQ(batch.records[0].headers.size(), 3);
+    EXPECT_EQ(batch.records[0].headers.capacity(), 3);
 }
 
 TEST(KafkaClientRecords, NonV2MagicIsRejectedAsNotSupported)

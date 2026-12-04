@@ -108,6 +108,22 @@ constexpr size_t min_header_size = 2;
 /// the lengths of the key and of the value, and the count of headers, one byte each.
 constexpr size_t min_record_size = 7;
 
+/// How many elements to reserve for a count that passed the check against the smallest encoding.
+/// An element in memory is many times larger than that encoding (a record of 7 bytes is a `BatchRecord`
+/// of about a hundred, a header of 2 bytes is a `RecordHeader` of more than fifty), so a reservation by
+/// the count takes that many times the size of the bytes before a single element of them is decoded,
+/// and the bytes do not have to be elements at all. What is reserved in advance takes no more memory
+/// than the bytes themselves; a longer list grows as its elements are decoded. The same rule as for
+/// the arrays of the other messages, see `Reader::readElements`, with one addition: a few elements are
+/// reserved by the count alone, so that a record with three short headers takes one allocation for them
+/// and not three. It is a constant, not something that grows with the count.
+template <typename T>
+size_t elementsToReserve(size_t count, size_t bytes)
+{
+    constexpr size_t reserved_by_count = 8;
+    return std::min(count, std::max(bytes / sizeof(T), reserved_by_count));
+}
+
 BatchRecord decodeRecord(Reader & r)
 {
     const Int32 length = r.readVarint();
@@ -125,11 +141,11 @@ BatchRecord decodeRecord(Reader & r)
     const Int32 header_count = body.readVarint();
     if (header_count < 0)
         throw Exception(ErrorKind::Protocol, "Negative record header count: {}", header_count);
-    /// A count that the rest of the record cannot hold is corrupted, and it must not size an allocation.
+    /// A count that the rest of the record cannot hold is corrupted.
     if (static_cast<size_t>(header_count) > body.remaining() / min_header_size)
         throw Exception(
             ErrorKind::Protocol, "Record header count {} exceeds what the remaining {} bytes can hold", header_count, body.remaining());
-    record.headers.reserve(static_cast<size_t>(header_count));
+    record.headers.reserve(elementsToReserve<RecordHeader>(static_cast<size_t>(header_count), body.remaining()));
     for (Int32 i = 0; i < header_count; ++i)
     {
         const Int32 key_len = body.readVarint();
@@ -282,12 +298,12 @@ RecordBatch RecordBatch::decode(Reader & r)
 
     const auto read_records = [&](Reader & records_reader)
     {
-        /// A count that the bytes of the records (after the decompression) cannot hold is corrupted,
-        /// and it must not size an allocation: a batch of 61 bytes can declare two billion records.
+        /// A count that the bytes of the records (after the decompression) cannot hold is corrupted:
+        /// a batch of 61 bytes can declare two billion records.
         if (static_cast<size_t>(count) > records_reader.remaining() / min_record_size)
             throw Exception(
                 ErrorKind::Protocol, "Record count {} exceeds what the {} bytes of the records can hold", count, records_reader.remaining());
-        batch.records.reserve(static_cast<size_t>(count));
+        batch.records.reserve(elementsToReserve<BatchRecord>(static_cast<size_t>(count), records_reader.remaining()));
         for (Int32 i = 0; i < count; ++i)
             batch.records.push_back(decodeRecord(records_reader));
         if (!records_reader.empty())
