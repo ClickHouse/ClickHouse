@@ -4,6 +4,7 @@
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <IO/parseURI.h>
 #include <Core/Types.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
@@ -50,7 +51,7 @@ DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
     validateBearerToken(context, bearer_token);
 
     /// Sent as is: callers percent-encode the names in the path, and decoding would turn `%2F` back into `/`.
-    Poco::URI url(endpoint, /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 

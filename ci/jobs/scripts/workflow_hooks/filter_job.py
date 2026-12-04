@@ -1094,7 +1094,7 @@ def should_skip_job(job_name):
         if "unresolved-review-threads" not in _pipeline_note_labels:
             _pipeline_note_labels.add("unresolved-review-threads")
             _info_cache.add_workflow_note(
-                f"The PR has {unresolved_threads} unresolved review thread(s): only "
+                f"The PR has {unresolved_threads} unresolved AI review thread(s): only "
                 "the preliminary checks, the ASan and clang-tidy builds, and one targeted "
                 "ASan suite of functional and of integration tests run, and merge is blocked. Resolve the "
                 "threads before this run finishes to re-run the full test suite automatically; "
