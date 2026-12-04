@@ -41,10 +41,7 @@ bool ASTColumnsApplyTransformer::hasSecretParameters() const
 
 bool ASTColumnsApplyTransformer::hasSecretParts() const
 {
-    return hasSecretParameters()
-        || (parameters && parameters->hasSecretParts())
-        || (lambda && lambda->hasSecretParts())
-        || childrenHaveSecretParts();
+    return hasSecretParameters() || childrenHaveSecretParts();
 }
 
 void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -113,17 +110,9 @@ void ASTColumnsApplyTransformer::updateTreeHashImpl(SipHash & hash_state, bool i
 {
     hash_state.update(func_name.size());
     hash_state.update(func_name);
-    /// `parameters` and `lambda` are not children, so `updateTreeHash` is needed to reach their own
-    /// subtrees; `updateTreeHashImpl` alone stops at the node itself, and the arguments of
-    /// `APPLY quantile(0.5)` live below it.
-    if (parameters)
-        parameters->updateTreeHash(hash_state, ignore_aliases);
-
-    if (lambda)
-        lambda->updateTreeHash(hash_state, ignore_aliases);
-
-    hash_state.update(lambda_arg.size());
-    hash_state.update(lambda_arg);
+    /// `parameters` and `lambda` are children and are hashed as such; their presence tells which child is which.
+    hash_state.update(parameters != nullptr);
+    hash_state.update(lambda != nullptr);
 
     hash_state.update(column_name_prefix.size());
     hash_state.update(column_name_prefix);
@@ -276,7 +265,8 @@ void ASTColumnsApplyTransformer::writeJSON(WriteBuffer & out) const
         w.writeString("func_name", func_name);
     w.writeChild("parameters", parameters);
     w.writeChild("lambda", lambda);
-    if (!lambda_arg.empty())
+    /// The name is empty if the argument is a query parameter, `{x:Identifier}`, which is not replaced yet.
+    if (auto lambda_arg = getLambdaArgumentName(); !lambda_arg.empty())
         w.writeString("lambda_arg", lambda_arg);
     if (!column_name_prefix.empty())
         w.writeString("column_name_prefix", column_name_prefix);
@@ -336,9 +326,9 @@ void ASTColumnsApplyTransformer::readJSON(const Poco::JSON::Object & json)
     /// `lambda->as<const ASTFunction &>()`). Restoring them through the generic child path
     /// would let a wrong node type reach those downcasts as an internal cast error instead of
     /// a user-facing `BAD_ARGUMENTS`.
-    parameters = r.readScreenedChildOfType<ASTExpressionList>("parameters");
-    lambda = r.readFunctionChildWithExpressionArguments("lambda");
-    lambda_arg = r.getString("lambda_arg");
+    set(parameters, r.readScreenedChildOfType<ASTExpressionList>("parameters"));
+    set(lambda, r.readFunctionChildWithExpressionArguments("lambda"));
+    const String lambda_arg = r.getString("lambda_arg");
     column_name_prefix = r.getString("column_name_prefix");
 
     /// `formatImpl`, `appendColumnName`, `updateTreeHashImpl`, and `applyColumnsApplyTransformer`
@@ -393,7 +383,34 @@ void ASTColumnsApplyTransformer::readJSON(const Poco::JSON::Object & json)
         if (!lambda_function.arguments || lambda_function.arguments->children.size() < 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "ColumnsApplyTransformer lambda must have an argument tuple and a body during AST JSON deserialization");
+
+        /// The parser takes a lambda with one argument, which is an identifier, and `getLambdaArgumentName` reads
+        /// the name of this argument from the lambda. `lambda_arg` repeats this name in JSON.
+        if (!isASTLambdaFunction(lambda_function))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ColumnsApplyTransformer lambda must be of the form `lambda(tuple(x), body)` during AST JSON deserialization");
+
+        const auto & declared_arguments = lambda_function.arguments->children[0]->as<const ASTFunction &>().arguments->children;
+        if (declared_arguments.size() != 1 || !tryGetIdentifierName(declared_arguments[0]))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ColumnsApplyTransformer lambda must have one argument, which is an identifier, during AST JSON deserialization");
+
+        if (lambda_arg != getLambdaArgumentName())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ColumnsApplyTransformer lambda argument '{}' is not the argument of the lambda during AST JSON deserialization",
+                lambda_arg);
     }
+}
+
+String ASTColumnsApplyTransformer::getLambdaArgumentName() const
+{
+    if (!lambda)
+        return {};
+
+    /// The parser and `readJSON` take only a lambda of the form `lambda(tuple(x), body)`.
+    const auto & lambda_function = lambda->as<const ASTFunction &>();
+    const auto & declared_arguments = lambda_function.arguments->children.at(0)->as<const ASTFunction &>().arguments->children;
+    return getIdentifierName(declared_arguments.at(0));
 }
 
 void ASTColumnsExceptTransformer::readJSON(const Poco::JSON::Object & json)

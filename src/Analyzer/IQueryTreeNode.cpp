@@ -2,6 +2,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 
+#include <optional>
 #include <typeinfo>
 #include <unordered_map>
 
@@ -129,9 +130,67 @@ private:
     bool is_identity = true;
 };
 
+/** The table expressions that are parts of two compared trees: the tables and the subqueries of a subquery
+  * that is used as an expression, and the arguments of a lambda.
+  *
+  * Such a table expression corresponds to the table expression at the same position of the other tree,
+  * and the columns that refer to it must agree with this. Otherwise, the subqueries
+  * `SELECT l.x FROM t AS l JOIN t AS r` and `SELECT r.x FROM t AS l JOIN t AS r` are equal without
+  * the comparison of aliases: the column sources `l` of the first one and `r` of the second one
+  * have the same content.
+  *
+  * A node can be used in several places of a tree, so a table expression can be at several positions.
+  * So this is a set of pairs, and not a bijection: `f(a, a)`, where the two arguments are one node with a lambda,
+  * is equal to `f(b, c)`, where `b` and `c` are different nodes that are equal to `a`.
+  */
+class TableExpressionsAtSamePositions
+{
+public:
+    void add(const IQueryTreeNode * lhs_table_expression, const IQueryTreeNode * rhs_table_expression)
+    {
+        if (!pairs.emplace(lhs_table_expression, rhs_table_expression).second)
+            return;
+
+        lhs_table_expressions.emplace(lhs_table_expression);
+        rhs_table_expressions.emplace(rhs_table_expression);
+    }
+
+    /// Whether one of the two column sources is a table expression inside of its tree,
+    /// and the other one is not the table expression at the same position.
+    [[nodiscard]] bool contradicts(const IQueryTreeNode * lhs_source, const IQueryTreeNode * rhs_source) const
+    {
+        if (!lhs_table_expressions.contains(lhs_source) && !rhs_table_expressions.contains(rhs_source))
+            return false;
+
+        return !pairs.contains(std::make_pair(lhs_source, rhs_source));
+    }
+
+    /// Whether the column source is a table expression inside of one of the trees.
+    [[nodiscard]] bool contains(const IQueryTreeNode * lhs_source, const IQueryTreeNode * rhs_source) const
+    {
+        return lhs_table_expressions.contains(lhs_source) || rhs_table_expressions.contains(rhs_source);
+    }
+
+private:
+    std::unordered_set<NodePair, NodePairHash> pairs;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> lhs_table_expressions;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> rhs_table_expressions;
+};
+
 }
 
 bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options) const
+{
+    return isEqualWithColumnSources(rhs, compare_options, ColumnSourcesComparison::ByContent);
+}
+
+bool IQueryTreeNode::isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options) const
+{
+    return isEqualWithColumnSources(rhs, compare_options, ColumnSourcesComparison::ByIdentity);
+}
+
+bool IQueryTreeNode::isEqualWithColumnSources(
+    const IQueryTreeNode & rhs, CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const
 {
     if (this == &rhs)
         return true;
@@ -150,7 +209,22 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
       */
     VectorWithMemoryTracking<const IQueryTreeNode *> shared_nodes;
 
-    nodes_to_process.emplace_back(this, &rhs);
+    TableExpressionsAtSamePositions table_expressions;
+
+    /// The pairs of column sources of the compared columns. They are checked against `table_expressions`
+    /// after the traversal, when all the table expressions of the trees are known.
+    std::unordered_set<NodePair, NodePairHash> column_source_pairs;
+
+    /// The two nodes are the roots, or children at the same position.
+    auto add_nodes_at_same_position = [&](const IQueryTreeNode * lhs_node, const IQueryTreeNode * rhs_node)
+    {
+        if (lhs_node->asTableExpression() && rhs_node->asTableExpression())
+            table_expressions.add(lhs_node, rhs_node);
+
+        nodes_to_process.emplace_back(lhs_node, rhs_node);
+    };
+
+    add_nodes_at_same_position(this, &rhs);
 
     while (!nodes_to_process.empty())
     {
@@ -175,7 +249,7 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
 
         /// isEqualImpl implementations downcast rhs to their own exact class, so the gate must compare
         /// dynamic types: getNodeType is coarser, all column transformer kinds report TRANSFORMER.
-        if (typeid(*lhs_node_to_compare) != typeid(*rhs_node_to_compare) ||
+        if (!typeidEquals(typeid(*lhs_node_to_compare), typeid(*rhs_node_to_compare)) ||
             !lhs_node_to_compare->isEqualImpl(*rhs_node_to_compare, compare_options))
             return false;
 
@@ -207,7 +281,7 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
                 return false;
 
             if (lhs_child && rhs_child)
-                nodes_to_process.emplace_back(lhs_child.get(), rhs_child.get());
+                add_nodes_at_same_position(lhs_child.get(), rhs_child.get());
         }
 
         if (const auto * lhs_column_node = lhs_node_to_compare->as<ColumnNode>())
@@ -220,8 +294,28 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
             if (bool(lhs_source) != bool(rhs_source))
                 return false;
 
-            if (lhs_source && rhs_source)
+            if (column_sources_comparison == ColumnSourcesComparison::ByIdentity)
             {
+                if (!lhs_source)
+                {
+                    /// Both column sources are destroyed, or the columns have no source.
+                    /// The weak pointers still identify the column sources.
+                    const auto & lhs_weak_source = lhs_column_node->getColumnSourceWeak();
+                    const auto & rhs_weak_source = rhs_column_node->getColumnSourceWeak();
+
+                    if (lhs_weak_source.owner_before(rhs_weak_source) || rhs_weak_source.owner_before(lhs_weak_source))
+                        return false;
+                }
+                else
+                {
+                    /// The comparison does not go from a column to its column source.
+                    column_source_pairs.emplace(lhs_source.get(), rhs_source.get());
+                }
+            }
+            else if (lhs_source && rhs_source)
+            {
+                column_source_pairs.emplace(lhs_source.get(), rhs_source.get());
+
                 auto add_result = column_sources.add(lhs_source.get(), rhs_source.get());
 
                 if (add_result == ColumnSourcesBijection::AddResult::Conflict)
@@ -236,7 +330,19 @@ bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_
         equals_pairs.emplace(lhs_node_to_compare, rhs_node_to_compare);
     }
 
-    if (column_sources.isIdentity() || shared_nodes.empty())
+    for (const auto & [lhs_source, rhs_source] : column_source_pairs)
+    {
+        if (table_expressions.contradicts(lhs_source, rhs_source))
+            return false;
+
+        /// The column sources are outside of the trees, so they must be the same table expression.
+        if (column_sources_comparison == ColumnSourcesComparison::ByIdentity
+            && lhs_source != rhs_source
+            && !table_expressions.contains(lhs_source, rhs_source))
+            return false;
+    }
+
+    if (column_sources_comparison == ColumnSourcesComparison::ByIdentity || column_sources.isIdentity() || shared_nodes.empty())
         return true;
 
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_shared_nodes;
@@ -282,6 +388,17 @@ size_t & getTreeHashWorkCounter()
 }
 
 IQueryTreeNode::Hash IQueryTreeNode::getTreeHash(CompareOptions compare_options) const
+{
+    return getTreeHashWithColumnSources(compare_options, ColumnSourcesComparison::ByContent);
+}
+
+IQueryTreeNode::Hash IQueryTreeNode::getTreeHashLocal(CompareOptions compare_options) const
+{
+    return getTreeHashWithColumnSources(compare_options, ColumnSourcesComparison::ByIdentity);
+}
+
+IQueryTreeNode::Hash IQueryTreeNode::getTreeHashWithColumnSources(
+    CompareOptions compare_options, ColumnSourcesComparison column_sources_comparison) const
 {
     /** Compute tree hash with this node as root.
       *
@@ -356,6 +473,11 @@ IQueryTreeNode::Hash IQueryTreeNode::getTreeHash(CompareOptions compare_options)
 
             nodes_to_process.emplace_back(node_to_process_child.get(), false);
         }
+
+        /// With the comparison by identity, the column sources are not hashed: equal columns refer to the same
+        /// column source, or to column sources that are parts of the trees and so are hashed as children.
+        if (column_sources_comparison == ColumnSourcesComparison::ByIdentity)
+            continue;
 
         if (const auto * column_node = node_to_process->as<ColumnNode>())
         {

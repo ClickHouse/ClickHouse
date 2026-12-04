@@ -15,21 +15,21 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-bool ASTShowIndexesQuery::hasSecretParts() const
-{
-    return (where_expression && where_expression->hasSecretParts()) || childrenHaveSecretParts();
-}
-
 ASTPtr ASTShowIndexesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowIndexesQuery>(*this);
     res->children.clear();
-    /// `where_expression` is not a child: the parser puts it into the member only. Do not leave it
-    /// shared with the source.
+    res->where_expression.reset();
+    /// In the order of `ParserShowIndexesQuery`, so that the clone has the same tree hash.
     if (where_expression)
-        res->where_expression = where_expression->clone();
+        res->set(res->where_expression, where_expression->clone());
     cloneOutputOptions(*res);
     return res;
+}
+
+void ASTShowIndexesQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+{
+    f(nullptr, &where_expression);
 }
 
 void ASTShowIndexesQuery::writeJSON(WriteBuffer & out) const
@@ -54,13 +54,12 @@ void ASTShowIndexesQuery::readJSON(const Poco::JSON::Object & json)
     table_quote = r.readQuote("table_quote");
     if (table.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "SHOW INDEXES requires a non-empty 'table' field during AST JSON deserialization");
-    where_expression = r.readChild("where_expression");
+    set(where_expression, r.readChild("where_expression"));
     readOutputOptionsJSON(r);
 }
 
 void ASTShowIndexesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
-    /// `where_expression` is member-only in the parser and must be included explicitly.
     hash_state.update(extended);
     const auto update_string = [&hash_state](const String & value)
     {
@@ -70,9 +69,8 @@ void ASTShowIndexesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_a
 
     update_string(database);
     update_string(table);
+    /// The expression is a child and is hashed as one; its presence tells it from the other optional children.
     hash_state.update(where_expression != nullptr);
-    if (where_expression)
-        where_expression->updateTreeHash(hash_state, ignore_aliases);
     ASTQueryWithOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
