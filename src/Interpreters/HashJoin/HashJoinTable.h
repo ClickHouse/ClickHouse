@@ -609,6 +609,8 @@ private:
                 const size_t keys_bytes = rows.num_rows * sizeof(UInt128);
                 if (keys_bytes < key_column_bytes && keys_bytes <= max_kept_bytes)
                 {
+                    /// Exactly the checked bytes: a plain `resize` rounds them up to a power of two.
+                    arrived.prebuilt_keys.reserve_exact(rows.num_rows);
                     key_getter.buildAllKeys(selector, arrived.prebuilt_keys);
                     /// The round reads only these keys, without the key columns.
                     if (num_rows)
@@ -626,6 +628,7 @@ private:
                 {
                     if (block_rows * sizeof(UInt64) <= max_kept_bytes)
                     {
+                        arrived.hashes.reserve_exact(block_rows);
                         arrived.hashes.resize_fill(block_rows, 0);
                         map_hashes = arrived.hashes.data();
                     }
