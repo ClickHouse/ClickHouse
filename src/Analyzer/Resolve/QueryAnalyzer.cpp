@@ -5230,7 +5230,7 @@ bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
   */
 bool convertNestedGroupByKeysToNullable(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context)
 {
     /// The identifier resolve cache can make several references one node: change it in place only through its own copy.
@@ -5341,7 +5341,7 @@ bool expressionsReadSameColumns(const QueryTreeNodePtr & lhs, const QueryTreeNod
   */
 const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A constant key is not restored: a constant has a value of its own type, whichever it is.
     auto node_type = node->getNodeType();
@@ -5364,7 +5364,7 @@ const QueryTreeNodePtr * tryGetOriginalOfNullableGroupByKey(
 /// Whether there is a GROUP BY key converted to Nullable inside the given expression.
 bool hasNullableGroupByKeys(
     const QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys)
 {
     /// A node can be used in several places of the expression.
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
@@ -5501,7 +5501,7 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state);
 
@@ -5511,7 +5511,7 @@ bool restoreNullableGroupByKeysImpl(
   */
 bool restoreNullableGroupByKeys(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
@@ -5538,7 +5538,7 @@ bool restoreNullableGroupByKeys(
 
 bool restoreNullableGroupByKeysImpl(
     QueryTreeNodePtr & node,
-    const QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> & nullable_group_by_keys,
     const ContextPtr & context,
     RestoreNullableGroupByKeysState & state)
 {
@@ -7764,6 +7764,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
 
     /// Do not inline views with FINAL/SAMPLE modifiers for now.
     if (table_node->hasTableExpressionModifiers())
+        return;
+
+    /// A subquery does not support `PREWHERE`, and the `PREWHERE` of a view is moved to the table of the view by the planner.
+    if (const auto * query_node = scope.scope_node->as<QueryNode>(); query_node && query_node->hasPrewhere())
         return;
 
     /// Get the view's inner query AST.
