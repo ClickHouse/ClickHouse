@@ -13,3 +13,8 @@ after another run with runtime filters, with them: the reduced size of b
 1
 after another run with runtime filters, without them: still the measured size of b
 1	0
+400
+b read through Merge, with runtime filters: the reduced size of b
+1
+b read through Merge, without runtime filters: no size below the 250 rows of b
+0

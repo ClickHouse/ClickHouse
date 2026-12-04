@@ -18,6 +18,7 @@ SET use_statistics = 1;
 DROP TABLE IF EXISTS t_rf_a;
 DROP TABLE IF EXISTS t_rf_b;
 DROP TABLE IF EXISTS t_rf_c;
+DROP TABLE IF EXISTS t_rf_m;
 
 CREATE TABLE t_rf_a (k1 UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE t_rf_b (k1 UInt64, k2 UInt64, v UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
@@ -75,6 +76,28 @@ SELECT countIf(explain LIKE '%b[cache~250]%') > 0, countIf(explain LIKE '%b[cach
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250);
 
+-- Read through `Merge`, the runtime filter of the join with `c` is pushed down into the `Merge` read.
+CREATE TABLE t_rf_m AS t_rf_b ENGINE = Merge(currentDatabase(), '^t_rf_b$');
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_m AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250
+SETTINGS enable_join_runtime_filters = 1, query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false';
+
+SELECT 'b read through Merge, with runtime filters: the reduced size of b';
+SET enable_join_runtime_filters = 1;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_m AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+
+SELECT 'b read through Merge, without runtime filters: no size below the 250 rows of b';
+SET enable_join_runtime_filters = 0;
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_m AS b ON a.k1 = b.k1 JOIN t_rf_c AS c ON b.k2 = c.k2 WHERE b.v < 500 AND b.k1 >= 250
+    SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+
+DROP TABLE t_rf_m;
 DROP TABLE t_rf_a;
 DROP TABLE t_rf_b;
 DROP TABLE t_rf_c;
