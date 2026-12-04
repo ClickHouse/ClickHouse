@@ -2952,8 +2952,7 @@ static BlockIO executeQueryImpl(
                     /// Reparse with the same depth and backtracking limits the query text itself was parsed with: a server-owned
                     /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
                     /// caller's parser limits, and this verification must not reject what the main parse accepted.
-                    /// The size is not limited: the formatted text can be much longer than the query,
-                    /// e.g. `x BETWEEN a AND b` prints `x` twice.
+                    /// No size limit: the formatted text can be much longer than the query, e.g. `x BETWEEN a AND b` prints `x` twice.
                     ast2 = parseQuery(
                         parser,
                         formatted1.data(),
