@@ -202,6 +202,14 @@ private:
 
     size_t removeInvalidatedEntries(size_t max_batch) override;
 
+    /// A walk over the queue, which can take several holds of the priority lock.
+    struct WalkProgress
+    {
+        size_t elements_left_to_iterate;
+        /// The walk stopped at a run of entries of locked keys; it can go on from the saved cursor.
+        bool stopped_at_locked_keys = false;
+    };
+
     /// The walk itself; the callers release the lock before logging a failure.
     bool collectCandidatesForEvictionImpl(
         EvictionInfo & eviction_info,
@@ -209,6 +217,7 @@ private:
         EvictionCandidates & res,
         EvictionCursor eviction_cursor,
         size_t max_candidates_size,
+        WalkProgress & progress,
         const CachePriorityGuard::ReadLock & lock);
 
     void logFailedToCollectCandidates(const EvictionInfo & eviction_info, const FileCacheReserveStat & stat) const;
@@ -286,6 +295,7 @@ private:
         IterateFunc func,
         FileCacheReserveStat & stat,
         LockedKeyPolicy locked_key_policy,
+        WalkProgress & progress,
         const CachePriorityGuard::ReadLock &);
 
     LRUIterator add(
