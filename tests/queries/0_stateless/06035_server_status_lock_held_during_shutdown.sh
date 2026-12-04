@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-darwin
+# Tags: no-darwin, no-fasttest
 # no-darwin: the server enables `fail_points_active` from its configuration only on Linux.
+# no-fasttest: the server shutdown takes at least 20 s.
 
 # The server holds the lock of `<path>/status` until its tables are shut down: `clickhouse-local` on the same path is
 # refused while the server runs and while it shuts down, and is allowed after the server exits.
