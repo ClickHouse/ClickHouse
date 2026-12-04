@@ -2013,22 +2013,26 @@ ValidityResult checkAsItIs(PolygonalChecker * checker, const GeometryView & geom
 
 ValidityResult checkWith(PolygonalChecker * checker, const GeometryView & geometry, bool allow_self_touching_ring_forming_hole)
 {
-    ValidityResult res = checkAsItIs(checker, geometry, allow_self_touching_ring_forming_hole);
-    if (res.valid)
-        return res;
-
-    /// The location of an error can be a crossing of two segments, which is made of products of three coordinates:
-    /// a geometry with coordinates of extreme magnitudes is checked once more with them moved to the usual ones,
-    /// and the location is moved back (`TopologyScaling.h`). Valid geometries are not looked at for that.
-    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0) [[unlikely]]
+    /// Only an area is checked with products of coordinates. The side of a segment that a point is on is the sign
+    /// of a difference of products of two coordinates, and the location of an error can be a crossing of two segments,
+    /// which is made of products of three. With coordinates of extreme magnitudes the products are not numbers,
+    /// or are zeros, and a crossing is not seen at all: such a geometry is checked with the coordinates moved to
+    /// the usual ones, and the location is moved back (`TopologyScaling.h`). A geometry that looks valid as it is
+    /// is checked this way too, so the magnitude is looked at before the check, not after an error.
+    if (geometry.dimension == Dimension::Areal)
     {
-        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
-        res = checkAsItIs(checker, shifted.view, allow_self_touching_ring_forming_hole);
-        if (!res.valid)
-            res.location
-                = Point(TopologyDetail::shiftCoordinate(res.location.x, -shift), TopologyDetail::shiftCoordinate(res.location.y, -shift));
+        if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0) [[unlikely]]
+        {
+            const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+            ValidityResult res = checkAsItIs(checker, shifted.view, allow_self_touching_ring_forming_hole);
+            if (!res.valid)
+                res.location
+                    = Point(TopologyDetail::shiftCoordinate(res.location.x, -shift), TopologyDetail::shiftCoordinate(res.location.y, -shift));
+            return res;
+        }
     }
-    return res;
+
+    return checkAsItIs(checker, geometry, allow_self_touching_ring_forming_hole);
 }
 
 }
