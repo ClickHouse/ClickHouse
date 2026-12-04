@@ -2142,8 +2142,8 @@ void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
     UInt64 total_logical_size = 0;
     for (const auto & [info, backup_entry] : members)
     {
-        total_logical_size += info.size;
-        member_sizes.push_back({info.data_file_name, info.size - info.base_size});
+        total_logical_size += info->size;
+        member_sizes.push_back({info->data_file_name, info->size - info->base_size});
     }
 
     const String pack_object = getBackupPackObjectName(pack_id);
@@ -2155,9 +2155,9 @@ void BackupImpl::writeFilePack(size_t pack_id, const PackMembers & members)
     {
         /// Opened one at a time: a pack can hold thousands of small members.
         auto read_buffer = backup_entry->getReadBuffer(read_settings);
-        if (info.base_size != 0)
-            read_buffer->seek(info.base_size, SEEK_SET);
-        pack_writer.writeMember(info.data_file_name, *read_buffer);
+        if (info->base_size != 0)
+            read_buffer->seek(info->base_size, SEEK_SET);
+        pack_writer.writeMember(info->data_file_name, *read_buffer);
     }
     const UInt64 pack_object_size = pack_writer.finalize();
 

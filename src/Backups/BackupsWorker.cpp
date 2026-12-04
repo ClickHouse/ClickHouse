@@ -1111,7 +1111,7 @@ void BackupsWorker::writeBackupEntries(
                 IBackup::PackMembers members;
                 members.reserve(member_indices.size());
                 for (size_t index : member_indices)
-                    members.emplace_back(file_infos[index], backup_entries[index]);
+                    members.emplace_back(&file_infos[index], backup_entries[index]);
 
                 backup->writeFilePack(pack_id, members);
 

@@ -173,7 +173,7 @@ public:
     /// Writes one pack object bundling several small data files.
     /// `members` are the pack's unique data files (already deduplicated); each writes its physical suffix.
     /// Called once per pack; calls for different packs and per-entry `writeFile` calls may run concurrently.
-    using PackMembers = VectorWithMemoryTracking<std::pair<BackupFileInfo, BackupEntryPtr>>;
+    using PackMembers = VectorWithMemoryTracking<std::pair<const BackupFileInfo *, BackupEntryPtr>>;
     virtual void writeFilePack(size_t pack_id, const PackMembers & members) = 0;
 
     virtual void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept = 0;
