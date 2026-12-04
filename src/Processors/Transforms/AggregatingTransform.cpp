@@ -2279,7 +2279,8 @@ void AggregatingTransform::consume(Chunk chunk)
                         key_columns,
                         aggregate_columns,
                         no_more_keys,
-                        adaptive_context.get()))
+                        adaptive_context.get(),
+                        &is_cancelled))
                     is_consume_finished = true;
                 return;
             }
@@ -2420,7 +2421,8 @@ void AggregatingTransform::consume(Chunk chunk)
                     key_columns,
                     aggregate_columns,
                     no_more_keys,
-                    adaptive_context.get()))
+                    adaptive_context.get(),
+                    &is_cancelled))
                 is_consume_finished = true;
         }
     }
@@ -2538,7 +2540,8 @@ bool AggregatingTransform::executeDictionaryAggregationLease(ManyAggregatedData:
                 aggregate_columns,
                 no_more_keys,
                 adaptive_context.get(),
-                /*is_dictionary_shard=*/true);
+                /*is_dictionary_shard=*/true,
+                &is_cancelled);
 
             if (!should_continue)
                 return false;

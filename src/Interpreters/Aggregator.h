@@ -463,13 +463,15 @@ public:
 
     /// Process one block. Return false if the processing should be aborted (with group_by_overflow_mode = 'break').
     /// `adaptive` is the per-thread adaptive-aggregation context, or nullptr when the feature is off.
+    /// Once `is_cancelled` is set, the copies of constant arguments stop being added.
     bool executeOnBlock(Columns columns,
         size_t row_begin, size_t row_end,
         AggregatedDataVariants & result,
         ColumnRawPtrs & key_columns,
         AggregateColumns & aggregate_columns, /// Passed to not create them anew for each block
         bool & no_more_keys,
-        AdaptiveAggregationProducer * adaptive) const;
+        AdaptiveAggregationProducer * adaptive,
+        const std::atomic<bool> * is_cancelled = nullptr) const;
 
     /// Returns the shared dictionary when this block can use dictionary-sharded aggregation.
     /// With multiple shards, fills the target shard of every row from its
@@ -486,7 +488,8 @@ public:
         AggregateColumns & aggregate_columns,
         bool & no_more_keys,
         AdaptiveAggregationProducer * adaptive,
-        bool is_dictionary_shard) const;
+        bool is_dictionary_shard,
+        const std::atomic<bool> * is_cancelled) const;
 
     /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
     /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
@@ -1546,7 +1549,8 @@ private:
         size_t row_end,
         AggregateFunctionInstruction * aggregate_instructions,
         Arena * arena,
-        bool use_compiled_functions) const;
+        bool use_compiled_functions,
+        const std::atomic<bool> * is_cancelled) const;
 
     template <typename Method>
     void writeToTemporaryFileImpl(
