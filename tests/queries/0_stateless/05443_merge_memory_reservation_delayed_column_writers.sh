@@ -9,6 +9,12 @@
 # 40 * 16 delayed streams alive, while 41 gathering UInt8 columns keep only 40. Capping the number of delayed
 # STREAMS at the limit priced both merges almost the same.
 #
+# The parts are kept in full storage (min_bytes_for_full_part_storage_on_object_storage = 0). A part in packed
+# storage keeps its files in memory instead of streaming each of them through its own object storage write
+# buffer, so on a host with a smaller memory limit the memory-ratio trigger of adaptive write buffers
+# (max_memory_ratio_to_activate_adaptive_write_buffer) makes the streams of the Tuple writers adaptive, and
+# the delayed writers are priced at small adaptive buffers.
+#
 # The reservation is read from the MergesMutationsMemoryReservation metric while a background merge is held
 # on the plain_merge_task_pause_before_prepare failpoint (see 05220_merge_memory_reservation_marks_streams).
 
@@ -33,6 +39,7 @@ function reserved_for_merge()
                      access_key_id = 'clickhouse',
                      secret_access_key = 'clickhouse'),
                  min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_compress_block_size = 1048576,
+                 min_bytes_for_full_part_storage_on_object_storage = 0,
                  min_columns_to_activate_adaptive_write_buffer = 0, use_adaptive_write_buffer_for_dynamic_subcolumns = 0,
                  max_merge_delayed_streams_for_parallel_write = 40,
                  enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1,
