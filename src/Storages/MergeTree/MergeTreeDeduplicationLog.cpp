@@ -478,6 +478,26 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
     if (stopped)
         return;
 
+    /// The logs still have the records of the block ids evicted by a smaller window, and `load` would bring them back,
+    /// so the remaining block ids are written to a new log, and all the older logs are dropped below.
+    const bool evicts = deduplication_map.size() > deduplication_window_;
+    if (evicts)
+    {
+        deduplication_map.setMaxSize(deduplication_window_);
+        rotate();
+        for (const auto & [block_id, part_info] : deduplication_map)
+        {
+            MergeTreeDeduplicationLogRecord record;
+            record.operation = MergeTreeDeduplicationOp::ADD;
+            record.part_name = part_info.getPartNameAndCheckFormat(format_version);
+            record.block_id = block_id;
+            writeRecord(record, *current_writer);
+            existing_logs[current_log_number].entries_count++;
+        }
+        /// Finalize the new log before the old logs are dropped.
+        rotate();
+    }
+
     deduplication_window = deduplication_window_;
     rotate_interval = deduplication_window * 2;
 
@@ -487,6 +507,8 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
 
     deduplication_map.setMaxSize(deduplication_window);
     rotateAndDropIfNeeded();
+    if (evicts)
+        dropOutdatedLogs();
 
     /// If the current log is unfinished, an appending writer for it is opened lazily on the first
     /// written record (see `prepareToWrite` and the comment in `load`).
