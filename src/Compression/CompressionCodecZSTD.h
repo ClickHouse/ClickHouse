@@ -38,7 +38,7 @@ protected:
     }
 
 private:
-    ASTPtr makeDescription(const Field & level_field) const;
+    [[nodiscard]] ASTPtr makeDescription(const Field & level_field) const;
 
     const int level;
     const bool enable_long_range;
