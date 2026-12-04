@@ -1,0 +1,37 @@
+Float64
+1	-1e300	1	positive
+1	-10	1	positive
+1	-1	1	positive
+1	0	1	positive
+1	1	1	positive
+2	-1e300	1	negative
+2	-10	1	negative
+2	-1	0	missing
+2	0	0	missing
+2	1	0	missing
+1	-1.7976931348623157e308	10	positive
+2	-1.7976931348623157e308	-5	negative
+Float32 complex key
+1	-1e30	1	positive
+1	-10	1	positive
+1	-1	1	positive
+1	0	1	positive
+1	1	1	positive
+2	-1e30	1	negative
+2	-10	1	negative
+2	-1	0	missing
+2	0	0	missing
+2	1	0	missing
+-3.4028235e38	10	1	positive
+-3.4028235e38	-5	2	negative
+Int64
+1	-9223372036854775808	1	positive
+1	-10	1	positive
+1	-1	1	positive
+1	0	1	positive
+1	1	1	positive
+2	-9223372036854775808	1	negative
+2	-10	1	negative
+2	-1	0	missing
+2	0	0	missing
+2	1	0	missing
