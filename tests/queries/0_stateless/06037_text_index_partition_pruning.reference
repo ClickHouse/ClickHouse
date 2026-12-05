@@ -13,3 +13,4 @@ nullable_fuzzer	1
 key_expr	1
 folding_key_expr	1
 date_pruned	1
+plain_pruned	1

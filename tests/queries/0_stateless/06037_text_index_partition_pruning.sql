@@ -32,10 +32,11 @@ INSERT INTO tab_part_key VALUES (1, 'xyz'), (2, 'Hello world'), (3, 'foo');
 SELECT 'key_expr', count() FROM tab_part_key WHERE id > 0 AND hasAnyTokens(s, 'hello');
 SELECT 'folding_key_expr', count() FROM tab_part_key WHERE id > 0 AND hasAnyTokens(s, 'hello') SETTINGS use_constant_folding_in_index_analysis = 1;
 
--- Partition pruning by a key that reads no text-indexed column is kept.
+-- Partition pruning is kept for a key that reads no text-indexed column, and for a query without a text-search function.
 CREATE TABLE tab_part_date (d Date, s String, INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', postprocessor = lower(s))) ENGINE = MergeTree PARTITION BY d ORDER BY tuple();
 INSERT INTO tab_part_date VALUES ('2024-01-01', 'xyz'), ('2024-01-02', 'Hello world'), ('2024-01-03', 'foo');
 SELECT 'date_pruned', count() FROM tab_part_date WHERE d = '2024-01-02' AND toString(hasAnyTokens(s, 'hello')) = '1' SETTINGS force_index_by_date = 1;
+SELECT 'plain_pruned', count() FROM tab_part WHERE s = 'Hello world' SETTINGS force_index_by_date = 1;
 
 DROP TABLE tab_part;
 DROP TABLE tab_part_ngrams;
