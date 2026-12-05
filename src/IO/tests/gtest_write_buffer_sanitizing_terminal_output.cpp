@@ -1,10 +1,7 @@
 #include <gtest/gtest.h>
-#include "config.h"
 
-#if USE_CLIENT_AI
-
-#include <Client/AI/WriteBufferSanitizingTerminalOutput.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
 
 using namespace DB;
 
@@ -80,4 +77,23 @@ TEST(WriteBufferSanitizingTerminalOutput, SequenceSplitBetweenChunks)
     EXPECT_EQ(sanitize(input, every_byte), expected);
 }
 
-#endif
+TEST(WriteBufferSanitizingTerminalOutput, WholeString)
+{
+    /// The whole string gets what the buffer writes for it.
+    for (const std::string_view input :
+        {std::string_view{""},
+         std::string_view{"plain text\twith a tab\nand a line feed"},
+         std::string_view{"x\x1b[31my\x07z\x7f"},
+         std::string_view{"a\xC2\x9B""31mb"},
+         std::string_view{"a\x9B""b\xE0\x82\x9B""c\xED\xA0\x80""d\xF4\x90\x80\x80""e"},
+         std::string_view{"é € 語 \U0001F600"},
+         std::string_view{"\0x", 2}})
+        EXPECT_EQ(sanitizeTerminalOutput(input), sanitize(input)) << input;
+
+    EXPECT_EQ(sanitizeTerminalOutput("x\x1b[31my"), "x␛[31my");
+
+    /// A sequence that the string ends in the middle of is not UTF-8: nothing can complete it.
+    EXPECT_EQ(sanitizeTerminalOutput("a\xC2"), "a\xEF\xBF\xBD");
+    EXPECT_EQ(sanitizeTerminalOutput("a\xE2\x82"), "a\xEF\xBF\xBD");
+    EXPECT_EQ(sanitizeTerminalOutput("a\xF0\x9F\x98"), "a\xEF\xBF\xBD");
+}
