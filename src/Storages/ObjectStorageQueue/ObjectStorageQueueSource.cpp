@@ -286,24 +286,54 @@ ObjectStorageQueueSource::FileIterator::next()
                 /// regular filtering.
                 if (!inherited_foreign_processing_rechecks.empty())
                 {
+                    /// Everything which can throw (path copies, ordering domains) is computed first,
+                    /// the iterator state is mutated only afterwards by non-throwing operations:
+                    /// the iterator is retained across polling cycles, so a half-compacted queue
+                    /// (with moved-from entries) would be dereferenced by the next cycle.
                     std::unordered_set<std::string> relisted;
                     for (const auto & object_info : new_batch)
                     {
-                        if (inherited_foreign_processing_rechecks.erase(object_info->getPath()))
-                            relisted.insert(object_info->getPath());
+                        auto path = object_info->getPath();
+                        if (inherited_foreign_processing_rechecks.contains(path))
+                            relisted.insert(std::move(path));
                     }
                     if (!relisted.empty())
                     {
-                        std::erase_if(foreign_processing_files_to_recheck, [&](const PendingRecheck & pending) TSA_REQUIRES(next_mutex)
+                        std::vector<char> remove(foreign_processing_files_to_recheck.size(), false);
+                        std::vector<std::pair<OrderingDomain, std::string>> replays_to_forget;
+                        for (size_t i = 0; i < foreign_processing_files_to_recheck.size(); ++i)
                         {
-                            if (!relisted.contains(pending.object->getPath()))
-                                return false;
+                            const auto & pending = foreign_processing_files_to_recheck[i];
+                            auto path = pending.object->getPath();
+                            if (!relisted.contains(path))
+                                continue;
+                            remove[i] = true;
                             /// The inherited recheck could have become a replay in the meantime:
                             /// its ordering barrier goes away with it.
                             if (pending.is_replay)
-                                forgetPendingReplay(pending.object->getPath());
-                            return true;
-                        });
+                            {
+                                auto domain = getOrderingDomain(path);
+                                replays_to_forget.emplace_back(std::move(domain), std::move(path));
+                            }
+                        }
+
+                        /// Nothing below throws.
+                        for (const auto & path : relisted)
+                            inherited_foreign_processing_rechecks.erase(path);
+                        for (const auto & [domain, path] : replays_to_forget)
+                            forgetPendingReplay(domain, path);
+
+                        size_t kept = 0;
+                        for (size_t i = 0; i < foreign_processing_files_to_recheck.size(); ++i)
+                        {
+                            if (remove[i])
+                                continue;
+                            if (kept != i)
+                                foreign_processing_files_to_recheck[kept] = std::move(foreign_processing_files_to_recheck[i]);
+                            ++kept;
+                        }
+                        foreign_processing_files_to_recheck.erase(
+                            foreign_processing_files_to_recheck.begin() + kept, foreign_processing_files_to_recheck.end());
                     }
                 }
 
