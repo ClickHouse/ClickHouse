@@ -75,6 +75,7 @@ def clone_submodules():
         "contrib/heks",
         "contrib/sql-console",
         "contrib/optimized-routines",
+        "contrib/str",
         # The server uses OpenSSL for SHA-1 and MD5 (passwords, Keeper ACL digests), so the fast test
         # builds with it as every other build does.
         "contrib/openssl",
