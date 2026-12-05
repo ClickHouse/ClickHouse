@@ -231,7 +231,7 @@ class MetadataStorageFromPlainRewritableObjectStorage final : public IMetadataSt
 
         /// The server may stop being the writer while a load runs (the listing of a large disk is long), and another
         /// server resolves the same operations then. So the writer is asked again right before every change.
-        bool isStillWriter() const { return !writer || writer->isWriterInEpoch(epoch); }
+        [[nodiscard]] bool isStillWriter() const { return !writer || writer->isWriterInEpoch(epoch); }
     };
     using OwnersOfThisWriter = UnorderedMapWithMemoryTracking<std::string, OwnerOfThisWriter>;
 
