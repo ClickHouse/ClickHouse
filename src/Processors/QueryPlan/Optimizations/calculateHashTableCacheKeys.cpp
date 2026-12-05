@@ -789,8 +789,9 @@ static void updateHashWithoutConstantValues(SipHash & hash, const ActionsDAG & d
         hash.update(hashNodeWithoutConstantValues(output, hashes));
 }
 
-/// The join tree without the values of constants: its steps, the tables it reads, each join's kind and conditions and each
-/// filter. Runs that differ only in a constant share it; the constants of a build input's own filters are in its own key.
+/// The join tree without the values of the constants of its expressions: the tables it reads and their modifiers, each
+/// join's kind and conditions, each filter and expression, and each other step as its own key hashes it. Runs that differ
+/// only in such a constant share it; the constants of a build input's own filters are in its own key.
 static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
 {
     SipHash hash;
@@ -840,6 +841,8 @@ static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
                 hash.update(table_expression->getTreeHash({.compare_aliases = false}));
             else if (!read->getStorageSnapshot())
                 return 0;
+            if (const auto & modifiers = read->getQueryInfo().table_expression_modifiers)
+                modifiers->updateTreeHash(hash);
             if (const auto & row_level_filter = read->getRowLevelFilter())
                 updateHashWithoutConstantValues(hash, row_level_filter->actions);
             if (const auto & prewhere = read->getPrewhereInfo())
@@ -876,6 +879,8 @@ static UInt64 calculateJoinTreeQueryKeyImpl(const QueryPlan::Node & root)
         }
         else if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
             updateHashWithoutConstantValues(hash, expression->getExpression());
+        else if (const auto * transform = dynamic_cast<const ITransformingStep *>(&step))
+            hash.update(calculateHashFromStep(*transform, /*for_autopr_plan_matching=*/false));
         else if (const auto * merge = typeid_cast<const ReadFromMerge *>(&step))
         {
             for (const auto & pushed_down_filter : merge->getPushedDownFilters())

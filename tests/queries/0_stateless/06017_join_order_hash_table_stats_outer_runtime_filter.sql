@@ -27,6 +27,8 @@ DROP TABLE IF EXISTS t_rf_cl1;
 DROP TABLE IF EXISTS t_rf_cl2;
 DROP TABLE IF EXISTS t_rf_cy;
 DROP TABLE IF EXISTS t_rf_cx;
+DROP TABLE IF EXISTS t_rf_co;
+DROP TABLE IF EXISTS t_rf_cf;
 
 CREATE TABLE t_rf_a (k1 UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE t_rf_b (k1 UInt64, k2 UInt64, v UInt64) ENGINE = MergeTree ORDER BY k1 SETTINGS auto_statistics_types = 'basic, uniq_v2';
@@ -245,6 +247,43 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cx AS c ON b.k2 = c.k2
     WHERE b.v < 500 AND b.k1 >= 250 AND indexHint(c.x < 5));
 
+-- A top-N outside `b` decides which keys of `co` reach the runtime filter of the join with it: the 200 lowest `x` hold the
+-- keys of `c`, the 200 highest the others. Another order is another query.
+CREATE TABLE t_rf_co (k2 UInt64, x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_rf_co SELECT if(number < 200, number % 5, 5 + number % 95), number FROM numbers(400);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x LIMIT 200) AS c ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250 SETTINGS enable_join_runtime_filters = 1 FORMAT Null;
+
+SELECT 'a top-N outside b: the same order reads the reduced size of b, the opposite one does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x LIMIT 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN (SELECT k2 FROM t_rf_co ORDER BY x DESC LIMIT 200) AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250);
+
+-- The same for `FINAL` outside `b`: the newer rows of `cf` hold the keys of `c`, the older ones the others.
+CREATE TABLE t_rf_cf (k2 UInt64, x UInt64) ENGINE = ReplacingMergeTree ORDER BY x SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_rf_cf SELECT 5 + number % 95, number FROM numbers(100);
+INSERT INTO t_rf_cf SELECT number % 5, number FROM numbers(100);
+
+SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cf AS c FINAL ON b.k2 = c.k2
+WHERE b.v < 500 AND b.k1 >= 250
+SETTINGS enable_join_runtime_filters = 1, query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false' FORMAT Null;
+
+SELECT 'FINAL outside b: the same read reads the reduced size of b, a read without FINAL does not';
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%') > 0
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cf AS c FINAL ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+SELECT countIf(explain LIKE '%b[cache~%' AND explain NOT LIKE '%b[cache~250]%')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
+    SELECT count() FROM t_rf_a AS a JOIN t_rf_b AS b ON a.k1 = b.k1 JOIN t_rf_cf AS c ON b.k2 = c.k2
+    WHERE b.v < 500 AND b.k1 >= 250 SETTINGS query_plan_optimize_join_order_limit = 2, query_plan_join_swap_table = 'false');
+
 -- `cy` has the columns of `cx` and none of its keys, so its runtime filter passes no row of `b`. A remote read gets no key,
 -- so a query over `cx` records no reduced size, and none for `cy`.
 CREATE TABLE t_rf_cy AS t_rf_cx;
@@ -312,6 +351,8 @@ FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
     WHERE b.v < 500 AND b.k1 >= 250 SETTINGS count_matches_stop_at_empty_match = 0);
 
 DROP TABLE t_rf_cs;
+DROP TABLE t_rf_co;
+DROP TABLE t_rf_cf;
 DROP TABLE t_rf_cxm;
 DROP TABLE t_rf_cl1;
 DROP TABLE t_rf_cl2;
