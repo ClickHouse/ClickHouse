@@ -240,7 +240,7 @@ def check_backup_and_restore(
     node.query(
         f"""
     DROP TABLE IF EXISTS data SYNC;
-    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0;
+    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 0;
     INSERT INTO data SELECT * FROM generateRandom('key Int, value String, array Array(String)') LIMIT {size} {format_settings(insert_settings)};
     {optimize_table_query}
     """
