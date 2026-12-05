@@ -24,6 +24,7 @@
 
 #include <Core/UUID.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <Core/Streaming/Settings.h>
 #include <Core/Streaming/CursorTree.h>
 
@@ -40,6 +41,16 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool report_streaming_cursor;
+}
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
 
 namespace
 {
@@ -76,6 +87,15 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
     {
         table_id = getStreamingCursorTableID(storage_);
         checkStreamingCursorTableID(stream_settings.cursor, table_id, storage_.getStorageID());
+
+        /// The read of a shard of a `Distributed` source: the refresh cannot protect this table from being dropped and
+        /// created again, so the cursor must record which table its positions belong to. Without the identity (e.g.
+        /// in an `Ordinary` database), the positions would be applied to another table, silently skipping its rows.
+        if (reports_cursor && table_id == 0 && reading_context.context->getSettingsRef()[Setting::report_streaming_cursor])
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "An incremental refresh from a `Distributed` table is not supported when the underlying table {} on a shard "
+                "has no UUID (e.g. it is in an `Ordinary` database)",
+                storage_.getStorageID().getNameForLogs());
     }
 
     if (reports_cursor)
