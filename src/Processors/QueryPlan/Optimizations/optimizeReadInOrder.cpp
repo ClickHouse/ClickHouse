@@ -2519,6 +2519,10 @@ static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPl
         || reading->willOutputEachPartitionThroughSeparatePort() || dag->hasStatefulFunctions() || dag->hasNonDeterministic())
         return;
 
+    /// A masking policy rewrites the key columns inside the reader, so the layers by the stored key would not hold the read values.
+    if (reading->getMergeTreeData().hasEnabledMaskingPolicies(reading->getContext()))
+        return;
+
     /// Only table columns: a key computed by the query can differ from the stored one, as functions can depend on settings.
     NameSet table_column_keys;
     for (const auto & name : params.keys)
