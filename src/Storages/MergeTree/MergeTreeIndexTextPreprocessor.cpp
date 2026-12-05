@@ -121,6 +121,20 @@ ActionsDAG createActionsDAGForPreprocessor(
     return actions_dag;
 }
 
+bool isCaseMappingOf(const ASTPtr & ast, const String & column_name)
+{
+    if (ast->getColumnName() == column_name)
+        return true;
+
+    const auto * func = ast->as<ASTFunction>();
+    if (!func || !func->arguments || func->arguments->children.size() != 1)
+        return false;
+
+    const auto & name = getFunctionCanonicalNameIfAny(func->name);
+    return (name == "lower" || name == "upper" || name == "lowerUTF8" || name == "upperUTF8")
+        && isCaseMappingOf(func->arguments->children.front(), column_name);
+}
+
 }
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
@@ -163,6 +177,8 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
                 is_ascii_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
             }
         }
+
+        is_case_mapping = isCaseMappingOf(expression_ast, index_description.column_names.front());
     }
 }
 
