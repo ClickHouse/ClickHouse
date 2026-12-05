@@ -48,6 +48,13 @@ elif kind == 'parallel_files':
     values = pa.array([str(i).rjust(4096, 'x') for i in range(384)])
     pq.write_table(pa.table({'id': ids, 's': values}), path, row_group_size=1000000, use_dictionary=['s'],
                    compression='NONE', dictionary_pagesize_limit=64 << 20)
+elif kind == 'row_groups':
+    # 8 row groups of 384 rows: even numbers, and distinct values of 4 KiB in an uncompressed dictionary page of 1.5 MiB
+    # in each row group.
+    ids = pa.array([2 * i for i in range(3072)], type=pa.uint64())
+    values = pa.array([str(i % 384).rjust(4096, 'x') for i in range(3072)])
+    pq.write_table(pa.table({'id': ids, 's': values}), path, row_group_size=384, use_dictionary=['s'],
+                   compression='NONE', dictionary_pagesize_limit=64 << 20)
 elif kind == 'delta':
     # 65536 rows: the same value of 512 bytes, of which `DELTA_BYTE_ARRAY` stores only the length of the shared prefix.
     table = pa.table({'s': pa.array(['x' * 512] * 65536)})
