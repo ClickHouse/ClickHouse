@@ -5,11 +5,16 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/ColumnNameMaps.h>
 #include <DataTypes/IDataType.h>
+#include <Formats/FormatSettings.h>
 #include <IO/CompressionMethod.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Processors/Formats/Impl/Parquet/VariantWrite.h>
 #include <Processors/Formats/Impl/Parquet/VariantEncoding.h>
 #include <generated/parquet_types.h>
 #include <Common/PODArray.h>
+
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -34,6 +39,7 @@ struct WriteOptions
     /// Write decimals as INT32, INT64 or FIXED_LEN_BYTE_ARRAY of the minimum width for the precision,
     /// as the Iceberg spec requires, instead of FIXED_LEN_BYTE_ARRAY of the column's width.
     bool output_decimal_minimal_physical_type = false;
+    bool output_json_as_variant = false;
     VariantSettings variant_settings;
 
     /// Note: the meaning of some compression methods here is different from
@@ -146,6 +152,7 @@ struct ColumnChunkWriteState
     int compression_level = 3;
     Int64 datetime_multiplier = 1; // for converting e.g. seconds to milliseconds
     bool is_bool = false; // bool vs UInt8 have the same column type but are encoded differently
+    bool use_binary_string_annotation = false; // write BYTE_ARRAY without UTF8/STRING logical annotation
     /// WKB values of a column with the `GEOMETRY` logical type. Its sort order is undefined, so no
     /// min/max statistics (and hence no column index) are written; `GeospatialStatistics` are
     /// written instead.
@@ -189,6 +196,12 @@ struct FileWriteState
 
 using SchemaElements = std::vector<parq::SchemaElement>; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- moved into thrift `parq::FileMetaData::schema`
 using ColumnChunkWriteStates = VectorWithMemoryTracking<ColumnChunkWriteState>;
+using VariantWriteTypeHints = UnorderedMapWithMemoryTracking<std::string, DataTypePtr>;
+using VariantWriteAnalysisMap = UnorderedMapWithMemoryTracking<std::string, VariantWriteAnalysisEntry>;
+using VariantWrapperPaths = UnorderedSetWithMemoryTracking<String>;
+
+DataTypePtr getDeclaredVariantShreddedTypeForParquetWrite(const DataTypePtr & type);
+bool variantWriteRequiresFileLevelAnalysis(const DataTypePtr & type, bool output_json_as_variant);
 
 /// Parquet file consists of row groups, which consist of column chunks.
 ///
@@ -222,15 +235,33 @@ using ColumnChunkWriteStates = VectorWithMemoryTracking<ColumnChunkWriteState>;
 /// Parquet schema is a tree of SchemaElements, flattened into a list in depth-first order.
 /// Leaf nodes correspond to physical columns of primitive types. Inner nodes describe logical
 /// groupings of those columns, e.g. tuples or structs.
-SchemaElements convertSchema(const Block & sample, const WriteOptions & options, const std::optional<ColumnNameToFieldId> & column_field_ids, const IcebergOptionality & iceberg_optionality = {});
+SchemaElements convertSchema(
+    const Block & sample,
+    const WriteOptions & options,
+    const FormatSettings & format_settings,
+    const std::optional<ColumnNameToFieldId> & column_field_ids,
+    VariantWrapperPaths * out_variant_wrapper_paths = nullptr,
+    const IcebergOptionality & iceberg_optionality = {});
 
 /// `iceberg_optionality` must be passed identically on the schema and the data path: the reader
 /// derives its max definition level from the schema while the writer derives the level bit width
 /// from the state produced here, so a schema-only change would desynchronize them.
 void prepareColumnForWrite(
-    ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options,
-    ColumnChunkWriteStates * out_columns_to_write, SchemaElements * out_schema = nullptr, const std::optional<ColumnNameToFieldId> & column_field_ids = std::nullopt,
+    ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options, const FormatSettings & format_settings,
+    ColumnChunkWriteStates * out_columns_to_write, SchemaElements * out_schema = nullptr,
+    const std::optional<ColumnNameToFieldId> & column_field_ids = std::nullopt,
+    const VariantWriteTypeHints * variant_type_hints = nullptr,
+    VariantWriteTypeHints * out_variant_type_hints = nullptr,
+    VariantWrapperPaths * out_variant_wrapper_paths = nullptr,
     const IcebergOptionality & iceberg_optionality = {});
+
+void analyzeVariantColumnTypesForWrite(
+    ColumnPtr column,
+    DataTypePtr type,
+    const WriteOptions & options,
+    const FormatSettings & format_settings,
+    VariantWriteAnalysisMap & out_variant_analysis,
+    const String & path);
 
 void writeFileHeader(FileWriteState & file, WriteBuffer & out);
 
@@ -253,6 +284,7 @@ void writeFileFooter(FileWriteState & file,
     SchemaElements schema,
     const WriteOptions & options,
     WriteBuffer & out,
-    const Block & header);
+    const Block & header,
+    const VariantWrapperPaths & variant_wrapper_paths = {});
 
 }
