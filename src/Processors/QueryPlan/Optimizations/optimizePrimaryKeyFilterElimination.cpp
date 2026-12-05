@@ -37,6 +37,7 @@ namespace Setting
     extern const SettingsBool force_aggregate_partitions_independently;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsBool use_primary_key;
+    extern const SettingsBool use_skip_indexes;
 }
 namespace MergeTreeSetting
 {
@@ -412,9 +413,13 @@ bool optimizePrimaryKeyFilterElimination(
         part.exact_ranges.clear();
         part.ranges_snapshot_after_pk_analysis.reset();
     }
+    /// Only the primary-key exact ranges are needed here. The ordinary analysis already applied the
+    /// skip indexes, and `splitRanges` intersects the proof with its selection, so do not evaluate them again.
+    auto proof_context = Context::createCopy(context);
+    proof_context->setSetting("use_skip_indexes", false);
     ReadFromMergeTree proof_read(
         std::move(proof_parts), reading->getMutationsSnapshot(),
-        reading->getAllColumnNames(), data, data.getSettings(), query_info, reading->getStorageSnapshot(), context,
+        reading->getAllColumnNames(), data, data.getSettings(), query_info, reading->getStorageSnapshot(), proof_context,
         reading->getMaxBlockSize(), reading->getNumStreams(), nullptr, logger, nullptr, false);
     proof_read.disableQueryConditionCache();
     auto proof_analysis = proof_read.selectRangesToReadForPredicateElimination();
@@ -463,11 +468,22 @@ bool optimizePrimaryKeyFilterElimination(
     if (!canSplitReadDefaults(*reading, ordinary_analysis->parts_with_ranges))
         return false;
 
+    /// Both reads feed the same aggregation, which creates one partial aggregation per stream.
+    /// Split the original number of streams by marks instead of doubling the pipeline width,
+    /// which would also increase the memory of a high-cardinality `GROUP BY`.
+    const size_t num_streams = reading->getNumStreams();
+    size_t exact_num_streams = num_streams;
+    if (!boundary_parts.empty())
+    {
+        exact_num_streams = (num_streams * exact_analysis->selected_marks + selected_marks / 2) / selected_marks;
+        exact_num_streams = std::clamp<size_t>(exact_num_streams, 1, std::max<size_t>(1, num_streams - 1));
+    }
+
     query_info.filter_actions_dag = nullptr;
     auto exact_read = std::make_unique<ReadFromMergeTree>(
         std::make_shared<RangesInDataParts>(exact_analysis->parts_with_ranges), reading->getMutationsSnapshot(),
         payload_columns, data, data.getSettings(), query_info, reading->getStorageSnapshot(), context,
-        reading->getMaxBlockSize(), reading->getNumStreams(), nullptr, logger, exact_analysis, false);
+        reading->getMaxBlockSize(), exact_num_streams, nullptr, logger, exact_analysis, false);
     exact_read->disableQueryConditionCache();
     exact_read->setStepDescription("Primary key proven filter", optimization_settings.max_step_description_length);
     auto exact_expression = std::make_unique<ExpressionStep>(exact_read->getOutputHeader(), std::move(payload_dag));
@@ -481,6 +497,7 @@ bool optimizePrimaryKeyFilterElimination(
     else
     {
         reading->setAnalyzedResult(withRanges(*ordinary_analysis, std::move(boundary_parts), reading->getAllColumnNames()));
+        reading->limitNumStreams(num_streams - std::min(num_streams - 1, exact_num_streams));
         auto & union_node = nodes.emplace_back(QueryPlan::Node{
             .step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()}),
             .children = {original_root, &exact_root}});
