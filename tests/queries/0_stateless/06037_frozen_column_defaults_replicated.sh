@@ -4,6 +4,8 @@
 # The previous default of a column is frozen on a change of the default expression (see
 # `freeze_column_defaults_on_alter`) in `ReplicatedMergeTree`, where the mutation of an `ALTER` applies to the parts
 # by their metadata version.
+# The queries to `system.mutations` look only at the mutations that freeze a default, because the other entries that
+# the table lists there for an `ALTER` depend on the engine.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -41,7 +43,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'r2', * FROM t_frozen_r2 ORDER BY x;
 
     SELECT 'mutation', command, is_done FROM system.mutations
-    WHERE database = currentDatabase() AND table = 't_frozen_r1' ORDER BY mutation_id;
+    WHERE database = currentDatabase() AND table = 't_frozen_r1' AND command LIKE '%FREEZE COLUMN DEFAULT%' ORDER BY mutation_id;
 
     SELECT '-- A new replica fetches the parts with the frozen default';
     CREATE TABLE t_frozen_r3 (x UInt8, y String DEFAULT 'Again')
@@ -89,7 +91,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'r1', * FROM t_frozen_p1 ORDER BY x;
     SELECT 'r2', * FROM t_frozen_p2 ORDER BY x;
     SELECT 'mutations in progress', count() FROM system.mutations
-    WHERE database = currentDatabase() AND table = 't_frozen_p1' AND NOT is_done;
+    WHERE database = currentDatabase() AND table = 't_frozen_p1' AND command LIKE '%FREEZE COLUMN DEFAULT%' AND NOT is_done;
 
     SELECT '-- A merge of the parts the mutation has not processed writes the frozen values';
     OPTIMIZE TABLE t_frozen_p1 PARTITION 0 FINAL;
@@ -100,7 +102,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'r1', * FROM t_frozen_p1 ORDER BY x;
     SELECT 'r2', * FROM t_frozen_p2 ORDER BY x;
     SELECT 'mutations in progress', count() FROM system.mutations
-    WHERE database = currentDatabase() AND table = 't_frozen_p1' AND NOT is_done;
+    WHERE database = currentDatabase() AND table = 't_frozen_p1' AND command LIKE '%FREEZE COLUMN DEFAULT%' AND NOT is_done;
     SELECT partition, 'parts', countIf(column = 'x'), 'parts that store y', countIf(column = 'y') FROM system.parts_columns
     WHERE database = currentDatabase() AND table = 't_frozen_p1' AND active AND column IN ('x', 'y')
     GROUP BY partition ORDER BY partition;

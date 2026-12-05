@@ -1,4 +1,6 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-shared-merge-tree
+-- no-shared-merge-tree: the test relies on the settings of `ReplicatedMergeTree` that hold the mutation while a merge
+-- is assigned, and on those that keep the background merges away, so that only `OPTIMIZE` applies the TTL.
 
 -- A merge calculates the TTL of a column for the rows that take the column from a default frozen by a mutation that
 -- has not processed the part yet (see `freeze_column_defaults_on_alter`): the TTL info of the other parts does not
