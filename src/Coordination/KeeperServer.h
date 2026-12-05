@@ -57,6 +57,10 @@ private:
         // This should be used only for recovery
         void forceReconfigure(const nuraft::ptr<nuraft::cluster_config> & new_config);
 
+        /// Return the local handler's append response without forwarding or waiting for commit.
+        nuraft::ptr<nuraft::resp_msg> appendEntriesLocally(
+            const std::vector<nuraft::ptr<nuraft::buffer>> & entries, const req_ext_params & params);
+
         void commit_in_bg() override;
         void append_entries_in_bg() override;
 

@@ -17,6 +17,7 @@
 #include <Common/assert_cast.h>
 #include <Common/saturatedWaitDuration.h>
 #include <base/sleep.h>
+#include <libnuraft/resp_msg.hxx>
 
 template class NonblockingBoundedQueue<DB::KeeperRequestForSession>;
 template class NonblockingBoundedQueue<DB::KeeperResponseForSession>;
@@ -212,84 +213,156 @@ void KeeperRequestDispatcher::shutdownRequests()
     /// landing meanwhile doesn't block nuraft's commit thread in onResponse flow control.
     drainQueues();
 
-    /// Send to leader Close requests for active sessions.
-    /// Maybe we should go further and do this when client connection is closed for any reason
-    /// (KeeperTCPHandler::runImpl return).
-    ///
-    /// Removing ephemeral znodes without waiting for session timeout is a little strange and
-    /// different from vanilla zookeeper. Ephemeral znode may disappear before the client notices
-    /// connection loss. But it is important for clickhouse in practice. Otherwise keeper server
-    /// restart would cause INSERT queries to stall for 30 seconds (session timeout) while the
-    /// leftover ephemeral znode prevents retries.
-    KeeperRequestsForSessions close_requests;
-    if (server->isLeaderAlive())
+    try
+    {
+        closeSessionsOnShutdown();
+    }
+    catch (...)
+    {
+        /// Closing sessions is best effort. Still let the caller stop Raft and drain the queues.
+        tryLogCurrentException(log, "Close sessions on shutdown");
+    }
+
+    fiu_do_on(FailPoints::keeper_shutdown_delay_before_queue_check, { sleepForMilliseconds(3000); });
+}
+
+void KeeperRequestDispatcher::closeSessionsOnShutdown()
+{
+    if (!server->isLeaderAlive())
+    {
+        LOG_INFO(log, "Sessions cannot be closed during shutdown because there is no active leader");
+        return;
+    }
+
+    /// Leftover ephemeral nodes can block INSERT retries until the sessions expire.
+    KeeperRequestBatch close_batch;
     {
         std::lock_guard sessions_lock(sessions_mutex);
-
+        /// An already-forwarded write can outlive session expiry, so also close dead sessions still registered here.
         for (const auto & [session_id, session] : sessions)
         {
             auto request = Coordination::ZooKeeperRequestFactory::instance().get(Coordination::OpNum::Close);
             request->xid = Coordination::CLOSE_XID;
             using namespace std::chrono;
-            KeeperRequestForSession request_info
-            {
+            close_batch.requests.push_back({
                 .session_id = session_id,
                 .time = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(),
                 .request = std::move(request),
-            };
-
-            close_requests.push_back(std::move(request_info));
+            });
         }
-
         sessions.clear();
     }
-    else
-    {
-        LOG_INFO(log, "Sessions cannot be closed during shutdown because there is no active leader");
-    }
 
-    if (!close_requests.empty())
+    if (close_batch.requests.empty())
+        return;
+
+    LOG_INFO(log, "Trying to close {} session(s)", close_batch.requests.size());
+    const auto & settings = keeper_context->getCoordinationSettings();
+    const auto timeout_ms = settings[CoordinationSetting::session_shutdown_timeout].totalMilliseconds();
+    const auto start_time = std::chrono::steady_clock::now();
+    const auto deadline = start_time + saturatedWaitMilliseconds(timeout_ms);
+    auto & raft = *server->raft_instance;
+    close_batch.dispatcher_server_id = server->getServerID();
+    auto entries = KeeperStateMachine::serializeRequestBatch(close_batch, settings[CoordinationSetting::write_log_entry_version]);
+
+    const auto read_route = [&] { return std::pair{raft.get_term(), raft.get_leader()}; };
+    auto route = read_route();
+    /// Make one best-effort attempt even if the wait budget is exhausted.
+    for (bool initial_attempt = true;; initial_attempt = false)
     {
-        LOG_INFO(log, "Trying to close {} session(s)", close_requests.size());
-        uint64_t timeout_ms = keeper_context->getCoordinationSettings()[CoordinationSetting::session_shutdown_timeout].totalMilliseconds();
-        bool sent = false;
-        auto start_time = std::chrono::steady_clock::now();
-        auto temp_stream = server->raft_instance->open_client_req_stream(saturatedWaitMillisecondsCountNonZero(timeout_ms));
-        if (temp_stream)
+        const auto remaining = deadline - std::chrono::steady_clock::now();
+        if (!initial_attempt && remaining <= std::chrono::steady_clock::duration::zero())
+            break;
+
+        const auto [term, leader] = route;
+        if (leader < 0)
         {
-            KeeperRequestBatch close_batch;
-            close_batch.requests = std::move(close_requests);
-            close_batch.dispatcher_server_id = server->getServerID();
-            auto entries = KeeperStateMachine::serializeRequestBatch(
-                close_batch, keeper_context->getCoordinationSettings()[CoordinationSetting::write_log_entry_version]);
-
-            temp_stream->append(std::move(entries));
-
-            /// Wait for the request to reach the leader, don't wait for commit.
-            ///
-            /// TODO: It would be better to wait for commit, at least if the current node is the
-            ///       leader. Otherwise we may shut down the leader before it replicates the
-            ///       Close requests to followers.
-            ///       This change could be done together with the TODO at dropInFlightRequests call
-            ///       in recreateStreamWithBackoff, because both need
-            ///       client_req_stream::append completion callback (here to get log_idx that needs
-            ///       to be committed, there to get error code).
-            ///       If shutdown Close is made reliable, remove retries in
-            ///       test_session_close_shutdown.
-            while (!temp_stream->is_idle() && std::chrono::steady_clock::now() - start_time < saturatedWaitMilliseconds(timeout_ms))
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-
-            sent = temp_stream->is_idle();
+            LOG_WARNING(log, "Could not open a request stream to forward shutdown session closes");
+            return;
         }
 
-        if (!sent)
-            LOG_WARNING(
-                log,
-                "Failed to close sessions in {}ms. If they are not closed, they will be closed after session timeout.",
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count());
+        if (leader == raft.get_id())
+        {
+            /// The callback synchronously records the last locally precommitted entry.
+            size_t appended = 0;
+            uint64_t last_index = 0;
+            nuraft::raft_server::req_ext_params params;
+            params.expected_term_ = term;
+            params.after_precommit_ = [&](const nuraft::raft_server::req_ext_cb_params & entry)
+            {
+                ++appended;
+                last_index = entry.log_idx;
+            };
+            const auto response = raft.appendEntriesLocally(entries, params);
+            if (appended == entries.size() && response && response->get_accepted())
+            {
+                while (true)
+                {
+                    const bool applied = raft.get_committed_log_idx() >= last_index;
+                    if (!raft.is_leader() || raft.get_term() != term)
+                        break;
+                    if (applied)
+                    {
+                        LOG_INFO(
+                            log,
+                            "Confirmed local application of shutdown closes for {} session(s) in {}ms",
+                            close_batch.requests.size(),
+                            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count());
+                        return;
+                    }
+                    if (std::chrono::steady_clock::now() >= deadline)
+                        break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                break;
+            }
+
+            /// NuRaft rejects these requests before processing any entries, so the same buffers can be reused.
+            if (appended != 0 || !response || response->get_accepted())
+                break;
+            const auto code = response->get_result_code();
+            if (code != nuraft::cmd_result_code::NOT_LEADER && code != nuraft::cmd_result_code::TERM_MISMATCH)
+                break;
+            route = read_route();
+        }
+        else
+        {
+            const auto send_timeout_ms = initial_attempt
+                ? saturatedWaitMillisecondsCountNonZero(timeout_ms)
+                : static_cast<uint64_t>(std::chrono::ceil<std::chrono::milliseconds>(remaining).count());
+            auto shutdown_stream = raft.open_client_req_stream(send_timeout_ms);
+            const bool usable_stream = shutdown_stream && !shutdown_stream->is_abandoned();
+            route = read_route();
+            /// Stream creation can resolve a different leader, including this node after promotion.
+            if (route == std::pair{term, leader})
+            {
+                if (!usable_stream)
+                {
+                    LOG_WARNING(log, "Could not open a request stream to forward shutdown session closes");
+                    return;
+                }
+                if (!initial_attempt && std::chrono::steady_clock::now() >= deadline)
+                    break;
+
+                /// Keep forwarding independent of the follower's local Raft mutex. Once sent, do not retry.
+                shutdown_stream->append(std::move(entries));
+                while (!shutdown_stream->is_idle() && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (shutdown_stream->is_idle() && !shutdown_stream->is_abandoned() && !raft.is_leader())
+                    return;
+                break;
+            }
+        }
+
+        /// Retry only when the route changed before any entries could have been appended.
+        if (route == std::pair{term, leader})
+            break;
     }
 
-    fiu_do_on(FailPoints::keeper_shutdown_delay_before_queue_check, { sleepForMilliseconds(3000); });
+    LOG_WARNING(
+        log,
+        "Could not confirm shutdown session closes in {}ms",
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count());
 }
 
 void KeeperRequestDispatcher::drainAndCheckQueues(bool closed_all_connections)

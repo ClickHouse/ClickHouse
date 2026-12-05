@@ -4,12 +4,22 @@ import struct
 import threading
 import time
 import uuid
+from os import SEEK_END
+from pathlib import Path
 
 import pytest
-from kazoo.exceptions import NoNodeError, NodeExistsError
+from kazoo.exceptions import (
+    ConnectionLoss,
+    NoNodeError,
+    NodeExistsError,
+    OperationTimeoutError,
+    SessionExpiredError,
+)
+from kazoo.handlers.threading import KazooTimeoutError
 
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
@@ -208,19 +218,22 @@ def test_session_close_shutdown(started_cluster):
         # restart while session is active so it's closed during shutdown
         node2.restart_clickhouse()
 
-        # Give the Close request some time to get committed
-        # (shutdown only waits for the request to reach the leader).
-        # (It would be better to instead make shutdown wait for the Close requests to be committed,
-        #  so that no wait or retrying is needed, see TODO in KeeperRequestDispatcher::shutdownRequests.)
+        # A Close forwarded by a follower may still apply after shutdown.
         time.sleep(1)
 
         if node1_zk.exists(eph_node) == None:
             # success
             break
 
-        assert node2.contains_in_log(
-            "Sessions cannot be closed during shutdown because there is no active leader"
-        ) or node2.contains_in_log("Failed to close sessions in ")
+        assert (
+            node2.contains_in_log(
+                "Sessions cannot be closed during shutdown because there is no active leader"
+            )
+            or node2.contains_in_log(
+                "Could not open a request stream to forward shutdown session closes"
+            )
+            or node2.contains_in_log("Could not confirm shutdown session closes in ")
+        )
 
         try:
             node1_zk.delete(eph_node)
@@ -235,6 +248,110 @@ def test_session_close_shutdown(started_cluster):
         node2_zk = None
     else:
         assert False, "Session wasn't properly cleaned up on shutdown"
+
+
+def test_leader_shutdown_commits_session_close(started_cluster):
+    wait_nodes()
+    nodes = [node1, node2, node3]
+    leader = keeper_utils.get_leader(cluster, nodes)
+    survivor = next(node for node in nodes if node != leader)
+    path = f"/test_leader_shutdown_{uuid.uuid4().hex}"
+    owner = observer = None
+    stopping = False
+
+    def read_owner(timeout=0.2):
+        try:
+            stat = observer.exists_async(path).get(timeout=timeout)
+        except (
+            ConnectionLoss,
+            OperationTimeoutError,
+            SessionExpiredError,
+            KazooTimeoutError,
+        ):
+            return False, None
+        return True, stat.ephemeralOwner if stat is not None else None
+
+    # Raise only this test's cap, on the server that accepts the owner session.
+    # Allow for the pre-SIGTERM log flush (up to 120 s), graceful process exit
+    # (up to 180 s on coverage builds), exit-status collection, and reelection.
+    session_timeout_ms = 420_000
+    config_name = f"keeper_config{nodes.index(leader) + 1}.xml"
+    config = (Path(__file__).parent / "configs" / config_name).read_text().replace(
+        "<session_timeout_ms>10000</session_timeout_ms>",
+        f"<session_timeout_ms>{session_timeout_ms}</session_timeout_ms>",
+    )
+    try:
+        with leader.with_replace_config(
+            f"/etc/clickhouse-server/config.d/{config_name}", config
+        ):
+            leader.query("SYSTEM RELOAD CONFIG")
+            observer = get_fake_zk(survivor.name)
+            owner, owner_session = open_raw_session(leader.name, session_timeout_ms)
+            create = keeper_request(
+                1,
+                1,
+                keeper_string(path)
+                + write_buffer(b"")
+                + int_struct.pack(1)
+                + int_struct.pack(31)
+                + keeper_string("world")
+                + keeper_string("anyone")
+                + int_struct.pack(1),  # Ephemeral.
+            )
+            # The committed create refreshes the owner's session. Start the clock
+            # before sending it, so the deadline is earlier than ordinary expiry.
+            expiry_deadline = time.monotonic() + session_timeout_ms / 1000
+            owner.sendall(create)
+            (length,) = int_struct.unpack(recv_exactly(owner, int_struct.size))
+            xid, _, err = reply_header_struct.unpack_from(recv_exactly(owner, length))
+            assert (xid, err) == (1, 0)
+            wait_condition(
+                read_owner,
+                lambda result: result == (True, owner_session),
+                max_attempts=100,
+            )
+
+            log_path = Path(leader.logs_dir) / "clickhouse-server.log"
+            with log_path.open() as log:
+                log.seek(0, SEEK_END)
+                stopping = True
+                assert leader.stop_clickhouse(), "leader did not stop after SIGTERM"
+                # The fixture cannot collect exit status for the initial daemonized process.
+                exit_code = leader.clickhouse_last_exit_code
+                assert exit_code in (None, 0), f"leader exited with status {exit_code}"
+                shutdown_log = log.read()
+            before_raft_stop, raft_stop, _ = shutdown_log.partition(
+                "shutting down raft core"
+            )
+            assert raft_stop, "missing Raft shutdown marker"
+            assert "Confirmed local application of shutdown closes" in before_raft_stop, (
+                "leader stopped Raft without confirming local application"
+            )
+
+            # Allow reelection and catch-up without waiting out the owner's session.
+            observation_deadline = min(expiry_deadline, time.monotonic() + 30)
+            while (remaining := observation_deadline - time.monotonic()) > 0:
+                if (
+                    read_owner(timeout=min(0.2, remaining)) == (True, None)
+                    and time.monotonic() < observation_deadline
+                ):
+                    break
+                time.sleep(0.1)
+            else:
+                pytest.fail(
+                    "survivor did not observe removal within 30 seconds and before session expiry"
+                )
+            assert leader.get_process_pid("clickhouse") is None
+    finally:
+        if owner is not None:
+            owner.close()
+        destroy_zk_client(observer)
+        if stopping:
+            leader.start_clickhouse()
+            wait_nodes()
+        else:
+            leader.query("SYSTEM RELOAD CONFIG")
+
 
 def test_create2(started_cluster):
     wait_nodes()
@@ -530,10 +647,18 @@ def open_raw_session(node_name, session_timeout=10000):
         + write_buffer(b"\x00" * 16)
         + bytes([0])
     )
-    client.sendall(int_struct.pack(len(req)) + req)
-    (length,) = int_struct.unpack(recv_exactly(client, int_struct.size))
-    _, _, session_id = int_int_long_struct.unpack_from(recv_exactly(client, length))
-    return client, session_id
+    try:
+        client.sendall(int_struct.pack(len(req)) + req)
+        (length,) = int_struct.unpack(recv_exactly(client, int_struct.size))
+        proto_version, negotiated_timeout, session_id = int_int_long_struct.unpack_from(
+            recv_exactly(client, length)
+        )
+        assert proto_version == 0 and session_id > 0
+        assert negotiated_timeout == session_timeout
+        return client, session_id
+    except Exception:
+        client.close()
+        raise
 
 
 def read_reply_headers(client):
