@@ -18,6 +18,8 @@ namespace DB
     ONCE(replicated_queue_fail_next_entry) \
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
+    ONCE(grpc_server_fail_to_start_call) \
+    ONCE(grpc_server_fail_to_rearm_accept) \
     ONCE(reverse_index_build_index_throw) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
