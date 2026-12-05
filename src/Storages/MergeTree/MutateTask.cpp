@@ -2002,6 +2002,30 @@ static ExecuteTTLType shouldExecuteTTL(const StorageMetadataPtr & metadata_snaps
     return has_ttl_expression ? ExecuteTTLType::RECALCULATE : ExecuteTTLType::NONE;
 }
 
+/// The rows of every group of a TTL with `GROUP BY` are next to each other in the data sorted by the sorting key
+/// of the metadata if the key of the `GROUP BY` is a prefix of that sorting key.
+static bool keysOfGroupByTTLsArePrefixesOfSortingKey(const StorageInMemoryMetadata & metadata)
+{
+    const auto & sorting_key_columns = metadata.getSortingKey().column_names;
+
+    return std::ranges::all_of(metadata.getGroupByTTLs(), [&](const TTLDescription & ttl)
+    {
+        const auto & keys = ttl.group_by_keys;
+        return keys.size() <= sorting_key_columns.size() && std::equal(keys.begin(), keys.end(), sorting_key_columns.begin());
+    });
+}
+
+/// Whether a column that the keys of the metadata are calculated from has a TTL. Such a TTL cannot be applied, see `TTLTransform`.
+static bool hasKeyColumnWithTTL(const StorageInMemoryMetadata & metadata)
+{
+    const auto & column_ttls = metadata.getColumnTTLs();
+    if (column_ttls.empty())
+        return false;
+
+    const NameSet key_columns = metadata.getStorageColumnsRequiredForKeys();
+    return std::ranges::any_of(column_ttls, [&](const auto & column_ttl) { return key_columns.contains(column_ttl.first); });
+}
+
 static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats)
 {
     ColumnsStatistics stats_to_recalc;
@@ -3021,6 +3045,9 @@ static void finalizeMutatedPart(
     written_files.clear();
 
     new_data_part->rows_count = source_part->rows_count;
+    /// The rows keep their order and the primary index is the one of the source part,
+    /// so the part keeps the version of the sorting key (its file is hardlinked like the other unchanged files).
+    new_data_part->setSortingKeyVersion(source_part->getSortingKeyVersion());
     new_data_part->index_granularity = source_part->index_granularity;
     new_data_part->setMinMaxIndex(std::move(new_minmax_index));
     new_data_part->modification_time = time(nullptr);
@@ -4896,12 +4923,15 @@ MutateTask::MutateTask(
     ctx->context = context_;
     ctx->time_of_mutation = time_of_mutation_;
     ctx->future_part = future_part_;
-    ctx->metadata_snapshot = metadata_snapshot_;
+    ctx->source_part = ctx->future_part->parts[0];
+    /// A mutation does not change the order of rows, and it either keeps the primary index of the part
+    /// or writes it again for the same rows. So the part is mutated with the sorting key and the primary key
+    /// that it has, even if the keys of the table have been changed by ALTER since the part was written.
+    ctx->metadata_snapshot = ctx->source_part->getMetadataSnapshotWithKeysOfPart(metadata_snapshot_);
     ctx->storage_snapshot = ctx->data->getStorageSnapshotWithoutData(ctx->metadata_snapshot, context_);
     ctx->space_reservation = space_reservation_;
     ctx->storage_columns = metadata_snapshot_->getColumns().getAllPhysical();
     ctx->txn = txn;
-    ctx->source_part = ctx->future_part->parts[0];
 
     /// Lets the worker threads of long single-block steps (e.g. vector similarity index build) stop on cancellation.
     /// Same condition as `checkOperationIsNotCanceled`.
@@ -5792,6 +5822,23 @@ bool MutateTask::prepare()
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    /// A `GROUP BY` of a TTL is by a prefix of the primary key of the table, and the TTL needs the rows of a group
+    /// to be next to each other. The mutation keeps the order and the keys of the part (`ctx->metadata_snapshot` has
+    /// the keys of the part), so for a part with a previous sorting key it is so only if the key of the `GROUP BY`
+    /// is a prefix of that sorting key as well: for example, if only the primary key of the table was changed.
+    /// The TTL keeps the result sorted by the sorting key that it is given, which is the one of the part.
+    /// Otherwise the TTL is only recalculated for the part: a merge applies it, after it has sorted the rows
+    /// by the sorting key of the table.
+    ///
+    /// A column of a previous sorting key can have a TTL, which cannot be set while the table has parts with that key:
+    /// but an INSERT that started with that key, or ATTACH of a detached part, can add such a part later. The TTL would
+    /// replace the values of a key column of the part, so it is not applied to the part either, only recalculated.
+    if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL
+        && ctx->source_part->getSortingKeyVersion() != ctx->metadata_snapshot->previous_sorting_keys.size()
+        && (!MutationHelpers::keysOfGroupByTTLsArePrefixesOfSortingKey(*ctx->metadata_snapshot)
+            || MutationHelpers::hasKeyColumnWithTTL(*ctx->metadata_snapshot)))
+        ctx->execute_ttl_type = ExecuteTTLType::RECALCULATE;
 
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.

@@ -1,0 +1,30 @@
+-- before the merge
+3000	100
+third	100
+0	2930	third
+1	2931	third
+2	2932	third
+-- the last row of the last part is kept for every value of the sorting key
+100	100
+third	100
+0	2930	third
+1	2931	third
+2	2932	third
+all_1_3_1	100	1
+-- a part with the current sorting key between the parts with the previous one
+all_1_1_0	0
+all_2_2_0	1
+all_3_3_0	0
+second	100
+all_1_3_1	100	1
+second	100
+0	1950	second
+1	1951	second
+2	1952	second
+-- the same with the rows sorted on disk
+100	100
+third	100
+0	29930	third
+1	29931	third
+2	29932	third
+1

@@ -88,6 +88,12 @@ void DatabaseFactory::validate(const ASTCreateQuery & create_query) const
     if (storage->engine->arguments && !engine_features.supports_arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database engine `{}` cannot have arguments", engine_name);
 
+    /// The previous sorting keys are for the tables of the `MergeTree` family. The parser does not accept the clauses
+    /// for a database engine, but a query can also come as an AST (the `clickhouse_json` dialect), and then the clauses
+    /// would get into the metadata of the database, which is parsed when the server starts.
+    if (storage->previous_keys)
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_AST, "Database engine `{}` cannot have PREVIOUS ORDER BY clauses", engine_name);
+
     /// Check engine may have settings
     bool has_unexpected_element = storage->engine->parameters || storage->partition_by ||
         storage->primary_key || storage->order_by ||

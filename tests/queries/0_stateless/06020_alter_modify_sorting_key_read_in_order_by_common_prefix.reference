@@ -1,0 +1,54 @@
+-- before the change
+1
+-- the parts
+0	1
+1	1
+-- the order of the common prefix
+1
+0
+0
+0
+49
+50
+50
+20000	990000	1
+20000	990000
+-- in reverse order
+1
+99
+99
+99
+20000	990000	1
+-- DISTINCT and aggregation in the order of the common prefix
+1
+100	4950
+1
+100	4950	20000
+-- the order of more columns than the common prefix: the old part is not sorted by them
+0
+0	0
+0	100
+0	100
+20000	990000	100000000	1
+-- when the order is not chosen by the plan (the old analyzer), the old part is sorted only if it has to be
+0
+0
+0
+20000	990000	1
+0	0
+0	100
+0	100
+20000	990000	100000000	1
+-- after the parts are rewritten
+1	1
+1
+0	0
+0	100
+0	100
+-- FINAL sorts the old part by the whole sorting key anyway, so it gives the order of the common prefix as well
+1
+0
+0
+0
+15000	25000	1
+15000	25000

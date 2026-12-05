@@ -96,6 +96,7 @@ protected:
         const auto & mark_number_column = StorageMergeTreeIndex::mark_number_column;
         const auto & rows_in_granule_column = StorageMergeTreeIndex::rows_in_granule_column;
         IMergeTreeDataPart::IndexPtr index_ptr;
+        Names part_primary_key_columns;
 
         Columns result_columns(num_columns);
         for (size_t pos = 0; pos < num_columns; ++pos)
@@ -106,9 +107,15 @@ protected:
             if (index_header->has(column_name))
             {
                 if (!index_ptr)
+                {
                     index_ptr = part->getIndex();
+                    /// The primary index of the part is built for the primary key that the part was written with.
+                    /// It is not the primary key of the table if the keys of the table were changed by ALTER afterwards.
+                    part_primary_key_columns = part->getMetadataSnapshot()->getPrimaryKey().column_names;
+                }
 
-                size_t index_position = index_header->getPositionByName(column_name);
+                /// The column can be at another position in the primary key of the part, or not in it at all.
+                size_t index_position = std::ranges::find(part_primary_key_columns, column_name) - part_primary_key_columns.begin();
 
                 /// Some of the columns from suffix of primary index may be not loaded
                 /// according to setting 'primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns'.

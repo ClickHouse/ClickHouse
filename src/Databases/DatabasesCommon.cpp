@@ -257,6 +257,18 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
 
             if (metadata.primary_key.definition_ast)
                 storage_ast.set(storage_ast.primary_key, metadata.primary_key.definition_ast);
+            else if (storage_ast.primary_key != nullptr && metadata.sorting_key.definition_ast && metadata.hasPreviousSortingKeys())
+                /// With a new version of the sorting key, a primary key that was defined explicitly can become
+                /// the same as the sorting key, and then it is not defined separately (see `ReplicatedMergeTreeTableMetadata::setKeys`).
+                storage_ast.reset(storage_ast.primary_key);
+
+            if (auto previous_keys = metadata.getPreviousSortingKeysAST())
+            {
+                storage_ast.set(storage_ast.previous_keys, previous_keys);
+                storage_ast.normalizeChildrenOrder();
+            }
+            else if (storage_ast.previous_keys != nullptr)
+                storage_ast.reset(storage_ast.previous_keys);
 
             /// A partition key cannot change in `MergeTree`, but in a data lake (`Iceberg`) its source column can be renamed.
             if (metadata.partition_key.definition_ast)

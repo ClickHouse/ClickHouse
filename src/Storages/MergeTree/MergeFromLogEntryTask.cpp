@@ -468,6 +468,7 @@ bool MergeFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrite
                 " 7. Manual modification of source data after server startup."
                 " 8. Manual modification of checksums stored in ZooKeeper."
                 " 9. Part format related settings like 'enable_mixed_granularity_parts' are different on different replicas."
+                " 10. The sorting key of the table was changed by ALTER, and the replicas executed the merge with different versions of it."
                 " We will download merged part from replica to force byte-identical result."
                 " List of files in local parts:\n{}",
                 getCurrentExceptionMessage(false),

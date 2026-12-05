@@ -67,6 +67,7 @@ namespace Setting
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
     extern const SettingsBool allow_reserved_column_names;
+    extern const SettingsBool allow_experimental_modify_sorting_key;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool enable_subcolumn_codecs;
@@ -441,6 +442,14 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.ast = command_ast->clone();
         command.type = AlterCommand::MODIFY_ORDER_BY;
         command.order_by = command_ast->order_by->clone();
+        return command;
+    }
+    if (command_ast->type == ASTAlterCommand::MODIFY_PRIMARY_KEY)
+    {
+        AlterCommand command;
+        command.ast = command_ast->clone();
+        command.type = AlterCommand::MODIFY_PRIMARY_KEY;
+        command.primary_key = command_ast->primary_key->clone();
         return command;
     }
     if (command_ast->type == ASTAlterCommand::MODIFY_SAMPLE_BY)
@@ -999,20 +1008,16 @@ void AlterCommand::apply(
     else if (type == MODIFY_ORDER_BY)
     {
         auto & sorting_key = metadata.sorting_key;
-        auto & primary_key = metadata.primary_key;
-        if (primary_key.definition_ast == nullptr && sorting_key.definition_ast != nullptr)
-        {
-            /// Primary and sorting key become independent after this ALTER so
-            /// we have to save the old ORDER BY expression as the new primary
-            /// key.
-            primary_key = KeyDescription::getKeyFromAST(sorting_key.definition_ast, metadata.columns, metadata.virtuals, context);
-        }
 
-        /// An expression added to the sorting key may use only the columns (and their subcolumns) added by
-        /// the same ALTER - see `MergeTreeData::checkProperties` - so for a typo in it only those are
-        /// suggested: an existing column or a virtual one would pass the analysis and fail that check.
+        /// What happens to the primary key and to the existing data parts depends on all the commands of the ALTER,
+        /// so it is decided in `AlterCommands::apply`.
+
+        /// Unless the sorting key can be changed arbitrarily, an expression added to the sorting key may use
+        /// only the columns (and their subcolumns) added by the same ALTER - see `MergeTreeData::checkProperties` -
+        /// so for a typo in it only those are suggested: an existing column or a virtual one would pass
+        /// the analysis and fail that check.
         std::optional<Names> hint_columns;
-        if (columns_before_alter)
+        if (columns_before_alter && !context->getSettingsRef()[Setting::allow_experimental_modify_sorting_key])
         {
             hint_columns.emplace();
             for (const auto & column : metadata.columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()))
@@ -1022,6 +1027,12 @@ void AlterCommand::apply(
 
         /// Recalculate key with new order_by expression.
         sorting_key.recalculateWithNewAST(order_by, metadata.columns, metadata.virtuals, context, hint_columns);
+    }
+    else if (type == MODIFY_PRIMARY_KEY)
+    {
+        /// The primary key is a prefix of the sorting key, which can be changed by a later command of the same ALTER,
+        /// so only the definition is set here: `AlterCommands::apply` builds the key when the sorting key is known.
+        metadata.primary_key.definition_ast = primary_key->clone();
     }
     else if (type == MODIFY_SAMPLE_BY)
     {
@@ -1918,11 +1929,102 @@ NameSet AlterCommands::getAddedIndexNames(const IndicesDescription & existing) c
     return added;
 }
 
+namespace
+{
+
+bool isKeyColumnReversed(const KeyDescription & key, size_t i)
+{
+    return !key.reverse_flags.empty() && key.reverse_flags[i];
+}
+
+bool keyColumnsAreEqual(const KeyDescription & lhs, const KeyDescription & rhs)
+{
+    return lhs.column_names.size() == rhs.column_names.size()
+        && KeyDescription::getCommonPrefixSize(lhs, rhs) == lhs.column_names.size();
+}
+
+/// Names of the columns, as they are stored, that the key is calculated from.
+NameSet getStorageColumnsOfKey(const KeyDescription & key, const ColumnsDescription & columns)
+{
+    NameSet res;
+    if (key.column_names.empty())
+        return res;
+
+    for (const auto & name : key.expression->getRequiredColumns())
+    {
+        /// A subcolumn (for example, an element of a Tuple) lives and dies with its storage column.
+        const auto resolved_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        res.insert(resolved_column ? resolved_column->getNameInStorage() : name);
+    }
+    return res;
+}
+
+/// True if the data parts sorted by the old sorting key are sorted by the new one as well, and their primary index
+/// stays valid, so nothing has to be done with them. It is so if the new sorting key is the old one,
+/// possibly without some of its last columns, and possibly with added expressions that depend only on columns
+/// which are added by the same ALTER and have no default expression: such an expression is a constant
+/// in the existing data parts. The old primary key has to remain a prefix of the sorting key.
+bool existingPartsSatisfyNewSortingKey(
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    const ContextPtr & context)
+{
+    const auto & old_sorting_key = old_metadata.sorting_key;
+    const auto & old_primary_key = old_metadata.primary_key;
+    const auto & new_sorting_key = new_metadata.sorting_key;
+
+    if (KeyDescription::getCommonPrefixSize(old_primary_key, new_sorting_key) != old_primary_key.column_names.size())
+        return false;
+
+    ASTs added_expressions;
+    for (size_t new_i = 0, old_i = 0; new_i < new_sorting_key.column_names.size(); ++new_i)
+    {
+        if (old_i < old_sorting_key.column_names.size() && new_sorting_key.column_names[new_i] == old_sorting_key.column_names[old_i])
+        {
+            if (isKeyColumnReversed(new_sorting_key, new_i) != isKeyColumnReversed(old_sorting_key, old_i))
+                return false;
+            ++old_i;
+        }
+        else
+        {
+            added_expressions.push_back(new_sorting_key.expression_list_ast->children[new_i]->clone());
+        }
+    }
+
+    if (added_expressions.empty())
+        return true;
+
+    auto added_key_ast = makeASTOperator("tuple");
+    added_key_ast->arguments->children = std::move(added_expressions);
+    auto added_key = KeyDescription::getKeyFromAST(added_key_ast, new_metadata.columns, new_metadata.virtuals, context);
+
+    for (const auto & name : getStorageColumnsOfKey(added_key, new_metadata.columns))
+    {
+        if (old_metadata.columns.has(name) || !new_metadata.columns.has(name) || new_metadata.columns.getDefault(name))
+            return false;
+    }
+
+    return true;
+}
+
+/// True if some column of the old sorting key is not in the new one: rows that are different by the old key
+/// can be equal by the new one then.
+bool sortingKeyHasLostColumns(const KeyDescription & old_sorting_key, const KeyDescription & new_sorting_key)
+{
+    return std::ranges::any_of(old_sorting_key.column_names, [&](const String & name)
+    {
+        return std::ranges::find(new_sorting_key.column_names, name) == new_sorting_key.column_names.end();
+    });
+}
+
+}
+
 void AlterCommands::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
     bool share_nested_offsets,
-    const MergeTreeSettings * settings_defaults) const
+    const MergeTreeSettings * settings_defaults,
+    bool rows_are_collapsed_by_sorting_key) const
 {
     if (!prepared)
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Alter commands is not prepared. Cannot apply. It's a bug");
@@ -1947,8 +2049,31 @@ void AlterCommands::apply(
         key_context = background_key_context;
     }
 
+    bool modifies_sorting_key = false;
+    bool modifies_primary_key = false;
+    for (const AlterCommand & command : *this)
+    {
+        if (command.ignore)
+            continue;
+        modifies_sorting_key |= command.type == AlterCommand::MODIFY_ORDER_BY;
+        modifies_primary_key |= command.type == AlterCommand::MODIFY_PRIMARY_KEY;
+    }
+
     /// Changes in columns may lead to changes in keys expression.
     metadata_copy.sorting_key.recalculateWithNewAST(metadata_copy.sorting_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
+
+    /// `MODIFY ORDER BY` that leaves the existing data parts sorted and their primary index valid keeps the primary key
+    /// as it was: if the primary key was not defined explicitly, the old `ORDER BY` expression becomes its definition,
+    /// because the primary and the sorting key become independent after this ALTER.
+    /// Any other change of the sorting key keeps an undefined primary key undefined, i.e. equal to the new sorting key.
+    /// With `MODIFY PRIMARY KEY`, the primary key is what the command tells.
+    const bool existing_parts_satisfy_new_sorting_key = (modifies_sorting_key || modifies_primary_key)
+        && existingPartsSatisfyNewSortingKey(metadata, metadata_copy, key_context);
+
+    if (existing_parts_satisfy_new_sorting_key && modifies_sorting_key && !modifies_primary_key
+        && metadata.primary_key.definition_ast == nullptr && metadata.sorting_key.definition_ast != nullptr)
+        metadata_copy.primary_key.definition_ast = metadata.sorting_key.definition_ast->clone();
+
     if (metadata_copy.primary_key.definition_ast != nullptr)
     {
         metadata_copy.primary_key = KeyDescription::getPrimaryKeyFromAST(
@@ -1960,12 +2085,86 @@ void AlterCommands::apply(
         metadata_copy.primary_key.definition_ast = nullptr;
     }
 
+    /// The existing data parts are neither re-sorted nor get a new primary index by ALTER. If they do not satisfy
+    /// the new keys, the old keys are remembered as a previous version of the sorting key: the existing parts
+    /// have that version, and it tells how to read and how to merge them until a merge rewrites them with the new keys.
+    /// They satisfy the new keys if they are sorted by the new sorting key and the primary key has the same columns
+    /// as before, however it is written: `MODIFY PRIMARY KEY` that repeats the primary key of the table changes nothing for them.
+    ///
+    /// An engine that merges the rows with equal values of the sorting key into one (`ReplacingMergeTree`, `SummingMergeTree`
+    /// and so on) relies on the rows of a merged data part being different by the sorting key. If the sorting key loses
+    /// some of its columns, rows of the existing parts become equal, so these parts do not satisfy the new key either:
+    /// they have to be merged again, and with a previous version of the sorting key they are not taken for merged.
+    /// It is done only if the keys can be changed arbitrarily (a new version needs it): otherwise the ALTER
+    /// is accepted as it was before the versions, and such parts are left as they are.
+    const bool rows_have_to_be_collapsed_again = rows_are_collapsed_by_sorting_key && modifies_sorting_key
+        && context->getSettingsRef()[Setting::allow_experimental_modify_sorting_key]
+        && sortingKeyHasLostColumns(metadata.sorting_key, metadata_copy.sorting_key);
+
+    const bool existing_parts_satisfy_new_keys = existing_parts_satisfy_new_sorting_key
+        && keyColumnsAreEqual(metadata.primary_key, metadata_copy.primary_key)
+        && !rows_have_to_be_collapsed_again;
+
+    const bool keys_changed = (modifies_sorting_key || modifies_primary_key) && !existing_parts_satisfy_new_keys;
+
+    if (keys_changed)
+    {
+        metadata_copy.previous_sorting_keys.push_back({.sorting_key = metadata.sorting_key, .primary_key = metadata.primary_key});
+        metadata_copy.sorting_key_version = static_cast<UInt32>(metadata_copy.previous_sorting_keys.size());
+    }
+
+    /// A previous sorting key describes the data parts that were written with it. If a column that it depends on is
+    /// dropped, renamed or changes its type, the key cannot describe these parts anymore, so it is replaced by an empty key:
+    /// nothing is known about the order of such parts. It is the job of the storage not to let it happen while it has such parts.
+    if (!metadata_copy.previous_sorting_keys.empty())
+    {
+        NameSet altered_columns;
+        for (const AlterCommand & command : *this)
+        {
+            if (command.ignore)
+                continue;
+            if (command.type == AlterCommand::DROP_COLUMN || command.type == AlterCommand::RENAME_COLUMN)
+                altered_columns.insert(command.column_name);
+        }
+
+        for (auto & previous_key : metadata_copy.previous_sorting_keys)
+        {
+            bool is_valid = true;
+            for (const auto & name : getStorageColumnsOfKey(previous_key.sorting_key, metadata.columns))
+            {
+                const auto * old_column = metadata.columns.tryGet(name);
+                const auto * new_column = metadata_copy.columns.tryGet(name);
+                /// A column that stops being stored (it becomes ALIAS or EPHEMERAL) does not have the values the parts were sorted by.
+                if (altered_columns.contains(name) || !old_column || !new_column || !old_column->type->equals(*new_column->type)
+                    || old_column->default_desc.kind != new_column->default_desc.kind)
+                {
+                    is_valid = false;
+                    break;
+                }
+            }
+
+            if (!is_valid)
+            {
+                /// As it is read from `PREVIOUS ORDER BY tuple()`, see `StorageInMemoryMetadata::setPreviousSortingKeysFromAST`:
+                /// a key without columns, which tells nothing about the order of the parts. It does not have the columns that
+                /// the engine adds to the sorting key either (the version column of `VersionedCollapsingMergeTree`): the parts
+                /// are sorted by them only after the columns of the key that is not known anymore. The key only remembers
+                /// that the engine has such columns, because an assignment of a key must not lose them.
+                auto empty_sorting_key = KeyDescription::buildEmptyKey();
+                empty_sorting_key.additional_columns = metadata_copy.sorting_key.additional_columns;
+                previous_key.sorting_key = empty_sorting_key;
+                previous_key.primary_key = KeyDescription::buildEmptyKey();
+                previous_key.primary_key.definition_ast = nullptr;
+            }
+        }
+    }
+
     /// And in partition key expression
     if (metadata_copy.partition_key.definition_ast != nullptr)
         metadata_copy.partition_key.recalculateWithNewAST(metadata_copy.partition_key.definition_ast, metadata_copy.columns, metadata_copy.virtuals, key_context);
 
     /// Derived inputs and types can change even when the partition key output structure does not.
-    if (metadata_copy.minmax_count_projection && columns_changed)
+    if (metadata_copy.minmax_count_projection && (columns_changed || modifies_sorting_key || modifies_primary_key))
     {
         auto minmax_columns = metadata_copy.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata_copy.partition_key.expression_list_ast->clone();

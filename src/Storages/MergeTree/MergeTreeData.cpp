@@ -292,6 +292,7 @@ namespace Setting
     extern const SettingsBool allow_drop_detached;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
+    extern const SettingsBool allow_experimental_modify_sorting_key;
     extern const SettingsBool allow_suspicious_indexes;
     extern const SettingsBool allow_minmax_index_for_json;
     extern const SettingsBool alter_move_to_space_execute_async;
@@ -477,6 +478,7 @@ namespace ErrorCodes
     extern const int BACKUP_VERSION_NOT_SUPPORTED;
     extern const int BAD_TYPE_OF_FIELD;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_ASSIGN_ALTER;
     extern const int INVALID_PARTITION_VALUE;
     extern const int METADATA_MISMATCH;
     extern const int PART_IS_TEMPORARILY_LOCKED;
@@ -1653,6 +1655,69 @@ static std::exception_ptr tryEvaluateIndexExpression(const IndexDescription & in
     return {};
 }
 
+void MergeTreeData::checkAddedSortingKeyExpressionsUseOnlyNewColumns(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const
+{
+    const KeyDescription & new_sorting_key = new_metadata.sorting_key;
+    const KeyDescription & new_primary_key = new_metadata.primary_key;
+    const size_t sorting_key_size = new_sorting_key.column_names.size();
+
+    auto new_columns_for_analysis = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(new_metadata.columns, new_metadata.virtuals);
+    auto old_columns_for_analysis = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(old_metadata.columns, old_metadata.virtuals);
+
+    /// This is ALTER, not CREATE/ATTACH TABLE. Let us check that all new columns used in the sorting key
+    /// expression have just been added (so that the sorting order is guaranteed to be valid with the new key).
+
+    Names new_primary_key_columns = new_primary_key.column_names;
+    Names new_sorting_key_columns = new_sorting_key.column_names;
+
+    ASTPtr added_key_column_expr_list = make_intrusive<ASTExpressionList>();
+    const auto & old_sorting_key_columns = old_metadata.getSortingKeyColumns();
+    for (size_t new_i = 0, old_i = 0; new_i < sorting_key_size; ++new_i)
+    {
+        if (old_i < old_sorting_key_columns.size())
+        {
+            if (new_sorting_key_columns[new_i] != old_sorting_key_columns[old_i])
+                added_key_column_expr_list->children.push_back(new_sorting_key.expression_list_ast->children[new_i]);
+            else
+                ++old_i;
+        }
+        else
+            added_key_column_expr_list->children.push_back(new_sorting_key.expression_list_ast->children[new_i]);
+    }
+
+    if (!added_key_column_expr_list->children.empty())
+    {
+        NamesAndTypesList deleted_columns;
+        NamesAndTypesList added_columns;
+        old_columns_for_analysis.getDifference(new_columns_for_analysis, deleted_columns, added_columns);
+
+        /// Only the columns added by this ALTER are accepted right below, so only they may be suggested for a typo.
+        auto syntax = TreeRewriter(getContext())
+                          .setHintColumns(added_columns.getNames())
+                          .analyze(added_key_column_expr_list, new_columns_for_analysis);
+        Names used_columns = syntax->requiredSourceColumns();
+
+        for (const String & col : used_columns)
+        {
+            /// A subcolumn (for example, an element of a Tuple) is as new as its storage column, and has its default expression.
+            const auto resolved_column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col);
+            const String name_in_storage = resolved_column ? resolved_column->getNameInStorage() : col;
+
+            if (!added_columns.contains(name_in_storage) || deleted_columns.contains(name_in_storage))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Existing column {} is used in the expression that was added to the sorting key. "
+                                "You can add expressions that use only the newly added columns",
+                                backQuoteIfNeed(name_in_storage));
+
+            if (const auto column_default = new_metadata.columns.getDefault(name_in_storage))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Newly added column {} has a {} expression, so adding expressions that use "
+                                "it to the sorting key is forbidden", backQuoteIfNeed(name_in_storage), toString(column_default->kind));
+        }
+    }
+}
+
 void MergeTreeData::checkProperties(
     const StorageInMemoryMetadata & new_metadata,
     const StorageInMemoryMetadata & old_metadata,
@@ -1742,60 +1807,12 @@ void MergeTreeData::checkProperties(
         }
     }
 
-    auto new_columns_for_analysis = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(new_metadata.columns, new_metadata.virtuals);
-    auto old_columns_for_analysis = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(old_metadata.columns, old_metadata.virtuals);
-
     /// This is ALTER, not CREATE/ATTACH TABLE. Let us check that all new columns used in the sorting key
     /// expression have just been added (so that the sorting order is guaranteed to be valid with the new key).
-
-    Names new_primary_key_columns = new_primary_key.column_names;
-    Names new_sorting_key_columns = new_sorting_key.column_names;
-
-    ASTPtr added_key_column_expr_list = make_intrusive<ASTExpressionList>();
-    const auto & old_sorting_key_columns = old_metadata.getSortingKeyColumns();
-    for (size_t new_i = 0, old_i = 0; new_i < sorting_key_size; ++new_i)
-    {
-        if (old_i < old_sorting_key_columns.size())
-        {
-            if (new_sorting_key_columns[new_i] != old_sorting_key_columns[old_i])
-                added_key_column_expr_list->children.push_back(new_sorting_key.expression_list_ast->children[new_i]);
-            else
-                ++old_i;
-        }
-        else
-            added_key_column_expr_list->children.push_back(new_sorting_key.expression_list_ast->children[new_i]);
-    }
-
-    if (!added_key_column_expr_list->children.empty())
-    {
-        NamesAndTypesList deleted_columns;
-        NamesAndTypesList added_columns;
-        old_columns_for_analysis.getDifference(new_columns_for_analysis, deleted_columns, added_columns);
-
-        /// Only the columns added by this ALTER are accepted right below, so only they may be suggested for a typo.
-        auto syntax = TreeRewriter(getContext())
-                          .setHintColumns(added_columns.getNames())
-                          .analyze(added_key_column_expr_list, new_columns_for_analysis);
-        Names used_columns = syntax->requiredSourceColumns();
-
-        for (const String & col : used_columns)
-        {
-            /// A subcolumn (for example, an element of a Tuple) is as new as its storage column, and has its default expression.
-            const auto resolved_column = new_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col);
-            const String name_in_storage = resolved_column ? resolved_column->getNameInStorage() : col;
-
-            if (!added_columns.contains(name_in_storage) || deleted_columns.contains(name_in_storage))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                "Existing column {} is used in the expression that was added to the sorting key. "
-                                "You can add expressions that use only the newly added columns",
-                                backQuoteIfNeed(name_in_storage));
-
-            if (const auto column_default = new_metadata.columns.getDefault(name_in_storage))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                "Newly added column {} has a {} expression, so adding expressions that use "
-                                "it to the sorting key is forbidden", backQuoteIfNeed(name_in_storage), toString(column_default->kind));
-        }
-    }
+    /// If ALTER starts a new version of the sorting key, the existing data parts keep the previous one,
+    /// so there is nothing to check.
+    if (new_metadata.getSortingKeyVersion() == old_metadata.getSortingKeyVersion())
+        checkAddedSortingKeyExpressionsUseOnlyNewColumns(new_metadata, old_metadata);
 
     {
         const auto new_virtuals_sample_block = new_metadata.virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All);
@@ -6492,6 +6509,21 @@ void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metad
             metadata.table_ttl.definition_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
 }
 
+/// Whether ALTER gives the column a TTL, or replaces the TTL that the column has with another one.
+/// These are the changes of a TTL that ALTER materializes with a mutation, see `AlterCommand::isTTLAlter`.
+static bool setsColumnTTL(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata, const String & name)
+{
+    if (!new_metadata.column_ttls_by_name.contains(name))
+        return false;
+
+    if (!old_metadata.column_ttls_by_name.contains(name))
+        return true;
+
+    const auto new_ttl = new_metadata.columns.get(name).ttl;
+    const auto old_ttl = old_metadata.columns.get(name).ttl;
+    return !new_ttl || !old_ttl || new_ttl->formatIgnoringRedundantParentheses() != old_ttl->formatIgnoringRedundantParentheses();
+}
+
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -6506,6 +6538,7 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
             AlterCommand::DROP_PROJECTION,
             AlterCommand::MODIFY_PROJECTION,
             AlterCommand::MODIFY_ORDER_BY,
+            AlterCommand::MODIFY_PRIMARY_KEY,
             AlterCommand::MODIFY_SAMPLE_BY,
         };
 
@@ -6604,9 +6637,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         for (const auto & command : commands)
         {
-            if (command.type == AlterCommand::MODIFY_ORDER_BY)
+            if (command.type == AlterCommand::MODIFY_ORDER_BY || command.type == AlterCommand::MODIFY_PRIMARY_KEY)
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "MODIFY ORDER BY is not supported on tables with UNIQUE KEY. "
+                    "MODIFY ORDER BY and MODIFY PRIMARY KEY are not supported on tables with UNIQUE KEY. "
                     "The dense-index SSTs produced at write time depend on the sort order.");
 
             /// TTL is enforced during merges, which are disabled on UNIQUE KEY tables
@@ -6818,18 +6851,16 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     auto apply_context = Context::createCopy(local_context);
     if (auto txn = local_context->getZooKeeperMetadataTransaction(); !txn || txn->isInitialQuery())
         apply_context->setAnalyzingBackgroundExpressions(true);
-    commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get());
+    commands.apply(new_metadata, apply_context, share_nested_offsets, settings_defaults.get(), rowsAreCollapsedBySortingKeyVersions());
+
+    /// The existing data parts do not satisfy the new keys and keep the previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    const bool starts_new_sorting_key_version = new_metadata.getSortingKeyVersion() != old_metadata.getSortingKeyVersion();
+    const bool can_modify_sorting_key = settings[Setting::allow_experimental_modify_sorting_key];
 
     /// Under a Replicated database every replica re-runs this interpreter over an entry the initiator already
     /// committed. A replica catching up on an ALTER accepted by an older version must not be failed by a check
     /// that version did not have, or the DDL queue stalls on an entry it cannot skip.
-    bool is_initial_alter = true;
-    if (auto txn = local_context->getZooKeeperMetadataTransaction())
-        is_initial_alter = txn->isInitialQuery();
-#if CLICKHOUSE_CLOUD
-    if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
-        is_initial_alter = false;
-#endif
+    const bool is_initial_alter = isInitialAlterQuery(local_context);
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
@@ -6876,6 +6907,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     KeyDescription::checkNoAlias(new_ast.get(), clause);
             };
             check(old_metadata.sorting_key.definition_ast, new_metadata.sorting_key.definition_ast, "ORDER BY");
+            /// A primary key that was not defined explicitly gets the old definition of the sorting key when `MODIFY ORDER BY`
+            /// leaves the existing data parts sorted (see `AlterCommands::apply`), so that definition is kept as well.
+            if (!is_kept(old_metadata.sorting_key.definition_ast, new_metadata.primary_key.definition_ast))
+                check(old_metadata.primary_key.definition_ast, new_metadata.primary_key.definition_ast, "PRIMARY KEY");
             check(old_metadata.sampling_key.definition_ast, new_metadata.sampling_key.definition_ast, "SAMPLE BY");
             check(old_metadata.table_ttl.definition_ast, new_metadata.table_ttl.definition_ast, "TTL");
 
@@ -6949,7 +6984,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
 
-        if (is_initial_alter && changes_order_by)
+        /// If ALTER starts a new version of the sorting key, the existing data parts keep the previous sorting key
+        /// with the old directions, so the new sorting key may have any.
+        if (is_initial_alter && changes_order_by && !(starts_new_sorting_key_version && can_modify_sorting_key))
         {
             const KeyDescription & old_sorting_key = old_metadata.getSortingKey();
             const KeyDescription & new_sorting_key = new_metadata.getSortingKey();
@@ -7266,6 +7303,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "ALTER MODIFY ORDER BY is not supported for default-partitioned tables created with the old syntax");
+        }
+        if (command.type == AlterCommand::MODIFY_PRIMARY_KEY && !is_custom_partitioned)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "ALTER MODIFY PRIMARY KEY is not supported for default-partitioned tables created with the old syntax");
+        }
+        /// The definition of the primary key is published by the ALTER of the engine along with the sorting key and
+        /// the previous keys. An engine that does not do it must not get this command at all, even if the command
+        /// repeats the primary key of the table and starts no new version of the keys.
+        if (command.type == AlterCommand::MODIFY_PRIMARY_KEY && !supportsSortingKeyVersions())
+        {
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ALTER MODIFY PRIMARY KEY is not supported by {}", getName());
+        }
+        /// The command is experimental as a whole, also when it repeats the primary key of the table: it changes
+        /// the stored definition of the table then (the primary key becomes explicitly defined).
+        if (command.type == AlterCommand::MODIFY_PRIMARY_KEY && is_initial_alter && !can_modify_sorting_key)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "ALTER MODIFY PRIMARY KEY is experimental, set `allow_experimental_modify_sorting_key` to allow it");
         }
         if (command.type == AlterCommand::MODIFY_TTL && !is_custom_partitioned)
         {
@@ -7762,9 +7818,92 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
+    if (starts_new_sorting_key_version && is_initial_alter)
+    {
+        if (!can_modify_sorting_key)
+        {
+            /// Without the permission to change the keys arbitrarily, the reason why the existing data parts
+            /// do not satisfy the new sorting key is more helpful than the name of a setting.
+            checkAddedSortingKeyExpressionsUseOnlyNewColumns(new_metadata, old_metadata);
+
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The existing data parts of the table do not satisfy the new sorting key or the new primary key: "
+                "they would have to be sorted or indexed again. Changing the keys this way is experimental, "
+                "set `allow_experimental_modify_sorting_key` to allow it. Then the existing data parts keep "
+                "their order and their primary index until merges rewrite them");
+        }
+
+        if (!supportsSortingKeyVersions())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "The existing data parts of the table do not satisfy the new sorting key or the new primary key, "
+                "and changing the keys this way is not supported by {}", getName());
+
+        /// The sampling key has to remain in the primary key.
+        if (new_metadata.hasSamplingKey())
+            checkSampleExpression(new_metadata, (*getSettings())[MergeTreeSetting::compatibility_allow_sampling_expression_not_in_primary_key],
+                                  (*getSettings())[MergeTreeSetting::check_sample_column_is_correct]);
+
+        /// A patch part of a lightweight update finds the rows to update by the sorting key that the data parts
+        /// had when it was written, so the unapplied patches have to be applied or dropped first, as for `DETACH PARTITION`.
+        /// An update that has got its block number but has not written its patch part yet is looked for first:
+        /// if it commits its patch part after that, the patch part is found below. And an update that gets
+        /// its block number later finds that the keys were changed, see `updateLightweightImpl`.
+        /// It is an early refusal: an update does not wait for ALTER, so the storage looks for the updates again
+        /// at the moment when it changes the keys, see `alter`.
+        if (const auto operation = getLightweightUpdateInProgress())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because {} is in progress. "
+                "Try again later", *operation);
+
+        assertNoPatchesForSortingKeyChange(local_context);
+
+        /// The parameters of the engine were checked against the keys that the table was created with,
+        /// for example, a column to sum of `SummingMergeTree` cannot be in the sorting key.
+        merging_params.check(*alter_effective_settings, new_metadata, /*sanity_checks=*/ true);
+
+        checkUnfinishedMutationsDoNotAffectSortingKey(new_metadata, unfinished_mutations, local_context);
+    }
+
+    /// Any ALTER that leaves the table with previous sorting keys and with a column that hides `_part_offset` is refused,
+    /// so the way out of this state, if a table has got into it, is to drop or to rename the column.
+    if (is_initial_alter)
+        checkNoColumnHidesPartOffsetForPreviousSortingKeys(new_metadata);
+
+    /// The keys that the existing data parts were written with describe these parts, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    /// An ALTER of a column that such a key depends on makes it useless, which is fine only when no part needs it anymore.
+    if (is_initial_alter && !new_metadata.previous_sorting_keys.empty())
+    {
+        std::optional<std::set<UInt32>> versions_of_parts;
+        for (size_t version = 0; version < new_metadata.previous_sorting_keys.size(); ++version)
+        {
+            const KeyDescription & old_key = version < old_metadata.previous_sorting_keys.size()
+                ? old_metadata.previous_sorting_keys[version].sorting_key
+                : old_metadata.sorting_key;
+            const KeyDescription & new_key = new_metadata.previous_sorting_keys[version].sorting_key;
+
+            /// A key that an ALTER has replaced with an empty one has only the columns that the engine adds
+            /// (the version column of `VersionedCollapsingMergeTree`).
+            auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
+            if (is_empty(old_key) || !is_empty(new_key))
+                continue;
+
+            if (!versions_of_parts)
+                versions_of_parts = getSortingKeyVersionsOfParts();
+
+            if (versions_of_parts->contains(static_cast<UInt32>(version)))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER a column that the previous sorting key ({}) of the table depends on, "
+                    "because the table has data parts that are sorted by that key. "
+                    "They are rewritten with the current sorting key by merges, "
+                    "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER",
+                    fmt::join(old_key.column_names, ", "));
+        }
+    }
+
     /// A renamed column keeps its rows, and renaming a column of the old sorting key is refused above,
     /// so the new sorting key can use a renamed column only in an added expression.
-    if (!is_secondary_replay)
+    /// With a new version of the sorting key, the existing data parts keep the previous key.
+    if (!is_secondary_replay && !starts_new_sorting_key_version)
     {
         for (const auto & command : commands)
         {
@@ -7796,6 +7935,22 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     checkTTLExpressions(new_metadata, old_metadata);
     if (!is_secondary_replay)
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
+    /// A data part that is sorted by a previous sorting key keeps it in mutations, including the ones that apply a TTL.
+    /// A column of such a key can have a TTL already if the part was attached, or its INSERT has finished, after the TTL
+    /// was set: replacing that TTL with another one is refused as well.
+    if (is_initial_alter && !new_metadata.column_ttls_by_name.empty() && old_metadata.hasPreviousSortingKeys())
+    {
+        for (const auto & name : getColumnsRequiredForPreviousSortingKeysOfParts(storage_metadata_snapshot))
+        {
+            const auto column = old_metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+            const String name_in_storage = column ? column->getNameInStorage() : name;
+            if (setsColumnTTL(new_metadata, old_metadata, name_in_storage))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                    "Trying to set TTL for column {} of a previous sorting key of the table, while the table has data parts "
+                    "that are sorted by that key. They are rewritten with the current sorting key by merges, "
+                    "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", name_in_storage);
+        }
+    }
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
 
@@ -13320,6 +13475,27 @@ void MergeTreeData::assertNoPatchesForClearOfBlockColumns(const AlterCommand & c
         assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "CLEAR COLUMN " + command.column_name);
 }
 
+bool MergeTreeData::isInitialAlterQuery(const ContextPtr & local_context)
+{
+    bool is_initial_alter = true;
+    if (auto txn = local_context->getZooKeeperMetadataTransaction())
+        is_initial_alter = txn->isInitialQuery();
+#if CLICKHOUSE_CLOUD
+    if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
+        is_initial_alter = false;
+#endif
+    return is_initial_alter;
+}
+
+void MergeTreeData::assertNoPatchesForSortingKeyChange(ContextPtr local_context) const
+{
+    std::map<String, DataPartsVector> parts_by_partition;
+    for (const auto & part : getVisibleDataPartsVector(local_context))
+        parts_by_partition[part->info.getPartitionId()].push_back(part);
+    for (const auto & [id, partition_parts] : parts_by_partition)
+        assertNoPatchesForParts(partition_parts, getPatchPartsVectorForPartition(id), "MODIFY ORDER BY or MODIFY PRIMARY KEY");
+}
+
 bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error) const
 {
     if (parts.empty() || patches.empty())
@@ -14337,6 +14513,11 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
+                /// The primary index of a part that was written with a previous sorting key of the table
+                /// is built for another primary key, so it does not tell the bounds of this one.
+                if (part->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+                    return {};
+
                 auto index = part->getIndex();
                 const auto & primary_key_column = *index->at(0);
                 Field lowest = primary_key_column[0];
@@ -14353,6 +14534,11 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         {
             for (const auto & part : real_parts)
             {
+                /// The primary index of a part that was written with a previous sorting key of the table
+                /// is built for another primary key, so it does not tell the bounds of this one.
+                if (part->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+                    return {};
+
                 auto index = part->getIndex();
                 const auto & primary_key_column = *index->at(0);
                 Field lowest = primary_key_column[0];
@@ -14679,6 +14865,24 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (query_to_string(my_snapshot->getPrimaryKey().expression_list_ast)
         != query_to_string(src_snapshot->getPrimaryKey().expression_list_ast))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different primary key");
+
+    /// A data part tells the version of the sorting key that it was written with (see `StorageInMemoryMetadata::previous_sorting_keys`),
+    /// so a version has to mean the same keys in both tables. The keys are compared, not their definitions: a previous
+    /// primary key that was not written explicitly is the same as one that repeats the previous sorting key.
+    const auto is_same_key = [](const KeyDescription & lhs, const KeyDescription & rhs)
+    {
+        return KeyDescription::isSortedBy(lhs, rhs) && KeyDescription::isSortedBy(rhs, lhs);
+    };
+
+    const bool previous_sorting_keys_are_same = std::ranges::equal(
+        my_snapshot->previous_sorting_keys, src_snapshot->previous_sorting_keys,
+        [&](const auto & lhs, const auto & rhs)
+        {
+            return is_same_key(lhs.sorting_key, rhs.sorting_key) && is_same_key(lhs.primary_key, rhs.primary_key);
+        });
+
+    if (!previous_sorting_keys_are_same)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different previous sorting keys");
 
     const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions)
     {
@@ -15933,6 +16137,26 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
             "Lightweight updates are supported only for tables with materialized _block_offset column. "
             "Run 'MODIFY SETTING enable_block_offset_column = 1' command to enable it"));
 
+    /// A patch part finds the rows to update by the sorting key of the table, so the rows of every data part have to be
+    /// sorted by it. The data parts that were written before the keys were changed by ALTER have a previous sorting key.
+    /// It is fine if the rows sorted by that key are sorted by the current one as well: only the primary key was changed,
+    /// or the sorting key lost its last columns. An update cannot change a column of the keys of such a part,
+    /// see `getKeyColumns` in `MutationsInterpreter`.
+    if (auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false); metadata_snapshot->hasPreviousSortingKeys())
+    {
+        for (UInt32 version : getSortingKeyVersionsOfParts())
+        {
+            if (version == metadata_snapshot->getSortingKeyVersion())
+                continue;
+
+            const auto metadata_of_version = StorageInMemoryMetadata::getForSortingKeyVersion(metadata_snapshot, version);
+            if (!KeyDescription::isSortedBy(metadata_of_version->getSortingKey(), metadata_snapshot->getSortingKey()))
+                return std::unexpected(PreformattedMessage::create(
+                    "Lightweight updates are not supported while the table has data parts sorted by a previous sorting key. "
+                    "They are rewritten with the current sorting key by merges, run 'OPTIMIZE TABLE ... FINAL' to rewrite all of them"));
+        }
+    }
+
     return {};
 }
 
@@ -16005,6 +16229,25 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
         throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
 
     const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
+
+    /// The query was checked (see `supportsLightweightUpdate`) before the update has got its block number,
+    /// and `ALTER` that changes the keys is refused only while an update has one (see `getLightweightUpdateInProgress`).
+    /// So the keys could have been changed since then: the query could have cached the metadata with the keys
+    /// that the table had before, and the data parts could have got a previous sorting key.
+    /// A change of the sorting key that the existing data parts satisfy starts no new version of the keys,
+    /// so the sorting keys themselves are compared as well.
+    if (const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        current_metadata->getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion()
+        || sortingKeyChanged(metadata_snapshot->getSortingKey(), current_metadata->getSortingKey()))
+    {
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot execute a lightweight update: the sorting key of the table has been changed since the query started. Try again");
+    }
+    else if (current_metadata->hasPreviousSortingKeys())
+    {
+        if (auto supports = supportsLightweightUpdate(); !supports)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Lightweight updates are not supported. {}", supports.error().text);
+    }
 
     switch (patch_parts_version)
     {
@@ -17031,6 +17274,252 @@ void MergeTreeData::verifySortingKey(const KeyDescription & sorting_key)
         if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(data_type->getCustomName()))
             throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_KEY, "Column with type {} is not allowed in key expression", data_type->getCustomName()->getName());
     }
+}
+
+void MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata)
+{
+    /// The rows of a data part with a previous sorting key are sorted by merges and by `FINAL` with the offset of a row
+    /// in its part as the last column to sort by, which keeps the rows with equal values of the sorting key in the order
+    /// of the part. It is the virtual column `_part_offset`, and a column of the table with this name hides it.
+    static constexpr auto part_offset_column_name = "_part_offset";
+    if (metadata.hasPreviousSortingKeys() && metadata.columns.has(part_offset_column_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A table with previous sorting keys (its sorting key was changed by ALTER so that the data parts have to be "
+            "sorted again) cannot have a column named {}: it hides the virtual column with this name, "
+            "which is needed to sort these data parts",
+            backQuoteIfNeed(part_offset_column_name));
+}
+
+/// Adds the columns in storage that the key is calculated from.
+static void addStorageColumnsRequiredForKey(NameSet & res, const KeyDescription & key, const ColumnsDescription & columns)
+{
+    if (key.column_names.empty())
+        return;
+
+    for (const auto & name : key.expression->getRequiredColumns())
+    {
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        res.insert(column ? column->getNameInStorage() : name);
+    }
+}
+
+/// The columns in storage that the sorting key of the table is calculated from.
+static NameSet getStorageColumnsRequiredForSortingKey(const StorageInMemoryMetadata & metadata)
+{
+    NameSet res;
+    addStorageColumnsRequiredForKey(res, metadata.sorting_key, metadata.columns);
+    return res;
+}
+
+/// Returns a column of `key_columns` that the mutation changes, if there is one. A mutation also calculates again
+/// the materialized columns that depend on the columns it writes, directly or through other columns:
+/// `materialized_dependencies` is the analysis that it does itself (see `MutationsInterpreter`).
+/// With `with_column_ttls`, `MATERIALIZE TTL` counts as a change of the columns that have a TTL. It matters for the columns
+/// of previous sorting keys only: a column of the sorting key of the table does not get a TTL.
+static std::optional<String> findKeyColumnChangedByMutation(
+    const NameSet & key_columns,
+    const MaterializedColumnDependencies & materialized_dependencies,
+    const MutationCommands & mutation_commands,
+    const StorageInMemoryMetadata & metadata,
+    bool with_column_ttls = true)
+{
+    for (const auto & mutation_command : mutation_commands)
+    {
+        NameSet changed_columns;
+
+        /// A name that is not a column of the table denotes the whole Nested group `<name>.*`:
+        /// `CLEAR COLUMN n` clears every column `n.x`, as `checkAlterIsPossible` counts it too.
+        auto add_column_or_nested_group = [&](const String & name)
+        {
+            changed_columns.insert(name);
+            if (!metadata.columns.has(name))
+                for (const auto & nested_column : metadata.columns.getNested(name))
+                    changed_columns.insert(nested_column.name);
+        };
+
+        switch (mutation_command.type)
+        {
+            case MutationCommand::UPDATE:
+                if (const auto alter = mutation_command.ast(); alter && alter->update_assignments)
+                    for (const auto & child : alter->update_assignments->children)
+                        changed_columns.insert(child->as<ASTAssignment &>().column_name);
+                break;
+            /// `CLEAR COLUMN` is `DROP_COLUMN` too, and `READ_COLUMN` writes the column with another type.
+            case MutationCommand::MATERIALIZE_COLUMN:
+            case MutationCommand::DROP_COLUMN:
+            case MutationCommand::READ_COLUMN:
+                add_column_or_nested_group(mutation_command.column_name);
+                break;
+            case MutationCommand::RENAME_COLUMN:
+                add_column_or_nested_group(mutation_command.column_name);
+                add_column_or_nested_group(mutation_command.rename_to);
+                break;
+            /// The TTL of a column replaces its expired values with the default ones.
+            case MutationCommand::MATERIALIZE_TTL:
+                if (with_column_ttls)
+                    for (const auto & [name, _] : metadata.column_ttls_by_name)
+                        changed_columns.insert(name);
+                break;
+            default:
+                break;
+        }
+
+        if (changed_columns.empty())
+            continue;
+
+        for (const auto & name : key_columns)
+            if (changed_columns.contains(name) || !materialized_dependencies.findColumnsToRecalculate(name, changed_columns).empty())
+                return name;
+    }
+
+    return {};
+}
+
+std::optional<String> MergeTreeData::getReasonWhyAlterAffectsPreviousSortingKeys(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata,
+    const std::set<UInt32> * versions_of_parts) const
+{
+    auto is_version_of_parts = [&](size_t version)
+    {
+        return !versions_of_parts || versions_of_parts->contains(static_cast<UInt32>(version));
+    };
+
+    /// An ALTER of a column that a previous sorting key depends on replaces the key with an empty one, see `AlterCommands::apply`.
+    auto is_empty = [](const KeyDescription & key) { return key.column_names.size() <= key.additional_columns.size(); };
+
+    for (size_t version = 0; version < std::min(old_metadata.previous_sorting_keys.size(), new_metadata.previous_sorting_keys.size()); ++version)
+    {
+        if (!is_version_of_parts(version))
+            continue;
+
+        const KeyDescription & old_key = old_metadata.previous_sorting_keys[version].sorting_key;
+        if (!is_empty(old_key) && is_empty(new_metadata.previous_sorting_keys[version].sorting_key))
+            return fmt::format("Cannot ALTER a column that the previous sorting key ({}) of the table depends on", fmt::join(old_key.column_names, ", "));
+    }
+
+    if (!new_metadata.column_ttls_by_name.empty())
+    {
+        NameSet columns_of_previous_keys;
+        for (size_t version = 0; version < old_metadata.previous_sorting_keys.size(); ++version)
+            if (is_version_of_parts(version))
+                addStorageColumnsRequiredForKey(columns_of_previous_keys, old_metadata.previous_sorting_keys[version].sorting_key, old_metadata.columns);
+
+        for (const auto & name : columns_of_previous_keys)
+            if (setsColumnTTL(new_metadata, old_metadata, name))
+                return fmt::format("Cannot set TTL for column {} of a previous sorting key of the table", backQuoteIfNeed(name));
+    }
+
+    return {};
+}
+
+std::optional<String> MergeTreeData::findSortingKeyColumnChangedByMutation(
+    const MutationCommands & commands, const StorageInMemoryMetadata & metadata, ContextPtr local_context)
+{
+    const NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+    MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
+    return findKeyColumnChangedByMutation(key_columns, materialized_dependencies, commands, metadata);
+}
+
+void MergeTreeData::checkUnfinishedMutationsDoNotAffectSortingKey(
+    const StorageInMemoryMetadata & new_metadata,
+    const std::map<std::string, MutationCommands> & unfinished_mutations,
+    ContextPtr local_context) const
+{
+    /// A mutation that is not finished yet was accepted with the keys that the table had: it cannot change
+    /// a column of the sorting key in place, so it would fail on every data part that a merge has already
+    /// written with the new sorting key and would remain applied to a part of the table only.
+    if (unfinished_mutations.empty())
+        return;
+
+    const NameSet new_key_columns = getStorageColumnsRequiredForSortingKey(new_metadata);
+    MaterializedColumnDependencies materialized_dependencies(new_metadata.columns, local_context);
+
+    for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
+    {
+        if (const auto name = findKeyColumnChangedByMutation(new_key_columns, materialized_dependencies, mutation_commands, new_metadata))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot change the sorting key: it would depend on column {} that is affected by mutation with ID '{}' "
+                "which is not finished yet. Wait this mutation, or KILL it with command "
+                "\"KILL MUTATION WHERE mutation_id = '{}'\"",
+                backQuoteIfNeed(*name), mutation_name, mutation_name);
+    }
+}
+
+void MergeTreeData::checkMutationDoesNotAffectSortingKey(
+    const MutationCommands & commands,
+    const StorageInMemoryMetadata & metadata,
+    ContextPtr local_context,
+    bool with_all_previous_sorting_keys) const
+{
+    /// The sorting key can be changed by ALTER after the mutation was checked, also without a new version of the keys
+    /// (when the existing data parts satisfy the new sorting key), so the columns of the sorting key that the table
+    /// has now are checked in any case: it is the check of `MutationsInterpreter` for the columns that the mutation writes.
+    const bool has_previous_sorting_keys = metadata.hasPreviousSortingKeys();
+    NameSet key_columns = getStorageColumnsRequiredForSortingKey(metadata);
+
+    /// The data parts that were written with a previous sorting key keep it, and a mutation cannot change its columns
+    /// in these parts either. It is what the check before the assignment covers as well, see `getKeyColumns`
+    /// in `MutationsInterpreter`. The sorting key could have been changed more than once since then.
+    if (has_previous_sorting_keys)
+    {
+        for (UInt32 version : getSortingKeyVersionsOfParts())
+            if (version < metadata.previous_sorting_keys.size())
+                addStorageColumnsRequiredForKey(key_columns, metadata.previous_sorting_keys[version].sorting_key, metadata.columns);
+    }
+
+    MaterializedColumnDependencies materialized_dependencies(metadata.columns, local_context);
+
+    if (const auto name = findKeyColumnChangedByMutation(
+            key_columns, materialized_dependencies, commands, metadata, /*with_column_ttls=*/ has_previous_sorting_keys))
+        throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+            "Cannot assign a mutation that changes column {}: the sorting key of the table, or a previous sorting key "
+            "that some of its data parts still have, depends on it. "
+            "The sorting key has been changed by ALTER, or a data part with a previous sorting key has appeared, "
+            "after the mutation was checked",
+            backQuoteIfNeed(*name));
+
+    if (!with_all_previous_sorting_keys || !has_previous_sorting_keys)
+        return;
+
+    /// The data parts that this replica does not have yet can have any of the previous sorting keys.
+    NameSet columns_of_previous_keys;
+    for (const auto & previous_key : metadata.previous_sorting_keys)
+        addStorageColumnsRequiredForKey(columns_of_previous_keys, previous_key.sorting_key, metadata.columns);
+
+    if (const auto name = findKeyColumnChangedByMutation(columns_of_previous_keys, materialized_dependencies, commands, metadata))
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot assign a mutation that changes column {}: a previous sorting key of the table depends on it, "
+            "and this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
+            "so it does not know whether some of them have that sorting key. Try again later",
+            backQuoteIfNeed(*name));
+}
+
+std::set<UInt32> MergeTreeData::getSortingKeyVersionsOfParts() const
+{
+    std::set<UInt32> res;
+    for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::PreActive, DataPartState::Active}))
+        res.insert(part->getSortingKeyVersion());
+    return res;
+}
+
+NameSet MergeTreeData::getColumnsRequiredForPreviousSortingKeysOfParts(const StorageMetadataPtr & metadata_snapshot) const
+{
+    NameSet res;
+
+    /// The sorting key of a table is changed rarely, so usually there is nothing to look for.
+    if (!metadata_snapshot->hasPreviousSortingKeys())
+        return res;
+
+    for (UInt32 version : getSortingKeyVersionsOfParts())
+    {
+        if (version == metadata_snapshot->getSortingKeyVersion())
+            continue;
+
+        for (const auto & name : StorageInMemoryMetadata::getForSortingKeyVersion(metadata_snapshot, version)->getColumnsRequiredForSortingKey())
+            res.insert(name);
+    }
+
+    return res;
 }
 
 bool MergeTreeData::sortingKeyChanged(const KeyDescription & old_sorting_key, const KeyDescription & new_sorting_key)

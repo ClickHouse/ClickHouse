@@ -1,0 +1,12 @@
+['metadata format version: 2','previous sorting keys: PREVIOUS ORDER BY a']
+-- a replica with the same previous keys written in another way
+t_modify_key_replica_r1	all_0_0_0	0
+t_modify_key_replica_r2	all_0_0_0	0
+1	20
+2	10
+2	10
+-- the replica is attached again
+3	5
+2	10
+1	20
+-- a replica with other previous keys is refused

@@ -188,6 +188,15 @@ public:
         /// `force_primary_key` check uses). A projection whose own key is not used may not serve
         /// the read.
         bool pk_condition_useful = false;
+        /// Some of the parts were written before the sorting key of the table was changed by ALTER: they are sorted
+        /// by a previous sorting key and their primary index is for a previous primary key.
+        /// It is kept here because `parts_with_ranges` are moved out when the pipeline is built.
+        bool has_parts_with_previous_sorting_key = false;
+        /// The number of leading columns of the sorting key of the table that the rows of every one of the parts are sorted by:
+        /// a part with a previous sorting key is sorted by the leading columns that the two keys have in common
+        /// (by the whole current key if only the primary key was changed, or if the sorting key lost its last columns).
+        /// Without parts with previous sorting keys, it is not limited.
+        size_t sorted_prefix_size_of_sorting_key = std::numeric_limits<size_t>::max();
         std::atomic<bool> exceeded_row_limits = false;
 
         AnalysisResult() = default;
@@ -213,6 +222,8 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , pk_condition_useful(other.pk_condition_useful)
+            , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
+            , sorted_prefix_size_of_sorting_key(other.sorted_prefix_size_of_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -237,6 +248,8 @@ public:
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
             , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , pk_condition_useful(other.pk_condition_useful)
+            , has_parts_with_previous_sorting_key(other.has_parts_with_previous_sorting_key)
+            , sorted_prefix_size_of_sorting_key(other.sorted_prefix_size_of_sorting_key)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -327,6 +340,19 @@ public:
 
         ConditionTemplate<KeyCondition>::Ptr key_condition;
         ConditionTemplate<KeyCondition>::Ptr key_condition_rpn_template; /// skeleton of the key condition without resolved columns
+
+        /// The key condition for the data parts that were written with a previous version of the sorting key
+        /// (see `StorageInMemoryMetadata::previous_sorting_keys`), with the metadata that has the keys of that version.
+        /// The primary index of such a part is built for another primary key, so `key_condition` cannot be applied to it.
+        struct KeyConditionForSortingKeyVersion
+        {
+            StorageMetadataPtr metadata;
+            ConditionTemplate<KeyCondition>::Ptr key_condition;
+        };
+
+        /// By the version of the sorting key, for the versions of the parts to read except the version of the table.
+        /// A version without an entry here means that the primary index of its parts is not used.
+        std::unordered_map<UInt32, KeyConditionForSortingKeyVersion> key_conditions_for_previous_sorting_keys; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- a few entries built once per query
         ConditionTemplate<KeyCondition>::Ptr minmax_idx_condition;
         ConditionTemplate<KeyCondition>::Ptr part_offset_condition;
         ConditionTemplate<KeyCondition>::Ptr total_offset_condition;
@@ -403,6 +429,24 @@ public:
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
+
+    /// True if some of the data parts of the step were written with another version of the sorting key than
+    /// the metadata of the step has, see `StorageInMemoryMetadata::previous_sorting_keys`. The rows of such a part
+    /// may be not sorted by the sorting key of the table, and its primary index is built for another primary key.
+    /// So nothing can compare the parts by their primary index then, and the primary index of every part is analyzed
+    /// with the key of the part. Whether the order of rows can be relied on is another question, see below.
+    bool hasPartsWithPreviousSortingKey() const;
+    /// The same for an optimization of the plan that is done when the filters of the query are in the step already.
+    /// Before the parts to read are chosen, the answer above is about all the parts of the table, and the parts
+    /// with previous sorting keys can be pruned (for example, they are in a partition that the query does not read).
+    /// So if the answer is "yes", the parts are chosen first, as these optimizations do anyway when they go on.
+    bool hasPartsToReadWithPreviousSortingKey() const;
+    /// The number of leading columns of the sorting key (the one that the metadata of the step has) that the rows of every
+    /// data part of the step are sorted by. A part with a previous sorting key is sorted by the leading columns that
+    /// the two keys have in common: by the whole current key if `ALTER` has changed only the primary key, or has removed
+    /// the last columns of the sorting key. A read in the order of more columns than that is not requested:
+    /// the table is read as if it had no such order. Without parts with previous sorting keys, the number is not limited.
+    size_t getSortedPrefixSizeOfSortingKey() const;
     /// Whether `requestReadingInOrder` accepts a reverse direction. With `FINAL`, only the engines whose merge
     /// does not depend on the direct order of rows can read in reverse order.
     bool canReadInReverseOrder() const;
@@ -957,7 +1001,9 @@ private:
         UInt64 limit,
         /// Index of this split when reading in-order with parallel replicas; nullopt means
         /// a single pool reads the whole table (no splitting).
-        std::optional<size_t> split_index = std::nullopt);
+        std::optional<size_t> split_index = std::nullopt,
+        /// If set, the rows of every part with a previous sorting key are sorted in this order of the current one.
+        const InputOrderInfoPtr & order_for_parts_with_previous_sorting_key = nullptr);
 
     /// Whether the `FINAL` merges of this read can be followed by a virtual row (see `spreadMarkRangesAmongStreamsFinal`).
     bool canUseVirtualRowWithFinal() const;
@@ -1041,6 +1087,9 @@ private:
 
     mutable AnalysisResultPtr analyzed_result_ptr;
     mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
+    /// See `hasPartsWithPreviousSortingKey` and `getSortedPrefixSizeOfSortingKey`.
+    mutable std::optional<bool> has_parts_with_previous_sorting_key;
+    mutable std::optional<size_t> sorted_prefix_size_of_sorting_key;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 

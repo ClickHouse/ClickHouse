@@ -14,6 +14,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
@@ -69,6 +71,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sorting_key(other.sorting_key)
     , sampling_key(other.sampling_key)
     , unique_key(other.unique_key)
+    , previous_sorting_keys(other.previous_sorting_keys)
     , column_ttls_by_name(other.column_ttls_by_name)
     , table_ttl(other.table_ttl)
     , settings_changes(other.settings_changes)
@@ -79,6 +82,7 @@ StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata &
     , sql_security_type(other.sql_security_type)
     , comment(other.comment)
     , metadata_version(other.metadata_version)
+    , sorting_key_version(other.sorting_key_version)
     , datalake_table_state(other.datalake_table_state)
 {
 }
@@ -108,6 +112,9 @@ StorageInMemoryMetadata & StorageInMemoryMetadata::operator=(const StorageInMemo
     sorting_key = other.sorting_key;
     sampling_key = other.sampling_key;
     unique_key = other.unique_key;
+    previous_sorting_keys = other.previous_sorting_keys;
+    sorting_key_version = other.sorting_key_version;
+    sorting_key_versions_cache = other.sorting_key_versions_cache;
     column_ttls_by_name = other.column_ttls_by_name;
     table_ttl = other.table_ttl;
     settings_changes = other.settings_changes;
@@ -1159,6 +1166,144 @@ void StorageInMemoryMetadata::dropImplicitIndicesForVirtualColumns()
         else
             ++index_it;
     }
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder &
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::operator=(const SortingKeyVersionsCacheHolder & other)
+{
+    /// The keys of the object could have changed, so whatever was derived from them is not valid anymore.
+    if (&other != this)
+        reset();
+    return *this;
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder &
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::operator=(SortingKeyVersionsCacheHolder && other) noexcept
+{
+    if (&other != this)
+        reset();
+    return *this;
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::~SortingKeyVersionsCacheHolder()
+{
+    reset();
+}
+
+void StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::reset() noexcept
+{
+    std::unique_ptr<SortingKeyVersionsCache> previous(cache.exchange(nullptr));
+}
+
+StorageInMemoryMetadata::SortingKeyVersionsCache & StorageInMemoryMetadata::SortingKeyVersionsCacheHolder::get() const
+{
+    auto * res = cache.load();
+    if (!res)
+    {
+        /// Several threads can get here at once: one of them installs its cache, the others use it.
+        auto created = std::make_unique<SortingKeyVersionsCache>();
+        if (cache.compare_exchange_strong(res, created.get()))
+            res = created.release();
+    }
+    return *res;
+}
+
+ASTPtr StorageInMemoryMetadata::getPreviousSortingKeysAST() const
+{
+    if (previous_sorting_keys.empty())
+        return nullptr;
+
+    auto res = make_intrusive<ASTExpressionList>();
+    for (const auto & previous_key : previous_sorting_keys)
+    {
+        auto key = make_intrusive<ASTExpressionList>();
+        key->children.push_back(
+            previous_key.sorting_key.definition_ast ? previous_key.sorting_key.definition_ast->clone() : makeASTOperator("tuple"));
+        if (previous_key.primary_key.definition_ast)
+            key->children.push_back(previous_key.primary_key.definition_ast->clone());
+        res->children.push_back(std::move(key));
+    }
+    return res;
+}
+
+void StorageInMemoryMetadata::setPreviousSortingKeysFromAST(const ASTPtr & previous_keys_ast, const ContextPtr & context)
+{
+    previous_sorting_keys.clear();
+
+    if (previous_keys_ast)
+    {
+        for (const auto & previous_key_ast : previous_keys_ast->children)
+        {
+            const auto & order_by_ast = previous_key_ast->children.at(0);
+
+            PreviousSortingKey previous_key;
+            previous_key.sorting_key = KeyDescription::getKeyFromAST(order_by_ast, columns, virtuals, context, sorting_key.additional_columns);
+
+            if (previous_key_ast->children.size() > 1)
+            {
+                previous_key.primary_key = KeyDescription::getPrimaryKeyFromAST(
+                    previous_key_ast->children[1], previous_key.sorting_key, columns, virtuals, context);
+            }
+            else
+            {
+                previous_key.primary_key = KeyDescription::getKeyFromAST(order_by_ast, columns, virtuals, context);
+                previous_key.primary_key.definition_ast = nullptr;
+            }
+
+            /// A key without columns of its own (`PREVIOUS ORDER BY tuple()`) tells nothing about the order of the parts:
+            /// it is what a previous key becomes when its columns are altered (see `AlterCommands::apply`). Such parts are not
+            /// known to be sorted even by the columns that the engine adds to the sorting key (the version column
+            /// of `VersionedCollapsingMergeTree`), so the key does not have them. It only remembers that the engine
+            /// has such columns, because an assignment of a key must not lose them.
+            if (previous_key.sorting_key.column_names.size() == previous_key.sorting_key.additional_columns.size())
+            {
+                auto empty_sorting_key = KeyDescription::buildEmptyKey();
+                empty_sorting_key.additional_columns = sorting_key.additional_columns;
+                previous_key.sorting_key = empty_sorting_key;
+            }
+
+            previous_sorting_keys.push_back(std::move(previous_key));
+        }
+    }
+
+    sorting_key_version = static_cast<UInt32>(previous_sorting_keys.size());
+}
+
+StorageMetadataPtr StorageInMemoryMetadata::getForSortingKeyVersion(const StorageMetadataPtr & metadata, UInt32 version)
+{
+    if (version == metadata->sorting_key_version)
+        return metadata;
+
+    auto & cache = metadata->sorting_key_versions_cache.get();
+    std::lock_guard lock(cache.mutex);
+
+    auto it = cache.metadata_by_version.find(version);
+    if (it != cache.metadata_by_version.end())
+        return it->second;
+
+    auto res = std::make_shared<StorageInMemoryMetadata>(*metadata);
+    res->sorting_key_version = version;
+
+    if (version < metadata->previous_sorting_keys.size())
+    {
+        res->sorting_key = metadata->previous_sorting_keys[version].sorting_key;
+        res->primary_key = metadata->previous_sorting_keys[version].primary_key;
+    }
+    else
+    {
+        /// The version is not known to this metadata, e.g. a part was fetched from a replica that has already
+        /// applied an `ALTER` which this replica has not. Nothing is known about the order of rows
+        /// or about the layout of the primary index of such a part.
+        /// The columns that the engine adds to the sorting key are a property of the table, an assignment must not lose them.
+        auto empty_sorting_key = KeyDescription::buildEmptyKey();
+        empty_sorting_key.additional_columns = res->sorting_key.additional_columns;
+        res->sorting_key = empty_sorting_key;
+        res->primary_key = KeyDescription::buildEmptyKey();
+        res->primary_key.definition_ast = nullptr;
+    }
+
+    cache.metadata_by_version.emplace(version, res);
+    return res;
 }
 
 std::shared_ptr<StorageInMemoryMetadata> StorageInMemoryMetadata::clone(std::shared_ptr<const StorageInMemoryMetadata> from)

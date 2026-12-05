@@ -1,0 +1,125 @@
+-- the existing data parts do not satisfy the new sorting key
+CREATE TABLE default.t_modify_key\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = MergeTree\nPARTITION BY intDiv(b, 10000)\nORDER BY (b, a)\nPREVIOUS ORDER BY (a, b)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+-- the version of the sorting key of the parts
+0_1_1_0	10000	0
+1_2_2_0	10000	1
+-- the primary index of every part is used with the key of the part
+200	1991000
+1	45
+1	45
+200	1991000
+1	45
+1	45
+-- the order of rows in the parts with a previous sorting key is not the order of the table
+0
+0	0
+1	1
+2	2
+19999	99
+19998	98
+19997	97
+9998	98
+9999	99
+10000	0
+10001	1
+0	200	1990000
+1	200	1990200
+2	200	1990400
+19999	1
+19998	1
+19997	1
+0
+1
+2
+20000
+0	19999	0	99	20000
+-- a mutation keeps the order and the primary index of a part
+9990	0
+9990	1
+200	1991000
+180	1801260
+20	190160
+1
+-- the table is loaded with its previous keys
+9990	0
+9990	1
+200	1991000
+1
+-- a merge writes the rows with the current sorting key
+9990	1
+9990	1
+1
+200	1991000
+1	45
+1	45
+1
+0	0
+1	1
+2	2
+0	19999	0	99	19980
+-- the direction of a column of the sorting key
+9990	1
+9990	1
+1000	2
+99	99
+99	199
+99	299
+1
+9990	2
+9990	2
+1000	2
+99	99
+99	199
+99	299
+210
+-- the primary key
+CREATE TABLE default.t_modify_key\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = MergeTree\nPARTITION BY intDiv(b, 10000)\nPRIMARY KEY a\nORDER BY tuple(a DESC, b)\nPREVIOUS ORDER BY (a, b)\nPREVIOUS ORDER BY (b, a)\nPREVIOUS ORDER BY tuple(a DESC, b)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+9990	2
+9990	2
+1000	2
+1000	3
+220	2500100
+99	99
+99	199
+99	299
+9990	3
+9990	3
+1000	3
+1000	3
+220	2500100
+-- the primary key must be a prefix of the sorting key
+CREATE TABLE default.t_modify_key\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` String\n)\nENGINE = MergeTree\nPARTITION BY intDiv(b, 10000)\nPRIMARY KEY b\nORDER BY (b, a)\nPREVIOUS ORDER BY (a, b)\nPREVIOUS ORDER BY (b, a)\nPREVIOUS ORDER BY tuple(a DESC, b)\nPREVIOUS PRIMARY KEY a ORDER BY tuple(a DESC, b)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+220	2500100
+4	180
+-- a change of the primary key alone keeps the parts sorted by the sorting key: the table is read in order
+CREATE TABLE default.t_modify_key_pk_only\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplacingMergeTree\nPRIMARY KEY a\nORDER BY (a, b, c)\nPREVIOUS ORDER BY (a, b, c)\nSETTINGS index_granularity = 100, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, merge_parts_with_previous_sorting_key = 0
+10000	0
+10000	1
+1
+0	0	0
+1	1	1
+2	2	2
+19999	9	9999
+19998	8	9998
+19997	7	9997
+20000	199990000	1
+1	5000
+1	5000
+20000	199990000
+19999	9	9999
+19998	8	9998
+-- the same after the last column of the sorting key is removed
+1
+0	0
+1	1
+2	2
+-- and it is not read in order if the parts are not sorted by the new sorting key
+0
+0	0
+10	0
+20	0
+20000	3
+1
+0	0
+10	0
+20	0

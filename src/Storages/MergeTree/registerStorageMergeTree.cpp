@@ -797,6 +797,16 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             metadata.primary_key.definition_ast = nullptr;
         }
 
+        /// The keys that the table had before they were changed by ALTER. The data parts written with them still exist.
+        if (args.storage_def->previous_keys)
+        {
+            metadata.setPreviousSortingKeysFromAST(args.storage_def->previous_keys->ptr(), context);
+            /// For a definition that the user writes now: `CREATE`, and also `ATTACH` with the whole definition or `RESTORE`.
+            /// Not for a table that is being loaded from its stored definition: it has to be possible to drop the column.
+            if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+                MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(metadata);
+        }
+
         auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
         auto partition_key = metadata.partition_key.expression_list_ast->clone();
         FunctionNameNormalizer::visit(partition_key.get());
@@ -1330,6 +1340,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_ttl = true,
         .supports_parallel_insert = true,
         .supports_unique_key = true,
+        .supports_previous_sorting_keys = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,

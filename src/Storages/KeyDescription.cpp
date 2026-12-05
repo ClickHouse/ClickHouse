@@ -277,6 +277,23 @@ void KeyDescription::checkNoAlias(const IAST * definition_ast, std::string_view 
         checkNoAlias(child.get(), clause);
 }
 
+size_t KeyDescription::getCommonPrefixSize(const KeyDescription & lhs, const KeyDescription & rhs)
+{
+    auto is_reversed = [](const KeyDescription & key, size_t i)
+    {
+        return !key.reverse_flags.empty() && key.reverse_flags[i];
+    };
+
+    size_t max_size = std::min(lhs.column_names.size(), rhs.column_names.size());
+    size_t res = 0;
+    while (res < max_size
+        && lhs.column_names[res] == rhs.column_names[res]
+        && is_reversed(lhs, res) == is_reversed(rhs, res))
+        ++res;
+
+    return res;
+}
+
 KeyDescription KeyDescription::parse(
     const String & str,
     const ColumnsDescription & columns,

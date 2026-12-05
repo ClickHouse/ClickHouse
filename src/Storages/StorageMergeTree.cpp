@@ -114,6 +114,8 @@ namespace FailPoints
     extern const char mt_alter_settings_throw_before_metadata_commit[];
     extern const char mt_throw_after_renaming_empty_parts[];
     extern const char mt_alter_settings_pause_before_metadata_commit[];
+    extern const char mt_alter_pause_before_sorting_key_change[];
+    extern const char mt_mutation_pause_before_block_allocation[];
     extern const char mt_alter_readonly_pause_after_metadata_commit[];
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
@@ -123,6 +125,7 @@ namespace FailPoints
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
     extern const char mt_alter_throw_in_durable_rollback[];
+    extern const char mt_lightweight_update_pause_before_block_allocation[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
 }
 
@@ -178,6 +181,8 @@ namespace ErrorCodes
     extern const int NOT_ENOUGH_SPACE;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int CANNOT_ASSIGN_ALTER;
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int CANNOT_ASSIGN_OPTIMIZE;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNKNOWN_POLICY;
@@ -628,7 +633,8 @@ void StorageMergeTree::alter(
     removeImplicitStatistics(new_metadata.columns);
     auto settings_defaults = getDefaultSettings();
     commands.apply(
-        new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+        new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get(),
+        rowsAreCollapsedBySortingKeyVersions());
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
@@ -865,6 +871,42 @@ void StorageMergeTree::alter(
         }
 
         {
+            /// A change of the keys and a lightweight update exclude each other: a patch part finds the rows by the sorting
+            /// key that the table has when the update starts. `checkAlterIsPossible` has refused the change if an update
+            /// was in progress or if a patch part was not applied, but an update does not take the lock of ALTER, so it
+            /// could get its block number since then. From here until the new keys are set, an update does not get
+            /// a block number (see `allocateBlockNumber`), and an update that has got one before is either found in
+            /// `committing_blocks` or has committed its patch part, which is looked for after that.
+            const bool starts_new_sorting_key_version = new_metadata.getSortingKeyVersion() != old_metadata.getSortingKeyVersion();
+            SCOPE_EXIT({
+                if (starts_new_sorting_key_version)
+                {
+                    std::lock_guard lock(committing_blocks_mutex);
+                    sorting_key_change_in_progress = false;
+                }
+            });
+
+            if (starts_new_sorting_key_version)
+            {
+                /// Under a Replicated database the initiator has decided, and this replica cannot refuse, see `isInitialAlterQuery`.
+                const bool is_initial_alter = isInitialAlterQuery(local_context);
+                {
+                    std::lock_guard lock(committing_blocks_mutex);
+                    if (is_initial_alter
+                        && std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; }))
+                        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                            "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because a lightweight update is in progress. "
+                            "Try again later");
+                    sorting_key_change_in_progress = true;
+                }
+
+                if (is_initial_alter)
+                    assertNoPatchesForSortingKeyChange(local_context);
+
+                /// Here a lightweight update does not get a block number, and the keys are not changed yet.
+                FailPointInjection::pauseFailPoint(FailPoints::mt_alter_pause_before_sorting_key_change);
+            }
+
             /// Settings, the rename `mutation_*.txt`, and the durable metadata commit are
             /// done in one try so that any pre-commit throw restores the old settings.
             /// `prepareMutationEntry` writes the file but leaves `is_registered == false`,
@@ -883,7 +925,23 @@ void StorageMergeTree::alter(
                 checkMetadataProperties(new_metadata, old_metadata, local_context);
 
                 if (!maybe_mutation_commands.empty())
+                {
                     prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
+
+                    /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on,
+                    /// or set a TTL for it, while the table has data parts with that key. It has looked at the parts before
+                    /// the mutation of this ALTER has got its version, and a part with that key and a lower block number
+                    /// could appear since then, see `mutate`. So the parts are looked at again.
+                    if (old_metadata.hasPreviousSortingKeys() && isInitialAlterQuery(local_context))
+                    {
+                        const auto versions_of_parts = getSortingKeyVersionsOfParts();
+                        if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(new_metadata, old_metadata, &versions_of_parts))
+                            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "{}, because the table has data parts that are sorted by that key. "
+                                "They are rewritten with the current sorting key by merges, "
+                                "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", *reason);
+                    }
+                }
 
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
@@ -1263,6 +1321,10 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     resolvePartitionIdsOfScopedCommands(commands_with_partitions, query_context);
 
     MergeTreeMutationEntry entry(std::move(commands_with_partitions), disk, relative_data_path, insert_increment.get(), current_tid, getContext()->getWriteSettings());
+
+    /// Here the mutation was checked against the data parts of the table, but it does not have its version yet.
+    FailPointInjection::pauseFailPoint(FailPoints::mt_mutation_pause_before_block_allocation);
+
     auto block_holder = allocateBlockNumber(CommittingBlock::Op::Mutation);
 
     Int64 version = block_holder->block.number;
@@ -1535,6 +1597,7 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
     }
 
     std::optional<PreparedMutationEntry> prepared;
+    String prepared_mutation_file_name;
     {
         /// It's important to serialize order of mutations with alter queries because
         /// they can depend on each other.
@@ -1551,9 +1614,39 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
+
+        /// The mutation was checked against the keys of the table before this method was called, and it could wait
+        /// since then (see `delayMutationOrThrowIfNeeded` above), so ALTER could have changed the sorting key.
+        /// Under the lock, these are the keys that the table has when the mutation gets its version.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
+
         prepared.emplace(prepareMutationEntry(commands, query_context));
+
+        /// A data part with a previous sorting key can still appear in the table: an INSERT writes a part with the keys
+        /// that the table had when the INSERT started, and ATTACH brings a detached part back. Neither of them waits for
+        /// the lock above. The check above was made before the mutation has got its version, so such a part could
+        /// appear after it with a lower block number, and the mutation would have to change a column of its sorting key,
+        /// which it cannot do: it would never finish. A new part gets its block number and becomes visible under
+        /// one lock of the data parts, so now every part that the mutation covers is in the table, and the parts
+        /// are looked at again. If the mutation is refused, the entry that is not registered removes its file.
+        if (metadata_snapshot->hasPreviousSortingKeys())
+            checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
+
+        /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
+        prepared_mutation_file_name = prepared->entry.file_name;
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        prepared_mutations_commands.emplace(prepared_mutation_file_name, commands);
     }
-    Int64 version = startMutation(std::move(*prepared), query_context);
+
+    Int64 version = 0;
+    {
+        SCOPE_EXIT({
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            prepared_mutations_commands.erase(prepared_mutation_file_name);
+        });
+        version = startMutation(std::move(*prepared), query_context);
+    }
 
     if (query_context->getSettingsRef()[Setting::mutations_sync] > 0 || query_context->getCurrentTransaction())
     {
@@ -1602,6 +1695,9 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
     auto context_copy = Context::createCopy(query_context);
+
+    /// Here the query has been checked against the table, but the update has no block number yet.
+    FailPointInjection::pauseFailPoint(FailPoints::mt_lightweight_update_pause_before_block_allocation);
 
     /// Unlike `StorageReplicatedMergeTree::updateLightweight`, the partitions of the scoped commands are
     /// not resolved here: a single global block number is allocated (not one per affected partition),
@@ -1845,7 +1941,23 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
         if (parts_to_do > 0)
             result.emplace(entry.file_name, *entry.commands);
     }
+
+    /// And the mutations that have got their versions but are not registered yet, see `mutate`.
+    for (const auto & [file_name, commands] : prepared_mutations_commands)
+        result.emplace(file_name, commands);
+
     return result;
+}
+
+bool StorageMergeTree::hasUnfinishedMutations(std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/) const
+{
+    if (current_mutations_by_version.empty())
+        return false;
+
+    /// If the last mutation is done for every part, the earlier ones are done as well.
+    const Int64 last_mutation_version = static_cast<Int64>(current_mutations_by_version.rbegin()->first);
+    return std::ranges::any_of(
+        getDataPartsVectorForInternalUsage(), [&](const auto & part) { return part->info.getDataVersion() < last_mutation_version; });
 }
 
 std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() const
@@ -2204,6 +2316,15 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
             if (*mutation_version > future_part->part_info.getDataVersion())
                 future_part->raiseMutationVersion(*mutation_version);
+
+            if (const auto mutation = getPendingMutationOfSortingKeyColumn(
+                    future_part->part_info.getDataVersion(), future_part->part_info.getPartitionId(), *metadata_snapshot, lock))
+                return std::unexpected(SelectMergeFailure{
+                    .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                    .explanation = PreformattedMessage::create(
+                        "Merging {} would write a part with the sorting key of the table, and the pending mutation {} changes "
+                        "a column of this key, so the source parts have to be mutated first", future_part->name, *mutation),
+                });
         }
 
         if ((*getSettings())[MergeTreeSetting::assign_part_uuids])
@@ -2268,7 +2389,8 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                 /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                 /*aggressive=*/aggressive,
                 /*range_filter_=*/nullptr,
-                /*storage_id_=*/getStorageID()
+                /*storage_id_=*/getStorageID(),
+                /*merge_parts_with_previous_sorting_key_allowed_=*/!metadata_snapshot->hasPreviousSortingKeys() || !hasUnfinishedMutations(lock)
             ),
             /*partitions_hint=*/std::nullopt);
 
@@ -3226,6 +3348,45 @@ std::optional<Int64> StorageMergeTree::getMutationVersionForMergedPart(
     }
 
     return version;
+}
+
+std::optional<String> StorageMergeTree::getPendingMutationOfSortingKeyColumn(
+    Int64 sources_data_version,
+    const String & partition_id,
+    const StorageInMemoryMetadata & metadata,
+    std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const
+{
+    /// A mutation is checked against the keys of the table when it is assigned, and ALTER does not change the sorting key
+    /// while a mutation of a column of the new key is not finished. But the other replicas of a `Replicated` database
+    /// run the ALTER again and cannot refuse it (see `isInitialAlterQuery`), while the data and the mutations of a table
+    /// that is not replicated are its own on every replica. Only a change that starts a new version of the sorting key
+    /// can make a column that an existing mutation changes a column of the key.
+    if (metadata.getSortingKeyVersion() == 0)
+        return {};
+
+    /// Such a mutation is still applied to the parts that have a previous sorting key, with the keys of the part
+    /// (see `MutateTask`), which the mutation does not change. A merge would write the rows with the sorting key
+    /// of the table, and the mutation would fail on the merged part forever.
+    for (auto it = current_mutations_by_version.upper_bound(sources_data_version); it != current_mutations_by_version.end(); ++it)
+    {
+        const auto & commands = *it->second.commands;
+        if (!findSortingKeyColumnChangedByMutation(commands, metadata, getContext()))
+            continue;
+
+        /// A command that is scoped to other partitions is not applied to these parts.
+        MutationCommands commands_for_partition;
+        for (const auto & command : commands)
+        {
+            const auto alter = command.ast();
+            if (getPartitionScope(*this, alter.get(), command.partition_ids, partition_id, getContext()) != PartitionScope::OtherPartitions)
+                commands_for_partition.push_back(command);
+        }
+
+        if (findSortingKeyColumnChangedByMutation(commands_for_partition, metadata, getContext()))
+            return it->second.file_name;
+    }
+
+    return {};
 }
 
 UInt64 StorageMergeTree::getNextMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const
@@ -5276,6 +5437,11 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumbe
 {
     std::lock_guard lock(committing_blocks_mutex);
 
+    /// The patch part of the update would be written for the keys that the table has now, see `alter`.
+    if (op == CommittingBlock::Op::Update && sorting_key_change_in_progress)
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+            "Cannot execute a lightweight update: the sorting key of the table is being changed. Try again later");
+
     CommittingBlock block(op, increment.get());
     auto block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);
     committing_blocks.insert(block_holder->block);
@@ -5311,5 +5477,14 @@ CommittingBlocksSet StorageMergeTree::getCommittingBlocks() const
 {
     std::lock_guard lock(committing_blocks_mutex);
     return committing_blocks;
+}
+
+std::optional<String> StorageMergeTree::getLightweightUpdateInProgress() const
+{
+    /// Every block number of this engine has the kind of its operation, see `allocateBlockNumber`.
+    std::lock_guard lock(committing_blocks_mutex);
+    if (std::ranges::any_of(committing_blocks, [](const CommittingBlock & block) { return block.op == CommittingBlock::Op::Update; }))
+        return "a lightweight update";
+    return {};
 }
 }

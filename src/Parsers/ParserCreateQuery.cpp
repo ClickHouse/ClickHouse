@@ -674,6 +674,7 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_ttl(Keyword::TTL);
     ParserKeyword s_settings(Keyword::SETTINGS);
     ParserKeyword s_unique_key(Keyword::UNIQUE_KEY);
+    ParserKeyword s_previous(Keyword::PREVIOUS);
 
     ParserIdentifierWithOptionalParameters ident_with_optional_params_p;
     ParserExpression expression_p;
@@ -686,6 +687,7 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ASTPtr partition_by;
     ASTPtr primary_key;
     ASTPtr order_by;
+    ASTPtr previous_keys;
     ASTPtr sample_by;
     ASTPtr ttl_table;
     ASTPtr unique_key;
@@ -733,6 +735,33 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
                 continue;
             }
             return false;
+        }
+
+        /// PREVIOUS [PRIMARY KEY expr] ORDER BY expr - a key that the table had before it was changed by ALTER.
+        /// The clause can be repeated: the keys are listed from the oldest to the newest.
+        /// Only for a table: a database engine has nothing to do with it, and it would keep the clause in its metadata.
+        if (engine_kind == TABLE_ENGINE && s_previous.ignore(pos, expected))
+        {
+            ASTPtr previous_primary_key;
+            ASTPtr previous_order_by;
+
+            if (s_primary_key.ignore(pos, expected) && !expression_p.parse(pos, previous_primary_key, expected))
+                return false;
+
+            if (!s_order_by.ignore(pos, expected) || !order_by_p.parse(pos, previous_order_by, expected))
+                return false;
+
+            auto previous_key = make_intrusive<ASTExpressionList>();
+            previous_key->children.push_back(std::move(previous_order_by));
+            if (previous_primary_key)
+                previous_key->children.push_back(std::move(previous_primary_key));
+
+            if (!previous_keys)
+                previous_keys = make_intrusive<ASTExpressionList>();
+            previous_keys->children.push_back(std::move(previous_key));
+
+            storage_like = true;
+            continue;
         }
 
         if (!unique_key && s_unique_key.ignore(pos, expected))
@@ -807,6 +836,7 @@ bool ParserStorage::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     storage->set(storage->partition_by, partition_by);
     storage->set(storage->primary_key, primary_key);
     storage->set(storage->order_by, order_by);
+    storage->set(storage->previous_keys, previous_keys);
     storage->set(storage->unique_key, unique_key);
     storage->set(storage->sample_by, sample_by);
     storage->set(storage->ttl_table, ttl_table);

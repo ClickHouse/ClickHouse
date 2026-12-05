@@ -73,6 +73,12 @@ public:
 
     [[nodiscard]] virtual IndexPtr getIndexPtr() const = 0;
 
+    /// Version of the sorting key and of the primary key that the part was written with, see
+    /// `IMergeTreeDataPart::getSortingKeyVersion`. The primary index of the part is built for the primary key of this version.
+    /// It is zero for the parts of a table whose engine does not support these versions (see `MergeTreeData::supportsSortingKeyVersions`),
+    /// so only the implementations that such an engine can meet may rely on the default.
+    [[nodiscard]] virtual UInt32 getSortingKeyVersion() const { return 0; }
+
     /// Minmax index over the partition columns, or nullptr when the part does not carry it.
     [[nodiscard]] virtual MergeTreePartMinMaxIndexPtr getMinMaxIndex() const = 0;
 

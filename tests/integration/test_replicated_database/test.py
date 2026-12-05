@@ -2727,3 +2727,87 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     for node in [main_node, dummy_node]:
         node.query("DROP DATABASE attach_mv_db SYNC")
     main_node.query("DROP DATABASE attach_mv_src SYNC")
+
+
+def test_modify_order_by_with_unfinished_mutation_on_another_replica(started_cluster):
+    # A `MergeTree` table has its own data and its own mutations on every replica of the database.
+    # `MODIFY ORDER BY` is checked against the unfinished mutations of the replica where it is run.
+    # Another replica runs it again and cannot refuse it, so its own unfinished mutation can change
+    # a column of the new sorting key. The mutation is applied to the parts that have the previous
+    # sorting key before a merge writes them with the new one, and it finishes.
+    db = "modify_order_by_db"
+    settings = {"distributed_ddl_output_mode": "none"}
+    for i, node in enumerate([main_node, dummy_node]):
+        node.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+        node.query(
+            f"CREATE DATABASE {db} ENGINE = Replicated('/test/{db}', 'shard1', 'replica{i + 1}')"
+        )
+
+    # With this selector, the ten parts below are merged as soon as merges are allowed,
+    # and a merge is selected before a mutation.
+    main_node.query(
+        f"CREATE TABLE {db}.t (a UInt64, x UInt64) ENGINE = MergeTree ORDER BY a "
+        "SETTINGS merge_parts_with_previous_sorting_key = 0, merge_selector_algorithm = 'Trivial'",
+        settings=settings,
+    )
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}", timeout=60)
+
+    unfinished_mutations = (
+        f"SELECT count() FROM system.mutations WHERE database = '{db}' AND table = 't' AND NOT is_done"
+    )
+
+    # The second replica has data and cannot do its mutation yet, and the first one has nothing to mutate.
+    dummy_node.query(f"SYSTEM STOP MERGES {db}.t")
+    for i in range(10):
+        dummy_node.query(f"INSERT INTO {db}.t VALUES ({i}, {100 - i})")
+    dummy_node.query(
+        f"ALTER TABLE {db}.t UPDATE x = x + 100 WHERE 1",
+        settings={**settings, "mutations_sync": 0},
+    )
+    main_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}", timeout=60)
+    assert_eq_with_retry(main_node, unfinished_mutations, "0")
+    assert dummy_node.query(unfinished_mutations) == "1\n"
+
+    main_node.query(
+        f"ALTER TABLE {db}.t MODIFY ORDER BY x",
+        settings={**settings, "allow_experimental_modify_sorting_key": 1},
+    )
+    dummy_node.query(f"SYSTEM SYNC DATABASE REPLICA {db}", timeout=60)
+    assert (
+        dummy_node.query(
+            f"SELECT sorting_key FROM system.tables WHERE database = '{db}' AND name = 't'"
+        )
+        == "x\n"
+    )
+    assert dummy_node.query(unfinished_mutations) == "1\n"
+
+    # A merge that is asked for before the mutation is done does not write the rows with the new key.
+    dummy_node.query(f"SYSTEM START MERGES {db}.t")
+    dummy_node.query(f"OPTIMIZE TABLE {db}.t FINAL")
+    assert_eq_with_retry(dummy_node, unfinished_mutations, "0", retry_count=120)
+    assert (
+        dummy_node.query(
+            f"SELECT groupUniqArray(latest_fail_reason) FROM system.mutations WHERE database = '{db}' AND table = 't'"
+        )
+        == "['']\n"
+    )
+
+    # Now the parts are merged, with the new sorting key.
+    dummy_node.query(
+        f"OPTIMIZE TABLE {db}.t FINAL", settings={"optimize_throw_if_noop": 1}
+    )
+    assert (
+        dummy_node.query(
+            f"SELECT count(), max(sorting_key_version) FROM system.parts WHERE database = '{db}' AND table = 't' AND active"
+        )
+        == "1\t1\n"
+    )
+    assert (
+        dummy_node.query(
+            f"SELECT groupArray(x) FROM (SELECT x FROM {db}.t ORDER BY _part, _part_offset)"
+        )
+        == "[191,192,193,194,195,196,197,198,199,200]\n"
+    )
+
+    for node in [main_node, dummy_node]:
+        node.query(f"DROP DATABASE {db} SYNC")

@@ -41,6 +41,7 @@ struct AlterCommand
         MODIFY_COLUMN,
         COMMENT_COLUMN,
         MODIFY_ORDER_BY,
+        MODIFY_PRIMARY_KEY,
         MODIFY_SAMPLE_BY,
         ADD_INDEX,
         DROP_INDEX,
@@ -118,6 +119,9 @@ struct AlterCommand
 
     /// For MODIFY_ORDER_BY
     ASTPtr order_by = nullptr;
+
+    /// For MODIFY_PRIMARY_KEY
+    ASTPtr primary_key = nullptr;
 
     /// For MODIFY_SAMPLE_BY
     ASTPtr sample_by = nullptr;
@@ -264,11 +268,15 @@ public:
     /// share_nested_offsets is threaded to AlterCommand::apply so IF NOT EXISTS existence checks
     /// stay consistent with prepare()/validate() for nested columns (see AlterCommand::apply).
     /// `settings_defaults` is threaded to AlterCommand::apply (see there).
+    /// `rows_are_collapsed_by_sorting_key` tells that the engine merges the rows with equal values of the sorting key
+    /// into one and keeps the versions of the sorting key: then the existing data parts do not satisfy a sorting key
+    /// that has lost some of its columns (if the keys can be changed arbitrarily), see the definition.
     void apply(
         StorageInMemoryMetadata & metadata,
         ContextPtr context,
         bool share_nested_offsets = true,
-        const MergeTreeSettings * settings_defaults = nullptr) const;
+        const MergeTreeSettings * settings_defaults = nullptr,
+        bool rows_are_collapsed_by_sorting_key = false) const;
 
     /// Indices the commands actually add: `ADD INDEX IF NOT EXISTS` of an existing name adds nothing.
     [[nodiscard]] NameSet getAddedIndexNames(const IndicesDescription & existing) const;

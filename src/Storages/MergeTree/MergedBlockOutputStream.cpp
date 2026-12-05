@@ -526,6 +526,17 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         writeIntText(rows_count, buffer);
     });
 
+    /// The part is sorted by the sorting key of the metadata it was written with, and its primary index
+    /// is built for the primary key of that metadata. If these keys are not the first ones the table had, record it.
+    new_part->setSortingKeyVersion(new_part->isProjectionPart() || new_part->info.isPatch() ? 0 : metadata_snapshot->getSortingKeyVersion());
+    if (new_part->getSortingKeyVersion() != 0)
+    {
+        write_hashed_file(IMergeTreeDataPart::SORTING_KEY_VERSION_FILE_NAME, [&](auto & buffer)
+        {
+            writeIntText(new_part->getSortingKeyVersion(), buffer);
+        });
+    }
+
     if (new_part->ttl_infos.needWriteTTLFile())
     {
         write_hashed_file("ttl.txt", [&](auto & buffer)

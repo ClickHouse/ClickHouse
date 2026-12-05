@@ -84,9 +84,12 @@ namespace DB
     ONCE(smt_lightweight_snapshot_fail) \
     ONCE(smt_lightweight_snapshot_table_path_session_expired) \
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
+    PAUSEABLE_ONCE(mt_lightweight_update_pause_before_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
+    PAUSEABLE_ONCE(rmt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(rmt_alter_pause_before_sorting_key_change) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
     ONCE(merge_tree_refresh_parts_commit_throw_once) \
@@ -413,6 +416,8 @@ namespace DB
     ONCE(mt_alter_settings_throw_before_metadata_commit) \
     ONCE(mt_throw_after_renaming_empty_parts) \
     PAUSEABLE_ONCE(mt_alter_settings_pause_before_metadata_commit) \
+    PAUSEABLE_ONCE(mt_alter_pause_before_sorting_key_change) \
+    PAUSEABLE_ONCE(mt_mutation_pause_before_block_allocation) \
     PAUSEABLE_ONCE(mt_alter_readonly_pause_after_metadata_commit) \
     PAUSEABLE_ONCE(mt_move_partition_pause_before_commit) \
     PAUSEABLE_ONCE(mt_drop_partition_pause_after_merges_stopped) \
@@ -520,6 +525,7 @@ namespace DB
     PAUSEABLE_ONCE(datalake_shutdown_pause_between_drains) \
     REGULAR(tcp_handler_fail_connection_setup) \
     REGULAR(distributed_plan_status_check_reenqueue_fault) \
+    REGULAR(distributed_plan_read_in_order_with_another_sorting_key) \
     PAUSEABLE(keeper_changelog_read_plan_resolved) \
     PAUSEABLE(keeper_changelog_removed_from_disk_set) \
     PAUSEABLE(keeper_changelog_readahead_fill_wedge) \

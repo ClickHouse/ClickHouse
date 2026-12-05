@@ -12338,6 +12338,14 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, allow_experimental_modify_sorting_key, false, R"(
+Allows `ALTER TABLE ... MODIFY ORDER BY` to change the sorting key of a `MergeTree` table to an arbitrary expression, and enables `ALTER TABLE ... MODIFY PRIMARY KEY`.
+
+Without this setting, `MODIFY ORDER BY` can only append expressions over columns added by the same `ALTER` to the sorting key, and the primary key cannot be changed.
+
+The `ALTER` itself only changes the metadata of the table. The data parts written before it keep their order and their primary index, and the table remembers the previous keys to read them: every part is filtered by the primary key that it has. Merges write the parts with the new sorting key, sorting the data of older parts when it is needed, so `OPTIMIZE TABLE ... FINAL` rewrites all the data. Optimizations that rely on the order of rows in the table are not used while the table has parts that are not sorted by the new sorting key.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to allow changing the sorting key and the primary key of a MergeTree table to arbitrary expressions."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \

@@ -623,6 +623,25 @@ Thus, merges can consume a large amount of RAM for tables with very wide rows
 (100kb * 10 * 8192) = ~ 8GB of RAM). By decreasing `merge_max_block_size`,
 you can reduce the amount of RAM required for a merge but slow down a merge.
 )", 0) \
+    DECLARE(Bool, merge_parts_with_previous_sorting_key, true, R"(
+After `ALTER TABLE ... MODIFY ORDER BY` has changed the sorting key of the table (see the setting
+`allow_experimental_modify_sorting_key`), the data parts written before it keep the previous sorting key
+until a merge writes their rows sorted by the new one. If this setting is enabled, then background merges,
+when they have nothing else to merge and the table has no mutations to do, also merge such a data part alone,
+the smallest ones first, so all the data gets the new sorting key over time. The limits on the size of a merge
+apply as usual, and the parts of a volume with `prefer_not_to_merge` are not rewritten.
+If it is disabled, such data parts are rewritten only when they are merged with other parts or by `OPTIMIZE TABLE ... FINAL`.
+)", 0, \
+        {"26.12", true, true, "New setting"}) \
+    DECLARE(UInt64, merge_max_bytes_before_external_sort, 256 * 1024 * 1024, R"(
+The amount of memory (in bytes) that a merge can use to sort the rows of the data parts that are not sorted
+by the sorting key of the table, before it starts to sort them using temporary files on disk.
+Such data parts exist after `ALTER TABLE ... MODIFY ORDER BY` has changed the sorting key
+(see the setting `allow_experimental_modify_sorting_key`): they keep their order until a merge writes
+their rows sorted by the new sorting key. The limit is shared by all such source parts of one merge.
+0 means that the rows are always sorted in memory.
+)", 0, \
+        {"26.12", 256 * 1024 * 1024, 256 * 1024 * 1024, "New setting"}) \
     DECLARE(UInt64, merge_max_block_size_bytes, 10 * 1024 * 1024, R"(
 How many bytes in blocks should be formed for merge operations. By default
 has the same value as `index_granularity_bytes`.

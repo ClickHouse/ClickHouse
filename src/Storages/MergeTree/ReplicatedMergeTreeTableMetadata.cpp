@@ -5,6 +5,7 @@
 #include <Storages/IndicesDescription.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ExpressionListParsers.h>
@@ -32,6 +33,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int METADATA_MISMATCH;
+    extern const int UNKNOWN_FORMAT_VERSION;
 }
 
 static String formattedAST(const ASTPtr & ast)
@@ -75,27 +77,7 @@ ReplicatedMergeTreeTableMetadata::ReplicatedMergeTreeTableMetadata(const MergeTr
         graphite_params_hash = std::move(wb.str());
     }
 
-    /// This code may looks strange, but previously we had only one entity: PRIMARY KEY (or ORDER BY, it doesn't matter)
-    /// Now we have two different entities ORDER BY and it's optional prefix -- PRIMARY KEY.
-    /// In most cases user doesn't specify PRIMARY KEY and semantically it's equal to ORDER BY.
-    /// So rules in zookeeper metadata is following:
-    /// - When we have only ORDER BY, than store it in "primary key:" row of /metadata
-    /// - When we have both, than store PRIMARY KEY in "primary key:" row and ORDER BY in "sorting key:" row of /metadata
-    if (metadata_snapshot->isPrimaryKeyDefined())
-    {
-        primary_key = formattedASTNormalized(metadata_snapshot->getPrimaryKey().expression_list_ast);
-        /// We don't use preparsed AST `sorting_key.expression_list_ast` because
-        /// it contain version column for VersionedCollapsingMergeTree, which
-        /// is not stored in ZooKeeper for compatibility reasons. So the best
-        /// compatible way is just to convert definition_ast to list and
-        /// serialize it. In all other places key.expression_list_ast should be
-        /// used.
-        sorting_key = formattedASTNormalized(extractKeyExpressionList(metadata_snapshot->getSortingKey().definition_ast));
-    }
-    else
-    {
-        primary_key = formattedASTNormalized(metadata_snapshot->getPrimaryKey().getOriginalExpressionList());
-    }
+    setKeys(*metadata_snapshot);
 
     data_format_version = data.format_version;
 
@@ -117,6 +99,105 @@ ReplicatedMergeTreeTableMetadata::ReplicatedMergeTreeTableMetadata(const MergeTr
     constraints = metadata_snapshot->getConstraints().toString();
 }
 
+/// The previous sorting keys are written the same way as in a CREATE query, in one line.
+static String formatPreviousSortingKeys(const StorageInMemoryMetadata & metadata)
+{
+    auto previous_keys = metadata.getPreviousSortingKeysAST();
+    if (!previous_keys)
+        return "";
+
+    auto storage = make_intrusive<ASTStorage>();
+    storage->set(storage->previous_keys, previous_keys);
+
+    String res = formattedASTNormalized(storage);
+    res.erase(0, res.find_first_not_of(" \n"));
+    return res;
+}
+
+static ASTPtr parsePreviousSortingKeys(const String & previous_sorting_keys)
+{
+    if (previous_sorting_keys.empty())
+        return nullptr;
+
+    ParserStorage parser(ParserStorage::TABLE_ENGINE);
+    auto storage = parseQuery(parser, previous_sorting_keys, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    auto * previous_keys = storage->as<ASTStorage &>().previous_keys;
+    return previous_keys ? previous_keys->ptr() : nullptr;
+}
+
+/// Whether two lists of previous sorting keys, as they are written in the metadata, are the same keys: the same expressions
+/// with the same directions. The text can differ: a previous primary key that is not written explicitly is the same
+/// as one that repeats the previous sorting key.
+static bool arePreviousSortingKeysTheSame(
+    const String & lhs,
+    const String & rhs,
+    const ColumnsDescription & columns,
+    const VirtualColumnsDescription & virtuals,
+    const ContextPtr & context)
+{
+    if (lhs == rhs)
+        return true;
+
+    auto parse = [&](const String & previous_sorting_keys)
+    {
+        StorageInMemoryMetadata metadata;
+        metadata.columns = columns;
+        metadata.virtuals = virtuals;
+        metadata.setPreviousSortingKeysFromAST(parsePreviousSortingKeys(previous_sorting_keys), context);
+        return metadata;
+    };
+
+    const auto lhs_metadata = parse(lhs);
+    const auto rhs_metadata = parse(rhs);
+
+    auto is_same_key = [](const KeyDescription & lhs_key, const KeyDescription & rhs_key)
+    {
+        return KeyDescription::isSortedBy(lhs_key, rhs_key) && KeyDescription::isSortedBy(rhs_key, lhs_key);
+    };
+
+    return std::ranges::equal(
+        lhs_metadata.previous_sorting_keys, rhs_metadata.previous_sorting_keys,
+        [&](const auto & lhs_key, const auto & rhs_key)
+        {
+            return is_same_key(lhs_key.sorting_key, rhs_key.sorting_key) && is_same_key(lhs_key.primary_key, rhs_key.primary_key);
+        });
+}
+
+void ReplicatedMergeTreeTableMetadata::setKeys(const StorageInMemoryMetadata & metadata)
+{
+    /// This code may looks strange, but previously we had only one entity: PRIMARY KEY (or ORDER BY, it doesn't matter)
+    /// Now we have two different entities ORDER BY and it's optional prefix -- PRIMARY KEY.
+    /// In most cases user doesn't specify PRIMARY KEY and semantically it's equal to ORDER BY.
+    /// So rules in zookeeper metadata is following:
+    /// - When we have only ORDER BY, than store it in "primary key:" row of /metadata
+    /// - When we have both, than store PRIMARY KEY in "primary key:" row and ORDER BY in "sorting key:" row of /metadata
+    if (metadata.isPrimaryKeyDefined())
+    {
+        primary_key = formattedASTNormalized(metadata.getPrimaryKey().expression_list_ast);
+        /// We don't use preparsed AST `sorting_key.expression_list_ast` because
+        /// it contain version column for VersionedCollapsingMergeTree, which
+        /// is not stored in ZooKeeper for compatibility reasons. So the best
+        /// compatible way is just to convert definition_ast to list and
+        /// serialize it. In all other places key.expression_list_ast should be
+        /// used.
+        sorting_key = formattedASTNormalized(extractKeyExpressionList(metadata.getSortingKey().definition_ast));
+    }
+    else
+    {
+        primary_key = formattedASTNormalized(metadata.getPrimaryKey().getOriginalExpressionList());
+        sorting_key.clear();
+    }
+
+    previous_sorting_keys = formatPreviousSortingKeys(metadata);
+}
+
+UInt32 ReplicatedMergeTreeTableMetadata::getSortingKeyVersion() const
+{
+    if (previous_sorting_keys.empty())
+        return 0;
+    return static_cast<UInt32>(parsePreviousSortingKeys(previous_sorting_keys)->children.size());
+}
+
 void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
 {
     /// Important notes: new added field must always be append to the end of serialized metadata
@@ -135,7 +216,10 @@ void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
     /// `checkString("v1: ", in)` will be called first and it moves the cursor to `2` instead of `v`, so the
     /// subsequent call `checkString("v2: ", in)` will also fails.
 
-    out << "metadata format version: 1\n"
+    /// The version 2 is for a table that has previous sorting keys (the last field): a server that does not know
+    /// about them refuses to read such metadata. It must not use it, because it would treat the data parts
+    /// that were written with a previous sorting key as sorted by the current one.
+    out << "metadata format version: " << (previous_sorting_keys.empty() ? 1 : 2) << "\n"
         << "date column: " << date_column << "\n"
         << "sampling expression: " << sampling_expression << "\n"
         << "index granularity: " << index_granularity << "\n"
@@ -179,6 +263,9 @@ void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
         if (!graphite_params_hash.empty())
             out << "graphite hash: " << graphite_params_hash << "\n";
     }
+
+    if (!previous_sorting_keys.empty())
+        out << "previous sorting keys: " << previous_sorting_keys << "\n";
 }
 
 String ReplicatedMergeTreeTableMetadata::toString() const
@@ -190,7 +277,12 @@ String ReplicatedMergeTreeTableMetadata::toString() const
 
 void ReplicatedMergeTreeTableMetadata::read(ReadBuffer & in)
 {
-    in >> "metadata format version: 1\n";
+    UInt32 metadata_format_version = 0;
+    in >> "metadata format version: " >> metadata_format_version >> "\n";
+    if (metadata_format_version != 1 && metadata_format_version != 2)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION,
+            "Unknown format version {} of the metadata of a replicated table: it is written by a newer version of ClickHouse",
+            metadata_format_version);
     in >> "date column: " >> date_column >> "\n";
     in >> "sampling expression: " >> sampling_expression >> "\n";
     in >> "index granularity: " >> index_granularity >> "\n";
@@ -248,6 +340,9 @@ void ReplicatedMergeTreeTableMetadata::read(ReadBuffer & in)
         if (checkString("graphite hash: ", in))
             in >> graphite_params_hash >> "\n";
     }
+
+    if (checkString("previous sorting keys: ", in))
+        in >> previous_sorting_keys >> "\n";
 }
 
 ReplicatedMergeTreeTableMetadata ReplicatedMergeTreeTableMetadata::parseRaw(const String & s)
@@ -384,11 +479,6 @@ void ReplicatedMergeTreeTableMetadata::checkImmutableFieldsEquals(
             handleTableMetadataMismatch(table_name_for_error_message, "graphite params", from_zk.graphite_params_hash, "", graphite_params_hash);
     }
 
-    String parsed_zk_primary_key = formattedAST(KeyDescription::parse(from_zk.primary_key, columns, virtuals, context, true).getOriginalExpressionList());
-    String parsed_local_primary_key = formattedAST(KeyDescription::parse(primary_key, columns, virtuals, context, true).getOriginalExpressionList());
-    if (parsed_local_primary_key != parsed_zk_primary_key)
-        handleTableMetadataMismatch(table_name_for_error_message, "primary key", from_zk.primary_key, parsed_zk_primary_key, primary_key);
-
     if (data_format_version != from_zk.data_format_version)
         handleTableMetadataMismatch(table_name_for_error_message, "data format version", DB::toString(from_zk.data_format_version.toUnderType()), "", DB::toString(data_format_version.toUnderType()));
 
@@ -410,6 +500,22 @@ bool ReplicatedMergeTreeTableMetadata::checkEquals(
 {
     bool is_equal = true;
     checkImmutableFieldsEquals(from_zk, columns, virtuals, table_name_for_error_message, context, check_index_granularity);
+
+    /// The primary key can be changed by `ALTER ... MODIFY PRIMARY KEY` and, if it is not defined explicitly, by `MODIFY ORDER BY`.
+    String parsed_zk_primary_key = formattedAST(KeyDescription::parse(from_zk.primary_key, columns, virtuals, context, true).getOriginalExpressionList());
+    String parsed_local_primary_key = formattedAST(KeyDescription::parse(primary_key, columns, virtuals, context, true).getOriginalExpressionList());
+    if (parsed_local_primary_key != parsed_zk_primary_key)
+    {
+        handleTableMetadataMismatch(table_name_for_error_message, "primary key", from_zk.primary_key, parsed_zk_primary_key, primary_key, strict_check, logger);
+        is_equal = false;
+    }
+
+    /// The keys are compared, not their text: a replica can be created with the same previous keys written in another way.
+    if (!arePreviousSortingKeysTheSame(previous_sorting_keys, from_zk.previous_sorting_keys, columns, virtuals, context))
+    {
+        handleTableMetadataMismatch(table_name_for_error_message, "previous sorting keys", from_zk.previous_sorting_keys, "", previous_sorting_keys, strict_check, logger);
+        is_equal = false;
+    }
 
     String parsed_zk_sampling_expression = formattedAST(KeyDescription::parse(from_zk.sampling_expression, columns, virtuals, context, false).definition_ast);
     if (sampling_expression != parsed_zk_sampling_expression)
@@ -481,10 +587,30 @@ ReplicatedMergeTreeTableMetadata::checkAndFindDiff(
 
     Diff diff;
 
-    if (sorting_key != from_zk.sorting_key)
+    /// The primary key in ZooKeeper can be written by another version, with another formatting of the same expressions:
+    /// it was not possible to change it before, so its text was compared only after it was parsed and formatted again.
+    auto normalize_key = [](const String & key_expr) -> String
+    {
+        if (key_expr.empty())
+            return {};
+
+        ParserStorageOrderByClause parser(/*allow_order_=*/ true);
+        auto key_ast = parseQuery(parser, "(" + key_expr + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        return formattedASTNormalized(extractKeyExpressionList(key_ast));
+    };
+    const bool primary_key_changed = primary_key != from_zk.primary_key && normalize_key(primary_key) != normalize_key(from_zk.primary_key);
+
+    if (sorting_key != from_zk.sorting_key || primary_key_changed)
     {
         diff.sorting_key_changed = true;
         diff.new_sorting_key = from_zk.sorting_key;
+        diff.new_primary_key = from_zk.primary_key;
+    }
+
+    if (previous_sorting_keys != from_zk.previous_sorting_keys)
+    {
+        diff.previous_sorting_keys_changed = true;
+        diff.new_previous_sorting_keys = from_zk.previous_sorting_keys;
     }
 
     if (sampling_expression != from_zk.sampling_expression)
@@ -547,17 +673,55 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
 
         if (sorting_key_changed)
         {
-            auto order_by_ast = parse_key_expr(new_sorting_key);
-
-            new_metadata.sorting_key.recalculateWithNewAST(order_by_ast, new_metadata.columns, virtuals, context);
-
-            if (new_metadata.primary_key.definition_ast == nullptr)
+            /// A key can have directions of its columns (DESC), and it can be empty.
+            auto parse_key_definition = [](const String & key_expr) -> ASTPtr
             {
-                /// Primary and sorting key become independent after this ALTER so we have to
-                /// save the old ORDER BY expression as the new primary key.
-                new_metadata.primary_key = KeyDescription::getKeyFromAST(old_metadata.sorting_key.definition_ast, new_metadata.columns, virtuals, context);
+                if (key_expr.empty())
+                    return makeASTOperator("tuple");
+
+                ParserStorageOrderByClause parser(/*allow_order_=*/ true);
+                auto key_ast = parseQuery(parser, "(" + key_expr + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+                /// The artificial parentheses must not get into the definition of a key of a single column.
+                key_ast->setParenthesized(false);
+                return key_ast;
+            };
+
+            /// Without an explicitly defined primary key, the sorting key is stored as the primary key,
+            /// see `ReplicatedMergeTreeTableMetadata::setKeys`.
+            ReplicatedMergeTreeTableMetadata old_keys;
+            old_keys.setKeys(old_metadata);
+            const bool primary_key_was_defined = !old_keys.sorting_key.empty();
+            const String & old_order_by = primary_key_was_defined ? old_keys.sorting_key : old_keys.primary_key;
+
+            const bool primary_key_is_defined = !new_sorting_key.empty();
+            const String & new_order_by = primary_key_is_defined ? new_sorting_key : new_primary_key;
+
+            /// The definition of a key that is not changed stays as it is written.
+            if (new_order_by != old_order_by)
+                new_metadata.sorting_key.recalculateWithNewAST(parse_key_definition(new_order_by), new_metadata.columns, virtuals, context);
+            else
+                new_metadata.sorting_key.recalculateWithNewColumns(new_metadata.columns, virtuals, context);
+
+            /// The primary key is built from its definition below, after the sorting key is known.
+            if (!primary_key_is_defined)
+            {
+                new_metadata.primary_key.definition_ast = nullptr;
+            }
+            else if (new_primary_key == old_keys.primary_key)
+            {
+                /// If the primary key was not defined explicitly, it was the sorting key, and its definition is the one
+                /// that the sorting key had: the primary and the sorting key have become independent.
+                if (!primary_key_was_defined)
+                    new_metadata.primary_key.definition_ast = old_metadata.sorting_key.definition_ast->clone();
+            }
+            else
+            {
+                new_metadata.primary_key.definition_ast = parse_key_definition(new_primary_key);
             }
         }
+
+        if (previous_sorting_keys_changed)
+            new_metadata.setPreviousSortingKeysFromAST(parsePreviousSortingKeys(new_previous_sorting_keys), context);
 
         if (sampling_expression_changed)
         {
@@ -580,30 +744,9 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
 
         if (projections_changed)
             new_metadata.projections = ProjectionsDescription::parse(new_projections, new_columns, &new_metadata.partition_key, context);
-
-        if (ttl_table_changed)
-        {
-            if (!new_ttl_table.empty())
-            {
-                ParserTTLExpressionList parser;
-                auto ttl_for_table_ast = parseQuery(parser, new_ttl_table, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-                new_metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
-                    ttl_for_table_ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
-            }
-            else /// TTL was removed
-            {
-                new_metadata.table_ttl = TTLTableDescription{};
-            }
-        }
     }
 
     /// Changes in columns may affect following metadata fields
-    new_metadata.column_ttls_by_name.clear();
-    for (const auto & [name, ast] : new_metadata.columns.getColumnTTLs())
-    {
-        auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
-        new_metadata.column_ttls_by_name[name] = new_ttl_entry;
-    }
 
     if (new_metadata.partition_key.definition_ast != nullptr)
         new_metadata.partition_key.recalculateWithNewColumns(new_metadata.columns, virtuals, context);
@@ -625,8 +768,32 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         new_metadata.primary_key.definition_ast = nullptr;
     }
 
+    /// The TTL expressions are checked against the primary key (a `GROUP BY` of a TTL has to be its prefix),
+    /// and the same diff can change both, so they are built after it.
+    new_metadata.column_ttls_by_name.clear();
+    for (const auto & [name, ast] : new_metadata.columns.getColumnTTLs())
+    {
+        auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
+        new_metadata.column_ttls_by_name[name] = new_ttl_entry;
+    }
+
+    if (ttl_table_changed)
+    {
+        if (!new_ttl_table.empty())
+        {
+            ParserTTLExpressionList parser;
+            auto ttl_for_table_ast = parseQuery(parser, new_ttl_table, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            new_metadata.table_ttl = TTLTableDescription::getTTLForTableFromAST(
+                ttl_for_table_ast, new_metadata.columns, context, new_metadata.primary_key, TTLValidationMode::Attach /* because it is replication */);
+        }
+        else /// TTL was removed
+        {
+            new_metadata.table_ttl = TTLTableDescription{};
+        }
+    }
+
     /// Derived inputs and types can change even when the partition key output structure does not.
-    if (new_metadata.minmax_count_projection && columns_changed)
+    if (new_metadata.minmax_count_projection && (columns_changed || sorting_key_changed))
     {
         auto minmax_columns = new_metadata.getColumnsRequiredForPartitionKey();
         auto partition_key_ast = new_metadata.partition_key.expression_list_ast->clone();

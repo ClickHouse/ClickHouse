@@ -1,0 +1,8 @@
+-- a block number of an operation in progress that does not tell its kind
+because an operation that does not tell its kind, which can be a lightweight update of a replica with an older version, is in progress. Try again later. (CANNOT_ASSIGN_ALTER)
+a
+-- the operation has finished
+b
+3	10	0
+2	20	0
+1	30	0

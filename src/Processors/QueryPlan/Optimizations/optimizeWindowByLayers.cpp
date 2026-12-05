@@ -102,8 +102,13 @@ void tryReadWindowByLayers(QueryPlan::Node & node)
 
     std::optional<ActionsDAG> dag;
     auto * reading = findReading(*node.children.front(), dag);
-    /// Every layer reads its parts in the stored order of the key (see `ReadFromMergeTree::readByLayers`).
     if (!reading || !reading->getInputOrder() || reading->getInputOrder()->direction != 1)
+        return;
+
+    /// Every layer reads its parts in the stored order of the key (see `ReadFromMergeTree::readByLayers`).
+    /// The layers are ranges of the primary key, and the parts written with a previous sorting key of the table
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
+    if (reading->hasPartsToReadWithPreviousSortingKey())
         return;
 
     /// The same restrictions as for the join by primary key ranges (`optimizeJoinByShards`).

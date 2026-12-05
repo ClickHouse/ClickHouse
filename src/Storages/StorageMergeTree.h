@@ -67,6 +67,9 @@ public:
 
     bool supportsTransactions() const override { return support_transaction; }
 
+    bool supportsSortingKeyVersions() const override { return true; }
+    std::optional<String> getLightweightUpdateInProgress() const override;
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -125,6 +128,9 @@ public:
 
     std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const override;
 
+    /// The same question without the commands, for a caller that holds `currently_processing_in_background_mutex`.
+    bool hasUnfinishedMutations(std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock) const;
+
     MergeTreeDeduplicationLog * getDeduplicationLog() { return deduplication_log.get(); }
 
     void deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr context) override;
@@ -169,6 +175,11 @@ private:
 
     std::map<UInt64, MergeTreeMutationEntry> current_mutations_by_version;
 
+    /// The commands of the mutations that have got their versions in `mutate`, in the order with `ALTER`, but are not
+    /// registered in `current_mutations_by_version` yet. `ALTER` has to know about them as well as about the registered
+    /// ones, see `getUnfinishedMutationCommands`. It has to be used with `currently_processing_in_background_mutex`.
+    std::map<std::string, MutationCommands> prepared_mutations_commands;
+
     /// A query that waits for a mutation has to tell a finished mutation from a killed one when the entry
     /// is missing from `current_mutations_by_version`: `clearOldMutations` can remove the entry of a finished
     /// mutation before the query takes a look at it (if `finished_mutations_to_keep` is zero, the next run
@@ -195,6 +206,9 @@ private:
 
     CommittingBlocksSet committing_blocks;
     mutable std::mutex committing_blocks_mutex;
+    /// Set while ALTER changes the sorting key or the primary key to the ones that the existing data parts do not have:
+    /// a lightweight update does not get a block number in the meantime. Protected by `committing_blocks_mutex`.
+    bool sorting_key_change_in_progress = false;
     mutable std::condition_variable committing_blocks_cv;
 
     void removeCommittingBlock(CommittingBlock block);
@@ -333,6 +347,16 @@ private:
     std::optional<Int64> getMutationVersionForMergedPart(
         Int64 sources_data_version,
         const String & partition_id,
+        std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
+    /// A merge writes its result with the sorting key of the table. Returns the name of a pending mutation
+    /// of the source parts that changes a column of that key, if there is one: it could not be applied
+    /// to the merged part, so the source parts, which still have a previous sorting key, have to be mutated first.
+    /// `metadata` is the one that the merge writes its result with.
+    std::optional<String> getPendingMutationOfSortingKeyColumn(
+        Int64 sources_data_version,
+        const String & partition_id,
+        const StorageInMemoryMetadata & metadata,
         std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
 
     /// Returns the maximum level and the maximum mutation version of the outdated parts in a range

@@ -1,0 +1,28 @@
+-- the parameters of the engine are checked against the new keys
+CREATE TABLE default.t_modify_key_summing\n(\n    `k` UInt64,\n    `s` UInt64,\n    `x` UInt64\n)\nENGINE = SummingMergeTree(s)\nORDER BY (x, k)\nPREVIOUS ORDER BY k\nSETTINGS index_granularity = 8192
+CREATE TABLE default.t_modify_key_summing\n(\n    `k` UInt64,\n    `s` UInt64,\n    `x` UInt64\n)\nENGINE = SummingMergeTree(s)\nORDER BY (x, k)\nPREVIOUS ORDER BY k\nSETTINGS index_granularity = 8192
+CREATE TABLE default.t_modify_key_aggregating\n(\n    `k` UInt64,\n    `d` UInt64,\n    `m` SimpleAggregateFunction(sum, UInt64)\n)\nENGINE = AggregatingMergeTree\nORDER BY (d, k)\nPREVIOUS ORDER BY (k, d)\nSETTINGS index_granularity = 8192
+-- an unfinished mutation of a column cannot be left behind by a sorting key that uses the column
+1000	501500	499500
+0
+all_1_1_0_4	0
+-- a column of a previous sorting key cannot get a TTL while the table has parts with that key
+1000	499500	499500
+-- a TTL with GROUP BY is by the new primary key: a mutation only recalculates it for a part with the previous sorting key, a merge applies it
+10	1
+11	1
+12	2
+21	1
+12	2
+-- a column of the table cannot hide the virtual column with the offset of a row, which the parts with a previous sorting key are sorted with
+CREATE TABLE default.t_modify_key_offset_added\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY b\nPREVIOUS ORDER BY a\nSETTINGS index_granularity = 8192
+-- a previous sorting key of VersionedCollapsingMergeTree is retired when no part needs it
+1
+CREATE TABLE default.t_modify_key_versioned\n(\n    `b` UInt64,\n    `s` Int8,\n    `v` UInt64\n)\nENGINE = VersionedCollapsingMergeTree(s, v)\nORDER BY b\nPREVIOUS ORDER BY tuple()\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+2	1	1
+4	1	2
+-- an explicit ASC is accepted, as in CREATE TABLE
+CREATE TABLE default.t_modify_key_asc\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY b\nPREVIOUS ORDER BY a\nSETTINGS allow_experimental_reverse_key = 1, index_granularity = 8192
+CREATE TABLE default.t_modify_key_asc\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY tuple(c, b)\nPREVIOUS ORDER BY a\nPREVIOUS ORDER BY b\nSETTINGS allow_experimental_reverse_key = 1, index_granularity = 8192
+CREATE TABLE default.t_modify_key_asc\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = MergeTree\nORDER BY tuple(a, b DESC)\nPREVIOUS ORDER BY a\nPREVIOUS ORDER BY b\nPREVIOUS ORDER BY tuple(c, b)\nSETTINGS allow_experimental_reverse_key = 1, index_granularity = 8192
+CREATE TABLE default.t_modify_key_asc\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64,\n    `d` UInt64\n)\nENGINE = MergeTree\nORDER BY tuple(b, a)\nPREVIOUS ORDER BY a\nPREVIOUS ORDER BY b\nPREVIOUS ORDER BY tuple(c, b)\nPREVIOUS ORDER BY tuple(a, b DESC)\nSETTINGS allow_experimental_reverse_key = 1, index_granularity = 8192

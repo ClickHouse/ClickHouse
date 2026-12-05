@@ -754,6 +754,13 @@ static NameSet getKeyColumns(const MutationsInterpreter::Source & source, const 
         key_columns.insert(col);
     /// We don't process sample_by_ast separately because it must be among the primary key columns.
 
+    /// The data parts written before the sorting key was changed by ALTER are still sorted by the previous key.
+    /// A mutation of a data part gets the keys of that part in `metadata_snapshot` (see `MutateTask`),
+    /// and the keys of the other parts do not matter for it.
+    if (!source.getMergeTreeDataPart())
+        for (const String & col : merge_tree_data->getColumnsRequiredForPreviousSortingKeysOfParts(metadata_snapshot))
+            key_columns.insert(col);
+
     if (!merge_tree_data->merging_params.sign_column.empty())
         key_columns.insert(merge_tree_data->merging_params.sign_column);
 
@@ -1386,6 +1393,11 @@ void MutationsInterpreter::prepare(bool dry_run)
 
             // Can't materialize a column in the sort key
             Names sort_columns = metadata_snapshot->getSortingKeyColumns();
+            /// Neither in a previous sort key that some of the data parts still have
+            /// (a mutation of a data part gets the keys of that part in `metadata_snapshot`).
+            if (const auto * merge_tree_data = source.getMergeTreeData(); merge_tree_data && !source.getMergeTreeDataPart())
+                for (const auto & name : merge_tree_data->getColumnsRequiredForPreviousSortingKeysOfParts(metadata_snapshot))
+                    sort_columns.push_back(name);
             if (std::find(sort_columns.begin(), sort_columns.end(), command.column_name) != sort_columns.end())
             {
                 throw Exception(ErrorCodes::CANNOT_UPDATE_COLUMN, "Refused to materialize column {} because it's in the sort key. Doing so could break the sort order", backQuote(command.column_name));

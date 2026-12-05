@@ -9433,6 +9433,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 else if (alter_cmd->type == ASTAlterCommand::MODIFY_SAMPLE_BY && fuzz_rand() % 20 == 0)
                     alter_cmd->type = ASTAlterCommand::REMOVE_SAMPLE_BY;
                 break;
+            case ASTAlterCommand::MODIFY_PRIMARY_KEY:
+                if (fuzz_rand() % 20 == 0)
+                    replaceCommandMember(alter_cmd->primary_key, getRandomColumnLike());
+                break;
             case ASTAlterCommand::REMOVE_SAMPLE_BY:
                 /// REMOVE SAMPLE BY -> MODIFY SAMPLE BY with a synthesized key
                 if (fuzz_rand() % 20 == 0)

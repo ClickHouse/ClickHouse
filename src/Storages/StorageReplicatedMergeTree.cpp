@@ -9,6 +9,7 @@
 #include <base/interpolate.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/FailPoint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/Macros.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEventsScope.h>
@@ -267,6 +268,8 @@ namespace FailPoints
     extern const char zero_copy_unlock_zk_fail_before_op[];
     extern const char zero_copy_unlock_zk_fail_after_op[];
     extern const char rmt_lightweight_update_sleep_after_block_allocation[];
+    extern const char rmt_lightweight_update_pause_after_block_allocation[];
+    extern const char rmt_alter_pause_before_sorting_key_change[];
     extern const char rmt_merge_selecting_task_pause_when_scheduled[];
     extern const char rmt_merge_selecting_task_no_free_threads[];
     extern const char rmt_merge_selecting_task_max_part_size[];
@@ -313,6 +316,7 @@ namespace ErrorCodes
     extern const int ALL_REPLICAS_LOST;
     extern const int REPLICA_STATUS_CHANGED;
     extern const int CANNOT_ASSIGN_ALTER;
+    extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int UNKNOWN_POLICY;
@@ -4689,6 +4693,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         if ((*storage_settings.get())[MergeTreeSetting::assign_part_uuids])
             future_merged_part->uuid = UUIDHelpers::generateV4();
 
+        /// The parts with a previous sorting key are not rewritten one by one while there are mutations to do:
+        /// there is always such a merge to assign, and merges are assigned before mutations.
+        const bool merge_parts_with_previous_sorting_key_allowed = queue.countMutations() == queue.countFinishedMutations();
+
         bool can_assign_merge = max_source_parts_bytes_for_merge > 0;
         PartitionIdsHint partitions_to_merge_in;
         if (can_assign_merge)
@@ -4702,7 +4710,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                     /*aggressive_=*/false,
                     /*range_filter_=*/nullptr,
-                    /*storage_id_=*/getStorageID()
+                    /*storage_id_=*/getStorageID(),
+                    merge_parts_with_previous_sorting_key_allowed
                 ));
 
             if (partitions_to_merge_in.empty())
@@ -4722,7 +4731,8 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
                     /*aggressive_=*/false,
                     /*range_filter_=*/nullptr,
-                    /*storage_id_=*/getStorageID()
+                    /*storage_id_=*/getStorageID(),
+                    merge_parts_with_previous_sorting_key_allowed
                 ),
                 partitions_to_merge_in);
 
@@ -7123,6 +7133,20 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 }
 
 
+/// If the block number can be the one of a lightweight update, tells what the operation is. An operation that does not
+/// tell its kind can be anything: a replica with an older version does not write the kind, neither do the operations
+/// on partitions like `DROP PARTITION` and `REPLACE PARTITION`. See also `haveCommittingOps`.
+static std::optional<String> describeIfCanBeLightweightUpdate(const CommittingBlock & block)
+{
+    if (block.op == CommittingBlock::Op::Update)
+        return "a lightweight update";
+
+    if (block.op == CommittingBlock::Op::Unknown)
+        return "an operation that does not tell its kind, which can be a lightweight update of a replica with an older version,";
+
+    return {};
+}
+
 PartitionBlockNumbersHolder StorageReplicatedMergeTree::allocateBlockNumbersInAffectedPartitions(
     const MutationCommands & commands,
     CommittingBlock::Op op,
@@ -7289,7 +7313,8 @@ void StorageReplicatedMergeTree::alter(
     auto old_settings = getSettings();
     auto settings_defaults = getDefaultSettings();
     commands.apply(
-        future_metadata, query_context, (*old_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+        future_metadata, query_context, (*old_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get(),
+        rowsAreCollapsedBySortingKeyVersions());
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(future_metadata, *old_settings);
     addImplicitStatistics(future_metadata.columns, auto_statistics_types);
@@ -7479,6 +7504,23 @@ void StorageReplicatedMergeTree::alter(
             future_metadata_in_zk.sorting_key = ast_to_str(extractKeyExpressionList(future_metadata.sorting_key.definition_ast));
         }
 
+        /// If the existing data parts do not satisfy the new keys, the primary key changes as well,
+        /// and the old keys become previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
+        /// The previous sorting keys also change when a column that they depend on is altered.
+        {
+            ReplicatedMergeTreeTableMetadata future_keys = future_metadata_in_zk;
+            future_keys.setKeys(future_metadata);
+            /// `MODIFY PRIMARY KEY` with the columns that the primary key already has makes it explicitly defined:
+            /// then it does not follow the sorting key anymore.
+            const bool modifies_primary_key = std::ranges::any_of(
+                commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_PRIMARY_KEY; });
+
+            if (modifies_primary_key
+                || future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion()
+                || future_keys.previous_sorting_keys != future_metadata_in_zk.previous_sorting_keys)
+                future_metadata_in_zk = future_keys;
+        }
+
         if (ast_to_str(future_metadata.sampling_key.definition_ast) != ast_to_str(current_metadata->sampling_key.definition_ast))
             future_metadata_in_zk.sampling_expression = ast_to_str(extractKeyExpressionList(future_metadata.sampling_key.definition_ast));
 
@@ -7506,6 +7548,133 @@ void StorageReplicatedMergeTree::alter(
             future_metadata_in_zk.constraints = new_constraints_str;
 
         Coordination::Requests ops;
+        /// A mutation that is not finished yet must not change a column of a new sorting key, and `checkAlterIsPossible`
+        /// has checked only the mutations that this replica knew about. All the mutations are loaded and checked here,
+        /// and the version of the node with mutations, which every new mutation changes, is checked together with
+        /// the change of the metadata below: a mutation and a change of the sorting key cannot miss each other.
+        const bool starts_new_sorting_key_version = future_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion();
+
+        /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on, or set a TTL
+        /// for it, while the table has data parts with that key: the mutation of such an ALTER would change a key column
+        /// of these parts. It has looked at the parts that this replica has. The parts that are being inserted, and the parts
+        /// that this replica has to get from other replicas, can have any of the previous sorting keys, so such an ALTER
+        /// waits for them, as a mutation of such a column does (see `mutate`).
+        std::optional<String> reason_why_alter_affects_previous_sorting_keys;
+        if (current_metadata->hasPreviousSortingKeys())
+            reason_why_alter_affects_previous_sorting_keys = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata);
+
+        auto throw_because_of_unknown_data_parts = [&]()
+        {
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "{}: this replica does not have all the data parts of the table yet, or some data parts are being inserted, "
+                "so it does not know whether some of them are sorted by that key. Try again later",
+                *reason_why_alter_affects_previous_sorting_keys);
+        };
+
+        if (reason_why_alter_affects_previous_sorting_keys && hasDataPartsWithUnknownSortingKeys(zookeeper))
+            throw_because_of_unknown_data_parts();
+
+        /// See below. Held until the metadata is written, like the block numbers of the mutation of ALTER.
+        std::optional<EphemeralLocksInPartitions> sorting_key_change_barrier;
+        std::optional<int32_t> block_numbers_version_of_barrier;
+
+        if (starts_new_sorting_key_version)
+        {
+            /// A change of the keys and a lightweight update exclude each other: a patch part finds the rows by the sorting
+            /// key that the table has when the update starts. `checkAlterIsPossible` has refused the change if an update
+            /// was in progress or if a patch part was not applied on this replica, but an update does not wait for ALTER,
+            /// so it could get its block numbers or commit its patch part since then, also on another replica.
+            ///
+            /// So ALTER first takes block numbers in all partitions, as a mutation does while it is created, and holds
+            /// them until the metadata is written. They are a barrier in the order of block numbers:
+            /// - an update that has got its block numbers before the barrier is found below, by its block numbers
+            ///   or by its patch part;
+            /// - an update that gets them after the barrier waits until the barrier is removed, as it waits for
+            ///   a mutation that is being created, and then it finds that the keys were changed (see `updateLightweight`).
+            /// A partition that is created after the barrier does not have it. Every new partition changes the version
+            /// of the node with block numbers, and this version is checked together with the change of the metadata.
+            const String block_numbers_path = fs::path(zookeeper_path) / "block_numbers";
+            sorting_key_change_barrier.emplace(
+                block_numbers_path, "block-", fs::path(zookeeper_path) / "temp",
+                serializeCommittingBlockOpToString(CommittingBlock::Op::Mutation), *zookeeper);
+
+            UnorderedMapWithMemoryTracking<String, UInt64> barrier_block_numbers;
+            for (const auto & lock : sorting_key_change_barrier->getLocks())
+                barrier_block_numbers[lock.partition_id] = lock.number;
+
+            {
+                Coordination::Stat block_numbers_stat;
+                const Strings partitions_with_block_numbers = zookeeper->getChildren(block_numbers_path, &block_numbers_stat);
+                const bool all_partitions_have_barrier = std::ranges::all_of(
+                    partitions_with_block_numbers, [&](const String & partition_id) { return barrier_block_numbers.contains(partition_id); });
+
+                /// A partition was created right after the barrier: take the barrier again.
+                if (!all_partitions_have_barrier)
+                    continue;
+
+                block_numbers_version_of_barrier = block_numbers_stat.version;
+            }
+
+            /// The order of the three checks matters: an update that still has its block numbers in Keeper; then the logs
+            /// are pulled, so a patch part that another replica has committed before that is in the queue of this replica
+            /// until it is fetched; then the patch parts that this replica has.
+            {
+                std::optional<PartitionIdsHint> partition_ids_hint;
+                zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+                const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+
+                for (const auto & [partition_id, blocks] : committing_blocks)
+                {
+                    const auto barrier_it = barrier_block_numbers.find(partition_id);
+                    if (barrier_it == barrier_block_numbers.end())
+                        continue;
+
+                    for (const auto & block : blocks)
+                    {
+                        if (block.number >= static_cast<Int64>(barrier_it->second))
+                            break;
+
+                        if (const auto operation = describeIfCanBeLightweightUpdate(block))
+                            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                                "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because {} is in progress. "
+                                "Try again later", *operation);
+                    }
+                }
+            }
+
+            {
+                /// ALTER was refused on a readonly replica when it started, but the replica could become readonly since then,
+                /// and then it cannot pull the log.
+                assertNotReadonly();
+
+                auto [_, mutations_version] = queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+                /// If the logs were pulled above, the mutations were checked against that state: its version stays.
+                if (!pulled_queue)
+                    maybe_mutations_version_after_logs_pull.emplace(mutations_version);
+            }
+
+            {
+                ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                queue.getEntries(queue_entries);
+                for (const auto & entry : queue_entries)
+                {
+                    /// Only the entries that bring a patch part to this replica: a patch part that is applied
+                    /// is removed by an entry of the queue as well, and patch parts are merged with each other.
+                    if (entry.type != LogEntry::GET_PART && entry.type != LogEntry::ATTACH_PART)
+                        continue;
+
+                    if (entry.new_part_name.starts_with(MergeTreePartInfo::PATCH_PART_PREFIX))
+                        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                            "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because this replica has not got "
+                            "the patch part {} of a lightweight update yet. Try again later", entry.new_part_name);
+                }
+            }
+
+            assertNoPatchesForSortingKeyChange(query_context);
+
+            checkUnfinishedMutationsDoNotAffectSortingKey(future_metadata, getUnfinishedMutationCommands(), query_context);
+        }
+
         size_t alter_path_idx = std::numeric_limits<size_t>::max();
         size_t mutation_path_idx = std::numeric_limits<size_t>::max();
 
@@ -7628,11 +7797,57 @@ void StorageReplicatedMergeTree::alter(
             mutation_entry.block_numbers = partition_block_numbers_holder.getBlockNumbers();
             mutation_entry.create_time = time(nullptr);
 
+            /// The columns of the previous sorting keys were checked above and in `checkAlterIsPossible`, before the mutation
+            /// could wait (see `delayMutationOrThrowIfNeeded`) and before it has got its block numbers. It covers the parts
+            /// with lower block numbers, and such a part could appear since then: a replica that has not applied a change
+            /// of the keys yet writes parts with a previous sorting key. So the parts are looked at again, as `mutate` does:
+            /// the inserts in progress with lower block numbers, the parts that this replica has to get, and the parts that it has.
+            if (reason_why_alter_affects_previous_sorting_keys)
+            {
+                const auto block_numbers = std::make_shared<PartitionIdToMaxBlock>(mutation_entry.block_numbers.begin(), mutation_entry.block_numbers.end());
+
+                std::optional<PartitionIdsHint> partition_ids_hint;
+                zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+                const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                if (haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart}))
+                    throw_because_of_unknown_data_parts();
+
+                /// The mutation could wait, and the replica could become readonly meanwhile: then it cannot pull the log.
+                assertNotReadonly();
+
+                queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+                ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                queue.getEntries(queue_entries);
+                const bool has_parts_to_get = std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+                {
+                    return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+                        || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+                });
+                if (has_parts_to_get)
+                    throw_because_of_unknown_data_parts();
+
+                const auto versions_of_parts = getSortingKeyVersionsOfParts();
+                if (const auto reason = getReasonWhyAlterAffectsPreviousSortingKeys(future_metadata, *current_metadata, &versions_of_parts))
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "{}, because the table has data parts that are sorted by that key. "
+                        "They are rewritten with the current sorting key by merges, "
+                        "run OPTIMIZE TABLE ... FINAL to rewrite all of them, and then repeat the ALTER", *reason);
+            }
+
             ops.emplace_back(zkutil::makeSetRequest(mutations_path, String(), mutations_version));
             mutation_path_idx = ops.size();
             ops.emplace_back(
                 zkutil::makeCreateRequest(fs::path(mutations_path) / "", mutation_entry.toString(), zkutil::CreateMode::PersistentSequential));
         }
+
+        /// With a mutation of its own, the ALTER has set the version of the node with mutations above.
+        if (starts_new_sorting_key_version && !have_mutation)
+            ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", *maybe_mutations_version_after_logs_pull));
+
+        /// No partition was created after the barrier for lightweight updates was taken, see above.
+        if (block_numbers_version_of_barrier)
+            ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "block_numbers", *block_numbers_version_of_barrier));
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
         {
@@ -7647,6 +7862,10 @@ void StorageReplicatedMergeTree::alter(
             ops.emplace_back(zkutil::makeSetRequest(metadata_zk_path, getObjectDefinitionFromCreateQuery(ast), -1));
         }
 
+        /// Here the barrier for lightweight updates is in Keeper, and the keys are not changed yet.
+        if (starts_new_sorting_key_version)
+            FailPointInjection::pauseFailPoint(FailPoints::rmt_alter_pause_before_sorting_key_change);
+
         Coordination::Responses results;
         Coordination::Error rc = zookeeper->tryMulti(ops, results);
 
@@ -7654,6 +7873,7 @@ void StorageReplicatedMergeTree::alter(
         /// this placeholder must be held up until the moment of committing into ZK of the mutation entry
         /// See ReplicatedMergeTreeMergePredicate::canMergeTwoParts() method
         partition_block_numbers_holder.reset();
+        sorting_key_change_barrier.reset();
 
         if (rc == Coordination::Error::ZOK)
         {
@@ -9349,11 +9569,73 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         Coordination::Stat mutations_stat;
         zookeeper->get(mutations_path, &mutations_stat);
 
+        /// The mutation is checked against the keys that the table has on this replica (see `MutationsInterpreter`).
+        /// If the sorting key has been changed, by another replica or by this one, and this one has not applied the change yet,
+        /// the check was made against other keys than the parts will have: a mutation of a column of the new sorting key
+        /// would never finish. So the mutation is refused until the replica has the keys of the shared metadata, and
+        /// the version of the shared metadata is checked when the mutation is created.
+        Coordination::Stat shared_metadata_stat;
+        const String shared_metadata_path = fs::path(zookeeper_path) / "metadata";
+        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(shared_metadata_path, &shared_metadata_stat));
+
+        /// The metadata that the replica has now, not the one that the query has cached when it started.
+        const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        if (shared_metadata.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot assign a mutation: the sorting key of the table has been changed "
+                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
+                "Try again later",
+                shared_metadata.getSortingKeyVersion(), metadata_snapshot->getSortingKeyVersion());
+
         PartitionBlockNumbersHolder partition_block_numbers_holder =
                 allocateBlockNumbersInAffectedPartitions(mutation_entry.commands, CommittingBlock::Op::Mutation, query_context, zookeeper);
 
         mutation_entry.block_numbers = partition_block_numbers_holder.getBlockNumbers();
         mutation_entry.create_time = time(nullptr);
+
+        {
+            /// The check of the mutation against the keys was made before this method was called, and the mutation
+            /// could wait since then (see `delayMutationOrThrowIfNeeded`), so the keys could have been changed.
+            /// These are the keys of the shared metadata, whose version is checked when the mutation is created.
+            ///
+            /// The data parts with previous sorting keys keep them, and the mutation cannot change their columns either.
+            /// The replica knows the keys of the parts that it has. For the other parts that the mutation covers,
+            /// nothing tells their versions of the sorting key, so every previous sorting key can be the key of such a part:
+            /// - an insert that has got its block number before the mutation and has not committed its part yet
+            ///   (that is why the check is done after the mutation has got its block numbers);
+            /// - a part that is committed, but that this replica still has to get: it is in the queue once the log is pulled.
+            bool covers_parts_with_unknown_keys = false;
+            if (metadata_snapshot->hasPreviousSortingKeys())
+            {
+                const auto block_numbers = std::make_shared<PartitionIdToMaxBlock>(
+                    mutation_entry.block_numbers.begin(), mutation_entry.block_numbers.end());
+                std::optional<PartitionIdsHint> partition_ids_hint;
+                zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+                const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+                covers_parts_with_unknown_keys = haveCommittingOps(committing_blocks, block_numbers, {CommittingBlock::Op::NewPart});
+
+                /// A mutation can be assigned on a readonly replica, which has not initialized its queue (or initializes it
+                /// again with a new session): such a replica cannot pull the log, and it does not know what it has to get.
+                if (!covers_parts_with_unknown_keys && is_readonly)
+                    covers_parts_with_unknown_keys = true;
+
+                if (!covers_parts_with_unknown_keys)
+                {
+                    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+                    ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+                    queue.getEntries(queue_entries);
+                    covers_parts_with_unknown_keys = std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+                    {
+                        return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+                            || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+                    });
+                }
+            }
+
+            checkMutationDoesNotAffectSortingKey(
+                mutation_entry.commands, *metadata_snapshot, query_context, /*with_all_previous_sorting_keys=*/ covers_parts_with_unknown_keys);
+        }
 
         /// The following version check guarantees the linearizability property for any pair of mutations:
         /// mutation with higher sequence number is guaranteed to have higher block numbers in every partition
@@ -9362,6 +9644,7 @@ void StorageReplicatedMergeTree::mutate(const MutationCommands & commands, Conte
         requests.emplace_back(zkutil::makeSetRequest(mutations_path, String(), mutations_stat.version));
         requests.emplace_back(zkutil::makeCreateRequest(
             fs::path(mutations_path) / "", mutation_entry.toString(), zkutil::CreateMode::PersistentSequential));
+        requests.emplace_back(zkutil::makeCheckRequest(shared_metadata_path, shared_metadata_stat.version));
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
             txn->moveOpsTo(requests);
@@ -9520,7 +9803,9 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
     return false;
 }
 
-void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
+void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(
+    zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops,
+    size_t backoff_ms, size_t sync_timeout_ms, bool sync_queue)
 {
     while (true)
     {
@@ -9537,8 +9822,56 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperP
         break;
     }
 
-    if (!waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
+    if (sync_queue && !waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to sync replica with timeout {}", sync_timeout_ms);
+}
+
+bool StorageReplicatedMergeTree::hasDataPartsWithUnknownSortingKeys(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// An insert that has got its block number writes a part with the keys that the table had when the insert started.
+    {
+        std::optional<PartitionIdsHint> partition_ids_hint;
+        zkutil::ZooKeeperPtr zookeeper_to_get_blocks = zookeeper;
+        const auto committing_blocks = getCommittingBlocks(zookeeper_to_get_blocks, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+
+        for (const auto & [_, blocks] : committing_blocks)
+            for (const auto & block : blocks)
+                if (block.op == CommittingBlock::Op::NewPart || block.op == CommittingBlock::Op::Unknown)
+                    return true;
+    }
+
+    /// A replica that has become readonly cannot pull the log, and it does not know what it has to get.
+    if (is_readonly)
+        return true;
+
+    /// The logs are pulled after that: a part that was committed before is in the queue until this replica has it.
+    queue.pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::SYNC);
+
+    ReplicatedMergeTreeQueue::LogEntriesData queue_entries;
+    queue.getEntries(queue_entries);
+    return std::ranges::any_of(queue_entries, [](const ReplicatedMergeTreeLogEntryData & entry)
+    {
+        return entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART
+            || entry.type == LogEntry::REPLACE_RANGE || entry.type == LogEntry::CLONE_PART_FROM_SHARD;
+    });
+}
+
+std::optional<String> StorageReplicatedMergeTree::getLightweightUpdateInProgress() const
+{
+    /// It is called from `checkAlterIsPossible`, before `alter` sets its component.
+    auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::getLightweightUpdateInProgress");
+
+    /// The block numbers of the updates of all replicas are in Keeper.
+    auto zookeeper = getZooKeeper();
+    std::optional<PartitionIdsHint> partition_ids_hint;
+    const auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
+
+    for (const auto & [_, blocks] : committing_blocks)
+        for (const auto & block : blocks)
+            if (auto operation = describeIfCanBeLightweightUpdate(block))
+                return operation;
+
+    return {};
 }
 
 QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationCommands & original_commands, ContextPtr query_context)
@@ -9559,10 +9892,33 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     update_holder.lock = getLockForLightweightUpdateInKeeper(commands, query_context, zookeeper, zookeeper_path);
     update_holder.partition_block_numbers = allocateBlockNumbersInAffectedPartitions(commands, CommittingBlock::Op::Update, query_context, zookeeper);
 
+    /// The query was checked against the keys that the table has on this replica (see `supportsLightweightUpdate`)
+    /// before the update has got its block numbers. If the keys have been changed, by another replica or by this one,
+    /// and this replica has not applied the change yet, the update is refused, like a mutation in `mutate`.
+    /// A change that this replica has applied is found by `updateLightweightImpl`.
+    auto check_sorting_key_version_of_shared_metadata = [&]()
+    {
+        const auto shared_metadata = ReplicatedMergeTreeTableMetadata::parseRaw(zookeeper->get(fs::path(zookeeper_path) / "metadata"));
+        const auto current_metadata = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ true);
+        if (shared_metadata.getSortingKeyVersion() != current_metadata->getSortingKeyVersion())
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
+                "Cannot execute a lightweight update: the sorting key of the table has been changed "
+                "(it has the version {} in the shared metadata), and this replica has not applied the change yet (it has the version {}). "
+                "Try again later",
+                shared_metadata.getSortingKeyVersion(), current_metadata->getSortingKeyVersion());
+    };
+
+    /// Right away, before the update waits for anything: a replica that does not apply the changes
+    /// would wait for its replication queue in vain.
+    check_sorting_key_version_of_shared_metadata();
+
     fiu_do_on(FailPoints::rmt_lightweight_update_sleep_after_block_allocation,
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(3000));
     });
+
+    /// Here the block numbers of the update are in Keeper, but its patch part is not committed yet.
+    FailPointInjection::pauseFailPoint(FailPoints::rmt_lightweight_update_pause_after_block_allocation);
 
     const auto & block_numbers = update_holder.partition_block_numbers.getBlockNumbers();
     auto partitions = std::make_shared<PartitionIdToMaxBlock>(block_numbers.begin(), block_numbers.end());
@@ -9571,20 +9927,33 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
     /// Updates currently don't work with parallel replicas.
     context_copy->setSetting("max_parallel_replicas", Field(1));
 
+    static constexpr size_t backoff_ms = 50;
+    const auto sync_timeout = query_context->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
+
     if (query_context->getSettingsRef()[Setting::update_sequential_consistency])
     {
-        static constexpr size_t backoff_ms = 50;
-        auto sync_timeout = query_context->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
-
         std::set<CommittingBlock::Op> ops{CommittingBlock::Op::NewPart, CommittingBlock::Op::Mutation};
         waitForCommittingOpsToFinish(zookeeper, context_copy->getPartitionIdToMaxBlock(getStorageID().uuid), ops, backoff_ms, sync_timeout);
     }
     else
     {
-        /// The wait above pulls the mutations into the queue. Without it, a mutation that has a block number but is not
-        /// created in Keeper yet is not seen below, like the other committing operations this setting does not wait for.
+        /// `ALTER` that changes the sorting key holds block numbers in all partitions, as a mutation does while it is created,
+        /// until it has written the new keys to Keeper (see `alter`). An update with a greater block number waits for them
+        /// in this mode as well, or it would not find out below that the keys are being changed. It does not wait
+        /// for the inserts and does not synchronize the replication queue, which is what this mode is for.
+        waitForCommittingOpsToFinish(
+            zookeeper, context_copy->getPartitionIdToMaxBlock(getStorageID().uuid), {CommittingBlock::Op::Mutation},
+            backoff_ms, sync_timeout, /*sync_queue=*/ false);
+
+        /// The wait with the synchronization pulls the mutations into the queue. Without it, a mutation that was created
+        /// by another replica is not seen below.
         queue.updateMutations(zookeeper);
     }
+
+    /// And once more after the wait. `ALTER` that changes the keys does not start while an update that has lower block
+    /// numbers is in progress, and the update has waited for `ALTER` that was changing them when the update started
+    /// (see the barrier in `alter`): the first comparison was made before that `ALTER` has written the new keys.
+    check_sorting_key_version_of_shared_metadata();
 
     /// The patch of the update would store the values of `_block_number` and `_block_offset` of the parts the mutation has
     /// not rewritten yet, and it would be applied to the rewritten parts, which have other values: to other rows or to none.

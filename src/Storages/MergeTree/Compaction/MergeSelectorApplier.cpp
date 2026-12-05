@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/Compaction/MergePredicates/IMergePredicate.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/ManualMergeSelector.h>
+#include <Storages/MergeTree/Compaction/MergeSelectors/PreviousSortingKeyMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/SimpleMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/TrivialMergeSelector.h>
@@ -24,6 +25,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsInt64 merge_with_ttl_timeout;
     extern const MergeTreeSettingsUInt64 merge_selector_blurry_base_scale_factor;
     extern const MergeTreeSettingsUInt64 merge_selector_window_size;
+    extern const MergeTreeSettingsBool merge_parts_with_previous_sorting_key;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsUInt64 min_partition_age_to_force_merge_seconds;
@@ -57,6 +59,7 @@ struct ChooseContext
     const MergeTreeSettings & merge_tree_settings;
     const time_t current_time;
     const bool aggressive;
+    const bool merge_parts_with_previous_sorting_key_allowed;
 };
 
 MergeSelectorChoices pack(const ChooseContext & ctx, PartsRanges && ranges, MergeType type)
@@ -202,6 +205,19 @@ MergeSelectorChoices tryChooseRegularMerge(const ChooseContext & ctx)
     return pack(ctx, std::move(merge_ranges), MergeType::Regular);
 }
 
+/// The last priority: a part with a previous sorting key is merged alone to get the current one.
+MergeSelectorChoices tryChooseMergeOfPartWithPreviousSortingKey(const ChooseContext & ctx)
+{
+    if (!ctx.metadata_snapshot.hasPreviousSortingKeys()
+        || !ctx.merge_parts_with_previous_sorting_key_allowed
+        || !ctx.merge_tree_settings[MergeTreeSetting::merge_parts_with_previous_sorting_key])
+        return {};
+
+    PreviousSortingKeyMergeSelector selector(ctx.metadata_snapshot.getSortingKeyVersion());
+    auto merge_ranges = selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter);
+    return pack(ctx, std::move(merge_ranges), MergeType::Regular);
+}
+
 }
 
 MergeSelectorApplier::MergeSelectorApplier(
@@ -209,12 +225,14 @@ MergeSelectorApplier::MergeSelectorApplier(
     bool merge_with_ttl_allowed_,
     bool aggressive_,
     IMergeSelector::RangeFilter range_filter_,
-    StorageID storage_id_)
+    StorageID storage_id_,
+    bool merge_parts_with_previous_sorting_key_allowed_)
     : merge_constraints(std::move(merge_constraints_))
     , merge_with_ttl_allowed(merge_with_ttl_allowed_)
     , aggressive(aggressive_)
     , range_filter(std::move(range_filter_))
     , storage_id(std::move(storage_id_))
+    , merge_parts_with_previous_sorting_key_allowed(merge_parts_with_previous_sorting_key_allowed_)
 {
     chassert(!merge_constraints.empty(), "At least one merge constraint should be passed");
 
@@ -244,13 +262,17 @@ MergeSelectorChoices MergeSelectorApplier::chooseMergesFrom(
         .merge_tree_settings = *merge_tree_settings,
         .current_time = current_time,
         .aggressive = aggressive,
+        .merge_parts_with_previous_sorting_key_allowed = merge_parts_with_previous_sorting_key_allowed,
     };
 
     if (metadata_snapshot->hasAnyTTL() && merge_with_ttl_allowed && can_use_ttl_merges)
         if (auto choices = tryChooseTTLMerge(ctx); !choices.empty())
             return choices;
 
-    return tryChooseRegularMerge(ctx);
+    if (auto choices = tryChooseRegularMerge(ctx); !choices.empty())
+        return choices;
+
+    return tryChooseMergeOfPartWithPreviousSortingKey(ctx);
 }
 
 }

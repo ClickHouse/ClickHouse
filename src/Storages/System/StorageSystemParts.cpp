@@ -109,6 +109,7 @@ Name of the data part. The part naming structure can be used to determine many a
         {"max_block_number",                            std::make_shared<DataTypeInt64>(),     "The maximum number of data parts that make up the current part after merging."},
         {"level",                                       std::make_shared<DataTypeUInt32>(),    "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
         {"data_version",                                std::make_shared<DataTypeUInt64>(),    "Number that is used to determine which mutations should be applied to the data part (mutations with a version higher than data_version)."},
+        {"sorting_key_version",                         std::make_shared<DataTypeUInt32>(),    "Version of the sorting key and the primary key of the table that the data part was written with. It increases when `ALTER TABLE ... MODIFY ORDER BY` or `MODIFY PRIMARY KEY` changes the keys so that the existing data parts do not satisfy them. A data part with an older version than the table has is sorted by a previous sorting key until a merge rewrites it."},
         {"primary_key_bytes_in_memory",                 std::make_shared<DataTypeUInt64>(),    "The amount of memory (in bytes) used by primary key values. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero the bytes live in the part itself and are accounted within `jemalloc.mergetree_arena.active_bytes`. They are NEVER counted in `PrimaryIndexCacheBytes` — those are mutually exclusive per part: an index lives either in the part (this metric) or in the shared `PrimaryIndexCache` (the other), depending on `primary_key_lazy_load` and `use_primary_key_cache`."},
         {"primary_key_bytes_in_memory_allocated",       std::make_shared<DataTypeUInt64>(),    "The amount of memory (in bytes) reserved for primary key values. Will be 0 when `primary_key_lazy_load` is enabled and the key is not loaded. When non-zero, included in `jemalloc.mergetree_arena.active_bytes`. See the note on `primary_key_bytes_in_memory` for the relationship with `PrimaryIndexCacheBytes`."},
         {"index_granularity_bytes_in_memory",           std::make_shared<DataTypeUInt64>(),    "The amount of memory (in bytes) used by index granularity values (will be 0 in case of primary_key_lazy_load=1 and use_primary_key_cache=1). When non-zero the bytes are part-owned and accounted within `jemalloc.mergetree_arena.active_bytes`."},
@@ -265,6 +266,8 @@ void StorageSystemParts::processPart(
         columns[res_index++]->insert(part->info.level);
     if (columns_mask[src_index++])
         columns[res_index++]->insert(static_cast<UInt64>(part->info.getDataVersion()));
+    if (columns_mask[src_index++])
+        columns[res_index++]->insert(part->getSortingKeyVersion());
     if (columns_mask[src_index++])
         columns[res_index++]->insert(part->getIndexSizeInBytes());
     if (columns_mask[src_index++])

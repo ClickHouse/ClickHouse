@@ -969,6 +969,19 @@ public:
 
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
 
+    /// A patch part of a lightweight update finds the rows to update by the sorting key that the data parts
+    /// had when it was written, so the unapplied patches have to be applied or dropped before the keys are changed.
+    void assertNoPatchesForSortingKeyChange(ContextPtr local_context) const;
+
+    /// `checkAlterIsPossible` does not let ALTER change a column that a previous sorting key depends on, or set a TTL
+    /// for it, while the table has data parts with that key. It looks at the data parts that the table has.
+    /// This is for a replica that does not know all the data parts of the table: what such an ALTER would do
+    /// to a column of any previous sorting key, or nothing if it does not touch them.
+    /// With `versions_of_parts`, only the previous sorting keys of these versions are looked at.
+    std::optional<String> getReasonWhyAlterAffectsPreviousSortingKeys(
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata,
+        const std::set<UInt32> * versions_of_parts = nullptr) const;
+
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
     /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion.
@@ -1301,6 +1314,74 @@ public:
 
     /// True iff the resolved sorting key (column list or data types) differs between two metadata snapshots.
     static bool sortingKeyChanged(const KeyDescription & old_sorting_key, const KeyDescription & new_sorting_key);
+
+    /// Whether ALTER can change the sorting key or the primary key of the table so that the existing data parts
+    /// do not satisfy the new keys and keep the previous ones, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    /// An engine supports it if its ALTER publishes the primary key and the previous keys along with the sorting key
+    /// to wherever the other replicas take the metadata from.
+    virtual bool supportsSortingKeyVersions() const { return false; }
+
+    /// Whether a sorting key that has lost some of its columns starts a new version of the sorting key (if the keys
+    /// can be changed arbitrarily): the engine merges the rows with equal values of the sorting key into one, so the rows
+    /// of the existing data parts that become equal have to be merged again. See `AlterCommands::apply`.
+    bool rowsAreCollapsedBySortingKeyVersions() const
+    {
+        return supportsSortingKeyVersions() && merging_params.mode != MergingParams::Ordinary;
+    }
+
+    /// Tells what is in progress if a lightweight update has got its block number and has not committed its patch part yet,
+    /// or if an operation that can be such an update has got one. Nothing otherwise.
+    /// A patch part finds the rows to update by the sorting key that the table has when the update starts,
+    /// so the keys are not changed in the meantime.
+    virtual std::optional<String> getLightweightUpdateInProgress() const { return {}; }
+
+    /// Under a Replicated database every replica runs ALTER again over an entry that the initiator has already committed,
+    /// and it must not be failed by a check: the queue of the database would stall on an entry that cannot be skipped.
+    static bool isInitialAlterQuery(const ContextPtr & local_context);
+
+    /// Versions of the sorting key (see `StorageInMemoryMetadata::previous_sorting_keys`) that the regular data parts
+    /// of the table in the states PreActive and Active have.
+    std::set<UInt32> getSortingKeyVersionsOfParts() const;
+
+    /// Columns that the sorting keys of the existing data parts are calculated from, for the parts that were written
+    /// with a sorting key other than the one of `metadata_snapshot`. The values of these columns cannot be changed
+    /// in such parts, and the columns cannot be dropped, renamed or change their type while such parts exist.
+    NameSet getColumnsRequiredForPreviousSortingKeysOfParts(const StorageMetadataPtr & metadata_snapshot) const;
+
+    /// Returns a column that the sorting key in `metadata` is calculated from and that the mutation changes
+    /// (directly, or through the materialized columns that the mutation calculates again), if there is one.
+    /// It is what `checkUnfinishedMutationsDoNotAffectSortingKey` looks for.
+    static std::optional<String> findSortingKeyColumnChangedByMutation(
+        const MutationCommands & commands, const StorageInMemoryMetadata & metadata, ContextPtr local_context);
+
+    /// Throws if a mutation that is not finished yet changes a column that the sorting key of `new_metadata` depends on.
+    /// It is checked when ALTER starts a new version of the sorting key, see `StorageInMemoryMetadata::previous_sorting_keys`.
+    void checkUnfinishedMutationsDoNotAffectSortingKey(
+        const StorageInMemoryMetadata & new_metadata,
+        const std::map<std::string, MutationCommands> & unfinished_mutations,
+        ContextPtr local_context) const;
+
+    /// Throws if the mutation changes a column that the sorting key of `metadata` depends on.
+    /// A mutation is checked against the keys of the table before it is assigned (see `MutationsInterpreter`), and it can
+    /// wait after that (see `delayMutationOrThrowIfNeeded`). If ALTER has changed the sorting key in the meantime,
+    /// the mutation was checked against other keys than the table has, and a mutation of a column of the new sorting key
+    /// would never finish. So it is checked again at the moment when it is assigned, in the order with ALTER.
+    /// The data parts with previous sorting keys keep them, and their columns are checked as well: for the versions
+    /// that the data parts of this table have, or, with `with_all_previous_sorting_keys`, for all the versions
+    /// (a replica does not know the versions of the data parts that it does not have yet or that are being inserted).
+    void checkMutationDoesNotAffectSortingKey(
+        const MutationCommands & commands,
+        const StorageInMemoryMetadata & metadata,
+        ContextPtr local_context,
+        bool with_all_previous_sorting_keys = false) const;
+
+    /// Throws if the table has previous sorting keys and a column named `_part_offset`.
+    static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);
+
+    /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
+    /// then the existing data parts are sorted by the new sorting key as well.
+    void checkAddedSortingKeyExpressionsUseOnlyNewColumns(
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
 
     /// Should be called if part data is suspected to be corrupted.
     /// Has the ability to check all other parts

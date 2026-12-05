@@ -277,6 +277,13 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LI
 /// correctness cannot be shipped to a peer below this version: the peer would ignore the bit and
 /// rebuild the read with the cache enabled, so `ReadFromMergeTree::serialize` rejects it instead.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG = 19;
+/// First global query-plan version that writes version 2 of `ReadFromMergeTree`: a distributed read in order carries
+/// the prefix of the sorting key that the coordinator reads in the order of, next to the length of the prefix, and
+/// a distributed read with `FINAL` carries the sorting key and the size of the primary key that its buckets are for.
+/// The keys of a table can be changed by `ALTER TABLE ... MODIFY ORDER BY`, and the servers apply the change
+/// one after another, so a server whose table has other keys refuses the plan instead of giving the rows
+/// in another order or merging them by another key. Towards an older peer the keys are omitted, and the peer uses its own.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY = 22;
 /// First global query-plan version that writes version 1 of `Aggregating`, which carries the
 /// `GROUP BY` top-K parameters. Towards an older peer the parameters are omitted rather than
 /// rejected: the peer aggregates without the heap and returns partial states for all its groups,
