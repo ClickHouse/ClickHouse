@@ -379,11 +379,16 @@ String Decimal128::toString() const
     return res;
 }
 
-Decimal128 Decimal128::parse(std::string_view text)
+namespace
 {
-    auto fail = [&] [[noreturn]] (std::string_view reason)
+
+/// The decimal of `text`, or nothing with the reason in `error`.
+std::optional<Decimal128> parseDecimal128(std::string_view text, std::string_view & error)
+{
+    auto fail = [&](std::string_view reason) -> std::optional<Decimal128>
     {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse '{}' as Decimal128: {}", text, reason);
+        error = reason;
+        return std::nullopt;
     };
 
     Decimal128 res;
@@ -397,7 +402,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     }
 
     if (rest.empty())
-        fail("no digits");
+        return fail("no digits");
 
     if (!isNumericASCII(rest.front()) && rest.front() != '.')
     {
@@ -406,7 +411,7 @@ Decimal128 Decimal128::parse(std::string_view text)
         else if (equalsCaseInsensitive(rest, "nan"))
             res.high = 0x7c00000000000000ULL;
         else
-            fail("not a number");
+            return fail("not a number");
         return res;
     }
 
@@ -423,7 +428,7 @@ Decimal128 Decimal128::parse(std::string_view text)
         if (c == '.')
         {
             if (saw_radix)
-                fail("more than one decimal point");
+                return fail("more than one decimal point");
             saw_radix = true;
             continue;
         }
@@ -438,7 +443,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     }
 
     if (!saw_digit)
-        fail("no digits");
+        return fail("no digits");
 
     Int64 exponent = 0;
     if (pos < rest.size() && (rest[pos] == 'e' || rest[pos] == 'E'))
@@ -451,18 +456,18 @@ Decimal128 Decimal128::parse(std::string_view text)
         {
             ++begin;
             if (begin != end && *begin == '-')
-                fail("invalid exponent");
+                return fail("invalid exponent");
         }
         Int32 parsed_exponent = 0;
         const auto [ptr, ec] = std::from_chars(begin, end, parsed_exponent);
         if (ec != std::errc() || ptr == begin)
-            fail("invalid exponent");
+            return fail("invalid exponent");
         exponent = parsed_exponent;
         pos = ptr - rest.data();
     }
 
     if (pos != rest.size())
-        fail("unexpected characters after the number");
+        return fail("unexpected characters after the number");
 
     exponent -= fraction_digits;
 
@@ -470,7 +475,7 @@ Decimal128 Decimal128::parse(std::string_view text)
     while (digits.size() > decimal128_max_digits)
     {
         if (digits.back() != '0')
-            fail("more than 34 significant digits");
+            return fail("more than 34 significant digits");
         digits.pop_back();
         ++exponent;
     }
@@ -486,14 +491,14 @@ Decimal128 Decimal128::parse(std::string_view text)
         while (exponent > decimal128_exponent_max)
         {
             if (digits.size() >= decimal128_max_digits)
-                fail("the exponent is too large");
+                return fail("the exponent is too large");
             digits += '0';
             --exponent;
         }
         while (exponent < decimal128_exponent_min)
         {
             if (digits.back() != '0' || digits.size() == 1)
-                fail("the exponent is too small");
+                return fail("the exponent is too small");
             digits.pop_back();
             ++exponent;
         }
@@ -510,6 +515,22 @@ Decimal128 Decimal128::parse(std::string_view text)
     if (is_negative)
         res.high |= 0x8000000000000000ULL;
     return res;
+}
+
+}
+
+Decimal128 Decimal128::parse(std::string_view text)
+{
+    std::string_view error;
+    if (auto res = parseDecimal128(text, error))
+        return *res;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse '{}' as Decimal128: {}", text, error);
+}
+
+std::optional<Decimal128> Decimal128::tryParse(std::string_view text)
+{
+    std::string_view error;
+    return parseDecimal128(text, error);
 }
 
 

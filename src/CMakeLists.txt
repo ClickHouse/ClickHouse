@@ -405,6 +405,13 @@ endif()
 add_object_library(clickhouse_backups Backups)
 
 add_object_library(clickhouse_core Core)
+# The Mongo wire protocol uses the BSON of the MongoDB client (src/Core/MongoDB) and the
+# Mongo query dialect (src/Parsers/Mongo), which in turn needs rapidjson.
+if (USE_MONGODB AND TARGET ch_contrib::rapidjson)
+    add_object_library(clickhouse_core_mongo Core/Mongo)
+    add_object_library(clickhouse_core_mongo_wire Core/Mongo/Wire)
+    add_object_library(clickhouse_core_mongo_handlers Core/Mongo/Handlers)
+endif()
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
