@@ -1906,20 +1906,49 @@ static ReplicatedMergeTreePartHeader parsePartHeader(const String & hex)
     return ReplicatedMergeTreePartHeader::fromString(binary);
 }
 
+bool StorageSimpleReplicatedMergeTree::arePartHeadersEqual(const String & left, const String & right)
+{
+    if (left == right)
+        return true;
+
+    /// The entry of a part that nobody has produced yet has no header.
+    if (left.empty() || right.empty())
+        return false;
+
+    const auto left_header = parsePartHeader(left);
+    const auto right_header = parsePartHeader(right);
+
+    if (left_header.getColumnsHash() != right_header.getColumnsHash())
+        return false;
+
+    /// The compressed data can be different (for example, if the replicas have different settings of compression),
+    /// so the hash of all files is not compared: only the checksums of the uncompressed data are,
+    /// as `MinimalisticDataPartChecksums::checkEqual` does it with `check_uncompressed_hash_in_compressed_files`.
+    const auto & left_checksums = left_header.getChecksums();
+    const auto & right_checksums = right_header.getChecksums();
+
+    return left_checksums.num_compressed_files == right_checksums.num_compressed_files
+        && left_checksums.num_uncompressed_files == right_checksums.num_uncompressed_files
+        && left_checksums.hash_of_uncompressed_files == right_checksums.hash_of_uncompressed_files
+        && left_checksums.uncompressed_hash_of_compressed_files == right_checksums.uncompressed_hash_of_compressed_files;
+}
+
 void StorageSimpleReplicatedMergeTree::checkPartHeadersAreEqual(const String & expected, const String & actual, const String & part_name)
 {
-    if (expected == actual)
+    if (arePartHeadersEqual(expected, actual))
         return;
 
+    /// The headers are different: the exception tells what is different.
     auto expected_header = parsePartHeader(expected);
     auto actual_header = parsePartHeader(actual);
 
     if (expected_header.getColumnsHash() != actual_header.getColumnsHash())
         throw Exception(ErrorCodes::CHECKSUM_DOESNT_MATCH, "The columns of the part {} are different from the columns of this part on other replicas", part_name);
 
-    /// The compressed data can be different (for example, if the replicas have different settings of compression),
-    /// so only the checksums of the uncompressed data are compared. Throws `CHECKSUM_DOESNT_MATCH`.
+    /// Throws `CHECKSUM_DOESNT_MATCH`.
     expected_header.getChecksums().checkEqual(actual_header.getChecksums(), /*check_uncompressed_hash_in_compressed_files=*/ true, part_name);
+
+    throw Exception(ErrorCodes::CHECKSUM_DOESNT_MATCH, "The checksums of the part {} are different from the checksums of this part on other replicas", part_name);
 }
 
 bool StorageSimpleReplicatedMergeTree::checkPartHeaderInEntry(

@@ -677,7 +677,10 @@ private:
 
     /// The value for `PartEntry::part_header`.
     static String getPartHeader(const DataPartPtr & part);
-    /// Throws if the headers are different.
+    /// Whether the parts with these headers have the same data: the same columns and the same checksums of the uncompressed data.
+    /// The compressed data can be different: the settings of a table are not replicated, so the replicas can compress the data differently.
+    static bool arePartHeadersEqual(const String & left, const String & right);
+    /// Throws if the headers are different, see `arePartHeadersEqual`.
     static void checkPartHeadersAreEqual(const String & expected, const String & actual, const String & part_name);
 
     /// Compares the header of a part of this replica with the entry of the part: throws if a replica has the part with another header;

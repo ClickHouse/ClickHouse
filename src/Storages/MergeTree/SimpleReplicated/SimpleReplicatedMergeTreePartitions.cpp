@@ -641,6 +641,8 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
                     /// If the new part contains exactly the data of the existing part, it is stored on this replica under the name
                     /// of the existing part. It does not require the replica that has inserted the data to be available.
+                    /// The replicas can compress the data differently, so the headers are compared in the same way
+                    /// as when a replica registers itself for a part: by the checksums of the uncompressed data.
                     auto sorted_block_ids = [](Strings block_ids)
                     {
                         std::sort(block_ids.begin(), block_ids.end());
@@ -649,7 +651,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
                     const bool is_the_same_part = existing_parts.size() == 1
                         && sorted_block_ids(entry.block_ids) == sorted_block_ids(parts[i].block_ids)
-                        && entry.part_header == headers[i]
+                        && arePartHeadersEqual(entry.part_header, headers[i])
                         && !getPartIfExists(existing_info, {DataPartState::PreActive, DataPartState::Outdated, DataPartState::Deleting});
 
                     bool can_store = false;
