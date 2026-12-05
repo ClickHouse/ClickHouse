@@ -32,6 +32,7 @@
 #include <AggregateFunctions/AggregateFunctionGroupConcat.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionOrderBy.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionTuple.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Core/Settings.h>
@@ -119,6 +120,7 @@ namespace
 
 /// Collects the types of the sort keys of every `OrderBy` combinator in the chain of combinators
 /// of an aggregate function, e.g. both of the sugared `f(x ORDER BY k)` and of the direct `fOrderBy('0 ASC')(x, k)`.
+/// The `-Tuple` combinator has one nested function per tuple element, e.g. in `groupArrayOrderByTuple`, so all of them are visited.
 void collectOrderByCombinatorSortKeyTypes(const AggregateFunctionPtr & aggregate_function, DataTypes & result)
 {
     for (auto function = aggregate_function; function; function = function->getNestedFunction())
@@ -127,6 +129,11 @@ void collectOrderByCombinatorSortKeyTypes(const AggregateFunctionPtr & aggregate
         {
             auto sort_key_types = order_by_function->getSortKeyTypes();
             result.insert(result.end(), sort_key_types.begin(), sort_key_types.end());
+        }
+        else if (const auto * tuple_function = typeid_cast<const AggregateFunctionTuple *>(function.get()))
+        {
+            for (const auto & nested_function : tuple_function->getNestedFunctions())
+                collectOrderByCombinatorSortKeyTypes(nested_function, result);
         }
     }
 }

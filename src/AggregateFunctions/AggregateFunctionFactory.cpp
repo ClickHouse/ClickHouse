@@ -144,6 +144,56 @@ bool AggregateFunctionFactory::hasOrderByCombinator(const String & name) const
     return false;
 }
 
+AggregateFunctionPtr AggregateFunctionFactory::tryGetWithNullableOwnArgumentsOfOuterCombinator(
+    const String & name,
+    NullsAction action,
+    const DataTypes & argument_types,
+    const Array & parameters,
+    AggregateFunctionProperties & out_properties) const
+{
+    /// `hasOrderByCombinator` is true, so the name is not a registered function and ends with a combinator suffix.
+    auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(getAliasToOrName(name));
+    if (!combinator || combinator->getName() == "OrderBy"
+        || combinator->transformsArgumentTypes() || combinator->transformsMultipleNestedFunctions())
+        return nullptr;
+
+    /// The combinators that do not transform the types of the arguments pass a prefix of them to the nested function,
+    /// and the rest are their own arguments, e.g. the condition of `-If` or the key of `-ArgMin`.
+    auto null_combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix("Null");
+    if (!null_combinator)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find aggregate function combinator "
+                        "to apply a function to Nullable arguments.");
+
+    size_t nested_arguments_count = combinator->transformArguments(null_combinator->transformArguments(argument_types)).size();
+    if (nested_arguments_count >= argument_types.size())
+        return nullptr;
+
+    bool has_nullable_own_arguments = false;
+    for (size_t i = nested_arguments_count; i < argument_types.size(); ++i)
+    {
+        /// The arguments of the type `Nullable(Nothing)` are processed as usual, so the result is `NULL` or a default value.
+        if (argument_types[i]->onlyNull())
+            return nullptr;
+        has_nullable_own_arguments |= argument_types[i]->isNullable();
+    }
+
+    if (!has_nullable_own_arguments)
+        return nullptr;
+
+    DataTypes nested_types = argument_types;
+    for (size_t i = nested_arguments_count; i < nested_types.size(); ++i)
+        nested_types[i] = removeNullable(nested_types[i]);
+
+    auto nested_function = getImpl(name, action, nested_types, parameters, out_properties, false);
+    if (!nested_function)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionFactory returned nullptr");
+
+    bool return_type_is_nullable = !out_properties.returns_default_when_only_null && nested_function->getResultType()->canBeInsideNullable();
+    if (return_type_is_nullable)
+        return std::make_shared<AggregateFunctionNullVariadic<true, true>>(nested_function, argument_types, parameters, nested_arguments_count);
+    return std::make_shared<AggregateFunctionNullVariadic<false, true>>(nested_function, argument_types, parameters, nested_arguments_count);
+}
+
 /// Keep the state combinators outside the adapter, so `Aggregator` can unwrap them and call the
 /// adapter's batch methods instead of the per-row methods inherited by the state combinators.
 static AggregateFunctionPtr wrapInternalNulls(
@@ -204,6 +254,16 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     /// by a recursive call with its own arguments only, and the call for the function under `OrderBy`
     /// applies the `Null` wrapper to it. So the state under `-State` is the same as the state of the function without it.
     bool is_order_by_combinator = hasOrderByCombinator(name);
+
+    /// But the outermost combinator may consume trailing arguments of its own, which do not reach `OrderBy`,
+    /// e.g. the key of `-ArgMin` in `groupArrayOrderByArgMin('0 ASC')(v, k, m)` or the condition of `-If`.
+    /// The rows where they are NULL are skipped, as for the same combinator over a function without `OrderBy`,
+    /// so the result is the same as of the equivalent `groupArrayArgMinOrderBy('0 ASC')(v, m, k)`.
+    if (is_order_by_combinator && !is_window_function)
+    {
+        if (auto function = tryGetWithNullableOwnArgumentsOfOuterCombinator(name, action, types_without_low_cardinality, parameters, out_properties))
+            return function;
+    }
 
     /// The same applies to the adapter for `Variant` and `Dynamic` arguments, which store `NULL` as one of their values.
     auto wrap_internal_nulls = [&](AggregateFunctionPtr function, const DataTypes & types, const Array & params)

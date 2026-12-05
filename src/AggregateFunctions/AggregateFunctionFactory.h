@@ -103,6 +103,16 @@ private:
     /// Whether there is the `OrderBy` combinator among the combinators of the function, e.g. in `groupArrayOrderByIf`.
     [[nodiscard]] bool hasOrderByCombinator(const String & name) const;
 
+    /// For a function with the `OrderBy` combinator under another combinator, which has Nullable trailing arguments of its own,
+    /// e.g. `groupArrayOrderByArgMin('0 ASC')(v, k, m)` with a Nullable `m`: skips the rows where only these arguments are NULL.
+    /// Returns nullptr if it is not the case.
+    AggregateFunctionPtr tryGetWithNullableOwnArgumentsOfOuterCombinator(
+        const String & name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        AggregateFunctionProperties & out_properties) const;
+
     AggregateFunctionPtr getImpl(
         const String & name,
         NullsAction action,

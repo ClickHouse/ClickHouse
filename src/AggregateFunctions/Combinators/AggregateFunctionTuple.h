@@ -69,6 +69,9 @@ public:
 
     String getName() const override { return nested_func_name + "Tuple"; }
 
+    /// One nested function per tuple element. They are not exposed by `getNestedFunction`, which returns only one function.
+    const VectorWithMemoryTracking<AggregateFunctionPtr> & getNestedFunctions() const { return nested_functions; }
+
     bool isVersioned() const override;
     size_t getDefaultVersion() const override;
     size_t getVersionFromRevision(size_t revision) const override;
