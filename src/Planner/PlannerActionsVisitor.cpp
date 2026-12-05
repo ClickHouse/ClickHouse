@@ -1102,8 +1102,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::ma
             set_element_types = left_tuple_type->getElements();
 
         /// The set was built with the key types adapted to the members of a constant right side (see `getSetElementsForConstantValue`).
-        if (const auto * constant_node = in_second_argument->as<const ConstantNode>())
-            set_element_types = adaptSetKeyTypesToConstantMembers(std::move(set_element_types), constant_node->getResultType());
+        if (in_second_argument->as<const ConstantNode>())
+            set_element_types = adaptSetKeyTypesToConstantMembers(std::move(set_element_types), getInProbeType(in_second_argument));
 
         set_element_types
             = Set::getElementTypes(std::move(set_element_types), planner_context->getQueryContext()->getSettingsRef()[Setting::transform_null_in]);

@@ -9,6 +9,7 @@
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/ParseError.h>
 #include <Core/Block.h>
@@ -681,8 +682,13 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         const auto constant = evaluateConstantExpressionAsColumn(ast, context);
         if (columnHoldsRepresentedFixedString(*constant.getColumn(), constant.getType()))
         {
-            auto casted_column = castColumn(ColumnWithTypeAndName(constant.getColumn(), constant.getType(), ""), type.getPtr(), nullptr);
-            column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
+            /// A NULL of the value gets the default of the type, as the NULLs of the other values do with `null_as_default`.
+            ColumnWithTypeAndName casted{constant.getColumn()->convertToFullColumnIfConst(), constant.getType(), ""};
+            if (format_settings.null_as_default)
+                castColumnToRequestedType(casted, type.getPtr(), RequestedTypeCastSettings{.null_as_default = true});
+            else
+                casted.column = castColumn(casted, type.getPtr(), nullptr);
+            column.insertFrom(*casted.column->convertToFullColumnIfConst(), 0);
             return true;
         }
     }

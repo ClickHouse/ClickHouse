@@ -157,6 +157,10 @@ QueryTreeNodePtr parseStringsOfSubqueryAsRepresentedFixedString(
                     QueryTreeNodePtr is_null = createResolvedFunction(query_context, "isNull", {as_alternative->clone()});
                     values.push_back(createResolvedFunction(query_context, "if", {std::move(is_null), as_variant->clone(), std::move(as_alternative)}));
                 }
+                /// Two columns with the same expression would share one `arrayJoin`, and the set would miss the pairs of different alternatives.
+                /// A repeated value does not change the set, and gives each column its own expression.
+                for (size_t repeat = 0; repeat < i; ++repeat)
+                    values.push_back(as_variant->clone());
                 values.push_back(std::move(as_variant));
                 node = createResolvedFunction(query_context, "arrayJoin", {createResolvedFunction(query_context, "array", std::move(values))});
             }

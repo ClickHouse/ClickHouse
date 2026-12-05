@@ -143,3 +143,23 @@ AKb	7A7A
 ['AKb',NULL]
 AKb	7A7A
 AKb	7A7A
+-- A literal IN of a constant Variant or Dynamic member holding a represented FixedString is read by its type
+1	1	1
+1	1	1
+1	1	1
+0	0	0
+1	1	1
+0	0	0
+-- A set of a subquery of several columns holds the pairs of different alternatives
+1	1	1
+0	0	0
+-- A Parquet Variant keeps the bytes of a represented FixedString
+AKb	7A7A
+-- coalesce does not parse the rows that an earlier argument already gives
+6162
+6162
+6162
+6364
+6566
+-- INSERT VALUES gives the default to a NULL beside a represented FixedString that a Dynamic holds, with null_as_default
+('AKb',0)

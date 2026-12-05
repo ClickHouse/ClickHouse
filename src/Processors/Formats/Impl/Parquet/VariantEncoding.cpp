@@ -38,6 +38,7 @@
 #include <DataTypes/DataTypesCache.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
@@ -1086,7 +1087,10 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
         const auto & written_type = written_variant_type->getVariant(
             written_variant.globalDiscriminatorByLocal(static_cast<ColumnVariant::Discriminator>(local)));
         const size_t member = member_of_written_type.at(written_type->getName());
-        variants[local] = castColumnAccurate({written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""}, members[member]);
+        /// The bytes of a `FixedString(N, 'representation')` are read as they are: a cast to the type with a representation would parse them as a text.
+        /// The columns of the two types are the same, and a `ColumnVariant` does not keep the types of its members.
+        variants[local] = castColumnAccurate(
+            {written_variant.getVariantPtrByLocalDiscriminator(local), written_type, ""}, removeFixedStringTextRepresentation(members[member]));
         local_to_global[local] = static_cast<ColumnVariant::Discriminator>(member);
         member_used[member] = true;
     }

@@ -192,3 +192,28 @@ INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.parquet', Parquet, '
 SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.parquet', Parquet, 'x FixedString(2, \'Base58\')');
 INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr.orc', ORC, 'x FixedString(2, \'Base58\')') SELECT CAST('AKb' AS FixedString(2, 'Base58')) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT x, hex(x) FROM file(currentDatabase() || '_03501_repr.orc', ORC, 'x FixedString(2, \'Base58\')');
+
+SELECT '-- A literal IN of a constant Variant or Dynamic member holding a represented FixedString is read by its type';
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT 'ABCD' = x, 'ABCD' IN (x), 'ABCD' IN (x, '6364');
+WITH CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic) AS x SELECT 'ABCD' = x, 'ABCD' IN (x), 'ABCD' IN (x, '6364');
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT s = x, s IN (x), s IN (x, '6566') FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
+WITH CAST(CAST('abcd' AS FixedString(2, 'Hex')) AS Dynamic) AS x SELECT s = x, s IN (x), s IN (x, '6566') FROM (SELECT arrayJoin(['ABCD', '6364']) AS s);
+
+SELECT '-- A set of a subquery of several columns holds the pairs of different alternatives';
+SELECT (k, n) = ('6162', '6162'), (k, n) IN (SELECT '6162', '6162'), (k, n) IN (SELECT '6162' AS a, '6162' AS b) FROM (SELECT CAST(CAST(arrayJoin(['6162', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k, CAST(toUInt64(6162) AS Variant(FixedString(2, 'Hex'), UInt64)) AS n) ORDER BY 1 DESC;
+
+SELECT '-- A Parquet Variant keeps the bytes of a represented FixedString';
+INSERT INTO FUNCTION file(currentDatabase() || '_03501_repr_variant.parquet', Parquet, 'x Variant(FixedString(2, \'Base58\'), UInt64)') SELECT CAST('AKb' AS Variant(FixedString(2, 'Base58'), UInt64)) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT x, hex(CAST(x AS FixedString(2))) FROM file(currentDatabase() || '_03501_repr_variant.parquet', Parquet, 'x Variant(FixedString(2, \'Base58\'), UInt64)');
+
+SELECT '-- coalesce does not parse the rows that an earlier argument already gives';
+SELECT coalesce(CAST('6162' AS Nullable(FixedString(2, 'Hex'))), s, CAST('6364' AS FixedString(2, 'Hex'))) FROM values('s Nullable(String)', ('zz')) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT coalesce(CAST('6162' AS Nullable(FixedString(2, 'Hex'))), s, CAST('6364' AS FixedString(2, 'Hex'))) FROM values('s Nullable(String)', ('zz')) SETTINGS short_circuit_function_evaluation = 'disable';
+SELECT coalesce(x, s, CAST('6364' AS FixedString(2, 'Hex'))) FROM values('x Nullable(FixedString(2, \'Hex\')), s Nullable(String)', ('6162', 'zz'), (NULL, '6566'), (NULL, NULL)) ORDER BY 1;
+
+SELECT '-- INSERT VALUES gives the default to a NULL beside a represented FixedString that a Dynamic holds, with null_as_default';
+DROP TABLE IF EXISTS t_fs_values_null_default;
+CREATE TABLE t_fs_values_null_default (x Tuple(FixedString(2, 'Base58'), UInt8)) ENGINE = Memory;
+INSERT INTO t_fs_values_null_default SETTINGS input_format_values_deduce_templates_of_expressions = 0, input_format_null_as_default = 1 VALUES (tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), NULL));
+SELECT x FROM t_fs_values_null_default;
+DROP TABLE t_fs_values_null_default;

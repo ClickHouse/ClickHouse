@@ -1,8 +1,10 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/MaskOperations.h>
 #include <Core/ColumnNumbers.h>
+#include <Common/assert_cast.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
@@ -241,6 +243,13 @@ public:
         ColumnsWithTypeAndName multi_if_args;
         ColumnsWithTypeAndName tmp_args(1);
 
+        /// A text that faces a `FixedString(N, 'representation')` is parsed by the cast to the common type, so only the rows that an argument can give
+        /// are converted: the rows where all the preceding arguments are NULL. The other rows of the column are not valid texts in general.
+        const bool parses_text = hasFixedStringWithTextRepresentation(*result_type);
+        IColumn::Filter needed_rows;
+        if (parses_text)
+            needed_rows.resize_fill(input_rows_count, 1);
+
         for (size_t i = 0; i < filtered_args.size(); ++i)
         {
             bool is_last = i + 1 == filtered_args.size();
@@ -254,7 +263,10 @@ public:
             }
             else
             {
-                tmp_args[0] = castNullableEnumToResultType(filtered_args[i], result_type);
+                ColumnWithTypeAndName argument = filtered_args[i];
+                if (parses_text && i > 0)
+                    argument = ignoreRowsNotNeeded(argument, needed_rows);
+                tmp_args[0] = castNullableEnumToResultType(argument, result_type);
 
                 DataTypePtr cond_type = std::make_shared<DataTypeUInt8>();
                 ColumnPtr cond_column
@@ -266,6 +278,14 @@ public:
 
                 multi_if_args.emplace_back(cond_column, cond_type, "");
                 multi_if_args.emplace_back(val_column, val_type, "");
+
+                if (parses_text)
+                {
+                    const ColumnPtr full_cond = recursiveRemoveSparse(cond_column)->convertToFullColumnIfConst();
+                    const auto & cond_data = assert_cast<const ColumnUInt8 &>(*full_cond).getData();
+                    for (size_t row = 0; row < input_rows_count; ++row)
+                        needed_rows[row] = needed_rows[row] && !cond_data[row];
+                }
 
                 /// Narrow the mask down to the rows where this argument is NULL - only these rows
                 /// need the next arguments. When the mask becomes all zeros, `maskedExecute` does not
@@ -324,6 +344,20 @@ public:
     }
 
 private:
+    /// The rows of a `Nullable` column that are not needed become NULL, which the cast to a text representation does not parse.
+    static ColumnWithTypeAndName ignoreRowsNotNeeded(const ColumnWithTypeAndName & argument, const IColumn::Filter & needed_rows)
+    {
+        const auto * nullable = typeid_cast<const ColumnNullable *>(argument.column.get());
+        if (!nullable || nullable->size() != needed_rows.size())
+            return argument;
+
+        MutableColumnPtr null_map = IColumn::mutate(nullable->getNullMapColumnPtr());
+        auto & null_data = assert_cast<ColumnUInt8 &>(*null_map).getData();
+        for (size_t row = 0; row < null_data.size(); ++row)
+            null_data[row] = null_data[row] || !needed_rows[row];
+        return {ColumnNullable::create(nullable->getNestedColumnPtr(), std::move(null_map)), argument.type, argument.name};
+    }
+
     FunctionOverloadResolverPtr is_not_null;
     FunctionOverloadResolverPtr assume_not_null;
     FunctionOverloadResolverPtr if_function;

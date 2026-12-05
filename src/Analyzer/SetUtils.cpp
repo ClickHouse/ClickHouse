@@ -770,7 +770,10 @@ ColumnsWithTypeAndName getSetElementsForConstantValue(
             lhs_element_type = set_element_low_cardinality_type->getDictionaryType();
     }
 
-    lhs_unpacked_types = adaptSetKeyTypesToConstantMembers(std::move(lhs_unpacked_types), rhs_type);
+    /// A `Variant` or a `Dynamic` member holds its type in the value, and a constant holds one value: the members are read by the active types.
+    const DataTypePtr member_source_type
+        = rhs_column && !rhs_column->empty() && hasDynamicOrVariant(*rhs_type) ? getActiveValueType(*rhs_column, 0, rhs_type) : rhs_type;
+    lhs_unpacked_types = adaptSetKeyTypesToConstantMembers(std::move(lhs_unpacked_types), member_source_type);
 
     /// If we didn't unpack `Nullable(Tuple(...))`, we still need to remove `LowCardinality` from tuple elements
     /// to match the behavior of the unpacked path.
