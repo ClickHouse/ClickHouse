@@ -1,0 +1,9 @@
+t_mixed_stats_basic_first	0	['Basic']
+t_mixed_stats_basic_first	1	['Basic','UniqV2']
+t_mixed_stats_uniq_first	0	['Basic','UniqV2']
+t_mixed_stats_uniq_first	1	['Basic']
+every estimate was extracted	1
+t_mixed_stats_basic_first	f < 101	100	1
+t_mixed_stats_basic_first	f > 99	100001	1
+t_mixed_stats_uniq_first	f < 101	100	1
+t_mixed_stats_uniq_first	f > 99	100001	1

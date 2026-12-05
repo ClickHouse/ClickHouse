@@ -39,6 +39,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Statistics/StatisticsTDigest.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 
@@ -58,7 +59,8 @@ namespace
 /// Estimates the row count of a boolean `expression` over `columns` the way the planner feeds the
 /// estimator: the expression is built into an `ActionsDAG` and its output node is analysed.
 template <class Estimator>
-UInt64 estimateRowsFor(const Estimator & estimator, const String & expression, const NamesAndTypesList & columns)
+UInt64 estimateRowsFor(
+    const Estimator & estimator, const String & expression, const NamesAndTypesList & columns, const StorageMetadataPtr & metadata = nullptr)
 {
     ContextPtr context = getContext().context;
     ParserExpressionWithOptionalAlias parser(false);
@@ -66,7 +68,7 @@ UInt64 estimateRowsFor(const Estimator & estimator, const String & expression, c
     auto syntax_result = TreeRewriter(context).analyze(ast, columns);
     ActionsDAG dag = ExpressionAnalyzer(ast, syntax_result, context).getActionsDAG(/*add_aliases=*/ false, /*remove_unused_result=*/ false);
     const auto * node = &dag.findInOutputs(ast->getColumnName());
-    return estimator->estimateRelationProfile(nullptr, node).rows;
+    return estimator->estimateRelationProfile(metadata, node).rows;
 }
 
 }
@@ -925,6 +927,230 @@ TEST(Statistics, MergeDoesNotShareStatisticsOfArgument)
     EXPECT_EQ(part->getNumRows(), 100u);
     EXPECT_EQ(part->estimateCardinality(), unmerged_part->estimateCardinality());
     EXPECT_GT(accumulated->estimateCardinality(), unmerged_part->estimateCardinality());
+}
+
+namespace
+{
+
+/// Statistics of a part of an `Int32` column `k` with the values `first`, `first + 1`, ..., `first + rows - 1`.
+ColumnStatisticsPtr buildInt32StatsOfRange(const std::vector<StatisticsType> & types, Int32 first, size_t rows)
+{
+    const auto data_type = std::make_shared<DataTypeInt32>();
+    MutableColumnPtr column = data_type->createColumn();
+    for (size_t i = 0; i < rows; ++i)
+        column->insert(first + static_cast<Int32>(i));
+
+    auto stats = createTestStats(types, data_type);
+    stats->build(std::move(column));
+    return stats;
+}
+
+/// An estimator of the parts with the statistics `parts` of the column `k`, added in this order.
+ConditionSelectivityEstimatorPtr buildEstimatorOfParts(const std::vector<ColumnStatisticsPtr> & parts)
+{
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    for (const auto & part : parts)
+    {
+        builder.incrementRowCount(part->getNumRows());
+        builder.addStatistics("k", part);
+    }
+    return builder.getEstimator();
+}
+
+}
+
+/// The parts of a column can have statistics of different structures, e.g. after `auto_statistics_types` changed, or
+/// after `ADD STATISTICS` without `MATERIALIZE STATISTICS`. Their statistics cannot be merged into one object, but the
+/// estimator uses all of them: the estimates of the structures add up, whatever the order of the parts.
+TEST(Statistics, EstimatorUsesPartsOfEveryStructure)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    /// The values 0..99, 100..1099 and 1100..1499.
+    const auto with_uniq = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::UniqV2}, 0, 100);
+    const auto basic = buildInt32StatsOfRange({StatisticsType::Basic}, 100, 1000);
+    const auto with_tdigest = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::TDigest}, 1100, 400);
+    const NamesAndTypesList columns{{"k", std::make_shared<DataTypeInt32>()}};
+
+    struct Expected
+    {
+        UInt64 below_100;
+        UInt64 below_1100;
+        UInt64 from_1100;
+        Int64 max;
+    };
+
+    auto check_every_order = [&](std::vector<ColumnStatisticsPtr> parts, const Expected & expected)
+    {
+        std::ranges::sort(parts);
+        do
+        {
+            const auto estimator = buildEstimatorOfParts(parts);
+            EXPECT_EQ(estimateRowsFor(estimator, "k < 100", columns), expected.below_100);
+            EXPECT_EQ(estimateRowsFor(estimator, "k < 1100", columns), expected.below_1100);
+            EXPECT_EQ(estimateRowsFor(estimator, "k >= 1100", columns), expected.from_1100);
+
+            /// The value range is the union of the ranges of the structures, all of which have bounds.
+            const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
+            const auto & k = profile.column_stats.at("k");
+            const auto range = k.valueRange(ValueRangeGuarantee::Exact);
+            ASSERT_TRUE(range);
+            EXPECT_EQ(range->min.safeGet<Int64>(), 0);
+            EXPECT_EQ(range->max.safeGet<Int64>(), expected.max);
+        } while (std::ranges::next_permutation(parts).found);
+    };
+
+    check_every_order({with_uniq, basic}, {.below_100 = 100, .below_1100 = 1100, .from_1100 = 0, .max = 1099});
+    check_every_order({with_uniq, basic, with_tdigest}, {.below_100 = 100, .below_1100 = 1100, .from_1100 = 400, .max = 1499});
+
+    /// The statistics of the parts, which may come from the statistics cache, are not modified.
+    for (const auto & [part, expected_rows, expected_min, expected_max] : {
+             std::tuple{with_uniq, 100u, 0, 99}, std::tuple{basic, 1000u, 100, 1099}, std::tuple{with_tdigest, 400u, 1100, 1499}})
+    {
+        EXPECT_EQ(part->getNumRows(), expected_rows);
+        const auto estimate = part->getEstimate();
+        ASSERT_TRUE(estimate.estimated_min && estimate.estimated_max);
+        EXPECT_EQ(estimate.estimated_min->safeGet<Int64>(), expected_min);
+        EXPECT_EQ(estimate.estimated_max->safeGet<Int64>(), expected_max);
+    }
+    EXPECT_EQ(with_uniq->estimateCardinality(), buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::UniqV2}, 0, 100)->estimateCardinality());
+}
+
+/// The NULL counts of the structures add up, if each of them has one.
+TEST(Statistics, EstimatorAddsUpNullCountsOfStructures)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    /// 100 rows with 50 NULLs, and 1000 rows with 100 NULLs.
+    const auto basic = buildNullableInt32Stats({StatisticsType::Basic}, /*total=*/100, /*null_every=*/2);
+    const auto with_uniq = buildNullableInt32Stats({StatisticsType::Basic, StatisticsType::UniqV2}, /*total=*/1000, /*null_every=*/10);
+    const NamesAndTypesList columns{{"k", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>())}};
+
+    for (const auto & parts : {std::vector{basic, with_uniq}, std::vector{with_uniq, basic}})
+    {
+        const auto estimator = buildEstimatorOfParts(parts);
+        EXPECT_EQ(estimateRowsFor(estimator, "k IS NULL", columns), 150u);
+        EXPECT_EQ(estimateRowsFor(estimator, "k IS NOT NULL", columns), 950u);
+        const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
+        const auto & k = profile.column_stats.at("k");
+        ASSERT_TRUE(k.null_fraction);
+        EXPECT_DOUBLE_EQ(*k.null_fraction, 150.0 / 1100.0);
+    }
+
+    /// Without `basic`, the statistics of a structure have neither a NULL count nor bounds: the NULL fraction is unknown,
+    /// and the range of the other structure misses the values of its rows.
+    const auto without_basic = buildNullableInt32Stats({StatisticsType::UniqV2}, /*total=*/100, /*null_every=*/2);
+    for (const auto & parts : {std::vector{without_basic, with_uniq}, std::vector{with_uniq, without_basic}})
+    {
+        const auto estimator = buildEstimatorOfParts(parts);
+        /// The 100 NULLs of the one structure and the default share of the rows of the other one, 1% of 100.
+        EXPECT_EQ(estimateRowsFor(estimator, "k IS NULL", columns), 101u);
+        const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
+        const auto & k = profile.column_stats.at("k");
+        EXPECT_FALSE(k.null_fraction);
+        ASSERT_TRUE(k.min_value && k.max_value);
+        EXPECT_TRUE(k.range_provenance.has(PartialStatisticsCoverage));
+        EXPECT_FALSE(k.valueRange(ValueRangeGuarantee::Superset));
+    }
+}
+
+/// Distinct counts of different sketches cannot be merged. Those of the structures with a sketch are added up, and the
+/// result gives no guarantee: it counts a value of several structures more than once, and none of the values of a
+/// structure without a sketch.
+TEST(Statistics, EstimatorDistinctCountOfSeveralStructures)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    /// The values 0..99, 100..1099, 1100..1299 and 1300..1699.
+    const auto with_uniq_v2 = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::UniqV2}, 0, 100);
+    const auto basic = buildInt32StatsOfRange({StatisticsType::Basic}, 100, 1000);
+    const auto with_uniq = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::Uniq}, 1100, 200);
+    const auto with_tdigest = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::TDigest}, 1300, 400);
+
+    auto column_stats = [](const std::vector<ColumnStatisticsPtr> & parts)
+    {
+        return buildEstimatorOfParts(parts)->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("k");
+    };
+    auto expect_partial_distinct_count = [](const ColumnStats & k, UInt64 num_distinct_values, ColumnStatsOrigin origin)
+    {
+        EXPECT_EQ(k.num_distinct_values, num_distinct_values);
+        EXPECT_EQ(k.ndv_provenance.origin, origin);
+        EXPECT_TRUE(k.ndv_provenance.has(PartialStatisticsCoverage));
+        EXPECT_FALSE(k.distinctCount(DistinctCountGuarantee::UpperBound));
+        /// The value range is not affected.
+        EXPECT_TRUE(k.valueRange(ValueRangeGuarantee::Exact));
+    };
+
+    const UInt64 uniq_v2_distinct_values = with_uniq_v2->estimateCardinality();
+    const UInt64 uniq_distinct_values = with_uniq->estimateCardinality();
+
+    expect_partial_distinct_count(column_stats({with_uniq_v2, with_uniq}), uniq_v2_distinct_values + uniq_distinct_values, ColumnStatsOrigin::MeasuredStatistics);
+    expect_partial_distinct_count(column_stats({with_uniq, with_uniq_v2}), uniq_v2_distinct_values + uniq_distinct_values, ColumnStatsOrigin::MeasuredStatistics);
+    expect_partial_distinct_count(column_stats({basic, with_uniq_v2}), uniq_v2_distinct_values, ColumnStatsOrigin::MeasuredStatistics);
+    expect_partial_distinct_count(
+        column_stats({with_tdigest, with_uniq, basic, with_uniq_v2}), uniq_v2_distinct_values + uniq_distinct_values, ColumnStatsOrigin::MeasuredStatistics);
+    /// Without any sketch, the same guess from the rows as for statistics of one structure: 10% of 1400.
+    expect_partial_distinct_count(column_stats({basic, with_tdigest}), 140, ColumnStatsOrigin::SyntheticFallback);
+
+    /// A distinct count from outside the statistics (data lake metadata) describes the whole column. The equality
+    /// estimates of the structures use it as well: 1100 rows with 500 distinct values.
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    for (const auto & part : {with_uniq_v2, basic})
+    {
+        builder.incrementRowCount(part->getNumRows());
+        builder.addStatistics("k", part);
+    }
+    builder.setCardinality("k", 500);
+    const auto estimator = builder.getEstimator();
+    const auto k = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("k");
+    EXPECT_EQ(k.num_distinct_values, 500u);
+    EXPECT_EQ(k.ndv_provenance.origin, ColumnStatsOrigin::MeasuredStatistics);
+    EXPECT_FALSE(k.ndv_provenance.has(PartialStatisticsCoverage));
+    EXPECT_EQ(estimateRowsFor(estimator, "k = 5", {{"k", std::make_shared<DataTypeInt32>()}}), 2u);
+}
+
+/// After `ALTER TABLE ... MODIFY COLUMN`, the parts that are not mutated yet have statistics of the old type. They are
+/// ignored as outdated, while the statistics of the parts of the current type are used.
+TEST(Statistics, EstimatorIgnoresStructureOfOutdatedType)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    const auto int64_type = std::make_shared<DataTypeInt64>();
+    /// The values 0..99 of the old type `Int32` and 100..1099 of the current type `Int64`.
+    const auto outdated = buildInt32StatsOfRange({StatisticsType::Basic, StatisticsType::UniqV2}, 0, 100);
+    MutableColumnPtr column = int64_type->createColumn();
+    for (Int64 i = 100; i < 1100; ++i)
+        column->insert(i);
+    const auto current = createTestStats({StatisticsType::Basic, StatisticsType::UniqV2}, int64_type);
+    current->build(std::move(column));
+
+    auto metadata = std::make_shared<StorageInMemoryMetadata>();
+    metadata->setColumns(ColumnsDescription(NamesAndTypesList{{"k", int64_type}}));
+    const NamesAndTypesList columns{{"k", int64_type}};
+
+    for (const auto & parts : {std::vector{outdated, current}, std::vector{current, outdated}})
+    {
+        const auto estimator = buildEstimatorOfParts(parts);
+
+        /// The rows of the outdated statistics count as rows without statistics: the shares of the current statistics are
+        /// taken for all rows.
+        EXPECT_EQ(estimateRowsFor(estimator, "k < 100", columns, metadata), 0u);
+        EXPECT_EQ(estimateRowsFor(estimator, "k >= 100", columns, metadata), 1100u);
+        const auto k = estimator->estimateRelationProfile(metadata).column_stats.at("k");
+        ASSERT_TRUE(k.min_value && k.max_value);
+        EXPECT_EQ(k.min_value->safeGet<Int64>(), 100);
+        EXPECT_EQ(k.max_value->safeGet<Int64>(), 1099);
+        EXPECT_EQ(k.num_distinct_values, current->estimateCardinality());
+        EXPECT_TRUE(k.range_provenance.has(PartialStatisticsCoverage));
+        EXPECT_TRUE(k.ndv_provenance.has(PartialStatisticsCoverage));
+
+        /// Without metadata, every statistic is used.
+        EXPECT_EQ(estimateRowsFor(estimator, "k < 100", columns), 100u);
+    }
 }
 
 TEST(Statistics, BasicDefaultCountNonNullable)
