@@ -35,6 +35,8 @@ wrong_offset: CANNOT_UNPACK_ARCHIVE
 wrong_offset: 100000
 wrong_offset_of_empty_file: CANNOT_UNPACK_ARCHIVE
 wrong_offset_of_empty_file: 100000
+wrong_checksum_of_empty_file: Checksum mismatch
+wrong_checksum_of_empty_file: 100000
 wrong_size_of_stored_file: Size mismatch
 wrong_size_of_stored_file: 100000
 truncated: CANNOT_UNPACK_ARCHIVE

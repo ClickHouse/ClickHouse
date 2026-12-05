@@ -265,11 +265,12 @@ private:
                 entry.compressed_size, data_offset, reader->archive_size);
 
         /// An empty file, such as a directory: some writers set a method of compression and write no data.
-        /// There is nothing to read, but its local header is checked above as the one of any other file.
+        /// There is nothing to read, but its local header is checked above as the one of any other file,
+        /// and its checksum must be the checksum of no data.
         if (!is_encrypted && !entry.compressed_size && !entry.uncompressed_size)
         {
             reader->releaseArchiveStream(std::move(stream));
-            is_finished = true;
+            finish();
             return;
         }
 
