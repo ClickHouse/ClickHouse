@@ -1,0 +1,69 @@
+-- Tags: no-random-settings, no-random-merge-tree-settings
+
+-- Lazy FINAL calculates the predicates of the query in the read of the sorting key and drops the newest rows
+-- that do not pass them before it reads the other columns lazily.
+
+SET enable_analyzer = 1;
+SET min_filtered_ratio_for_lazy_final = 0;
+SET optimize_move_to_prewhere = 0;
+
+DROP TABLE IF EXISTS t_lazy_final_filter;
+DROP TABLE IF EXISTS t_lazy_final_filter_no_version;
+
+CREATE TABLE t_lazy_final_filter (key UInt64, ver UInt64, tag UInt8, ntag Nullable(UInt8), payload String)
+ENGINE = ReplacingMergeTree(ver) ORDER BY key SETTINGS index_granularity = 64;
+
+CREATE TABLE t_lazy_final_filter_no_version (key UInt64, tag UInt8, ntag Nullable(UInt8), payload String)
+ENGINE = ReplacingMergeTree ORDER BY key SETTINGS index_granularity = 64;
+
+SYSTEM STOP MERGES t_lazy_final_filter;
+SYSTEM STOP MERGES t_lazy_final_filter_no_version;
+
+-- The first part has all keys, `tag = 5` for the keys below 100.
+INSERT INTO t_lazy_final_filter SELECT number, 1, if(number < 100, 5, 0), if(number % 3 = 0, NULL, number % 2), repeat('a', 100) FROM numbers(1000);
+-- The keys below 50 get a newer row that does not pass `tag = 5`: the old row passes, but the key is not in the result.
+INSERT INTO t_lazy_final_filter SELECT number, 2, 7, 1, 'b' FROM numbers(50);
+-- The keys from 500 to 549 get a newer row that passes `tag = 5`: the old row does not pass, but the key is in the result.
+INSERT INTO t_lazy_final_filter SELECT number, 2, 5, NULL, 'cc' FROM numbers(500, 50);
+
+INSERT INTO t_lazy_final_filter_no_version SELECT number, if(number < 100, 5, 0), if(number % 3 = 0, NULL, number % 2), repeat('a', 100) FROM numbers(1000);
+INSERT INTO t_lazy_final_filter_no_version SELECT number, 7, 1, 'b' FROM numbers(50);
+INSERT INTO t_lazy_final_filter_no_version SELECT number, 5, NULL, 'cc' FROM numbers(500, 50);
+
+SELECT 'WHERE';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1;
+
+SELECT 'Nullable predicate';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE ntag SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE ntag SETTINGS query_plan_optimize_lazy_final = 1;
+
+SELECT 'PREWHERE and WHERE';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1;
+
+SELECT 'PREWHERE and Nullable WHERE';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE ntag SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE ntag SETTINGS query_plan_optimize_lazy_final = 1;
+
+SELECT 'No version column';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter_no_version FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter_no_version FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter_no_version FINAL WHERE ntag SETTINGS query_plan_optimize_lazy_final = 0;
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter_no_version FINAL WHERE ntag SETTINGS query_plan_optimize_lazy_final = 1;
+
+SELECT 'The plan drops the rows before the lazy read';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter_no_version FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+
+SELECT 'A predicate that is not deterministic stays above the lazy read only';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1;
+
+DROP TABLE t_lazy_final_filter;
+DROP TABLE t_lazy_final_filter_no_version;

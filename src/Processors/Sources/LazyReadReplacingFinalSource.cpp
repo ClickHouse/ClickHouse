@@ -20,6 +20,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <fmt/format.h>
+#include <limits>
 
 namespace DB
 {
@@ -129,7 +130,8 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
     std::unique_ptr<ReadFromMergeTree> reading,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeData & data,
-    ContextPtr query_context)
+    ContextPtr query_context,
+    const ActionsDAG * filter_dag)
 {
     const auto & settings = query_context->getSettingsRef();
     const auto & sorting_key = metadata_snapshot->getSortingKey();
@@ -142,16 +144,41 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
         calculateGlobalOffset(dag, *reading);
 
         plan.addStep(std::move(reading));
+
+        /// Calculate the predicates of the query for every row, before the sorting key expression
+        /// can remove their columns. Only the value of the newest row of each key is used.
+        if (filter_dag)
+        {
+            auto filter_step = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), filter_dag->clone());
+            filter_step->setStepDescription("Predicates for the newest rows");
+            plan.addStep(std::move(filter_step));
+        }
+
         plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
     }
+
+    static constexpr auto filter_column_name = LazyFinalSharedState::filter_column_name;
 
     /// When there's a version column, compute a tiebreaker for argMax so that
     /// equal versions resolve to the last inserted row (highest __global_row_index).
     /// For version types ≤ 64 bits, pack (version, __global_row_index) into UInt128.
     /// For wider types, use tuple(version, __global_row_index).
     /// When there's no version column, just use max(__global_row_index).
+    ///
+    /// With `filter_dag`, the value of the predicates is the lowest bit of the packed value, below the row index:
+    /// the order of the rows stays the same, and one `max` gives the newest row and the value of its predicates
+    /// without one more aggregate function. `__global_row_index` is an offset in the parts, it is far below 2^63.
+    /// With `tuple`, the value of the predicates is a separate `argMax`.
     bool has_version = !merging_params.version_column.empty();
     static constexpr auto tiebreaker_column_name = "__lazy_final_tiebreaker";
+    bool filter_is_packed = false;
+
+    auto shift_by_one = [](ActionsDAG & dag, const ActionsDAG::Node * node, const char * function_name)
+    {
+        auto one_type = std::make_shared<DataTypeUInt8>();
+        const auto * one = &dag.addColumn(one_type->createColumnConst(0, Field(UInt8(1))), one_type, "__shift_1");
+        return &dag.addFunction(FunctionFactory::instance().get(function_name, nullptr), {node, one}, {});
+    };
 
     if (has_version)
     {
@@ -192,6 +219,12 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             auto shift_column = shift_type->createColumnConst(0, Field(UInt8(64)));
             const auto * shift_amount = &dag.addColumn(std::move(shift_column), std::move(shift_type), "__shift_64");
             const auto * shifted = &dag.addFunction(bit_shift_left, {version_128, shift_amount}, {});
+            if (filter_dag)
+            {
+                const auto * filter_128 = &dag.addFunction(to_uint128, {&dag.findInOutputs(filter_column_name)}, {});
+                row_index_128 = &dag.addFunction(plus_func, {shift_by_one(dag, row_index_128, "bitShiftLeft"), filter_128}, {});
+                filter_is_packed = true;
+            }
             const auto * tiebreaker = &dag.addFunction(plus_func, {shifted, row_index_128}, {});
             tiebreaker = &dag.addAlias(*tiebreaker, tiebreaker_column_name);
             dag.getOutputs().push_back(tiebreaker);
@@ -206,6 +239,19 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
     }
+    else if (filter_dag)
+    {
+        const auto & header = plan.getCurrentHeader();
+        ActionsDAG dag(header->getColumnsWithTypeAndName());
+        const auto * shifted = shift_by_one(dag, &dag.findInOutputs("__global_row_index"), "bitShiftLeft");
+        const auto * tiebreaker = &dag.addFunction(
+            FunctionFactory::instance().get("plus", nullptr), {shifted, &dag.findInOutputs(filter_column_name)}, {});
+        tiebreaker = &dag.addAlias(*tiebreaker, tiebreaker_column_name);
+        dag.getOutputs().push_back(tiebreaker);
+        filter_is_packed = true;
+
+        plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
+    }
 
     {
         const auto & header = plan.getCurrentHeader();
@@ -215,19 +261,38 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         String argmax_row_index_name;
         String argmax_is_deleted_name;
+        String argmax_filter_name;
+        String max_packed_name;
+
+        if (filter_is_packed)
+        {
+            /// max(__tiebreaker): the packed value has both the row index and the value of the predicates.
+            max_packed_name = fmt::format("max({})", tiebreaker_column_name);
+
+            AggregateDescription desc;
+            desc.function = AggregateFunctionFactory::instance().get(
+                "max", NullsAction::EMPTY, {header->getByName(tiebreaker_column_name).type}, {}, properties);
+            desc.argument_names = {tiebreaker_column_name};
+            desc.column_name = max_packed_name;
+            aggregates.push_back(std::move(desc));
+        }
 
         if (has_version)
         {
             auto tiebreaker_type = header->getByName(tiebreaker_column_name).type;
-            argmax_row_index_name = fmt::format("argMax(__global_row_index, {})", tiebreaker_column_name);
 
-            /// argMax(__global_row_index, __tiebreaker)
-            AggregateDescription desc;
-            desc.function = AggregateFunctionFactory::instance().get(
-                "argMax", NullsAction::EMPTY, {uint64_type, tiebreaker_type}, {}, properties);
-            desc.argument_names = {"__global_row_index", tiebreaker_column_name};
-            desc.column_name = argmax_row_index_name;
-            aggregates.push_back(std::move(desc));
+            if (!filter_is_packed)
+            {
+                argmax_row_index_name = fmt::format("argMax(__global_row_index, {})", tiebreaker_column_name);
+
+                /// argMax(__global_row_index, __tiebreaker)
+                AggregateDescription desc;
+                desc.function = AggregateFunctionFactory::instance().get(
+                    "argMax", NullsAction::EMPTY, {uint64_type, tiebreaker_type}, {}, properties);
+                desc.argument_names = {"__global_row_index", tiebreaker_column_name};
+                desc.column_name = argmax_row_index_name;
+                aggregates.push_back(std::move(desc));
+            }
 
             /// argMax(is_deleted, __tiebreaker) if is_deleted column exists
             if (!merging_params.is_deleted_column.empty())
@@ -243,7 +308,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
                 aggregates.push_back(std::move(desc2));
             }
         }
-        else
+        else if (!filter_is_packed)
         {
             /// No version column — just pick the last inserted row.
             argmax_row_index_name = "max(__global_row_index)";
@@ -253,6 +318,23 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
                 "max", NullsAction::EMPTY, {uint64_type}, {}, properties);
             desc.argument_names = {"__global_row_index"};
             desc.column_name = argmax_row_index_name;
+            aggregates.push_back(std::move(desc));
+        }
+
+        /// The value of the predicates for the newest row of the key, when it is not in the packed value.
+        if (filter_dag && !filter_is_packed)
+        {
+            argmax_filter_name = fmt::format("argMax({}, {})", filter_column_name, tiebreaker_column_name);
+
+            AggregateDescription desc;
+            desc.function = AggregateFunctionFactory::instance().get(
+                "argMax",
+                NullsAction::EMPTY,
+                {header->getByName(filter_column_name).type, header->getByName(tiebreaker_column_name).type},
+                {},
+                properties);
+            desc.argument_names = {filter_column_name, tiebreaker_column_name};
+            desc.column_name = argmax_filter_name;
             aggregates.push_back(std::move(desc));
         }
 
@@ -331,12 +413,42 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             ActionsDAG rename_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
             const auto & inputs = rename_dag.getInputs();
 
-            const auto * row_index_node = inputs[agg_header->getPositionByName(argmax_row_index_name)];
+            const ActionsDAG::Node * row_index_node = nullptr;
+            const ActionsDAG::Node * filter_node = nullptr;
+            if (filter_is_packed)
+            {
+                /// The lower 64 bits are the row index and, in the lowest bit, the value of the predicates.
+                const auto * packed_node = inputs[agg_header->getPositionByName(max_packed_name)];
+                if (!WhichDataType(packed_node->result_type).isUInt64())
+                {
+                    auto mask_type = std::make_shared<DataTypeUInt128>();
+                    const auto * mask = &rename_dag.addColumn(
+                        mask_type->createColumnConst(0, Field(UInt128(std::numeric_limits<UInt64>::max()))), mask_type, "__lower_64_bits");
+                    packed_node = &rename_dag.addFunction(FunctionFactory::instance().get("bitAnd", nullptr), {packed_node, mask}, {});
+                    packed_node = &rename_dag.addFunction(FunctionFactory::instance().get("toUInt64", nullptr), {packed_node}, {});
+                }
+
+                row_index_node = shift_by_one(rename_dag, packed_node, "bitShiftRight");
+                filter_node = shift_by_one(rename_dag, packed_node, "bitAnd");
+                filter_node = &rename_dag.addFunction(FunctionFactory::instance().get("toUInt8", nullptr), {filter_node}, {});
+            }
+            else
+            {
+                row_index_node = inputs[agg_header->getPositionByName(argmax_row_index_name)];
+                if (filter_dag)
+                    filter_node = inputs[agg_header->getPositionByName(argmax_filter_name)];
+            }
             row_index_node = &rename_dag.addAlias(*row_index_node, "__global_row_index");
 
             auto & outputs = rename_dag.getOutputs();
             outputs.clear();
             outputs.push_back(row_index_node);
+            if (filter_node)
+            {
+                filter_node = &rename_dag.addAlias(*filter_node, filter_column_name);
+                outputs.push_back(filter_node);
+            }
+            /// `is_deleted` must be the last output, the filter below takes it from the back.
             if (!merging_params.is_deleted_column.empty())
             {
                 const auto * is_deleted_node = inputs[agg_header->getPositionByName(argmax_is_deleted_name)];
@@ -350,13 +462,26 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
         /// Filter out rows where is_deleted is set, and remove the column.
         if (!merging_params.is_deleted_column.empty())
         {
-            ActionsDAG filter_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
+            ActionsDAG is_deleted_filter_dag(plan.getCurrentHeader()->getColumnsWithTypeAndName());
             auto not_func = FunctionFactory::instance().get("not", nullptr);
-            const auto * not_node = &filter_dag.addFunction(not_func, {filter_dag.getOutputs().back()}, {});
-            filter_dag.getOutputs().back() = not_node;
+            const auto * not_node = &is_deleted_filter_dag.addFunction(not_func, {is_deleted_filter_dag.getOutputs().back()}, {});
+            is_deleted_filter_dag.getOutputs().back() = not_node;
             plan.addStep(
                 std::make_unique<FilterStep>(
-                    plan.getCurrentHeader(), std::move(filter_dag), not_node->result_name, /*remove_filter_column=*/true));
+                    plan.getCurrentHeader(), std::move(is_deleted_filter_dag), not_node->result_name, /*remove_filter_column=*/true));
+        }
+
+        /// Drop the rows that do not pass the predicates of the query, so that the other columns
+        /// are read lazily only for the rows of the result.
+        if (filter_dag)
+        {
+            auto filter_step = std::make_unique<FilterStep>(
+                plan.getCurrentHeader(),
+                ActionsDAG(plan.getCurrentHeader()->getColumnsWithTypeAndName()),
+                filter_column_name,
+                /*remove_filter_column=*/true);
+            filter_step->setStepDescription("Newest rows that pass the predicates");
+            plan.addStep(std::move(filter_step));
         }
     }
 
@@ -368,7 +493,7 @@ void LazyReadReplacingFinalSource::work()
     auto & reading = shared_state->reading_step;
     chassert(reading);
 
-    auto plan = buildPlanFromReadingStep(std::move(reading), metadata_snapshot, data, query_context);
+    auto plan = buildPlanFromReadingStep(std::move(reading), metadata_snapshot, data, query_context, shared_state->filter_dag.get());
 
     auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(query_context), BuildQueryPipelineSettings(query_context));
 

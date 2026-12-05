@@ -8757,6 +8757,10 @@ Maximum number of bytes in the set for lazy FINAL optimization. If exceeded, fal
 Minimum ratio of marks filtered by index analysis for lazy FINAL optimization. If less than this fraction of marks is filtered, falls back to normal FINAL. Value 0 disables this check.
 )", 0, \
         {"26.4", 0.5, 0.5, "New setting for minimum ratio of marks filtered for lazy FINAL optimization to proceed"}) \
+    DECLARE(Float, min_skip_index_expansion_ratio_for_lazy_final, 4, R"(
+Minimum ratio of the number of granules after and before the expansion of the skip index ranges by the primary key (see `use_skip_indexes_if_final_exact_mode`) for lazy FINAL optimization. Lazy FINAL can filter only the granules that the expansion added, so with a smaller expansion the query uses normal FINAL. The check applies only when skip indexes are used. Value 0 disables this check.
+)", 0, \
+        {"26.12", 4, 4, "New setting for minimum expansion of the skip index ranges by the primary key for lazy FINAL optimization to proceed"}) \
     DECLARE(Bool, enable_lazy_columns_replication, true, R"(
 Enables lazy columns replication in `JOIN`, `ARRAY JOIN` and lambda captures of higher-order functions (e.g. `arrayMap`), it allows to avoid unnecessary copy of the same rows multiple times in memory.
 )", 0, \

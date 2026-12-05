@@ -1749,6 +1749,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"min_count_to_compile_regular_expression", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_count_to_compile_sort_description", CHSetting(zeroToThree, {"0", "1", "2", "3"}, false)},
     {"min_filtered_ratio_for_lazy_final", probRangeSetting},
+    {"min_skip_index_expansion_ratio_for_lazy_final", probRangeSetting},
     {"min_hit_rate_to_use_consecutive_keys_optimization", probRangeSetting},
     {"min_marks_per_part_to_load_statistics", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 128)); }, {"0", "64", "1000000"}, false)},
     {"min_rows_ratio_for_hash_join_row_store",

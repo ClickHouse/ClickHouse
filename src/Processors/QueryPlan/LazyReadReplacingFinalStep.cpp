@@ -59,7 +59,7 @@ QueryPlanRawPtrs LazyReadReplacingFinalStep::getChildPlans(bool /*for_explain*/)
     {
         auto reading = analysis_step->buildReadingStep();
         explain_plan.emplace(LazyReadReplacingFinalSource::buildPlanFromReadingStep(
-            std::move(reading), metadata_snapshot, data, query_context));
+            std::move(reading), metadata_snapshot, data, query_context, shared_state->filter_dag.get()));
     }
 
     return {&*explain_plan};

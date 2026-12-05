@@ -1,0 +1,43 @@
+<test>
+    <!--
+        Lazy FINAL for ReplacingMergeTree with a selective predicate on a column that is not in the key.
+        The rows that pass the predicate are few and are spread over a part of the key range, so the granules
+        that the set of keys selects hold mostly keys that do not pass the predicate.
+        Lazy FINAL drops these keys before it reads `payload` lazily.
+        The queries run without and with the skip index. With the skip index, the expansion of the index ranges
+        by the primary key (3.4 times) is less than `min_skip_index_expansion_ratio_for_lazy_final`, so the query
+        does not build the set of keys and uses normal FINAL.
+    -->
+    <settings>
+        <max_insert_threads>1</max_insert_threads>
+        <optimize_move_to_prewhere>0</optimize_move_to_prewhere>
+    </settings>
+
+    <create_query>
+        CREATE TABLE lazy_final_filter_perf
+        (
+            key UInt64,
+            version UInt64,
+            category UInt8,
+            payload String,
+            INDEX idx_category category TYPE minmax GRANULARITY 1
+        )
+        ENGINE = ReplacingMergeTree(version)
+        ORDER BY key
+        SETTINGS index_granularity = 256
+    </create_query>
+
+    <system_query>SYSTEM STOP MERGES lazy_final_filter_perf</system_query>
+
+    <!-- 10M keys. One key of each 1000 has category = 1, only in the first 20% of the key range. -->
+    <fill_query>INSERT INTO lazy_final_filter_perf SELECT number, 1, number % 1000 = 1 AND number &lt; 2000000, randomPrintableASCII(100) FROM numbers(10000000)</fill_query>
+    <!-- Every 10th key gets a newer row in all of the key range, so all ranges of the parts intersect. -->
+    <fill_query>INSERT INTO lazy_final_filter_perf SELECT number * 10, 2, 0, randomPrintableASCII(100) FROM numbers(1000000)</fill_query>
+
+    <query>SELECT count(), max(cityHash64(payload)) FROM lazy_final_filter_perf FINAL WHERE category = 1 SETTINGS query_plan_optimize_lazy_final = 0, use_skip_indexes = 0</query>
+    <query>SELECT count(), max(cityHash64(payload)) FROM lazy_final_filter_perf FINAL WHERE category = 1 SETTINGS query_plan_optimize_lazy_final = 1, use_skip_indexes = 0</query>
+    <query>SELECT count(), max(cityHash64(payload)) FROM lazy_final_filter_perf FINAL WHERE category = 1 SETTINGS query_plan_optimize_lazy_final = 0</query>
+    <query>SELECT count(), max(cityHash64(payload)) FROM lazy_final_filter_perf FINAL WHERE category = 1 SETTINGS query_plan_optimize_lazy_final = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_final_filter_perf</drop_query>
+</test>

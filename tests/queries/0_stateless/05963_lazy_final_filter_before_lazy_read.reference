@@ -1,0 +1,24 @@
+WHERE
+100	29950	5100
+100	29950	5100
+Nullable predicate
+350	158725	30050
+350	158725	30050
+PREWHERE and WHERE
+70	13915	5040
+70	13915	5040
+PREWHERE and Nullable WHERE
+200	42625	15050
+200	42625	15050
+No version column
+100	29950	5100
+100	29950	5100
+350	158725	30050
+350	158725	30050
+The plan drops the rows before the lazy read
+1
+1
+A predicate that is not deterministic stays above the lazy read only
+1
+0
+100	29950	5100

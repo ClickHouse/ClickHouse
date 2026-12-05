@@ -2114,6 +2114,39 @@ static void capStreamsByReadBytes(
         log);
 }
 
+/// The uncompressed size of the columns in the selected granules, for the number of streams of a lazy read.
+/// Unlike `estimateReadBytes`, this is the average of the part and not an upper bound: a lazy read takes a few
+/// granules of columns that are mostly of variable size, for which no upper bound is known. An error here only
+/// changes the number of streams, between the one of a small read and the one of the query.
+static size_t estimateLazyReadBytes(const RangesInDataParts & parts_with_ranges, const Names & column_names)
+{
+    double total_bytes = 0;
+    for (const auto & part : parts_with_ranges)
+    {
+        const size_t part_marks = part.data_part->getMarksCount();
+        if (part_marks == 0)
+            continue;
+
+        size_t columns_bytes = 0;
+        for (const auto & name : column_names)
+        {
+            auto size = part.data_part->getColumnSize(name).data_uncompressed;
+            /// The sizes are kept for whole columns, so a subcolumn is counted as its column.
+            if (size == 0)
+                size = part.data_part->getColumnSize(Nested::splitName(name).first).data_uncompressed;
+            columns_bytes += size;
+        }
+
+        /// Compact parts keep only the size of all columns together.
+        if (columns_bytes == 0)
+            columns_bytes = part.data_part->getTotalColumnsSize().data_uncompressed;
+
+        total_bytes += static_cast<double>(columns_bytes) * static_cast<double>(part.getMarksCount()) / static_cast<double>(part_marks);
+    }
+
+    return static_cast<size_t>(total_bytes);
+}
+
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
     RangesInDataParts && parts_with_ranges,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -2166,6 +2199,35 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
             }
             else
                 num_streams = parts_with_ranges.size();
+        }
+
+        /// A lazy read gets the rows of the result after the rest of the query is done. They are usually few and
+        /// are spread over many granules, and every granule is read as a whole to get one row of it. The columns
+        /// are the expensive ones, because the cheap ones were not left for the lazy read. So the reduction above,
+        /// which gives one stream to a read below `merge_tree_min_rows_for_concurrent_read` rows or
+        /// `merge_tree_min_bytes_for_concurrent_read` bytes, makes one thread do all the work at the end of the query.
+        /// Use the same model as `capStreamsByEstimatedReadBytes` to find the number of streams:
+        /// `sqrt(estimated_read_bytes / merge_tree_min_bytes_per_read_stream)`, but not more than the number of
+        /// streams of the query, and not more than one stream for a granule.
+        if (lazy_materializing_rows && num_streams < initial_num_streams)
+        {
+            const size_t overhead_cost_bytes = settings[Setting::merge_tree_min_bytes_per_read_stream];
+            const size_t estimated_read_bytes = overhead_cost_bytes ? estimateLazyReadBytes(parts_with_ranges, column_names) : 0;
+
+            if (estimated_read_bytes)
+            {
+                const auto streams_by_volume = static_cast<size_t>(
+                    std::ceil(std::sqrt(static_cast<double>(estimated_read_bytes) / static_cast<double>(overhead_cost_bytes))));
+                const size_t lazy_num_streams = std::min({initial_num_streams, info.sum_marks, streams_by_volume});
+
+                if (lazy_num_streams > num_streams)
+                {
+                    LOG_DEBUG(log, "Increasing num_streams from {} to {} for a lazy read (estimated_read_bytes={}, marks={})",
+                        num_streams, lazy_num_streams, estimated_read_bytes, info.sum_marks);
+                    num_streams = lazy_num_streams;
+                    info.min_marks_for_concurrent_read = std::max<size_t>(1, info.sum_marks / num_streams);
+                }
+            }
         }
 
         const bool is_local_unordered_read

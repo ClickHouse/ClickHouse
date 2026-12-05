@@ -34,17 +34,19 @@ Expression ((Project names + Projection))
             Filter
               JoinLazyColumnsStep
                 LazyReadReplacingFinal
-                  Expression
-                    Aggregating
-                      Expression
+                  Filter (Newest rows that pass the predicates)
+                    Expression
+                      Aggregating
                         Expression
-                          ReadFromMergeTree (default.t_lazy_final_combined)
-                          Indexes:
-                            PrimaryKey
-                              Condition: true
-                              Parts: 2/2
-                              Granules: 56/62
-                            Ranges: 2
+                          Expression
+                            Expression (Predicates for the newest rows)
+                              ReadFromMergeTree (default.t_lazy_final_combined)
+                              Indexes:
+                                PrimaryKey
+                                  Condition: true
+                                  Parts: 2/2
+                                  Granules: 56/62
+                                Ranges: 2
                 LazilyReadFromMergeTree
             ReadFromMergeTree (default.t_lazy_final_combined)
             Indexes:

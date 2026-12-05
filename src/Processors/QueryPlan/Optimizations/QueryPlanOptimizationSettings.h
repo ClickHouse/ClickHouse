@@ -263,6 +263,7 @@ struct QueryPlanOptimizationSettings
     size_t max_rows_for_lazy_final = 0;
     size_t max_bytes_for_lazy_final = 0;
     float min_filtered_ratio_for_lazy_final = 0;
+    float min_skip_index_expansion_ratio_for_lazy_final = 0;
 
     /// Vector-search-related settings
     size_t max_limit_for_vector_search_queries;
