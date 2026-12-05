@@ -16,6 +16,7 @@ set(AI_SDK_CORE_SOURCES
     "${AI_SDK_SOURCE_DIR}/src/types/message.cpp"
     "${AI_SDK_SOURCE_DIR}/src/http/http_request_handler.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/base_provider_client.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/http_sse_stream.cpp"
     "${AI_SDK_SOURCE_DIR}/src/tools/tool_executor.cpp"
     "${AI_SDK_SOURCE_DIR}/src/tools/multi_step_coordinator.cpp"
 )
@@ -27,6 +28,11 @@ set(AI_SDK_OPENAI_SOURCES
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_response_parser.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_stream.cpp"
     "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_factory.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_model_traits.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_client.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_request_builder.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_response_parser.cpp"
+    "${AI_SDK_SOURCE_DIR}/src/providers/openai/openai_responses_stream.cpp"
 )
 
 # Anthropic provider sources
