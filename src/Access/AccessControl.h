@@ -113,6 +113,14 @@ public:
                                    const String & config_path,
                                    const zkutil::GetZooKeeper & get_zookeeper_function);
 
+    /// Checks that the roles, quotas, and settings profiles with dots in their names from the `users.xml` storages
+    /// do not have the same names as the entities in other storages
+    /// (see `UsersConfigAccessStorage::checkNoDottedNameCollisionsWithOtherStorages`).
+    /// A `users.xml` storage is loaded before it is added, so the storages added after it were not checked
+    /// at loading time. This method has to be called once all the storages are added
+    /// (`addStoragesFromMainConfig` does it).
+    void checkNoDottedNameCollisionsOfUsersConfig() const;
+
     /// Reloads and updates all access entities.
     void reload(ReloadMode reload_mode) override;
 
@@ -132,6 +140,9 @@ public:
 
     /// Makes a backup of access entities.
     void restoreFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup) override;
+
+    /// Returns the storage `restoreFromBackup` restores access entities into.
+    StoragePtr getStorageForRestore();
 
     void setExternalAuthenticatorsConfig(const Poco::Util::AbstractConfiguration & config);
 

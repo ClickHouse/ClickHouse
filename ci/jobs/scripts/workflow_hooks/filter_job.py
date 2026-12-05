@@ -57,25 +57,29 @@ DRAFT_PR_JOBS = [
     JobNames.DOCKER_BUILDS_AMD,
 ]
 
-# The `arm_binary` jobs that run in pull requests instead of the LLVM coverage jobs
+# The `arm_release` jobs that run in pull requests instead of the LLVM coverage jobs
 # (see `ci/workflows/pull_request.py`).
 FUNCTIONAL_COVERAGE_REPLACEMENT_JOBS = [
-    j.name for j in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
+    j.name for j in JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
+]
+# The stateless jobs that run with plan-based parallel replicas (see `ci/workflows/pull_request.py`).
+PLAN_BASED_PARALLEL_REPLICAS_JOBS = [
+    j.name for j in JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
 ]
 COVERAGE_REPLACEMENT_JOBS = [
     j.name
-    for j in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
-    + JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+    for j in JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
+    + JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
 ]
 # The builds the replacement jobs require, kept with them when `ci-llvm-coverage` meets `ci-no-coverage`.
 COVERAGE_REPLACEMENT_BUILDS = [
     j.name
-    for j in JobConfigs.build_jobs
+    for j in JobConfigs.build_jobs + JobConfigs.release_build_jobs
     if any(
         artifact in r.requires
         for artifact in j.provides
-        for r in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
-        + JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+        for r in JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
+        + JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
     )
 ]
 assert COVERAGE_REPLACEMENT_BUILDS, "no build provides the artifacts of the coverage replacement jobs"
@@ -124,12 +128,12 @@ FUNCTIONAL_TEST_FLAKY_CHECK_JOBS = [
     "Build (amd_tsan)",
     "Build (amd_msan)",
     "Build (amd_debug)",
-    "Build (amd_binary)",
+    "Build (amd_release)",
     "Stateless tests (amd_asan_ubsan, flaky check)",
     "Stateless tests (amd_tsan, flaky check)",
     "Stateless tests (amd_msan, flaky check)",
     "Stateless tests (amd_debug, flaky check)",
-    "Stateless tests (amd_binary, flaky check)",
+    "Stateless tests (amd_release, flaky check)",
 ]
 
 
@@ -146,7 +150,7 @@ def _is_llvm_coverage_family_job(job_name):
 
 # With the `ci-llvm-coverage` label a pull request runs the LLVM coverage family and these jobs
 # only: the style check, the AI code review, and the stateless flaky checks of the changed tests
-# with their builds (`FUNCTIONAL_TEST_FLAKY_CHECK_JOBS`; the `amd_binary` build among them is also
+# with their builds (`FUNCTIONAL_TEST_FLAKY_CHECK_JOBS`; the `amd_release` build among them is also
 # what the `excluded_from_llvm` jobs need). The coverage shards cannot serve as the flaky check:
 # they run without random settings and sanitizers and never fail the pipeline
 # (`functional_tests.py`). Made for pull requests that only add tests and need the coverage
@@ -161,10 +165,10 @@ LLVM_COVERAGE_ONLY_JOBS = [
 ]
 
 assert (
-    f"{JobNames.BUILD} ({BuildTypes.AMD_BINARY})" in FUNCTIONAL_TEST_FLAKY_CHECK_JOBS
-), "LLVM_COVERAGE_ONLY_JOBS no longer keeps the amd_binary build"
+    f"{JobNames.BUILD} ({BuildTypes.AMD_RELEASE})" in FUNCTIONAL_TEST_FLAKY_CHECK_JOBS
+), "LLVM_COVERAGE_ONLY_JOBS no longer keeps the amd_release build"
 assert all(
-    j.requires == [ArtifactNames.CH_AMD_BINARY]
+    j.requires == [ArtifactNames.CH_AMD_RELEASE]
     for j in JobConfigs.functional_test_excluded_from_llvm_job
     + JobConfigs.integration_test_excluded_from_llvm_job
 ), "the excluded_from_llvm jobs need a build that LLVM_COVERAGE_ONLY_JOBS does not keep"
@@ -218,7 +222,7 @@ def _has_build_digest_changes(changed_files):
 # or edit a test case. `_has_build_digest_changes` only tracks whether the
 # *compiled binary* can change, so a PR that only touches one of these would
 # otherwise be auto-skipped as "tests-only" and could never exercise the
-# coverage-specific code it just modified. The `arm_binary` jobs that replace the
+# coverage-specific code it just modified. The `arm_release` jobs that replace the
 # coverage jobs in pull requests (`COVERAGE_REPLACEMENT_JOBS`) use the same rule.
 _COVERAGE_PIPELINE_PATHS = (
     "ci/jobs/llvm_coverage_job.py",
@@ -239,7 +243,7 @@ _COVERAGE_PIPELINE_PATHS = (
     "ci/jobs/scripts/functional_tests/export_coverage.py",
     "ci/jobs/scripts/coverage_selection.py",
     "ci/jobs/scripts/workflow_hooks/filter_job.py",
-    # Narrows the `arm_binary` replacement jobs down to the batches containing a changed test.
+    # Narrows the `arm_release` replacement jobs down to the batches containing a changed test.
     "ci/jobs/scripts/find_tests.py",
     # Defines the `ci-coverage` and `ci-llvm-coverage` labels that switch between the coverage jobs
     # and their replacements.
@@ -250,7 +254,7 @@ _COVERAGE_PIPELINE_PATHS = (
     "tests/integration/helpers/cluster.py",
     "ci/defs/job_configs.py",
     "ci/defs/defs.py",
-    # Schedules the coverage jobs and their `arm_binary` replacements in pull requests.
+    # Schedules the coverage jobs and their `arm_release` replacements in pull requests.
     "ci/workflows/pull_request.py",
     # Generated from `ci/workflows/pull_request.py`: its `needs` / `if` wiring runs these jobs,
     # so a pull request that only regenerates it still runs one of the coverage-equivalent paths.
@@ -264,7 +268,7 @@ _COVERAGE_PIPELINE_PATHS = (
 
 
 # The part of `_COVERAGE_PIPELINE_PATHS` used only by the LLVM coverage jobs: collecting,
-# merging and reporting the coverage. The `arm_binary` replacement jobs do not run this code,
+# merging and reporting the coverage. The `arm_release` replacement jobs do not run this code,
 # so a pull request changing it runs the LLVM coverage jobs as if it had the `ci-coverage` label.
 _LLVM_COVERAGE_ONLY_PATHS = (
     "ci/jobs/llvm_coverage_job.py",
@@ -290,7 +294,7 @@ def _has_llvm_coverage_only_changes(changed_files):
 
 
 def _llvm_coverage_requested():
-    """True if a pull request runs the LLVM coverage jobs instead of their `arm_binary`
+    """True if a pull request runs the LLVM coverage jobs instead of their `arm_release`
     replacements: it has the `ci-coverage` or `ci-llvm-coverage` label or changes the
     coverage-only code."""
     return (
@@ -512,8 +516,6 @@ PR_SINGLE_ARCH_SKIPPED_STRESS_JOBS = (
 # `ci/workflows/pull_request.py` asserts that no other job of the PR workflow requires their
 # artifacts.
 PR_SINGLE_ARCH_SKIPPED_BUILDS = (
-    f"{JobNames.BUILD} (arm_debug)",
-    f"{JobNames.BUILD} (arm_tsan)",
     f"{JobNames.BUILD} (arm_msan)",
 )
 
@@ -780,6 +782,38 @@ def configure_performance_shards():
     config.dump()
 
 
+def _amd_performance_skipped(info):
+    """True if a pull request does not run the AMD performance comparison: it runs on ARM
+    by default, and on AMD only when asked for, or when the ARM run is a full one."""
+    if (
+        not info.pr_number  # run all performance jobs on master
+        or " Performance Improvement" in info.pr_body
+        or Labels.CI_PERFORMANCE in info.pr_labels
+        or Labels.PR_PERFORMANCE in info.pr_labels
+    ):
+        return False
+    from ci.jobs.scripts.performance_selection import full_suite_reason
+
+    # Automatic full ARM runs enable selected AMD runs, just like pr-performance.
+    return not full_suite_reason(info, "arm_release")
+
+
+def configure_toolchain_builds():
+    """`Build Toolchain (PGO, BOLT)` is opt-in: it occupies a large runner for hours."""
+    from ci.praktika.runtime import RunConfig
+
+    info = Info()
+    if not info.pr_number or Labels.CI_TOOLCHAIN in info.pr_labels:
+        return
+    # A pre-hook, unlike `should_skip_job`, also applies with `ci-force-all`.
+    config = RunConfig.from_fs(info.workflow_name)
+    for job in JobConfigs.toolchain_build_jobs:
+        config.set_job_as_filtered(
+            job.name, f"Skipped, not labeled with '{Labels.CI_TOOLCHAIN}'"
+        )
+    config.dump()
+
+
 def _llvm_coverage_only_decision(job_name):
     """Skip decision of the `ci-llvm-coverage` label, or `None` when it has
     nothing to say about the job.
@@ -787,7 +821,7 @@ def _llvm_coverage_only_decision(job_name):
     The coverage family and `LLVM_COVERAGE_ONLY_JOBS` only. The family jobs go on to the family
     rule (`_coverage_family_decision`), which runs them (`_llvm_coverage_requested`), and the flaky
     checks to their own rule, which skips them when the pull request changes no test. With
-    `ci-no-coverage` on top, the family is skipped and the `arm_binary` replacement jobs with their
+    `ci-no-coverage` on top, the family is skipped and the `arm_release` replacement jobs with their
     build take its place, as with `ci-coverage`: they go on to the replacement rules.
     """
     if Labels.CI_LLVM_COVERAGE in _info_cache.pr_labels and not (
@@ -814,7 +848,7 @@ def _coverage_family_decision(job_name):
     # (they only run the tests the coverage shards skip, so they are pointless without them), and the final "LLVM Coverage" merge job.
     #
     # Pull requests run the family only with the `ci-coverage` or `ci-llvm-coverage` label; by
-    # default they run the same test configurations on the `arm_binary` build instead
+    # default they run the same test configurations on the `arm_release` build instead
     # (`COVERAGE_REPLACEMENT_JOBS`), which finds the same failures several times cheaper. Outside
     # pull requests (pr_number gate) the family is never skipped here: master does not run it, it
     # runs in the scheduled coverage workflow.
@@ -986,17 +1020,6 @@ def should_skip_job(job_name):
         print("WARNING: no changed files found for PR - do not filter jobs")
         return False, ""
 
-    # `Build Toolchain (PGO, BOLT)` is opt-in: it occupies a large runner for
-    # hours. This check stays ahead of the review-thread gate below, which is
-    # allowed to shrink the pipeline but never to widen it - a limited run must
-    # not start toolchain builds that a full run would have skipped.
-    if (
-        JobNames.BUILD_TOOLCHAIN in job_name
-        and _info_cache.pr_number
-        and Labels.CI_TOOLCHAIN not in _info_cache.pr_labels
-    ):
-        return True, f"Skipped, not labeled with '{Labels.CI_TOOLCHAIN}'"
-
     # While the PR has unresolved review threads, run only `REVIEW_THREADS_JOBS`
     # and the preliminary checks - the code is expected to change again, so the
     # full test suite would be wasted (https://github.com/ClickHouse/ClickHouse/issues/114724).
@@ -1018,7 +1041,7 @@ def should_skip_job(job_name):
         if "unresolved-review-threads" not in _pipeline_note_labels:
             _pipeline_note_labels.add("unresolved-review-threads")
             _info_cache.add_workflow_note(
-                f"The PR has {unresolved_threads} unresolved review thread(s): only "
+                f"The PR has {unresolved_threads} unresolved AI review thread(s): only "
                 "the preliminary checks, the ASan and clang-tidy builds, and one targeted "
                 "ASan suite of functional and of integration tests run, and merge is blocked. Resolve the "
                 "threads before this run finishes to re-run the full test suite automatically; "
@@ -1234,27 +1257,23 @@ def should_skip_job(job_name):
 
     # skip AMD perf tests for non-performance update (ARM runs by default)
     if (
-        " Performance Improvement" not in _info_cache.pr_body
-        and Labels.CI_PERFORMANCE not in _info_cache.pr_labels
-        and Labels.PR_PERFORMANCE not in _info_cache.pr_labels
-        and JobNames.PERFORMANCE in job_name
+        JobNames.PERFORMANCE in job_name
         and "amd" in job_name
-        and _info_cache.pr_number  # run all performance jobs on master
+        and _amd_performance_skipped(_info_cache)
     ):
-        from ci.jobs.scripts.performance_selection import full_suite_reason
-
-        # Automatic full ARM runs enable selected AMD runs, just like pr-performance.
-        if not full_suite_reason(_info_cache, "arm_release"):
-            return True, "Skipped, not labeled with 'pr-performance'"
+        return True, "Skipped, not labeled with 'pr-performance'"
 
     # If only CI scripts changed (no product code), run a minimal set of tests
     # to validate the CI pipeline: stateless batch 1 and amd_asan_ubsan integration batch 1.
-    # The coverage family and its `arm_binary` replacements are already handled above and must run
+    # The coverage family and its `arm_release` replacements are already handled above and must run
     # in full when they run at all, so this only narrows down the other plain (non-coverage) test jobs.
+    # The plan-based parallel replicas jobs run in full too: a change to the job script can break how they
+    # install and start the server with the plan-based profile.
     if (
         changed_files
         and all(f.startswith("ci/") and f.endswith(".py") for f in changed_files)
         and job_name not in COVERAGE_REPLACEMENT_JOBS
+        and job_name not in PLAN_BASED_PARALLEL_REPLICAS_JOBS
         and "llvm_coverage" not in job_name
         and "excluded_from_llvm" not in job_name
     ):
@@ -1283,28 +1302,15 @@ def should_skip_merge_queue_job(job_name):
     """Config-time filter for the `MergeQueueCI` workflow.
 
     The merge queue runs a small, fixed set of jobs (style check, fast test, the
-    `amd_binary` build, the stateless flaky check, the stateless and integration
-    targeted checks, the docs examples, and the limited clang-tidy check). The
-    targeted checks select from CIDB and skip themselves when the selection is
-    empty. Two of the others are conditional here. The limited
-    clang-tidy check has nothing to analyze when the change touches neither a C
-    or C++ file, nor an input of a code generator producing C++, nor the
-    clang-tidy configuration or the check's own logic, so a docs- or test-only
-    PR does not need to claim a large runner for it. And the flaky check reruns
-    the PR's new/changed stateless tests and the tests `master` changed after
-    the PR's last CI run as a drift guard, so when there are none it has nothing
-    to do. Filter it out here, at config time, so such a PR does not schedule
-    the runner, restore `CH_AMD_BINARY`, and enter the test container only to
-    exit `SKIPPED`. This is the merge-queue counterpart to the `flaky` branch of
-    `should_skip_job`, kept deliberately minimal so it cannot skip the
-    build/style/fast-test/docs-examples jobs the queue always needs. The skip
-    condition matches the in-job selection in `functional_tests.py` (both rely
-    on `Targeting.get_merge_queue_tests`), so the early exit and the config-time
-    skip never disagree. `get_changed_tests` resolves data fixtures (a
-    `.parquet`/`.tsv` under `tests/queries/0_stateless/`, even one nested in a
-    subdirectory) back to the tests that consume them, so a fixture-only PR
-    still reruns the affected test surface instead of being skipped here as
-    "no changed tests".
+    `amd_release` build, the stateless and integration targeted checks, the docs
+    examples, and the limited clang-tidy check). The targeted checks select from
+    CIDB and skip themselves when the selection is empty. One of the others is
+    conditional here: the limited clang-tidy check has nothing to analyze when
+    the change touches neither a C or C++ file, nor an input of a code generator
+    producing C++, nor the clang-tidy configuration or the check's own logic, so
+    a docs- or test-only PR does not need to claim a large runner for it. Filter
+    it out here, at config time, kept deliberately minimal so it cannot skip the
+    build/style/fast-test/docs-examples jobs the queue always needs.
     """
     global _info_cache
     if _info_cache is None:
@@ -1327,13 +1333,4 @@ def should_skip_merge_queue_job(job_name):
             )
         return False, ""
 
-    if "flaky" not in job_name.lower() or "stateless" not in job_name.lower():
-        return False, ""
-
-    from ci.jobs.scripts.find_tests import Targeting
-
-    targeter = Targeting(info=_info_cache)
-    targeter.job_type = Targeting.STATELESS_JOB_TYPE
-    if not targeter.get_merge_queue_tests():
-        return True, "Skipped, no new/changed stateless tests to rerun in the merge queue"
     return False, ""

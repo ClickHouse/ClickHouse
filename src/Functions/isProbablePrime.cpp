@@ -2,7 +2,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/CancellationBudget.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -53,7 +53,7 @@ public:
         FunctionArgumentDescriptors optional_args{
             {"rounds",
              static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeUInt),
-             &isColumnConst,
+             &isConstArgumentColumn,
              "UInt8/UInt16/UInt32/UInt64 (constant)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);

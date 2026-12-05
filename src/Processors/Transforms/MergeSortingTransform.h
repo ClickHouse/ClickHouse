@@ -31,9 +31,9 @@ class MergeSortingTransform final : public SortingTransform
 public:
     /// limit - if not 0, allowed to return just first 'limit' rows in sorted order.
     /// merge_mode - the mode of the merges that form each spilled run and the output. With
-    /// `MergeUniqueChunks` the sort description has no collators, every input chunk must be unique on it, and
-    /// the output keeps one row per key; a merge step that consumes only duplicates yields a chunk without
-    /// rows. `limit` must be 0 in this mode, because the merge of spilled runs takes no limit.
+    /// `LimitGroupRows`, which keeps one row per key here, the sort description has no collators, every input chunk
+    /// must be unique on it, and the output keeps one row per key; a merge step that consumes only duplicates yields
+    /// a chunk without rows. `limit` must be 0 in this mode, because the merge of spilled runs takes no limit.
     /// external_merge_event - counts the final merges of spilled runs, for the operator that the sort serves.
     MergeSortingTransform(
         SharedHeader header,
@@ -64,7 +64,7 @@ protected:
     void serialize() override;
     void generate() override;
 
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
@@ -80,6 +80,7 @@ private:
 
     size_t sum_rows_in_blocks = 0;
     size_t sum_bytes_in_blocks = 0;
+    size_t bytes_kept_by_remerge = 0;
 
     LoggerPtr log = getLogger("MergeSortingTransform");
 
@@ -88,6 +89,8 @@ private:
 
     /// Merge all accumulated blocks to keep no more than limit rows.
     void remerge();
+
+    bool isSpillDue() const;
 
     /// Prepare the same sorted run for pipeline-driven or synchronous spilling.
     std::shared_ptr<BufferingToFileSink> prepareSpill();
