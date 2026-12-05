@@ -644,6 +644,99 @@ bool isPatternScanCostlierThanReadableRows(
     return static_cast<double>(dictionary_bytes_to_scan) > readable_bytes;
 }
 
+/// Matching one scanned token costs about as much as filtering this many uncompressed, or compressed, bytes of the rows.
+constexpr double UNCOMPRESSED_BYTES_PER_SCANNED_TOKEN = 128;
+constexpr double COMPRESSED_BYTES_PER_SCANNED_TOKEN = 24;
+
+/// Below this many tokens to scan the dictionary scan is cheap whatever the readable rows are.
+constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 4096;
+
+/// Number of tokens in the dictionary block `block_idx`, read from the start of the block.
+size_t readDictionaryBlockTokenCount(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, size_t block_idx)
+{
+    dictionary_stream.seekToMark({sparse_index.getOffsetInFile(block_idx), 0});
+    auto & istr = *dictionary_stream.getDataBuffer();
+
+    UInt64 tokens_format = 0;
+    readVarUInt(tokens_format, istr);
+    UInt64 num_tokens = 0;
+    readVarUInt(num_tokens, istr);
+    return num_tokens;
+}
+
+/// Whether matching the tokens of `block_ranges` costs more than filtering the readable rows of the indexed columns.
+/// The tokens are counted in the part's own blocks: every block but the last holds as many as the first one.
+bool isTokenMatchingCostlierThanReadableRows(
+    const DictionarySparseIndex & sparse_index,
+    const DictionaryBlockRanges & block_ranges,
+    MergeTreeIndexReaderStream & dictionary_stream,
+    const MergeTreeIndexDeserializationState & state)
+{
+    if (block_ranges.empty())
+        return false;
+
+    const auto & part_info = state.part_info;
+    const size_t total_rows = part_info.getRowCount();
+    if (total_rows == 0)
+        return false;
+
+    size_t compressed_bytes = 0;
+    size_t uncompressed_bytes = 0;
+    for (const auto & column_name : state.index.index.expression->getRequiredColumns())
+    {
+        auto column_size = part_info.getColumnSize(column_name);
+        if (column_size.data_compressed == 0)
+        {
+            /// Compact parts know only the size of all their columns, which bounds the size of the indexed ones.
+            const auto data_part = part_info.getDataPart();
+            if (!data_part)
+                return false;
+            const auto total_size = data_part->getTotalColumnsSize();
+            compressed_bytes = total_size.data_compressed;
+            uncompressed_bytes = total_size.data_uncompressed;
+            break;
+        }
+        compressed_bytes += column_size.data_compressed;
+        uncompressed_bytes += column_size.data_uncompressed;
+    }
+
+    if (compressed_bytes == 0)
+        return false;
+
+    size_t blocks_to_scan = 0;
+    for (const auto & [range_begin, range_end] : block_ranges)
+        blocks_to_scan += range_end - range_begin;
+
+    /// The ranges are ascending, so only the last one can hold the last block, which may be partial.
+    double tokens_to_scan = 0;
+    if (block_ranges.back().second == sparse_index.size())
+    {
+        tokens_to_scan += static_cast<double>(readDictionaryBlockTokenCount(sparse_index, dictionary_stream, sparse_index.size() - 1));
+        --blocks_to_scan;
+    }
+
+    /// Read last, so that the scan starts in the block that is already decompressed.
+    if (blocks_to_scan != 0)
+        tokens_to_scan += static_cast<double>(blocks_to_scan)
+            * static_cast<double>(readDictionaryBlockTokenCount(sparse_index, dictionary_stream, block_ranges.front().first));
+
+    if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN)
+        return false;
+
+    size_t readable_rows = total_rows;
+    if (state.readable_ranges)
+    {
+        const auto & index_granularity = part_info.getIndexGranularity();
+        readable_rows = 0;
+        for (const auto & range : *state.readable_ranges)
+            readable_rows += index_granularity.getRowsCountInRange(range);
+    }
+
+    const double readable_fraction = static_cast<double>(readable_rows) / static_cast<double>(total_rows);
+    return tokens_to_scan * UNCOMPRESSED_BYTES_PER_SCANNED_TOKEN > static_cast<double>(uncompressed_bytes) * readable_fraction
+        && tokens_to_scan * COMPRESSED_BYTES_PER_SCANNED_TOKEN > static_cast<double>(compressed_bytes) * readable_fraction;
+}
+
 /// Unique identifier of the text index of a data part in the text index caches.
 String makeIndexIdForCaches(const IMergeTreeDataPartInfoForReader & part_info, const IMergeTreeIndex & index)
 {
@@ -913,7 +1006,10 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     /// cannot pay off: skip it and let the filter evaluate the patterns on the readable rows.
     /// The automaton walk may skip blocks inside the ranges, so its cost is not estimated here.
     /// Not cached in the pattern bypass cache: the decision depends on the readable ranges of the query.
-    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state))
+    /// The scan is also skipped when matching its tokens costs more than filtering the readable rows.
+    if (!intersect_dictionary
+        && (isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state)
+            || isTokenMatchingCostlierThanReadableRows(sparse_index, block_ranges, dictionary_stream, state)))
     {
         analyzer->bypassPatternQueries();
         ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
