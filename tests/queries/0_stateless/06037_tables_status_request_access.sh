@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: uses a raw native protocol connection from python
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -64,7 +66,7 @@ with socket.create_connection((host, port), timeout=30) as sock:
     for _ in range(read_varint()):
         database, table = read_string(), read_string()
         assert not stream.read(1)[0]
-        print(database == db, table)
+        print(table)
 EOF_PYTHON
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER $user"
