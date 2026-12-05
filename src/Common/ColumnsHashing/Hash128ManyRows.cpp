@@ -130,7 +130,7 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
         const size_t nested_part = parts.size();
         if (!addParts(nullable->getNestedColumn(), parts) || parts.size() != nested_part + 1 || parts.back().null_map)
             return false;
-        parts.back().null_map = nullable->getNullMapData().data();
+        parts.back().null_map = nullable->getNullMapRawDataOrZeros();
         return true;
     }
     if (const auto * string = typeid_cast<const ColumnString *>(&column))
@@ -308,7 +308,7 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
         {
             const UInt8 * __restrict nulls = part.null_map;
             for (size_t row = begin + 1; row < end; ++row)
-                same[row] &= (nulls[row] == nulls[row - 1]) & (nulls[row] | compared[row]);
+                same[row] &= ((nulls[row] != 0) == (nulls[row - 1] != 0)) & ((nulls[row] != 0) | compared[row]);
         }
     }
 
@@ -360,7 +360,8 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                *pos++ = part.null_map[row];
+                /// Any nonzero byte of the null map means NULL: write 1, as `ColumnNullable::updateHashWithValue` does.
+                *pos++ = part.null_map[row] != 0;
                 if (part.null_map[row])
                     continue;
             }

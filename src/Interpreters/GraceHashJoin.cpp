@@ -1087,7 +1087,9 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
         const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+            /// A column without a null map has no NULLs.
+            const auto * null_map = nullable->tryGetNullMapData();
+            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
                 return true;
         }
         else if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(column.get()))

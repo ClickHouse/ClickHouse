@@ -156,7 +156,9 @@ bool trySortRangesByKeys(
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
     {
         values = &nullable->getNestedColumn();
-        null_map = nullable->getNullMapData().data();
+        /// A column without a null map has no NULLs.
+        if (const auto * nullable_null_map = nullable->tryGetNullMapData())
+            null_map = nullable_null_map->data();
     }
 
     const size_t key_size = getSortKeySize(*values);
@@ -188,10 +190,15 @@ void sortRangesByColumn(
     {
         sortRanges(offsets, limit_column, permutation, Less<positive, ColumnFixedString>(mapped));
     }
-    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped))
+    else if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&mapped); nullable && !nullable->hasNullMap())
+    {
+        /// A column without a null map has no NULLs.
+        sortRangesByColumn<positive>(offsets, nullable->getNestedColumn(), limit_column, permutation);
+    }
+    else if (nullable)
     {
         const IColumn & nested_column = nullable->getNestedColumn();
-        const NullMap & null_map = nullable->getNullMapData();
+        const NullMap & null_map = *nullable->tryGetNullMapData();
 
         if (checkAndGetColumn<ColumnString>(&nested_column))
             sortRanges(offsets, limit_column, permutation, NullableLess<positive, ColumnString>(nested_column, null_map));
@@ -309,9 +316,14 @@ ColumnPtr ArraySortImpl<positive, is_partial>::execute(
     IColumn::Permutation permutation(nested_size);
     iota(permutation.data(), nested_size, IColumn::Permutation::value_type(0));
 
+    /// A `Nullable` column without a null map has no NULLs: sort by its nested column.
+    const IColumn * sort_column = mapped.get();
+    if (const auto * nullable = checkAndGetColumn<ColumnNullable>(sort_column); nullable && !nullable->hasNullMap())
+        sort_column = &nullable->getNestedColumn();
+
     const ColumnArray::Offsets & offsets = array.getOffsets();
-    if (!trySortRangesByKeys(offsets, *mapped, positive, limit_column, permutation))
-        sortRangesByColumn<positive>(offsets, *mapped, limit_column, permutation);
+    if (!trySortRangesByKeys(offsets, *sort_column, positive, limit_column, permutation))
+        sortRangesByColumn<positive>(offsets, *sort_column, limit_column, permutation);
 
     return ColumnArray::create(array.getData().permute(permutation, 0), array.getOffsetsPtr());
 }

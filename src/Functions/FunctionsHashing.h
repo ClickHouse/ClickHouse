@@ -1739,7 +1739,12 @@ private:
             bool is_first = first;
             executeForArgument(key_cols, nested_type, &nested_col, vec_to, is_first);
 
-            if (combineManyNulls<first>(col_from->getNullMapData(), original_vec_to, null_hash, vec_to))
+            /// A column without a null map has no NULLs.
+            const auto * null_map = col_from->tryGetNullMapData();
+            if (!null_map)
+                return;
+
+            if (combineManyNulls<first>(*null_map, original_vec_to, null_hash, vec_to))
                 return;
             for (size_t i = 0; i < vec_to.size(); ++i)
             {
