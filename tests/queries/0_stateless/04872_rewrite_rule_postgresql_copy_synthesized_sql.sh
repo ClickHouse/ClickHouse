@@ -45,9 +45,14 @@ COPY tbl_04872 FROM STDIN;
 3
 EOF
 
-psql --host localhost --port "${CLICKHOUSE_PORT_POSTGRESQL}" "${CLICKHOUSE_DATABASE}" --user "${PG_USER}" --no-align --tuples-only 2>&1 <<'EOF'
+# The rows of `COPY ... TO STDOUT` come in no particular order (the table can have several parts),
+# so sort them: `sort -n` keeps the non-numeric `SET` line first.
+psql --host localhost --port "${CLICKHOUSE_PORT_POSTGRESQL}" "${CLICKHOUSE_DATABASE}" --user "${PG_USER}" --no-align --tuples-only 2>&1 <<'EOF' | sort -n
 SET query_rules = 'rule_04872_copy_from, rule_04872_copy_to';
 COPY tbl_04872 TO STDOUT;
+EOF
+
+psql --host localhost --port "${CLICKHOUSE_PORT_POSTGRESQL}" "${CLICKHOUSE_DATABASE}" --user "${PG_USER}" --no-align --tuples-only 2>&1 <<'EOF'
 SELECT count() AS copied_rows FROM tbl_04872;
 EOF
 
