@@ -14,9 +14,11 @@
 #include <Common/Geometry/TopologyScaling.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
@@ -87,11 +89,85 @@ String describeKinds(UInt8 mask)
     return res;
 }
 
-std::optional<GeometryKind> kindOfDataType(const DataTypePtr & type)
+/// The names of the data types that a geometry of a kind is made of, from the type itself to the type of its points:
+/// a `Polygon` is an array of `Ring`, which is an array of `Point`.
+struct GeometryTypeNames
 {
-    if (const auto column_type = getGeometryColumnTypeFromDataType(type))
-        return toGeometryKind(*column_type);
-    return {};
+    GeometryKind kind = GeometryKind::Point;
+    size_t depth = 0;
+    std::array<std::string_view, 4> names;
+};
+
+constexpr std::array<GeometryTypeNames, geometry_kind_count> geometry_type_names = {{
+    {GeometryKind::Point, 1, {"Point"}},
+    {GeometryKind::MultiPoint, 2, {"MultiPoint", "Point"}},
+    {GeometryKind::LineString, 2, {"LineString", "Point"}},
+    {GeometryKind::MultiLineString, 3, {"MultiLineString", "LineString", "Point"}},
+    {GeometryKind::Ring, 2, {"Ring", "Point"}},
+    {GeometryKind::Polygon, 3, {"Polygon", "Ring", "Point"}},
+    {GeometryKind::MultiPolygon, 4, {"MultiPolygon", "Polygon", "Ring", "Point"}},
+}};
+
+/// The kinds of geometries that a data type can be, as a mask of `kindMask`: zero if it is not a type of a geometry.
+///
+/// A geometry data type is a name of arrays of pairs of numbers, and the name is all that tells a `LineString`
+/// from a `Ring` or a `MultiPoint`. A function that does not keep the name returns the type without it: `arrayReverse`
+/// of a `LineString` is `Array(Point)`. Such a type can be every geometry data type that is made of the same arrays
+/// and has the names that are left inside the type: `Array(Point)` can be a `MultiPoint`, a `LineString` or a `Ring`,
+/// and `Array(LineString)` can only be a `MultiLineString`.
+UInt8 kindsOfDataType(const DataTypePtr & type)
+{
+    std::array<String, 4> names;
+    size_t depth = 0;
+    const IDataType * current = type.get();
+    while (true)
+    {
+        if (depth == names.size())
+            return 0;
+        if (const auto * custom_name = current->getCustomName())
+            names[depth] = custom_name->getName();
+        ++depth;
+
+        const auto * array = typeid_cast<const DataTypeArray *>(current);
+        if (!array)
+            break;
+        current = array->getNestedType().get();
+    }
+
+    const auto * point = typeid_cast<const DataTypeTuple *>(current);
+    if (!point || point->getElements().size() != 2 || !WhichDataType(point->getElements()[0]).isFloat64()
+        || !WhichDataType(point->getElements()[1]).isFloat64())
+        return 0;
+
+    UInt8 res = 0;
+    for (const GeometryTypeNames & candidate : geometry_type_names)
+    {
+        if (candidate.depth != depth)
+            continue;
+        bool same_names = true;
+        for (size_t i = 0; i < depth; ++i)
+            same_names &= names[i].empty() || names[i] == candidate.names[i];
+        if (same_names)
+            res |= kindMask(candidate.kind);
+    }
+    return res;
+}
+
+/// The kind of the geometries of a data type, if the type says it: see `kindsOfDataType`.
+/// With `unnamed_arrays_are_areas`, see `GeometryFunctionOptions`.
+std::optional<GeometryKind> kindOfDataType(const DataTypePtr & type, bool unnamed_arrays_are_areas)
+{
+    if (unnamed_arrays_are_areas)
+    {
+        if (const auto column_type = getGeometryColumnTypeFromDataType(type))
+            return toGeometryKind(*column_type);
+        return {};
+    }
+
+    const UInt32 kinds = kindsOfDataType(type);
+    if (!std::has_single_bit(kinds))
+        return {};
+    return static_cast<GeometryKind>(std::countr_zero(kinds));
 }
 
 bool isNaNPoint(const Geo::Point & point)
@@ -213,7 +289,7 @@ void correctRings(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrecti
 }
 
 
-std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypePtr & type)
+std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypePtr & type, bool unnamed_arrays_are_areas)
 {
     Type res;
     res.can_be_null = type->isNullable();
@@ -230,16 +306,24 @@ std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypeP
         if (variant->getVariants().empty())
             return {};
         for (const DataTypePtr & alternative : variant->getVariants())
-            if (!kindOfDataType(alternative))
+            if (!kindOfDataType(alternative, unnamed_arrays_are_areas))
                 return {};
         res.can_be_null = true;
         return res;
     }
 
-    res.kind = kindOfDataType(nested);
+    res.kind = kindOfDataType(nested, unnamed_arrays_are_areas);
     if (!res.kind)
         return {};
     return res;
+}
+
+String GeometryArgument::describeAmbiguity(const DataTypePtr & type)
+{
+    const UInt8 kinds = kindsOfDataType(removeNullable(type));
+    if (std::popcount(static_cast<UInt32>(kinds)) < 2)
+        return {};
+    return describeKinds(kinds);
 }
 
 struct GeometryArgument::Impl
@@ -287,14 +371,23 @@ GeometryArgument::GeometryArgument(
     const ColumnWithTypeAndName & argument, const GeometryFunctionOptions & options, size_t rows, const String & function_name)
     : impl(std::make_unique<Impl>())
 {
-    const auto type = classify(argument.type);
+    const auto type = classify(argument.type, options.unnamed_arrays_are_areas);
     if (!type)
+    {
+        if (const String ambiguity = describeAmbiguity(argument.type); !ambiguity.empty())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "An argument of function {} has the type {}, which can be {}: cast it to one of these data types",
+                function_name,
+                argument.type->getName(),
+                ambiguity);
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "An argument of function {} must be a geometry: a value of a geometry data type, of Geometry, "
             "or a String with WKT or WKB, got {}",
             function_name,
             argument.type->getName());
+    }
 
     Impl & state = *impl;
     state.correction = options.correction;
@@ -329,7 +422,7 @@ GeometryArgument::GeometryArgument(
     {
         state.variant = &typeid_cast<const ColumnVariant &>(*state.column);
         for (const DataTypePtr & alternative : variant_type->getVariants())
-            state.alternative_kinds.push_back(*kindOfDataType(alternative));
+            state.alternative_kinds.push_back(*kindOfDataType(alternative, options.unnamed_arrays_are_areas));
         state.alternatives.resize(state.alternative_kinds.size());
     }
     else
@@ -1624,6 +1717,11 @@ private:
         /// A geometry of a type that an overload does not take, to say it in the message.
         size_t wrong_kind_position = no_row;
         UInt8 wrong_kind_mask = 0;
+        /// An argument whose type does not say what the geometry is (or what the geometries of the array are),
+        /// and what it can be, to say it in the message as well.
+        size_t ambiguous_position = no_row;
+        bool ambiguous_elements = false;
+        String ambiguity;
 
         for (const GeometryFunctionOverload & overload : definition->overloads)
         {
@@ -1664,6 +1762,12 @@ private:
                         if (!geometry_type)
                         {
                             matches = false;
+                            if (ambiguous_position == no_row)
+                            {
+                                ambiguity = GeometryArgument::describeAmbiguity(type);
+                                if (!ambiguity.empty())
+                                    ambiguous_position = position;
+                            }
                         }
                         else if (!geometry_type->kind)
                         {
@@ -1686,6 +1790,15 @@ private:
                         /// A geometry data type is an array with a name: it is one geometry, not an array of them.
                         const auto * array = typeid_cast<const DataTypeArray *>(type.get());
                         matches = array && !type->hasCustomName() && GeometryArgument::classify(array->getNestedType());
+                        if (!matches && array && !type->hasCustomName() && ambiguous_position == no_row)
+                        {
+                            ambiguity = GeometryArgument::describeAmbiguity(array->getNestedType());
+                            if (!ambiguity.empty())
+                            {
+                                ambiguous_position = position;
+                                ambiguous_elements = true;
+                            }
+                        }
                         break;
                     }
                     case GeometryFunctionArgument::Float64:
@@ -1709,6 +1822,17 @@ private:
             if (matches)
                 return res;
         }
+
+        if (ambiguous_position != no_row)
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "The argument {} of function {} has the type {}, {} can be {}: cast {} to one of these data types",
+                ambiguous_position + 1,
+                getName(),
+                arguments[ambiguous_position].type->getName(),
+                ambiguous_elements ? "whose elements" : "which",
+                ambiguity,
+                ambiguous_elements ? "them" : "it");
 
         if (wrong_kind_position != no_row)
             throw Exception(

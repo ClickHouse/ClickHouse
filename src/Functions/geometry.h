@@ -180,7 +180,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        if (!GeometryArgument::classify(arguments[0]))
+        if (!GeometryArgument::classify(arguments[0], /* unnamed_arrays_are_areas= */ true))
         {
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument of function {} should be Geometry, got {}", getName(), arguments[0]->getName());
         }
@@ -215,6 +215,8 @@ public:
         if constexpr (requires { FunctionToCalculate::ring_correction; })
             options.correction = FunctionToCalculate::ring_correction;
         options.check_finite = false;
+        /// These functions took an array without the name of a geometry data type as an area before.
+        options.unnamed_arrays_are_areas = true;
 
         GeometryArgument geometries(arguments.front(), options, input_rows_count, getName());
         Geo::GeometryView geometry;

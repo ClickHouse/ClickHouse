@@ -572,6 +572,8 @@ void segmentizeSphere(const GeometryView & geometry, Float64 max_segment_length,
                         "An edge between antipodal points ({}, {}) and ({}, {}) cannot be divided",
                         part.data[i - 1].x, part.data[i - 1].y, to.x, to.y);
 
+                /// The number of the pieces is checked after every doubling, so it is not more than twice the limit,
+                /// and the depth is not more than 24, however small the length of a segment is.
                 size_t depth = 0;
                 UInt64 count = 1;
                 Float64 piece = length;

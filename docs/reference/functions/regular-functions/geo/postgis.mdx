@@ -23,6 +23,13 @@ An argument that is a geometry can be:
 - a `String` with a geometry in WKT or EWKT (`POINT(1 2)`, `SRID=4326;POINT(1 2)`), in WKB or EWKB, or in hexadecimal WKB or EWKB, as PostgreSQL converts a string to a geometry.
 
 A `Ring` is a polygon without holes. A `Point` with a `NaN` coordinate is an empty point (`POINT EMPTY`).
+
+The data type has to say what the geometry is. `MultiPoint`, `LineString` and `Ring` are names of one type, `Array(Point)`, and `MultiLineString` and `Polygon` are names of `Array(Array(Point))`, so only the name tells a line from an area.
+A function of arrays that does not keep the name (`arrayReverse`, `arrayMap`, `arrayFilter`, `arrayPushBack`, `arrayDistinct`, `arrayConcat` with an array of another type) returns a line as `Array(Point)`, and a column of the type `Array(Tuple(Float64, Float64))` has no name either.
+Such an argument is not accepted, so that a line is not calculated as a polygon: cast it to the data type that it is, as in `CAST(arrayReverse(line) AS LineString)`.
+An array or a tuple without a name is a geometry if only one geometry data type can be its type: `Tuple(Float64, Float64)` is a `Point`, `Array(LineString)` is a `MultiLineString`, `Array(Ring)` is a `Polygon`, and `Array(Polygon)` and three levels of arrays of points are a `MultiPolygon`.
+The functions `areaCartesian`, `areaSpherical`, `perimeterCartesian`, `perimeterSpherical`, `lengthCartesian`, `lengthSpherical` and `lengthSpheroid`, which are older than the other functions of this page, take an array without a name as a `Ring`, a `Polygon` or a `MultiPolygon`, by the number of the levels of arrays, as they did before.
+
 A geometry without points is the empty geometry of its type: a multi-geometry whose elements are all empty (`MULTIPOLYGON(EMPTY, EMPTY)` in PostGIS) is `MULTIPOLYGON EMPTY`.
 A ring without points in a `Polygon` or a `MultiPolygon` does not exist for the functions, as PostGIS leaves such rings out when it reads a geometry: the first ring that has points is the exterior ring of the polygon.
 

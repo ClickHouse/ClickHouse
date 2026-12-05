@@ -274,6 +274,18 @@ struct GeometryFunctionOptions
     /// The function multiplies coordinates by each other: see `GeometryFunctionScaling`.
     std::optional<GeometryFunctionScaling> scaling;
 
+    /// What an array without the name of a geometry data type is. `MultiPoint`, `LineString` and `Ring` are names
+    /// of one type, `Array(Point)`, and so are `MultiLineString` and `Polygon`, and a function of arrays
+    /// that does not keep the name, like `arrayReverse`, returns a line as such an array.
+    ///
+    /// By default the type of an argument has to say what the geometry is: an array is a geometry if only one geometry
+    /// data type can be this type (`Array(LineString)` is a `MultiLineString`), and the query is rejected otherwise,
+    /// so that a line is not calculated as an area. It is what `geometryIntersectCartesian` does.
+    ///
+    /// With this option an array is a `Ring`, a `Polygon` or a `MultiPolygon` by the number of the levels of arrays,
+    /// see `getGeometryColumnTypeFromDataType`: as the functions that had it before take it.
+    bool unnamed_arrays_are_areas = false;
+
     bool is_deterministic = true;
 };
 
@@ -628,7 +640,12 @@ public:
         bool is_text = false;
     };
 
-    static std::optional<Type> classify(const DataTypePtr & type);
+    /// `unnamed_arrays_are_areas` is the option of `GeometryFunctionOptions`.
+    static std::optional<Type> classify(const DataTypePtr & type, bool unnamed_arrays_are_areas = false);
+
+    /// The geometry data types that a type can be, if it does not say which of them it is and `classify` does not
+    /// take it for that reason: `MultiPoint, LineString or Ring` for `Array(Point)`. An empty string otherwise.
+    static String describeAmbiguity(const DataTypePtr & type);
 
     /// `rows` is the number of rows of the block (a constant column has one value for all of them).
     GeometryArgument(const ColumnWithTypeAndName & argument, const GeometryFunctionOptions & options, size_t rows, const String & function_name);
