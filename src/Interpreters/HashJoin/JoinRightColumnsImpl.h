@@ -839,33 +839,37 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
             }
             else if (range_has_match)
             {
-                for (size_t replicated_row = prev_replicated_row; replicated_row < replicate_offsets[i]; ++replicated_row)
+                if constexpr (Features::is_anti_join)
                 {
-                    if constexpr (Features::is_anti_join)
+                    /// One passing pair is enough, and `range_has_match` already found it.
+                    any_matched = true;
+                }
+                else
+                {
+                    for (size_t replicated_row = prev_replicated_row; replicated_row < replicate_offsets[i]; ++replicated_row)
                     {
-                        any_matched |= filter_flags[replicated_row];
-                    }
-                    else if constexpr (Features::need_replication)
-                    {
-                        if (filter_flags[replicated_row])
+                        if constexpr (Features::need_replication)
                         {
-                            any_matched = true;
-                            added_columns.appendFromBlock(selected_rows[replicated_row]);
-                            total_added_rows += 1;
+                            if (filter_flags[replicated_row])
+                            {
+                                any_matched = true;
+                                added_columns.appendFromBlock(selected_rows[replicated_row]);
+                                total_added_rows += 1;
+                            }
                         }
-                    }
-                    else if (filter_flags[replicated_row])
-                    {
-                        if constexpr (Features::need_flags)
-                            any_matched = JoinStuff::JoinUsedFlags::setUsedOnceAt(used_flags.offsetFlags(), key_offsets[i]);
-                        else
-                            any_matched = true;
-                        if (any_matched)
+                        else if (filter_flags[replicated_row])
                         {
-                            added_columns.appendFromBlock(selected_rows[replicated_row]);
-                            ++total_added_rows;
+                            if constexpr (Features::need_flags)
+                                any_matched = JoinStuff::JoinUsedFlags::setUsedOnceAt(used_flags.offsetFlags(), key_offsets[i]);
+                            else
+                                any_matched = true;
+                            if (any_matched)
+                            {
+                                added_columns.appendFromBlock(selected_rows[replicated_row]);
+                                ++total_added_rows;
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
             }
