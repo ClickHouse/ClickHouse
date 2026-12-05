@@ -1,4 +1,6 @@
 #include <Columns/ColumnString.h>
+#include <Common/SipHash.h>
+#include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
@@ -6,6 +8,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/formatRow.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -113,6 +116,20 @@ public:
         return col_str;
     }
 
+    /// The format settings and the argument names decide the result.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(format_settings.source_settings_hash.value_or(0));
+        hash.update(arguments_column_names.size());
+        for (size_t i = 1; i < arguments_column_names.size(); ++i)
+        {
+            hash.update(arguments_column_names[i].size());
+            hash.update(arguments_column_names[i]);
+        }
+    }
+
+    [[nodiscard]] const Names & getArgumentsColumnNames() const { return arguments_column_names; }
+
 private:
     const char * function_name;
     bool no_newline;
@@ -169,6 +186,15 @@ private:
     bool no_newline;
 };
 
+}
+
+const Names * tryGetFormatRowArgumentNames(const IFunctionBase & function)
+{
+    const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
+    if (!adaptor)
+        return nullptr;
+    const auto * format_row = typeid_cast<const FunctionFormatRow *>(adaptor->getFunction().get());
+    return format_row ? &format_row->getArgumentsColumnNames() : nullptr;
 }
 
 REGISTER_FUNCTION(FormatRow)

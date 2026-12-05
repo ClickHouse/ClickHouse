@@ -3196,10 +3196,10 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.registry);
+    auto node_to_id = actions_dag->serialize(ctx.out, ctx.registry);
 
-    join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
-    serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
+    join_operator.serialize(ctx.out, node_to_id, ctx.step_version);
+    serializeNodeList(ctx.out, node_to_id, actions_after_join);
 
     /// A step that crosses the wire tells the receiver which decisions were already taken on it, so
     /// that the receiver does not take them again. Both bits stand for a decision that reads a row
