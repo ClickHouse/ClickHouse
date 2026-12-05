@@ -645,7 +645,12 @@ std::optional<JoinTableSide> QueryAnalyzer::getColumnSideFromJoinTree(const Quer
         return result;
     }
 
-    const auto * column_src = resolved_identifier->as<ColumnNode &>().getColumnSource().get();
+    /// A lambda, or the subquery or table of IN, has no side.
+    const auto * column_node = resolved_identifier->as<ColumnNode>();
+    if (!column_node)
+        return {};
+
+    const auto * column_src = column_node->getColumnSource().get();
 
     if (isFromJoinTree(column_src, join_node.getLeftTableExpressionNode().get()))
         return JoinTableSide::Left;
