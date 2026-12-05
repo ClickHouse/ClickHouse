@@ -179,7 +179,8 @@ void AddedColumns::planAdditionalFilterGather()
         if (!plan.gather[i].remap_by_block)
             additional_filter_gather[rhs_indexes[i]] = plan.gather[i];
     }
-    additional_filter_row_store_row_length = plan.row_store_row_length;
+    /// A join with an additional filter keeps no right column in the row store (`computeRowStoreCandidateColumns`).
+    chassert(!plan.row_store_row_length);
 }
 
 std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)

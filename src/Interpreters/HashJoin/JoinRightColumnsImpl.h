@@ -153,7 +153,7 @@ buildRightFilterColumns(const NamesAndTypesList & required_cols, const PODArray<
             .rows = selected_rows.size(),
             .shape = RefWordShape::Flat};
         gatherJoinOutputColumns(
-            rhs_columns, added_columns.additional_filter_gather, selection, added_columns.additional_filter_row_store_row_length);
+            rhs_columns, added_columns.additional_filter_gather, selection, /*row_store_row_length=*/std::nullopt);
     }
 
     for (size_t rhs_idx = 0; rhs_idx < rhs_columns.size(); ++rhs_idx)
@@ -728,8 +728,8 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 continue;
             }
 
-            KnownRowsHolder<true> all_flag_known_rows;
-            KnownRowsHolder<false> single_flag_known_rows;
+            /// Several disjuncts always set a flag per row (`flag_per_row`).
+            KnownRowsHolder<true> known_rows;
             for (size_t k = 0; k < num_disjuncts; ++k)
             {
                 const MatchWord word = data.matchWordsOf(k)[i];
@@ -737,12 +737,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                     continue;
                 const RowRefList mapped = RowRefList::fromWord(word);
                 const bool is_last_disjunct = k + 1 == num_disjuncts;
-                if (flag_per_row)
-                    addFoundRowAll(
-                        mapped, selected_rows_view, current_added_rows, all_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
-                else
-                    addFoundRowAll(
-                        mapped, selected_rows_view, current_added_rows, single_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
+                addFoundRowAll(mapped, selected_rows_view, current_added_rows, known_rows, nullptr, is_last_disjunct, new_known_rows);
             }
             row_replicate_offset.push_back(current_added_rows);
         }

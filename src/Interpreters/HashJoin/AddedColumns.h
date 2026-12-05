@@ -266,7 +266,6 @@ public:
     /// How to copy the right columns of the additional filter, parallel to `additional_filter_required_rhs_pos`.
     /// A column without a node is copied one row at a time.
     VectorWithMemoryTracking<GatherColumn> additional_filter_gather;
-    std::optional<size_t> additional_filter_row_store_row_length;
 
     /// Fills `additional_filter_gather` on the first call.
     void planAdditionalFilterGather();
