@@ -120,6 +120,12 @@ namespace
     struct KeyRecordRows
     {
         static constexpr bool checks_null_rows = true;
+        /// A lone `count` asks the probe loop to compare each row with the last probed row (see
+        /// `FrozenTableProbe::compares_previous_row`, which also needs a fixed-width key), so that a row of
+        /// sorted or clustered keys costs a comparison instead of a hash and a lookup. The kernel without
+        /// aggregate functions and the argument kernels would stage the same calls with it, but no
+        /// measurement shows that their repeats pay back the comparison that every row costs.
+        static constexpr bool compares_previous_row = with_count;
 
         /// The lookup result comes by value: that of a string table reaches the mapped value only when not
         /// const.
@@ -143,6 +149,8 @@ namespace
     struct ArgumentRecordRows
     {
         static constexpr bool checks_null_rows = record_places;
+        /// See `KeyRecordRows::compares_previous_row`.
+        static constexpr bool compares_previous_row = false;
 
         template <typename LookupResult>
         void ALWAYS_INLINE hit(size_t row, LookupResult it) const
@@ -170,8 +178,10 @@ namespace
     /// local table holds is a hit, unless the probe is bypassed, and any other row is a miss, which goes to
     /// the stager that the driver passes. `Rows` tells what else the kernel does with a row (see
     /// `KeyRecordRows` and `ArgumentRecordRows`), including a row of the NULL key that the method keeps in a
-    /// slot of its own, which takes no lookup (see `AdaptiveAggregationProducer::FrozenState`). A batch whose
-    /// kept key bytes reach their bound is staged by `stage_misses` in the middle of the block (see
+    /// slot of its own, which takes no lookup (see `AdaptiveAggregationProducer::FrozenState`). When the loop
+    /// compares rows (see `probeRows`), `Rows::hit` and `Rows::miss` also get the rows that repeat the key of
+    /// an earlier row, and `hit` gets that row's lookup result. A batch whose kept key bytes reach their
+    /// bound is staged by `stage_misses` in the middle of the block (see
     /// `adaptive_miss_batch_max_key_bytes`). The caller guarantees that everything the probe refers to
     /// outlives it.
     template <typename RecordKey, typename LocalMethod, typename State, typename KeepKeyBytes, typename StageMisses, typename Rows>
@@ -203,6 +213,15 @@ namespace
 
         /// Probes the rows from `begin` to `end`, stages their misses through `stager`, and returns the hits
         /// and the rows of the NULL key.
+        ///
+        /// When the loop compares rows (`compares_previous_row`), a row with the key of the last probed row
+        /// does what that row did, without being hashed or probed: a repeat of a hit is a hit of the same
+        /// cell, and a repeat of a miss goes to the stager as its probe would send it, with that miss's hash
+        /// and key. The frozen table does not change while the loop runs, so a key is a hit on every row or a
+        /// miss on every row, and the stager and the probe statistics get the same calls as when every row is
+        /// probed. For example, when the frozen table holds A but not B, the rows A, A, B, B, B probe A and B
+        /// once each: the second A adds one to the count of A's cell, and the B rows go to the stager as
+        /// three misses of B.
         template <typename Stager>
         AdaptiveLocalProbes ALWAYS_INLINE probeRows(Stager & stager, size_t begin, size_t end) const
         {
@@ -213,6 +232,8 @@ namespace
             [[maybe_unused]] RecordKey last_missed_key{};
             [[maybe_unused]] UInt64 last_missed_hash = 0;
             [[maybe_unused]] bool has_missed_key = false;
+            /// Kept for the rows of one call, so the first row of a call is probed.
+            [[maybe_unused]] LastProbedRow last_probed;
             for (size_t i = begin; i < end; ++i)
             {
                 if constexpr (keeps_null_key_slot<LocalMethod> && Rows::checks_null_rows)
@@ -227,6 +248,16 @@ namespace
 
                 auto && key_holder = find_state.getKeyHolder(i, scratch_pool);
                 const auto & key = keyHolderGetKey(key_holder);
+
+                if constexpr (compares_previous_row)
+                {
+                    if (last_probed.matches(RecordKey(key)))
+                    {
+                        last_probed.repeat(i, rows, stager, probes);
+                        keyHolderDiscardKey(key_holder);
+                        continue;
+                    }
+                }
 
                 if constexpr (is_keys_and_packed_string<RecordKey>)
                 {
@@ -251,6 +282,8 @@ namespace
                     {
                         ++probes.hits;
                         rows.hit(i, it);
+                        if constexpr (compares_previous_row)
+                            last_probed.rememberHit(it, key);
                         keyHolderDiscardKey(key_holder);
                         continue;
                     }
@@ -258,6 +291,8 @@ namespace
 
                 rows.miss(i);
                 stager.add(static_cast<UInt32>(i), hash, key);
+                if constexpr (compares_previous_row)
+                    last_probed.rememberMiss(hash, key);
                 if constexpr (is_keys_and_packed_string<RecordKey>)
                 {
                     last_missed_key = key;
@@ -275,6 +310,78 @@ namespace
         }
 
     private:
+        using LookupResult = typename LocalMethod::Data::LookupResult;
+
+        /// Whether the loop compares each row's key with that of the last probed row before probing it (see
+        /// `probeRows`): when the kernel's rows ask for it (`Rows::compares_previous_row`) and the key is
+        /// fixed-width, a value that stays valid for the next rows. A byte-staged key keeps the plain loop
+        /// (`adaptive_key_stages_bytes`): measurements showed that string keys, also with fixed-width values,
+        /// do not pay the comparison back, because a frequent string key such as the empty one costs little
+        /// to build and find, while every row pays for the comparison. The view of a serialized key may not
+        /// even outlive its row (`keyViewsAreBlockStable`).
+        static constexpr bool compares_previous_row
+            = Rows::compares_previous_row && !adaptive_key_stages_bytes<RecordKey>;
+
+        /// The last row that `probeRows` probed, for the rows that repeat its key. It keeps whether the row
+        /// hit or missed, its key, and what a repeat needs to do the same: the lookup result of a hit, or the
+        /// hash of a miss, which the stager took with the key. Only a probed row replaces it, through one
+        /// setter, so a row of the NULL key, which the loop does not probe, leaves it as it is.
+        ///
+        /// The consecutive-keys cache of the key states does not serve here: it keeps a copy of the mapped
+        /// value, which for a lone `count` is the count itself (so `Aggregator::executeImpl` does not use it
+        /// for one), and it keeps no hash for a repeated miss to be staged with.
+        class LastProbedRow
+        {
+        public:
+            [[nodiscard]] bool ALWAYS_INLINE matches(const RecordKey & row_key) const
+            {
+                return outcome != Outcome::none && row_key == key;
+            }
+
+            void ALWAYS_INLINE rememberHit(LookupResult row_found, const RecordKey & row_key)
+            {
+                outcome = Outcome::hit;
+                found = row_found;
+                key = row_key;
+            }
+
+            void ALWAYS_INLINE rememberMiss(UInt64 row_hash, const RecordKey & row_key)
+            {
+                outcome = Outcome::miss;
+                hash = row_hash;
+                key = row_key;
+            }
+
+            /// Does for `row`, which repeats the key of the last probed row, what that row did.
+            template <typename Stager>
+            void ALWAYS_INLINE repeat(size_t row, const Rows & kernel_rows, Stager & stager, AdaptiveLocalProbes & probes) const
+            {
+                if (outcome == Outcome::hit)
+                {
+                    ++probes.hits;
+                    kernel_rows.hit(row, found);
+                }
+                else
+                {
+                    kernel_rows.miss(row);
+                    stager.add(static_cast<UInt32>(row), hash, key);
+                }
+            }
+
+        private:
+            enum class Outcome : UInt8
+            {
+                none,
+                hit,
+                miss,
+            };
+
+            Outcome outcome = Outcome::none;
+            RecordKey key{};
+            LookupResult found{};
+            UInt64 hash = 0;
+        };
+
         LocalMethod & local_method;
         State & find_state;
         Arena & scratch_pool;
