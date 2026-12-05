@@ -1,0 +1,32 @@
+-- nullIf(lower(s), \'hello\')
+1	1	1	1
+2	0	0	0
+3	0	0	0
+[1]
+[1]
+[1]
+[1]
+[2,3]
+[2,3]
+-- toString(toUInt64(s))
+1	0	0	0
+2	0	0	0
+[]
+[1]
+-- nullIf(toString(toUInt64(s)), \'0\')
+1	0	0	1
+2	0	0	0
+[]
+[1]
+[]
+-- Array(String), nullIf(toString(toUInt64(arr)), \'0\')
+0
+[1]
+[1]
+[2]
+-- splitByString, nullIf(toString(toUInt64(s)), \'0\')
+0
+-- mapKeys(m), nullIf(toString(toUInt64(mapKeys(m))), \'0\')
+0
+[1]
+[2]

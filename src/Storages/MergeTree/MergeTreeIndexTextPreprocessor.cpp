@@ -8,6 +8,7 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
@@ -121,6 +122,41 @@ ActionsDAG createActionsDAGForPreprocessor(
     return actions_dag;
 }
 
+/// Whether the output of the actions over a non-Nullable input can be NULL.
+/// `toNullable` and `CAST` only widen the type: a failed `CAST` throws.
+bool outputCanBeNull(const ActionsDAG::Node & output)
+{
+    const auto * node = &output;
+    while (!node->children.empty()
+        && (node->type == ActionsDAG::ActionType::ALIAS
+            || (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
+                && (node->function_base->getName() == "toNullable" || node->function_base->getName() == "CAST"
+                    || node->function_base->getName() == "_CAST"))))
+    {
+        node = node->children.front();
+    }
+
+    return canContainNull(*node->result_type);
+}
+
+/// Whether the actions map a NULL of the input to NULL. Unknown, so false, if they throw on NULL, as in `mayBeTrueOnDefaultValue`
+/// of `MergeTreeIndexConditionText`. Then the index build throws on a NULL row too.
+bool mapsNullToNull(const ExpressionActions & actions, const DataTypePtr & input_type)
+{
+    ColumnPtr output_column;
+    try
+    {
+        output_column = executeUnaryExpressionActions(
+            actions, input_type->createColumnConstWithDefaultValue(1), input_type, preprocessor_column_name, 1);
+    }
+    catch (const Exception &)
+    {
+        return false;
+    }
+
+    return output_column->isNullAt(0);
+}
+
 }
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
@@ -146,6 +182,14 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         std::make_shared<DataTypeString>(),
         convertASTForConstant(index_description, expression_ast)))
 {
+    /// The actions for a constant take a non-Nullable `String`, so only the expression can make a NULL.
+    if (!actions_for_constant.getActions().empty())
+        can_produce_null = outputCanBeNull(*actions_for_constant.getActionsDAG().getOutputs().front());
+
+    /// The default value of a `Nullable` column is NULL. An `Array` or `Map` column has no NULL rows.
+    if (!actions_for_index_column.getActions().empty() && canContainNull(*index_column_type))
+        keeps_null = mapsNullToNull(actions_for_index_column, index_column_type);
+
     if (expression_ast)
     {
         /// Only ASCII lower/upper applied directly to the index column maps 1:1 by byte, so a token contains
@@ -197,7 +241,7 @@ ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String &
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
 }
 
-String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
+std::optional<String> MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
 {
     if (actions_for_constant.getActions().empty())
         return input;
@@ -205,6 +249,9 @@ String MergeTreeIndexTextPreprocessor::processConstant(const String & input) con
     auto input_type = std::make_shared<DataTypeString>();
     ColumnPtr input_column = input_type->createColumnConst(1, Field(input));
     ColumnPtr output_column = executeUnaryExpressionActions(actions_for_constant, input_column, input_type, preprocessor_column_name, 1);
+    if (output_column->isNullAt(0))
+        return std::nullopt;
+
     return String{output_column->getDataAt(0)};
 }
 

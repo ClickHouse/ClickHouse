@@ -55,6 +55,7 @@
 namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB::QueryPlanOptimizations
@@ -459,10 +460,16 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
 class TextIndexDAGReplacer
 {
 public:
-    TextIndexDAGReplacer(ActionsDAG & actions_dag_, const TextIndexReadInfos & text_index_read_infos_, bool direct_read_from_text_index_)
+    /// `storage_snapshot_` resolves the `null` subcolumns read by direct read. It can be null without direct read.
+    TextIndexDAGReplacer(
+        ActionsDAG & actions_dag_,
+        const TextIndexReadInfos & text_index_read_infos_,
+        bool direct_read_from_text_index_,
+        StorageSnapshotPtr storage_snapshot_)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
         , direct_read_from_text_index(direct_read_from_text_index_)
+        , storage_snapshot(std::move(storage_snapshot_))
     {
         /// Register the text-index virtual column inputs that are already present in this DAG from a previous
         /// optimization pass. This prevents them from being re-added to `index_read_tasks` when the same DAG is processed again.
@@ -477,6 +484,8 @@ public:
     {
         IndexReadTasks index_read_tasks;
         Names removed_columns;
+        /// Subcolumns that the step did not read before, e.g. the `null` subcolumn of a haystack that is no longer read.
+        Names added_columns;
         const ActionsDAG::Node * filter_node = nullptr;
     };
 
@@ -495,10 +504,11 @@ public:
 
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
         auto nodes_ptrs = actions_dag.getNodesPointers();
+        auto nodes_with_null_as_false = collectNodesWithNullAsFalse(filter_node);
 
         for (const auto * node : nodes_ptrs)
         {
-            const auto * replaced_node = processFunctionNode(*node, context);
+            const auto * replaced_node = processFunctionNode(*node, nodes_with_null_as_false.contains(node), context);
             if (replaced_node != node)
                 replacements[node] = replaced_node;
         }
@@ -529,9 +539,15 @@ public:
         for (const auto * input : actions_dag.getInputs())
         {
             if (used_inputs.contains(input))
+            {
                 used_columns.insert(input->result_name);
+                if (!original_inputs.contains(input) && !isTextIndexVirtualColumn(input->result_name))
+                    result.added_columns.push_back(input->result_name);
+            }
             else if (original_inputs.contains(input))
+            {
                 result.removed_columns.push_back(input->result_name);
+            }
         }
 
         /// A virtual column is read only if its input is still used: the rewrite can keep
@@ -560,6 +576,7 @@ private:
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
     bool direct_read_from_text_index = false;
+    StorageSnapshotPtr storage_snapshot;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
@@ -575,8 +592,8 @@ private:
     /// has/hasAll/hasAny bypass both transforms.
     static bool needApplyPreprocessor(const String & function_name)
     {
-        return function_name == "hasToken"
-            || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+        /// The index condition relies on this list to decide which functions see the preprocessed haystack.
+        return MergeTreeIndexConditionText::isPreprocessedFunction(function_name);
     }
 
     /// Returns true for functions that require applying the postprocessor to the haystack and needle.
@@ -585,6 +602,126 @@ private:
         return function_name == "hasToken"
             || function_name == "hasAllTokens" || function_name == "hasAnyTokens"
             || function_name == "hasPhrase";
+    }
+
+    /// Returns the nodes for which NULL and 0 select the same rows: the filter node and the arguments of `and` and
+    /// `or` reached from it, if nothing else uses them. A text-search function there need not keep its NULLs, unless its
+    /// replacement is 1 for them, see `processFunctionNode`.
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectNodesWithNullAsFalse(const ActionsDAG::Node * filter_node) const
+    {
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> result;
+        if (!filter_node)
+            return result;
+
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> num_uses;
+        for (const auto * output : actions_dag.getOutputs())
+            ++num_uses[output];
+        for (const auto & node : actions_dag.getNodes())
+            for (const auto * child : node.children)
+                ++num_uses[child];
+
+        /// Replacing a NULL argument of `and` or `or` by 0 changes the result only from NULL to 0.
+        auto keeps_null_as_false = [](const ActionsDAG::Node & node)
+        {
+            if (node.type == ActionsDAG::ActionType::ALIAS)
+                return true;
+
+            if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base)
+                return false;
+
+            const auto & name = node.function_base->getName();
+            return name == "and" || name == "or";
+        };
+
+        /// A node qualifies when all its uses do, so walk down from the filter counting the qualified uses.
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> num_qualified_uses;
+        VectorWithMemoryTracking<const ActionsDAG::Node *> stack;
+        if (num_uses[filter_node] == 1)
+        {
+            result.insert(filter_node);
+            stack.push_back(filter_node);
+        }
+
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+
+            if (!keeps_null_as_false(*node))
+                continue;
+
+            for (const auto * child : node->children)
+                if (++num_qualified_uses[child] == num_uses[child] && result.insert(child).second)
+                    stack.push_back(child);
+        }
+
+        return result;
+    }
+
+    /// Whether the preprocessor of the index maps a NULL to NULL, which has no tokens and is not a match.
+    static bool preprocessorKeepsNull(const SelectedCondition & condition)
+    {
+        auto preprocessor = typeid_cast<const MergeTreeIndexConditionText &>(*condition.info->condition).getPreprocessor();
+        return !preprocessor || preprocessor->keepsNull();
+    }
+
+    /// Returns the haystack whose NULLs are the NULLs of the function, or nullptr if it has none. The needles are
+    /// constants. The preprocessor and postprocessor do not change the NULLs: a NULL they produce means "no tokens".
+    static const ActionsDAG::Node * getNullableHaystack(const ActionsDAG::Node & function_node)
+    {
+        if (!canContainNull(*function_node.result_type))
+            return nullptr;
+
+        for (const auto * argument : function_node.children)
+        {
+            if (argument->type == ActionsDAG::ActionType::COLUMN)
+                continue;
+
+            /// Lossless conversions keep the NULLs, and `toNullable(s)` has none for a `String` column.
+            const auto * haystack = unwrapLosslessConversion(argument, /*allow_drop_nullable=*/ false);
+            return canContainNull(*haystack->result_type) ? haystack : nullptr;
+        }
+
+        return nullptr;
+    }
+
+    /// Returns `if(isNull(haystack), NULL, match)` for the 0/1 result `match` of a text-search function.
+    /// With `read_null_map`, take the NULLs of a column from its `null` subcolumn, for direct read not to read the column.
+    const ActionsDAG::Node & addNullsOfHaystack(
+        const ActionsDAG::Node & match, const ActionsDAG::Node & haystack, bool read_null_map, const ContextPtr & context)
+    {
+        const ActionsDAG::Node * is_null = read_null_map ? tryAddNullMapInput(haystack) : nullptr;
+        if (!is_null)
+            is_null = &actions_dag.addFunction(FunctionFactory::instance().get("isNull", context), {&haystack}, "");
+
+        auto null_type = makeNullable(std::make_shared<DataTypeUInt8>());
+        const auto & null_node = actions_dag.addColumn(null_type->createColumnConst(0, Field{}), null_type, "NULL");
+        return actions_dag.addFunction(FunctionFactory::instance().get("if", context), {is_null, &null_node, &match}, "");
+    }
+
+    /// Returns the input of the `null` subcolumn of a haystack column, or nullptr if it has none,
+    /// e.g. for `LowCardinality(Nullable(String))` or an expression.
+    const ActionsDAG::Node * tryAddNullMapInput(const ActionsDAG::Node & haystack)
+    {
+        if (haystack.type != ActionsDAG::ActionType::INPUT || !storage_snapshot)
+            return nullptr;
+
+        const auto & columns = storage_snapshot->metadata->getColumns();
+        const String null_map_name = haystack.result_name + ".null";
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, haystack.result_name);
+        auto null_map = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, null_map_name);
+
+        /// Not a column named like the subcolumn, e.g. an element `null` of `Nested`.
+        if (!column || !null_map || !null_map->isSubcolumn() || null_map->getNameInStorage() != column->getNameInStorage()
+            || !WhichDataType(null_map->type).isUInt8())
+            return nullptr;
+
+        /// Already an input, e.g. for another text-search function on the same column.
+        for (const auto * input : actions_dag.getInputs())
+            if (input->result_name == null_map_name)
+                return input;
+
+        return &actions_dag.addInput(null_map_name, null_map->type);
     }
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
@@ -653,7 +790,12 @@ private:
     }
 
     /// Returns the node replacing `function_node`, or `function_node` itself if it is not rewritten.
-    const ActionsDAG::Node * processFunctionNode(const ActionsDAG::Node & function_node, const ContextPtr & context)
+    ///
+    /// The replacement is NULL exactly where the function is NULL on its own arguments, whether it reads the index or
+    /// applies the preprocessor and postprocessor to the haystack. They only decide which values match, and a NULL
+    /// they produce has no tokens, as in the index. `null_as_false` tells that NULL and 0 select the same rows here, so
+    /// the NULLs need not be restored where the replacement is not 1 for them.
+    const ActionsDAG::Node * processFunctionNode(const ActionsDAG::Node & function_node, bool null_as_false, const ContextPtr & context)
     {
         if (function_node.type != ActionsDAG::ActionType::FUNCTION || !function_node.function || !function_node.function_base)
             return &function_node;
@@ -673,21 +815,55 @@ private:
         if (selected_conditions.empty())
             return &function_node;
 
+        /// A preprocessor that makes a value for a NULL, e.g. `ifNull(s, 'a')`, matches that value in place of the NULL.
+        null_as_false = null_as_false && std::ranges::all_of(selected_conditions, preprocessorKeepsNull);
+
         const ActionsDAG::Node * node = &function_node;
+        const ActionsDAG::Node * nullable_haystack = null_as_false ? nullptr : getNullableHaystack(function_node);
 
         if (need_transform_function)
-            node = processTextIndexFunction(*node, selected_conditions, context);
+            node = processTextIndexFunction(*node, selected_conditions, nullable_haystack, null_as_false, context);
 
         if (direct_read_from_text_index)
-            node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), context);
+            node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), nullable_haystack, context);
 
         return node;
+    }
+
+    /// Converts the function `rewritten` over the transformed haystack to the result type of the original function:
+    /// a NULL of the transformed haystack is 0, and the NULLs of the original haystack are restored.
+    const ActionsDAG::Node & convertRewrittenFunction(
+        const ActionsDAG::Node & rewritten,
+        const ActionsDAG::Node & function_node,
+        const ActionsDAG::Node * nullable_haystack,
+        bool null_as_false,
+        const ContextPtr & context)
+    {
+        const ActionsDAG::Node * result = &rewritten;
+
+        /// No need for it if a NULL is as good as 0 and the result type keeps it anyway.
+        if (canContainNull(*result->result_type) && !(null_as_false && canContainNull(*function_node.result_type)))
+        {
+            auto zero_type = std::make_shared<DataTypeUInt8>();
+            const auto & zero = actions_dag.addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
+            result = &actions_dag.addFunction(FunctionFactory::instance().get("ifNull", context), {result, &zero}, "");
+        }
+
+        if (nullable_haystack)
+            result = &addNullsOfHaystack(*result, *nullable_haystack, /*read_null_map=*/ false, context);
+
+        if (!result->result_type->equals(*function_node.result_type))
+            result = &actions_dag.addCast(*result, function_node.result_type, "", context);
+
+        return actions_dag.addAlias(*result, function_node.result_name);
     }
 
     /// Applies preprocessor, tokenizer and postprocessor for text-search functions.
     const ActionsDAG::Node * processTextIndexFunction(
         const ActionsDAG::Node & function_node,
         const VectorWithMemoryTracking<SelectedCondition> & selected_conditions,
+        const ActionsDAG::Node * nullable_haystack,
+        bool null_as_false,
         const ContextPtr & context)
     {
         if (selected_conditions.size() != 1 || function_node.children.size() < 2 || function_node.children.size() > 3)
@@ -724,6 +900,9 @@ private:
 
         /// Spliced into the postprocessor DAG below: merging two DAGs would unify their `__lambda` nodes by name.
         ASTPtr preprocessor_source_ast;
+        /// Whether the function is evaluated over the preprocessed value or the postprocessed tokens of the haystack,
+        /// which may have different NULLs.
+        const bool haystack_is_transformed = (apply_preprocessor && condition.haystack_is_index_expression) || apply_postprocessor;
 
         if (apply_preprocessor)
         {
@@ -750,7 +929,12 @@ private:
                 /// Needles in array are not processed and passed as is.
                 if (needles_field.getType() == Field::Types::String)
                 {
-                    needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
+                    /// The index condition does not answer a function with such a needle, so it is not selected.
+                    auto processed_needle = preprocessor->processConstant(needles_field.safeGet<String>());
+                    if (!processed_needle)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index preprocessor made the needle of {} NULL", function_node.result_name);
+
+                    needles_field = std::move(*processed_needle);
                     needles_type = std::make_shared<DataTypeString>();
                 }
             }
@@ -894,12 +1078,7 @@ private:
                     preprocessor_source_ast),
                 &merged_outputs);
             chassert(merged_outputs.size() == 1);
-
-            const ActionsDAG::Node * phrase_node = merged_outputs.front();
-            if (!phrase_node->result_type->equals(*function_node.result_type))
-                phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
-
-            return &actions_dag.addAlias(*phrase_node, function_node.result_name);
+            return &convertRewrittenFunction(*merged_outputs.front(), function_node, nullable_haystack, null_as_false, context);
         }
 
         /// Recreate an argument with needles.
@@ -919,6 +1098,9 @@ private:
         FunctionOverloadResolverPtr new_function_base = FunctionFactory::instance().get(new_function_name, context);
         const ActionsDAG::Node * new_function_node = &actions_dag.addFunction(new_function_base, new_children, "");
 
+        if (haystack_is_transformed)
+            return &convertRewrittenFunction(*new_function_node, function_node, nullable_haystack, null_as_false, context);
+
         if (!new_function_node->result_type->equals(*function_node.result_type))
             new_function_node = &actions_dag.addCast(*new_function_node, function_node.result_type, "", context);
 
@@ -926,9 +1108,11 @@ private:
     }
 
     /// Optimizes text-search functions by replacing them with virtual columns.
+    /// A virtual column holds 0 or 1, so the NULLs of `nullable_haystack` are restored over it in exact mode.
     const ActionsDAG::Node * replaceFunctionsToVirtualColumns(
         const ActionsDAG::Node & function_node,
         VectorWithMemoryTracking<SelectedCondition> selected_conditions,
+        const ActionsDAG::Node * nullable_haystack,
         const ContextPtr & context)
     {
         std::erase_if(selected_conditions, [](const auto & condition) { return condition.virtual_column.name.empty(); });
@@ -967,6 +1151,10 @@ private:
                     function_node.result_name);
                 return &function_node;
             }
+
+            /// The virtual column is `UInt8`, and the NULLs are restored over it below.
+            if (canContainNull(*function_node.result_type))
+                exact_default_expression = makeASTFunction("ifNull", exact_default_expression, make_intrusive<ASTLiteral>(Field(0)));
         }
 
         auto add_condition_to_input = [&](SelectedCondition & condition)
@@ -1032,6 +1220,10 @@ private:
             result_node = &actions_dag.addFunction(function_builder, children, "");
         }
 
+        /// Exact search drops the function, which kept them otherwise.
+        if (has_exact_search && nullable_haystack)
+            result_node = &addNullsOfHaystack(*result_node, *nullable_haystack, /*read_null_map=*/ true, context);
+
         /// If the type of original function does not match the type of replacement,
         /// add a cast to the replacement to match the expected type (e.g. hasAnyTokens('hello world', toNullable('world'))).
         /// It can happen when the original function returns Nullable or LowCardinality type and replacement doesn't.
@@ -1054,7 +1246,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     const String & filter_column_name,
     bool direct_read_from_text_index)
 {
-    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
+    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index, read_from_merge_tree_step.getStorageSnapshot());
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
         return nullptr;
@@ -1065,7 +1257,10 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     /// In that case, we must return the filter node
     /// so the caller can update the filter column name to match the modified DAG.
     if (result->index_read_tasks.empty())
+    {
+        chassert(result->added_columns.empty());
         return result->filter_node;
+    }
 
     /// Keep columns the PREWHERE or row-level filter still read, so this filter DAG's removal does not drop them from the shared read set.
     {
@@ -1102,7 +1297,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
             LOG_DEBUG(logger, "Text index '{}' is not fully materialized. In some parts, direct read from text index cannot be used.", index_name);
     }
 
-    read_from_merge_tree_step.createReadTasksForTextIndex(std::move(result->index_read_tasks), result->removed_columns);
+    read_from_merge_tree_step.createReadTasksForTextIndex(std::move(result->index_read_tasks), result->removed_columns, result->added_columns);
     return result->filter_node;
 }
 
@@ -1143,7 +1338,7 @@ static bool applyTextIndexInject(
         const_cast<ActionsDAG::Node &>(*input).result_name = it->second;
     }
 
-    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
+    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false, /*storage_snapshot_=*/ nullptr);
     bool is_rewritten = replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{}).has_value();
 
     for (const auto * input : dag.getInputs())
