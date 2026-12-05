@@ -208,7 +208,7 @@ TEST(GlueSchemaColumns, NestedTypesParseableByGlueFallback)
         ]})json"));
     EXPECT_EQ(glue_type, "struct<a:map<string,decimal(9,2)>,b:array<bigint>>");
 
-    auto parsed = getType(glue_type, /*nullable=*/true);
+    auto parsed = getType(glue_type, /*nullable=*/true, /*time_as_int64=*/false);
     EXPECT_EQ(parsed->getName(), "Tuple(a Map(String, Nullable(Decimal(9, 2))), b Array(Nullable(Int64)))");
 }
 
@@ -225,7 +225,7 @@ TEST(GlueSchemaColumns, DeeplyNestedTypeThrows)
 
     try
     {
-        getType(glue_type, /*nullable=*/true);
+        getType(glue_type, /*nullable=*/true, /*time_as_int64=*/false);
         FAIL() << "expected TOO_DEEP_RECURSION";
     }
     catch (const DB::Exception & e)
