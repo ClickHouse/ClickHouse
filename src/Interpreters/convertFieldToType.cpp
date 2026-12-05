@@ -847,6 +847,12 @@ DataTypePtr adaptStringToRepresentedFixedString(const DataTypePtr & lhs, const D
 
     if (WhichDataType(lhs_nested).isString())
     {
+        /// A `Variant` probe can hold a represented `FixedString` in some of its rows: the `String` is parsed as the `Variant`, which gives it
+        /// the alternative that it is a valid text of, so that the set holds the bytes and not the text.
+        if (const auto * variant = typeid_cast<const DataTypeVariant *>(member_nested.get());
+            variant && std::ranges::any_of(variant->getVariants(), [](const DataTypePtr & alternative) { return hasFixedStringWithTextRepresentation(*alternative); }))
+            return member_nested;
+
         const auto * fixed_string = typeid_cast<const DataTypeFixedString *>(member_nested.get());
         if (!fixed_string || !fixed_string->hasCustomTextRepresentation())
             return lhs;

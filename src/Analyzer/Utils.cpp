@@ -1818,14 +1818,14 @@ void adaptFunctionParametersToArgumentTypes(
     if (argument_types.empty() || parameters.empty() || parameter_nodes.empty())
         return;
 
-    /// The combinators `If`, `State`, `OrNull`, `OrDefault` and `Distinct` keep the first argument as it is. `Array` and `ForEach` apply the function
+    /// The combinators `If`, `State`, `SimpleState`, `OrNull`, `OrDefault`, `Distinct`, `ArgMin` and `ArgMax` keep the first argument as it is. `Array` and `ForEach` apply the function
     /// to the elements of the arrays that are the arguments, so the first argument of the function is the element of the first argument.
     std::string_view base_name = function_name;
     size_t array_levels = 0;
     for (bool stripped = true; stripped;)
     {
         stripped = false;
-        for (std::string_view combinator : {"If", "State", "OrNull", "OrDefault", "Distinct", "Array", "ForEach"})
+        for (std::string_view combinator : {"If", "State", "SimpleState", "OrNull", "OrDefault", "Distinct", "ArgMin", "ArgMax", "Array", "ForEach"})
         {
             if (base_name.size() > combinator.size() && base_name.ends_with(combinator))
             {

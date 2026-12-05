@@ -11680,9 +11680,12 @@ static bool containsDecimalField(const Field & value)
 /// and the type of the value for any other key. It is `nullptr` if the shape of the value does not match the key.
 static DataTypePtr getPartitionCastTarget(const DataTypePtr & value_type, const DataTypes & key_types)
 {
+    /// A key that holds a `String` also takes the value of a represented `FixedString` by its type: the text of the bytes is the name of the partition.
     const auto pick = [](const DataTypePtr & value_element_type, const DataTypePtr & key_type)
     {
-        return hasFixedStringWithTextRepresentation(*key_type) ? key_type : value_element_type;
+        const bool key_reads_text = hasFixedStringWithTextRepresentation(*key_type)
+            || anyInTypeTree(*key_type, [](const IDataType & nested) { return WhichDataType(nested).isString(); });
+        return key_reads_text ? key_type : value_element_type;
     };
 
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(value_type.get());
@@ -11741,7 +11744,9 @@ static Field convertPartitionFieldToType(const Field & value, const DataTypePtr 
     {
         /// A constant of FixedString(N, 'representation') holds bytes: without its type it would be parsed as text again,
         /// and name another partition.
-        Field converted = convertFieldToTypeOrThrow(value, *type, hasFixedStringWithTextRepresentation(*type) ? value_type.get() : nullptr);
+        const bool value_is_represented = value_type && hasFixedStringWithTextRepresentation(*value_type);
+        Field converted = convertFieldToTypeOrThrow(
+            value, *type, hasFixedStringWithTextRepresentation(*type) || value_is_represented ? value_type.get() : nullptr);
 
         /// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
         /// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,

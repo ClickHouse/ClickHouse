@@ -1,0 +1,192 @@
+-- An invalid key of a Map is an error, also when the lookup column is Nullable
+7
+\N
+-- LowCardinality, null-safe comparison and other spellings of the same bytes
+1
+0
+1
+\N
+1
+0
+1	1	1
+1	1	1
+1	1	2	2
+1	1
+-- A bloom filter index with a set of decoded values
+1
+3
+1
+3
+-- JSON
+6162
+6162	6162
+-- An empty String is not a valid text, whether it is constant or not, and the NULL rows are skipped
+1
+\N
+1
+0
+1
+0
+-- Constants in both domains are not folded in a conjunction
+ABCD	1	1	1
+abcd	0	1	0
+-- A Map with String keys is indexed by a FixedString like mapContains and has
+7	1	1
+8	1	8
+7	7	0
+-- A multi-key IN with a String and a FixedString
+1	1	1
+1	0
+-- IN with a single-element tuple, nested tuples and a list that starts with a String
+1	1	1
+1	1	1
+1
+-- LowCardinality dictionary default is not parsed in null-safe comparison and Map lookups
+1
+0
+1
+0
+0
+1
+7
+0
+7
+\N
+-- Constants are not decoded twice: tuple comparison, query parameters, remote queries
+AKb	1	1
+zz	0	0
+AKb	7A7A
+AB12	AB12
+AKb	target
+-- IN with a column on the left, a single Array or Map member and a nullable tuple
+1
+1
+0
+1	1
+1	1
+1	0
+0	0
+1
+\N
+0
+1
+1
+0
+1	1	1	1
+1	1	1
+1
+-- A nullable tuple is compared without its NULL rows
+1
+\N
+1
+0
+-- IN with a subquery of Strings parses them as the text representation
+1
+1
+1
+3
+1
+1
+1
+2
+2
+3
+4
+1
+1	1
+-- transform and CASE match by the bytes in both directions
+yes	yes	no
+1	unchanged
+hit
+hit
+miss
+hit
+miss
+miss
+hit
+miss
+hit
+6364
+-- the set of a subquery depends on the type of the left side
+1	0
+0	1
+-- IN with a subquery of Array, Map and Tuple values
+1	1	1
+-- invalid text is an error and is not a NULL
+1
+1
+0
+1
+-- invalid text is an error in array functions, array comparison and join keys
+1	1
+1
+1
+1
+-- IN with a Set table
+1
+1
+-- NULL rows in if, multiIf, CASE, ifNull and array
+abcd
+\N
+abcd
+\N
+abcd
+\N
+abcd
+\N
+abcd
+abcd
+['abcd','abcd']
+['abcd',NULL]
+-- IN with a Set table of FixedString and a String probe
+1	1	0
+-- IN rejects the FixedString types that = rejects
+1
+-- A LowCardinality constant sent to a shard keeps its value
+AKb	target
+AKb	target
+-- IN a subquery that returns one tuple of several elements
+1	1	1	1
+-- IN a Set table with a composite key that holds a String
+-- ALTER a FixedString key to LowCardinality(FixedString)
+ab	LowCardinality(FixedString(2))
+-- Short-circuit of a conditional function converts only the rows that the result takes
+6162
+6364
+6162
+6162
+6162
+6364
+6162
+6364
+6162
+6364
+6162
+6161
+6364
+6465
+-- A typed identifier as a parameter of an aggregate function
+['AKb','zz']
+['AKb','zz']
+-- The values table function with a nested String
+['6162']
+('6162',1)
+['6162']
+-- A JOIN keeps the trailing zero byte of an invalid text
+1
+-- Map and transform reject FixedString types with different representations
+7	1	7	1
+-- transform with composite probes holding a String that faces a represented FixedString
+1	1	1
+1	1	1
+1	1	1
+1
+1
+0
+1
+1
+0
+-- Conjunction of comparisons with nested Strings
+1	1	1
+0	1	0
+['ABCD']

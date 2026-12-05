@@ -1,0 +1,118 @@
+-- Tags: no-fasttest
+-- no-fasttest: uses base64Encode, which is not built in the fast test.
+-- FixedString(N, 'representation'): values are stored as N raw bytes and converted from/to Hex, Base64, Base64URL or Base58 text.
+
+SELECT '-- A partition value held by a Dynamic or a Variant is not parsed again';
+DROP TABLE IF EXISTS t_fs_partition_carrier;
+CREATE TABLE t_fs_partition_carrier (id FixedString(2, 'Base58'), label String) ENGINE = MergeTree ORDER BY id PARTITION BY id;
+INSERT INTO t_fs_partition_carrier VALUES ('AKb', 'target'), ('zz', 'other');
+ALTER TABLE t_fs_partition_carrier DROP PARTITION CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic);
+SELECT toString(id), label FROM t_fs_partition_carrier;
+INSERT INTO t_fs_partition_carrier VALUES ('AKb', 'target');
+ALTER TABLE t_fs_partition_carrier DROP PARTITION CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Variant(FixedString(2, 'Base58'), UInt64));
+SELECT toString(id), label FROM t_fs_partition_carrier;
+DROP TABLE t_fs_partition_carrier;
+
+SELECT '-- A represented value in an Array of Dynamic held by a Dynamic or in a Map held by a Variant keeps its text';
+SELECT groupArrayInsertAt(CAST([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)] AS Dynamic), 2)([CAST('zz' AS FixedString(2, 'Base58'))], 1);
+SELECT groupArrayInsertAt(CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Dynamic), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+SELECT groupArrayInsertAt(CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Variant(Map(String, FixedString(2, 'Base58')), UInt64)), 2)(map('k', CAST('zz' AS FixedString(2, 'Base58'))), 1);
+
+SELECT '-- sumMapFiltered reads the keys of a raw FixedString and of a represented one by their bytes';
+SELECT sumMapFiltered([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([toFixedString('ab', 2)], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([toFixedString('cd', 2)], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)])([CAST('6162' AS FixedString(2, 'Hex'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT sumMapFiltered([CAST('6162' AS FixedString(2, 'Hex'))])([CAST('8Qq' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+
+SELECT '-- A represented value in an Array or a Tuple that a Dynamic holds in a partition value is not parsed again';
+DROP TABLE IF EXISTS t_fs_partition_array;
+CREATE TABLE t_fs_partition_array (id Array(FixedString(2, 'Base58')), label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY id;
+INSERT INTO t_fs_partition_array VALUES (['AKb'], 'target'), (['zz'], 'other');
+ALTER TABLE t_fs_partition_array DROP PARTITION tuple([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)]);
+SELECT arrayMap(x -> toString(x), id), label FROM t_fs_partition_array;
+DROP TABLE t_fs_partition_array;
+DROP TABLE IF EXISTS t_fs_partition_tuple;
+CREATE TABLE t_fs_partition_tuple (id Tuple(FixedString(2, 'Base58'), UInt8), label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY id;
+INSERT INTO t_fs_partition_tuple VALUES (('AKb', 1), 'target'), (('zz', 1), 'other');
+ALTER TABLE t_fs_partition_tuple DROP PARTITION tuple(CAST(tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 1) AS Dynamic));
+SELECT toString(id.1), label FROM t_fs_partition_tuple;
+DROP TABLE t_fs_partition_tuple;
+
+SELECT '-- A Map in a Dynamic in an Array keeps its type in the parameter of an aggregate function';
+SELECT arrayMap(xs -> arrayMap(x -> dynamicType(x), xs), groupArrayInsertAt([CAST(map('k', CAST('AKb' AS FixedString(2, 'Base58'))) AS Dynamic)], 2)([CAST(map('k', CAST('zz' AS FixedString(2, 'Base58'))) AS Dynamic)], 1));
+SELECT arrayMap(xs -> arrayMap(x -> dynamicType(x), xs), groupArrayInsertAt([CAST(map('k', toFixedString('AKb', 3)) AS Dynamic)], 2)([CAST(map('k', toFixedString('zz', 3)) AS Dynamic)], 1));
+
+SELECT '-- A represented value in an Array of Dynamic that a Dynamic holds is converted by its type';
+SELECT * FROM values('v Array(String)', CAST([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)] AS Dynamic));
+SELECT CAST(CAST([CAST(CAST('6162' AS FixedString(2, 'Hex')) AS Dynamic)] AS Dynamic) AS Array(String));
+
+SELECT '-- The combinator State reads the parameter in the same way';
+SELECT finalizeAggregation(sumMapFilteredState([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)]));
+SELECT finalizeAggregation(groupArrayInsertAtState(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1));
+SELECT groupArrayInsertAt(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1);
+
+SELECT '-- A represented identifier compared after ARRAY JOIN does not parse a row that produced no output';
+SELECT CAST('6162' AS FixedString(2, 'Hex')) = s FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT CAST('6162' AS FixedString(2, 'Hex')) = s FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2, 3])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 0;
+SELECT map('6162', 1)[CAST('6162' AS FixedString(2, 'Hex'))] FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(toString(least(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(toString(greatest(CAST('6162' AS FixedString(2, 'Hex')), s))) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT length(array(CAST('6162' AS FixedString(2, 'Hex')), s)) FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+SELECT nullIf(CAST('6162' AS FixedString(2, 'Hex')), s) IS NULL FROM (SELECT * FROM values('s String, a Array(UInt8)', ('zz', []), ('6162', [1, 2])) ARRAY JOIN a LIMIT 100) SETTINGS enable_lazy_columns_replication = 1;
+
+SELECT '-- An outer Dynamic that holds a Tuple with a Dynamic does not make a partition value parsed again for a multi-column key';
+DROP TABLE IF EXISTS t_fs_partition_multi;
+CREATE TABLE t_fs_partition_multi (id FixedString(2, 'Base58'), k UInt8, label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (id, k);
+INSERT INTO t_fs_partition_multi VALUES ('AKb', 1, 'target'), ('zz', 1, 'other');
+ALTER TABLE t_fs_partition_multi DROP PARTITION CAST(tuple(CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic), 1) AS Dynamic);
+SELECT toString(id), k, label FROM t_fs_partition_multi;
+DROP TABLE t_fs_partition_multi;
+
+SELECT '-- A represented FixedString that a Variant carries is matched by its bytes in a subquery and is not looked up in a Set of Strings';
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT x = 'ABCD', x IN ('ABCD'), x IN (SELECT 'ABCD');
+WITH CAST('ab' AS Variant(FixedString(2), UInt64)) AS x SELECT x IN ('ab'), x IN (SELECT 'ab');
+DROP TABLE IF EXISTS t_fs_set_string;
+CREATE TABLE t_fs_set_string (s String) ENGINE = Set;
+INSERT INTO t_fs_set_string VALUES ('ABCD');
+WITH CAST('abcd' AS Variant(FixedString(2, 'Hex'), UInt64)) AS x SELECT x IN t_fs_set_string; -- { serverError UNSUPPORTED_METHOD }
+DROP TABLE t_fs_set_string;
+
+SELECT '-- A nullable branch of if does not parse the rows that the condition does not select';
+SELECT if(i = 0, CAST('6162' AS FixedString(2, 'Hex')), s) FROM values('i UInt8, s Nullable(String)', (0, 'zz'), (1, '6364')) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT if(i = 0, s, CAST('6162' AS FixedString(2, 'Hex'))) FROM values('i UInt8, s Nullable(String)', (1, 'zz'), (0, '6364')) SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT if(i = 0, CAST('6162' AS FixedString(2, 'Hex')), s) FROM values('i UInt8, s Nullable(String)', (0, 'zz'), (1, NULL), (1, '6364')) SETTINGS short_circuit_function_evaluation = 'disable';
+
+SELECT '-- The combinators Array and ForEach read the parameter in the same way as the plain function';
+SELECT sumMapFilteredArray([toFixedString('zz', 2)])([[CAST('AKb' AS FixedString(2, 'Base58'))]], [[toUInt64(1)]]);
+SELECT groupArrayInsertAtArray(toFixedString('zz', 2), 2)([CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+SELECT groupArrayInsertAtForEach(toFixedString('zz', 2), 2)([CAST('4k8' AS FixedString(2, 'Base58'))], [toUInt64(1)]);
+
+SELECT '-- A chain of comparisons through a raw FixedString does not compare two representations';
+SELECT a, b FROM (SELECT CAST(arrayJoin(['7a7a', '6162']) AS FixedString(2, 'Hex')) AS a) x CROSS JOIN (SELECT toFixedString(arrayJoin(['zz', 'ab']), 2) AS b) y WHERE a = b AND b = CAST('AKb' AS FixedString(2, 'Base58')) ORDER BY a, b;
+
+SELECT '-- A String partition key takes the text of a represented FixedString value, held by a Dynamic or not';
+DROP TABLE IF EXISTS t_fs_partition_string;
+CREATE TABLE t_fs_partition_string (p String, label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY p;
+INSERT INTO t_fs_partition_string VALUES ('AKb', 'target'), ('zz', 'other');
+ALTER TABLE t_fs_partition_string DROP PARTITION CAST('AKb' AS FixedString(2, 'Base58'));
+SELECT p, label FROM t_fs_partition_string;
+INSERT INTO t_fs_partition_string VALUES ('AKb', 'target');
+ALTER TABLE t_fs_partition_string DROP PARTITION CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic);
+SELECT p, label FROM t_fs_partition_string;
+DROP TABLE t_fs_partition_string;
+DROP TABLE IF EXISTS t_fs_partition_string_array;
+CREATE TABLE t_fs_partition_string_array (p Array(String), label String) ENGINE = MergeTree ORDER BY tuple() PARTITION BY p;
+INSERT INTO t_fs_partition_string_array VALUES (['AKb'], 'target'), (['zz'], 'other');
+ALTER TABLE t_fs_partition_string_array DROP PARTITION tuple([CAST(CAST('AKb' AS FixedString(2, 'Base58')) AS Dynamic)]);
+SELECT p, label FROM t_fs_partition_string_array;
+DROP TABLE t_fs_partition_string_array;
+
+SELECT '-- A subquery of Strings is parsed as the Variant of a nonconstant probe that can hold a represented FixedString';
+SELECT toString(k), k = 'ABCD', k IN (SELECT 'ABCD'), k IN ('ABCD') FROM (SELECT CAST(CAST(arrayJoin(['abcd', '6364']) AS FixedString(2, 'Hex')) AS Variant(FixedString(2, 'Hex'), UInt64)) AS k) ORDER BY 1;
+SELECT toString(k), k IN (SELECT 'ab'), k IN ('ab') FROM (SELECT CAST(arrayJoin(['ab', 'cd']) AS Variant(FixedString(2), UInt64)) AS k) ORDER BY 1;
+
+SELECT '-- The combinators ArgMin and ArgMax read the parameter in the same way as the plain function';
+SELECT sumMapFilteredArgMin([toFixedString('zz', 2)])([CAST('AKb' AS FixedString(2, 'Base58'))], [toUInt64(1)], 1);
+SELECT groupArrayInsertAtArgMax(toFixedString('zz', 2), 2)(CAST('4k8' AS FixedString(2, 'Base58')), 1, 1);

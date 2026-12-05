@@ -1,0 +1,75 @@
+-- A partition value held by a Dynamic or a Variant is not parsed again
+zz	other
+zz	other
+-- A represented value in an Array of Dynamic held by a Dynamic or in a Map held by a Variant keeps its text
+[['AKb'],['zz']]
+[{'k':'AKb'},{'k':'zz'}]
+[{'k':'AKb'},{'k':'zz'}]
+-- sumMapFiltered reads the keys of a raw FixedString and of a represented one by their bytes
+(['AKb'],[1])
+(['ab'],[1])
+([],[])
+(['6162'],[1])
+([],[])
+(['8Qq'],[1])
+-- A represented value in an Array or a Tuple that a Dynamic holds in a partition value is not parsed again
+['zz']	other
+zz	other
+-- A Map in a Dynamic in an Array keeps its type in the parameter of an aggregate function
+[['Map(String, String)'],['Map(String, String)']]
+[['Map(String, String)'],['Map(String, String)']]
+-- A represented value in an Array of Dynamic that a Dynamic holds is converted by its type
+['6162']
+['6162']
+-- The combinator State reads the parameter in the same way
+(['AKb'],[1])
+['AKb','4k8']
+['AKb','4k8']
+-- A represented identifier compared after ARRAY JOIN does not parse a row that produced no output
+1
+1
+1
+1
+1
+1
+1
+1
+4
+4
+4
+4
+2
+2
+1
+1
+-- An outer Dynamic that holds a Tuple with a Dynamic does not make a partition value parsed again for a multi-column key
+zz	1	other
+-- A represented FixedString that a Variant carries is matched by its bytes in a subquery and is not looked up in a Set of Strings
+1	1	1
+1	1
+-- A nullable branch of if does not parse the rows that the condition does not select
+6162
+6364
+6162
+6364
+6162
+\N
+6364
+-- The combinators Array and ForEach read the parameter in the same way as the plain function
+(['AKb'],[1])
+['AKb','4k8']
+[['AKb','4k8']]
+-- A chain of comparisons through a raw FixedString does not compare two representations
+7a7a	zz
+-- A String partition key takes the text of a represented FixedString value, held by a Dynamic or not
+zz	other
+zz	other
+['zz']	other
+-- A subquery of Strings is parsed as the Variant of a nonconstant probe that can hold a represented FixedString
+6364	0	0	0
+abcd	1	1	1
+ab	1	1
+cd	0	0
+-- The combinators ArgMin and ArgMax read the parameter in the same way as the plain function
+(['AKb'],[1])
+['AKb','4k8']
