@@ -10,8 +10,12 @@ namespace ErrorCodes
     extern const int TOO_MANY_COLUMNS;
 }
 
-CubeTransform::CubeTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_)
+CubeTransform::CubeTransform(
+    SharedHeader header,
+    AggregatingTransformParamsPtr params_,
+    bool use_nulls_,
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_))
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {
     if (keys.size() >= 8 * sizeof(mask))
@@ -37,7 +41,7 @@ Chunk CubeTransform::generate()
 
     auto gen_chunk = std::move(current_chunk);
 
-    if (mask)
+    if (mask && gen_chunk.hasRows())
     {
         --mask;
 
@@ -51,6 +55,39 @@ Chunk CubeTransform::generate()
         Chunks chunks;
         chunks.emplace_back(std::move(columns), current_columns.front()->size());
         current_chunk = merge(std::move(chunks), !use_nulls, false);
+    }
+
+    else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
+             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
+    {
+        /// Aggregation over an empty input yields no rows to roll up, while the equivalent
+        /// `GROUPING SETS` still reports one row per grouping set that aggregates without
+        /// keys: every subset made only of constant keys (the planner drops those keys when
+        /// aggregate functions exist, so the set loses its key), and the empty set -- unless
+        /// `empty_result_for_aggregation_by_empty_set` suppresses the without-key state.
+        /// Emit those rows once each, in mask order, with the set numbers they get in the
+        /// non-empty flow.
+        if (!synthesizing)
+        {
+            synthesizing = true;
+            synthesis_const_mask = params->params.aggregates.empty() ? 0 : constantKeysMask();
+            synthesis_mask = synthesis_const_mask;
+        }
+
+        ColumnsMask keys_in_set(intermediate_header.columns());
+        const auto size = keys.size();
+        for (size_t i = 0; i < size; ++i)
+            /// Reverse bit order to support previous behaviour.
+            if ((synthesis_mask & (UInt64(1) << (size - i - 1))) != 0)
+                keys_in_set[keys[i]] = true;
+
+        grouping_set = (static_cast<UInt64>(1) << size) - 1 - synthesis_mask;
+        gen_chunk = makeGrandTotalRow(aggregates_mask, keys_in_set);
+
+        if (synthesis_mask == 0)
+            synthesis_done = true;
+        else
+            synthesis_mask = (synthesis_mask - 1) & synthesis_const_mask;
     }
 
     finalizeChunk(gen_chunk, aggregates_mask, finalized_header);

@@ -6,6 +6,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
+#include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/AggregateDescription.h>
@@ -26,6 +27,7 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool empty_result_for_aggregation_by_empty_set;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
@@ -43,6 +45,9 @@ namespace ErrorCodes
 }
 
 constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_CUBE_STEP = 9;
+/// First query-plan serialization version whose Cube step carries its removable constant
+/// GROUP BY keys (flag bit 8 and the payload after the aggregate descriptions).
+constexpr UInt64 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS = 22;
 
 static ITransformingStep::Traits getTraits()
 {
@@ -59,12 +64,18 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-CubeStep::CubeStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_)
+CubeStep::CubeStep(
+    const SharedHeader & input_header_,
+    Aggregator::Params params_,
+    bool final_,
+    bool use_nulls_,
+    std::unordered_map<String, Field> constant_key_values_) // STYLE_CHECK_ALLOW_STD_CONTAINERS
     : ITransformingStep(input_header_, std::make_shared<const Block>(generateOutputHeader(params_.getHeader(*input_header_, final_), params_.keys, use_nulls_)), getTraits())
     , keys_size(params_.keys_size)
     , params(std::move(params_))
     , final(final_)
     , use_nulls(use_nulls_)
+    , constant_key_values(std::move(constant_key_values_))
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `CUBE` levels (see
@@ -114,7 +125,7 @@ void CubeStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQue
             return addGroupingSetForTotals(header, params.keys, use_nulls, settings, (UInt64(1) << keys_size) - 1);
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(header, std::move(params), final);
-        return std::make_shared<CubeTransform>(header, std::move(transform_params), use_nulls);
+        return std::make_shared<CubeTransform>(header, std::move(transform_params), use_nulls, constant_key_values);
     });
 }
 
@@ -143,6 +154,7 @@ void CubeStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt
     /// Every version that can read a `Cube` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
     settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
+    settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set] = params.empty_result_for_aggregation_by_empty_set;
     /// A later name: a peer that knows it merges with the method of the aggregation that feeds this
     /// step. A peer below the setting's version uses the serialized method for both (see
     /// `AggregatingStep::serializeSettings`). The plan default `false` is that method too, so the name goes
@@ -171,6 +183,12 @@ void CubeStep::serialize(Serialization & ctx) const
         flags |= 2;
     if (use_nulls)
         flags |= 4;
+    /// The removable constant GROUP BY keys ride flag bit 8. Step version 1 (registered below)
+    /// carries the payload: a peer that does not list version 1 refuses the step up front and
+    /// never mistakes the payload for the next step's name.
+    const bool has_constant_key_values = !constant_key_values.empty() && ctx.step_version >= 1;
+    if (has_constant_key_values)
+        flags |= 8;
     writeIntBinary(flags, ctx.out);
 
     writeVarUInt(params.keys.size(), ctx.out);
@@ -181,6 +199,36 @@ void CubeStep::serialize(Serialization & ctx) const
     /// states, so the argument columns do not exist in its input), which the generic
     /// `serializeAggregateDescriptions` rejects.
     serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.for_cache_key, ctx.input_header);
+
+    if (has_constant_key_values)
+    {
+        /// In `params.keys` order, so the stream does not depend on the hash map layout.
+        std::vector<UInt64> key_indexes; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+        for (size_t i = 0; i < params.keys.size(); ++i)
+            if (constant_key_values.contains(params.keys[i]))
+                key_indexes.push_back(i);
+
+        writeVarUInt(key_indexes.size(), ctx.out);
+        const Block & input_header = *input_headers.front();
+        DB::FormatSettings format_settings;
+        for (const auto key_index : key_indexes)
+        {
+            writeVarUInt(key_index, ctx.out);
+            const auto & value = constant_key_values.at(params.keys[key_index]);
+            const UInt8 has_value = !value.isNull();
+            writeIntBinary(has_value, ctx.out);
+            if (has_value)
+            {
+                /// Through a one-row column: some serializations (Variant, AggregateFunction) do
+                /// not implement the Field overload of serializeBinary.
+                const auto & type = input_header.getByName(params.keys[key_index]).type;
+                auto serialization = type->getDefaultSerialization();
+                auto column = type->createColumn();
+                column->insert(value);
+                serialization->serializeBinary(*column, 0, ctx.out, format_settings);
+            }
+        }
+    }
 }
 
 QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
@@ -201,6 +249,7 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
     const bool final = bool(flags & 1);
     const bool overflow_row = bool(flags & 2);
     const bool use_nulls = bool(flags & 4);
+    const bool has_constant_key_values = bool(flags & 8);
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
@@ -211,6 +260,44 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
     checkDeserializedGroupByModifierInput(keys, aggregates, final, *ctx.input_headers.front());
+
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+    if (has_constant_key_values)
+    {
+        if (ctx.step_version < 1)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "CubeStep carries constant GROUP BY keys, but the step was written with version {}", ctx.step_version);
+
+        UInt64 num_constant_keys = 0;
+        readVarUInt(num_constant_keys, ctx.in);
+        if (num_constant_keys > keys.size())
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "CubeStep declares {} constant keys for {} GROUP BY keys", num_constant_keys, keys.size());
+
+        const Block & input_header = *ctx.input_headers.front();
+        DB::FormatSettings format_settings;
+        for (UInt64 i = 0; i < num_constant_keys; ++i)
+        {
+            UInt64 key_index = 0;
+            readVarUInt(key_index, ctx.in);
+            if (key_index >= keys.size())
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "CubeStep declares a constant key index {} out of {} GROUP BY keys", key_index, keys.size());
+
+            UInt8 has_value = 0;
+            readIntBinary(has_value, ctx.in);
+            Field value;
+            if (has_value)
+            {
+                const auto & type = input_header.getByName(keys[key_index]).type;
+                auto serialization = type->getDefaultSerialization();
+                auto column = type->createColumn();
+                serialization->deserializeBinary(*column, ctx.in, format_settings);
+                value = (*column)[0];
+            }
+            constant_key_values.emplace(keys[key_index], std::move(value));
+        }
+    }
 
     const auto & query_settings = ctx.context->getSettingsRef();
 
@@ -230,14 +317,20 @@ QueryPlanStepPtr CubeStep::deserialize(Deserialization & ctx)
     /// columns and the non-final output would be built over the wrong column type. The writer's
     /// planner-built params carry `only_merge = false` as well.
     params.only_merge = false;
+    params.empty_result_for_aggregation_by_empty_set
+        = ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set];
 
-    return std::make_unique<CubeStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
+    return std::make_unique<CubeStep>(
+        ctx.input_headers.front(), std::move(params), final, use_nulls, std::move(constant_key_values));
 }
 
 void registerCubeStep(QueryPlanStepRegistry & registry);
 void registerCubeStep(QueryPlanStepRegistry & registry)
 {
-    registry.registerStep("Cube", CubeStep::deserialize);
+    /// Step version 1 carries the constant GROUP BY keys payload (flag bit 8); a reader without
+    /// version 1 in its table refuses the step instead of misparsing the payload.
+    registry.registerStep("Cube", CubeStep::deserialize,
+        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_MODIFIER_CONSTANT_KEYS}});
 }
 
 }

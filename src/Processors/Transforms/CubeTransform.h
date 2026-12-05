@@ -13,7 +13,11 @@ namespace DB
 class CubeTransform final : public GroupByModifierTransform
 {
 public:
-    CubeTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
+    CubeTransform(
+        SharedHeader header,
+        AggregatingTransformParamsPtr params,
+        bool use_nulls_,
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
     String getName() const override { return "CubeTransform"; }
 
 protected:
@@ -27,6 +31,11 @@ private:
 
     UInt64 mask = 0;
     UInt64 grouping_set = 0;
+    /// Empty-input synthesis: the subsets made only of constant keys, then the grand total.
+    bool synthesizing = false;
+    bool synthesis_done = false;
+    UInt64 synthesis_const_mask = 0;
+    UInt64 synthesis_mask = 0;
 };
 
 }

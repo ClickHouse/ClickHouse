@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/ColumnsWithTypeAndName.h>
+#include <Core/Field.h>
 
 #include <Analyzer/IQueryTreeNode.h>
 
@@ -11,6 +12,8 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerWindowFunctions.h>
+
+#include <unordered_map>
 
 namespace DB
 {
@@ -39,6 +42,13 @@ struct AggregationAnalysisResult
     AggregateDescriptions aggregate_descriptions;
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    /// Every GROUP BY key is a removable constant (the keys the equivalent GROUPING SETS query
+    /// drops); set in the plain/ROLLUP/CUBE branch of `analyzeAggregation`.
+    bool all_group_by_keys_constant = false;
+    /// The removable constant GROUP BY keys that ROLLUP and CUBE keep (the grouping levels must
+    /// survive), mapped to their constant values: the modifier transforms synthesize the sets
+    /// that lose these keys over an empty input.
+    std::unordered_map<String, Field> constant_group_by_key_values;
 };
 
 struct WindowAnalysisResult

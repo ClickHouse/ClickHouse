@@ -1,7 +1,10 @@
 #pragma once
+#include <Core/Field.h>
+#include <Interpreters/Aggregator.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Interpreters/Aggregator.h>
+
+#include <unordered_map>
 
 namespace DB
 {
@@ -13,7 +16,12 @@ using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams
 class CubeStep : public ITransformingStep
 {
 public:
-    CubeStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_);
+    CubeStep(
+        const SharedHeader & input_header_,
+        Aggregator::Params params_,
+        bool final_,
+        bool use_nulls_,
+        std::unordered_map<String, Field> constant_key_values_ = {}); // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
     [[nodiscard]] String getName() const override { return "Cube"; }
 
@@ -34,6 +42,9 @@ private:
     Aggregator::Params params;
     bool final;
     bool use_nulls;
+    /// Removable constant GROUP BY keys (kept by the planner for CUBE so the grouping levels
+    /// survive) and their values, for the empty-input synthesis in the transform.
+    std::unordered_map<String, Field> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 };
 
 }

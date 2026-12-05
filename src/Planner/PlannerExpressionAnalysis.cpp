@@ -178,6 +178,8 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
     GroupingSetsParamsList grouping_sets_parameters_list;
     bool group_by_with_constant_keys = false;
+    bool all_group_by_keys_constant = false;
+    std::unordered_map<String, Field> constant_group_by_key_values;
 
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
 
@@ -257,13 +259,25 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
 
+            /// Whether every GROUP BY key is a removable constant: the keys the equivalent
+            /// GROUPING SETS query drops (only when aggregate functions exist and the constant
+            /// does not depend on server state), whose sets then aggregate without keys and
+            /// produce a row on an empty input. With ROLLUP and CUBE the keys are kept, so the
+            /// constant-key suppression, which requires empty aggregation keys, cannot see them;
+            /// the caller re-applies the setting for all-constant key lists and passes the values
+            /// down (see `addCubeOrRollupStepIfNeeded`).
+            bool all_keys_constant = !query_node.getGroupBy().getNodes().empty();
+
             for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
             {
                 const auto * constant_key = group_by_key_node->as<ConstantNode>();
                 group_by_with_constant_keys |= (constant_key != nullptr);
 
-                if (constant_key && !keep_constant_keys && !aggregates_descriptions.empty()
-                    && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
+                const bool is_removable_constant = constant_key != nullptr && !aggregates_descriptions.empty()
+                    && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key));
+                all_keys_constant = all_keys_constant && is_removable_constant;
+
+                if (is_removable_constant && !keep_constant_keys)
                     continue;
 
                 auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
@@ -280,10 +294,14 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                     available_columns_after_aggregation.emplace_back(std::move(column_after_aggregation), expression_type_after_aggregation, expression_dag_node->result_name);
                     aggregation_keys.push_back(expression_dag_node->result_name);
+                    if (keep_constant_keys && is_removable_constant)
+                        constant_group_by_key_values.emplace(expression_dag_node->result_name, constant_key->getValue());
                     before_aggregation_actions->dag.getOutputs().push_back(expression_dag_node);
                     before_aggregation_actions_output_node_names.insert(expression_dag_node->result_name);
                 }
             }
+
+            all_group_by_keys_constant = all_keys_constant;
         }
     }
 
@@ -328,6 +346,8 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     aggregation_analysis_result.aggregate_descriptions = std::move(aggregates_descriptions);
     aggregation_analysis_result.grouping_sets_parameters_list = std::move(grouping_sets_parameters_list);
     aggregation_analysis_result.group_by_with_constant_keys = group_by_with_constant_keys;
+    aggregation_analysis_result.all_group_by_keys_constant = all_group_by_keys_constant;
+    aggregation_analysis_result.constant_group_by_key_values = std::move(constant_group_by_key_values);
 
     return aggregation_analysis_result;
 }
