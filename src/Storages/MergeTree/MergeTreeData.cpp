@@ -7784,6 +7784,19 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     checkProperties(new_metadata, old_metadata, false, false, allow_nullable_key, local_context, alter_effective_settings.get());
+
+    /// Patch parts read their virtual columns by name, through the renames of the table's columns.
+    if (!is_secondary_replay)
+    {
+        for (const auto & command : commands)
+        {
+            if (!command.ignore && command.type == AlterCommand::RENAME_COLUMN && isPatchPartSystemColumn(command.rename_to))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                    "Cannot rename column {} to {}: patch parts of lightweight updates read the virtual column with this name",
+                    backQuote(command.column_name), backQuote(command.rename_to));
+        }
+    }
+
     /// Not in `checkProperties`, which also runs when a replica applies an already committed ALTER.
     if (!is_secondary_replay)
         checkLossyCodecOnLowCardinality(new_metadata.columns);
@@ -15804,7 +15817,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
     for (auto & patch : patches)
     {
         auto patch_commands = mutations->getOnFlyMutationCommandsForPart(patch.part);
-        auto patch_conversions = std::make_shared<AlterConversions>(patch_commands, PatchPartsForReader{}, query_context);
+        auto patch_conversions = std::make_shared<AlterConversions>(patch_commands, PatchPartsForReader{}, query_context, /*is_patch_part_=*/ true);
         auto patch_for_reader = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(std::move(patch.part), std::move(patch_conversions));
 
         patches_for_reader.push_back(PatchPartInfoForReader
@@ -15820,7 +15833,7 @@ AlterConversionsPtr MergeTreeData::getAlterConversionsForPart(
         });
     }
 
-    return std::make_shared<AlterConversions>(commands, patches_for_reader, query_context);
+    return std::make_shared<AlterConversions>(commands, patches_for_reader, query_context, /*is_patch_part_=*/ part->info.isPatch());
 }
 
 #if CLICKHOUSE_CLOUD
@@ -15940,14 +15953,10 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsPatchParts() con
     return {};
 }
 
-std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+/// Patch parts read these virtual columns by name, so a table column with the same name hides them.
+static std::expected<void, PreformattedMessage> checkNoColumnNamedLikePatchPartSystemColumn(const StorageInMemoryMetadata & metadata)
 {
-    if (auto supports = supportsPatchParts(); !supports)
-        return supports;
-
-    /// Patch parts read these virtual columns by name, so a table column with the same name hides them.
-    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
-    const auto & columns = metadata->getColumns();
+    const auto & columns = metadata.getColumns();
     for (const auto & column : getAllPatchPartSystemColumns())
     {
         if (columns.has(column.name))
@@ -15959,6 +15968,15 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
     }
 
     return {};
+}
+
+std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdate() const
+{
+    if (auto supports = supportsPatchParts(); !supports)
+        return supports;
+
+    const auto metadata = getInMemoryMetadataPtr(getContext(), false);
+    return checkNoColumnNamedLikePatchPartSystemColumn(*metadata);
 }
 
 std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdateOfColumns(
@@ -16005,6 +16023,9 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     NamesAndTypesList system_columns;
     MutationCommands commands_to_run;
     const auto metadata_snapshot = getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
+    /// An ALTER may have added such a column after `supportsLightweightUpdate` was checked.
+    if (auto supports = checkNoColumnNamedLikePatchPartSystemColumn(*metadata_snapshot); !supports)
+        throw Exception(std::move(supports.error()), ErrorCodes::NOT_IMPLEMENTED);
     if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
         throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
 
