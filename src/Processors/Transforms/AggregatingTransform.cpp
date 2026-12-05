@@ -1384,8 +1384,9 @@ private:
         if (updater) \
             updater->recordAggregationStateSizes(*first, /*bucket=*/-1); \
     }
+            /// The variants of `mergeBlocks` never get here: their tables are not merged with each other.
             if (false) {} // NOLINT
-            APPLY_FOR_VARIANTS_SINGLE_LEVEL(M)
+            APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
             else
                 throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
@@ -1809,7 +1810,8 @@ void AggregatingTransform::consume(Chunk chunk)
                 key_columns,
                 aggregate_columns,
                 no_more_keys,
-                adaptive_context.get()))
+                adaptive_context.get(),
+                &is_cancelled))
             is_consume_finished = true;
     }
 
