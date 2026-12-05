@@ -147,8 +147,17 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
 
     if (storage->engine->arguments)
     {
-        /// Ignore first two arguments for replicated engine
-        size_t i = is_replicated_or_shared_engine ? 2 : 0;
+        /// Ignore first two arguments for replicated engine, unless they were already removed from the backup
+        const auto & engine_args = storage->engine->arguments->children;
+        auto is_string_literal = [](const ASTPtr & arg)
+        {
+            const auto * literal = arg->as<ASTLiteral>();
+            return literal && literal->value.getType() == Field::Types::String;
+        };
+        size_t i = (is_replicated_or_shared_engine && engine_args.size() >= 2 && is_string_literal(engine_args[0])
+                    && is_string_literal(engine_args[1]))
+            ? 2
+            : 0;
         for (; i < storage->engine->arguments->children.size(); ++i)
             args->children.push_back(storage->engine->arguments->children[i]->clone());
     }
