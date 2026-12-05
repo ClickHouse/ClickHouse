@@ -61,7 +61,8 @@ for table in ts_all ts_by_series ts_by_tag; do
 done
 
 echo "--- most shards holding one series of ts_by_series, least shards holding one series of ts_split and of ts_by_tags, shards holding dup in ts_by_tag ---"
-$CLICKHOUSE_CLIENT -q "
+# Each shard would group only its own rows if the grouping trusted the sharding key.
+$CLICKHOUSE_CLIENT --optimize_distributed_group_by_sharding_key 0 -q "
     SELECT max(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_by_series GROUP BY tags);
     SELECT min(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_split GROUP BY tags);
     SELECT min(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_by_tags GROUP BY tags);
