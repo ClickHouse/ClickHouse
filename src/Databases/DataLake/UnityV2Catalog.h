@@ -116,6 +116,21 @@ public:
         const std::vector<Int64> & snapshot_ids,
         const std::vector<String> & ref_names) const override;
 
+    Poco::JSON::Object::Ptr setSnapshotRef(
+        const String & namespace_name,
+        const String & table_name,
+        Poco::JSON::Object::Ptr base_metadata,
+        const String & ref_name,
+        const String & type,
+        Int64 snapshot_id,
+        std::optional<Int64> expected_main_snapshot_id = std::nullopt) const override;
+
+    Poco::JSON::Object::Ptr removeSnapshotRef(
+        const String & namespace_name,
+        const String & table_name,
+        Poco::JSON::Object::Ptr base_metadata,
+        const String & ref_name) const override;
+
 private:
     const std::string base_url_str;
     const std::filesystem::path base_url;

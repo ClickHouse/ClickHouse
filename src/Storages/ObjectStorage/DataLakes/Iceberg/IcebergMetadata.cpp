@@ -74,6 +74,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ExpireSnapshotsExecute.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/RemoveOrphanFilesExecute.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotRefExecute.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
@@ -154,6 +155,7 @@ extern const SettingsUInt64 max_rows_in_set;
 extern const SettingsOverflowMode set_overflow_mode;
 extern const SettingsInt64 iceberg_timestamp_ms;
 extern const SettingsInt64 iceberg_snapshot_id;
+extern const SettingsString iceberg_ref;
 extern const SettingsBool use_iceberg_metadata_files_cache;
 extern const SettingsBool use_iceberg_partition_pruning;
 extern const SettingsBool use_iceberg_manifest_list_partition_pruning;
@@ -164,6 +166,7 @@ extern const SettingsBool allow_experimental_iceberg_compaction;
 extern const SettingsBool allow_geo_types_in_iceberg;
 extern const SettingsBool allow_iceberg_remove_orphan_files;
 extern const SettingsBool allow_expire_snapshots;
+extern const SettingsBool allow_experimental_iceberg_snapshot_refs;
 extern const SettingsBool iceberg_delete_data_on_drop;
 extern const SettingsSeconds lock_acquire_timeout;
 extern const SettingsSeconds iceberg_compaction_delay_bias;
@@ -211,6 +214,40 @@ Iceberg::TableStateSnapshotPtr extractIcebergSnapshotIdFromMetadataObject(Storag
         return nullptr;
     chassert(std::holds_alternative<TableStateSnapshot>(storage_metadata->datalake_table_state.value()));
     return std::make_shared<TableStateSnapshot>(std::get<TableStateSnapshot>(storage_metadata->datalake_table_state.value()));
+}
+
+void throwIfIcebergRefSet(const Settings & settings, std::string_view operation)
+{
+    if (settings[Setting::iceberg_ref].changed)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "{} does not support the iceberg_ref setting; writing to a named snapshot reference is not implemented",
+            operation);
+}
+
+void throwIfExplicitIcebergSnapshot(const Settings & settings, std::string_view operation)
+{
+    if (settings[Setting::iceberg_snapshot_id].changed || settings[Setting::iceberg_timestamp_ms].changed
+        || settings[Setting::iceberg_ref].changed)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "{} is not supported with iceberg_snapshot_id, iceberg_timestamp_ms, or iceberg_ref",
+            operation);
+}
+
+/// `main` with no snapshot is an empty table: `refs` has no `main`, and `current-snapshot-id` is absent, null, or `-1`.
+/// An explicit `refs.main` is a real branch even when the current snapshot is unset.
+bool mainHasNoSnapshot(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_refs) && !metadata->isNull(f_refs))
+    {
+        auto refs = metadata->getObject(f_refs);
+        if (refs && refs->has(f_main))
+            return false;
+    }
+    if (!metadata->has(f_current_snapshot_id) || metadata->isNull(f_current_snapshot_id))
+        return true;
+    return metadata->getValue<Int64>(f_current_snapshot_id) < 0;
 }
 
 /// Source ids of the sort fields whose null order differs from ClickHouse's (NULLs last for ASC, first for DESC).
@@ -584,10 +621,7 @@ bool IcebergMetadata::optimize(
     checkTableRootIsQueriedPath("OPTIMIZE");
 
     const auto & settings = context->getSettingsRef();
-    if (settings[Setting::iceberg_snapshot_id].changed || settings[Setting::iceberg_timestamp_ms].changed)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "OPTIMIZE is not supported with iceberg_snapshot_id or iceberg_timestamp_ms");
+    throwIfExplicitIcebergSnapshot(settings, "OPTIMIZE");
 
     /// `iceberg_metadata_file_path` also carries the catalog's metadata pointer, so reject it only without a catalog.
     if (!catalog)
@@ -652,6 +686,7 @@ bool IcebergMetadata::optimizeManifestFiles(
        const StorageID & storage_id)
 {
     checkTableRootIsQueriedPath("OPTIMIZE TABLE ... MANIFEST");
+    throwIfExplicitIcebergSnapshot(context->getSettingsRef(), "OPTIMIZE TABLE ... MANIFEST");
 
     if (context->getSettingsRef()[Setting::allow_experimental_iceberg_compaction])
     {
@@ -692,11 +727,12 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
 
     bool timestamp_changed = local_context->getSettingsRef()[Setting::iceberg_timestamp_ms].changed;
     bool snapshot_id_changed = local_context->getSettingsRef()[Setting::iceberg_snapshot_id].changed;
-    if (timestamp_changed && snapshot_id_changed)
+    bool ref_changed = local_context->getSettingsRef()[Setting::iceberg_ref].changed;
+    if (static_cast<int>(timestamp_changed) + static_cast<int>(snapshot_id_changed) + static_cast<int>(ref_changed) > 1)
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Time travel with timestamp and snapshot id for iceberg table by path {} cannot be changed simultaneously",
+            "Time travel with timestamp, snapshot id and snapshot reference for iceberg table by path {} cannot be changed simultaneously",
             persistent_components.table_path);
     }
     if (timestamp_changed)
@@ -735,6 +771,26 @@ IcebergMetadata::getStateImpl(const ContextPtr & local_context, const IcebergMet
         Int64 current_snapshot_id = local_context->getSettingsRef()[Setting::iceberg_snapshot_id];
         auto data_snapshot = getIcebergDataSnapshot(metadata_cell, current_snapshot_id, local_context);
         return {data_snapshot, static_cast<Int32>(data_snapshot->schema_id_on_snapshot_commit)};
+    }
+    else if (ref_changed)
+    {
+        /// Iceberg reads a tag with the schema stored on its snapshot, and a branch (including `main`)
+        /// with the table's current schema. See `SnapshotUtil.schemaFor`.
+        /// `iceberg_ref = 'main'` on a table that has not committed a snapshot is the same empty read
+        /// as omitting the setting. A named ref that is absent still fails in `resolveSnapshotIdFromRef`.
+        const String ref_name = local_context->getSettingsRef()[Setting::iceberg_ref];
+        if (ref_name == f_main && mainHasNoSnapshot(metadata_object))
+        {
+            auto schema_id = parseTableSchema(metadata_object, *persistent_components.schema_processor);
+            return {nullptr, schema_id};
+        }
+        auto resolved = resolveSnapshotIdFromRef(metadata_object, ref_name);
+        auto data_snapshot = getIcebergDataSnapshot(metadata_object, resolved.snapshot_id, local_context);
+        if (resolved.is_tag)
+            return {data_snapshot, static_cast<Int32>(data_snapshot->schema_id_on_snapshot_commit)};
+
+        auto schema_id = parseTableSchema(metadata_object, *persistent_components.schema_processor);
+        return {data_snapshot, schema_id};
     }
     else
     {
@@ -834,6 +890,8 @@ void IcebergMetadata::mutate(
             "Iceberg mutations is experimental. "
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
+
+    throwIfIcebergRefSet(context->getSettingsRef(), "Iceberg mutations");
 
     /// The per-data-file Parquet validation now lives inside `DB::Iceberg::mutate`'s
     /// retry loop, bound to the metadata version actually being mutated. That closes
@@ -1134,6 +1192,9 @@ Pipe IcebergMetadata::alterPartition(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Alter iceberg is experimental. To allow its usage, enable setting allow_insert_into_iceberg");
     }
+
+    throwIfIcebergRefSet(context->getSettingsRef(), "ALTER PARTITION");
+
     if (commands.size() != 1)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -1204,6 +1265,8 @@ void IcebergMetadata::alter(
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
 
+    throwIfIcebergRefSet(context->getSettingsRef(), "ALTER");
+
     Iceberg::alter(params, context, storage_id, object_storage, *data_lake_settings, persistent_components, write_format, catalog);
 }
 
@@ -1223,6 +1286,8 @@ Pipe IcebergMetadata::executeCommand(
             "Iceberg EXECUTE commands are experimental. "
             "To allow their usage, enable setting allow_insert_into_iceberg");
     }
+
+    throwIfIcebergRefSet(context->getSettingsRef(), "EXECUTE");
 
     if (command_name == "expire_snapshots")
     {
@@ -1253,6 +1318,25 @@ Pipe IcebergMetadata::executeCommand(
         return Iceberg::executeRemoveOrphanFiles(
             args, context, object_storage_, *data_lake_settings, persistent_components,
             catalog_, storage_id.getTableName());
+    }
+    else if (command_name == "create_snapshot_ref" || command_name == "drop_snapshot_ref")
+    {
+        if (!context->getSettingsRef()[Setting::allow_experimental_iceberg_snapshot_refs].value)
+        {
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Iceberg snapshot references are experimental. "
+                "To allow create_snapshot_ref and drop_snapshot_ref, enable setting allow_experimental_iceberg_snapshot_refs");
+        }
+
+        checkTableRootIsQueriedPath(command_name);
+        if (command_name == "create_snapshot_ref")
+            return Iceberg::executeCreateSnapshotRef(
+                args, context, object_storage_, *data_lake_settings, persistent_components,
+                write_format, catalog_, storage_id.getTableName());
+        return Iceberg::executeDropSnapshotRef(
+            args, context, object_storage_, *data_lake_settings, persistent_components,
+            write_format, catalog_, storage_id.getTableName());
     }
     else
     {
@@ -2449,6 +2533,7 @@ StorageWriteSessionPtr IcebergMetadata::beginWrite(
             "To allow its usage, enable setting allow_insert_into_iceberg");
     }
 
+    throwIfIcebergRefSet(context->getSettingsRef(), "INSERT");
     checkTableRootIsQueriedPath("INSERT");
     if (catalog && !catalog->supportsMetadataUpdates())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support Iceberg inserts");
