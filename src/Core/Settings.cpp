@@ -12104,6 +12104,17 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
+    DECLARE(UInt64, distributed_plan_exchange_max_held_state_packet_bytes, 65536, R"(
+The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
+
+Only a stream with a column of aggregation states keeps packets, and only the packets of the chunks that have a bucket number. A partial aggregation gives such chunks one after another after it has read all its input, so a kept packet has no time limit. The receiver gets a kept packet later, so a merge that gives its result bucket by bucket (see `distributed_aggregation_memory_efficient`) gives its first rows later. A final result that itself has a column of states (an aggregate function with the `-State` combinator) is kept in the same way: when it comes bucket by bucket, a kept packet waits for the next buckets.
+
+Possible values:
+
+- 0 - each packet is sent at once.
+- Positive integer - the number of bytes of kept packets at which one stream sends them.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 65536, "New setting: the streaming exchange of a distributed query plan sends the small packets of aggregation states together. Earlier versions sent each packet at once."}) \
     DECLARE(UInt64, distributed_plan_max_rows_to_broadcast, 20000, R"(
 Maximum rows to use broadcast join instead of shuffle join in distributed query plan.
 A heuristic for the rule-based distributed planner. When the cost-based optimizer is enabled, the broadcast-vs-shuffle choice is made by estimated cost and this setting has no effect.
