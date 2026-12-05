@@ -2211,8 +2211,8 @@ static std::optional<UInt128> getModificationHashOfRemoteTableInShard(
         if (!storage)
             return {};
         /// The local shard can resolve back to the owning `Distributed` table itself (a self-referential
-        /// `Distributed` table). The constructor rejects this only on `CREATE`, not when loading existing
-        /// metadata (e.g. on `ATTACH` or server start), so such a table can exist. Recursing would call
+        /// `Distributed` table). The constructor rejects this only for a fresh definition, not when loading
+        /// a stored definition (e.g. on server start), so such a table can exist. Recursing would call
         /// back into `StorageDistributed::getModificationHash`, which has no depth guard, so fail closed
         /// on self-reference.
         if (storage.get() == owner)
