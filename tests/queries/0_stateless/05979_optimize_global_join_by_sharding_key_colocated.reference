@@ -5,3 +5,9 @@ direct_sharding_exact_equivalence
 hash_sharding_exact_equivalence
 300	22350	67050
 300	22350	67050
+implicit_timezone_datetime_preserved
+1796126400
+1796126400
+access_and_row_policy_guards
+480
+480

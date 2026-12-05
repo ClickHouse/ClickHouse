@@ -11,12 +11,15 @@
 
 #include <QueryPipeline/RemoteQueryExecutor.h>
 
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
 #include <DataTypes/hasNullable.h>
 
@@ -1190,10 +1193,27 @@ QueryTreeNodePtr optimizeColocatedGlobalJoin(
     projection_nodes.reserve(referenced_columns.size());
     projection_columns.reserve(referenced_columns.size());
 
+    /// Skip when a referenced right-side column's declared type contains an implicit-timezone
+    /// `DateTime` / `DateTime64`: serializing it via `col.type->getName()` drops the timezone
+    /// captured by the declared type, so the shard's `DataTypeFactory::get` would reconstruct it
+    /// under `session_timezone` instead of matching `RemoteQueryExecutor::adaptBlockStructure`.
+    auto has_implicit_timezone = [](const IDataType & type)
+    {
+        return anyInTypeTree(type, [](const IDataType & node)
+        {
+            if (const auto * dt = typeid_cast<const DataTypeDateTime *>(&node))
+                return !dt->hasExplicitTimeZone();
+            if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(&node))
+                return !dt64->hasExplicitTimeZone();
+            return false;
+        });
+    };
+
     for (const auto & col : referenced_columns)
     {
         const auto * col_desc = right_declared_columns.tryGet(col.name);
-        if (!col_desc || col_desc->default_desc.expression || !right_declared_columns.hasPhysical(col.name))
+        if (!col_desc || col_desc->default_desc.expression || !right_declared_columns.hasPhysical(col.name)
+            || has_implicit_timezone(*col.type))
             return query_tree;
         auto col_node = std::make_shared<ColumnNode>(col, local_table);
         auto type_name_node = std::make_shared<ConstantNode>(col.type->getName(), std::make_shared<DataTypeString>());

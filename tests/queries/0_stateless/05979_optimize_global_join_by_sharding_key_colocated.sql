@@ -24,6 +24,15 @@ DROP TABLE IF EXISTS shard_0.l_local_hash_05979;
 DROP TABLE IF EXISTS shard_1.l_local_hash_05979;
 DROP TABLE IF EXISTS shard_0.r_local_hash_05979;
 DROP TABLE IF EXISTS shard_1.r_local_hash_05979;
+DROP TABLE IF EXISTS l_dist_tz_05979;
+DROP TABLE IF EXISTS r_dist_tz_05979;
+DROP TABLE IF EXISTS shard_0.l_local_tz_05979;
+DROP TABLE IF EXISTS shard_1.l_local_tz_05979;
+DROP TABLE IF EXISTS shard_0.r_local_tz_05979;
+DROP TABLE IF EXISTS shard_1.r_local_tz_05979;
+DROP ROW POLICY IF EXISTS rp_r_05979 ON r_dist_05979;
+DROP ROW POLICY IF EXISTS rp_l_05979 ON l_dist_05979;
+DROP USER IF EXISTS u_05979;
 
 CREATE TABLE shard_0.l_local_05979 (k UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE shard_1.l_local_05979 (k UInt64, lv UInt64) ENGINE = MergeTree ORDER BY k;
@@ -79,11 +88,92 @@ SELECT count(), sum(l.lv), sum(r.rv)
 FROM l_dist_hash_05979 AS l GLOBAL INNER ALL JOIN r_dist_hash_05979 AS r ON l.s = r.rs
 SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10;
 
+-- Implicit-timezone DateTime column on right Distributed table: must preserve the declared type's
+-- captured timezone instead of re-parsing under session_timezone.
+-- Pin `session_timezone = 'UTC'` at CREATE TABLE time so the reference output is deterministic even
+-- when the test runner randomizes session_timezone (e.g. Europe/Amsterdam).
+CREATE TABLE shard_0.l_local_tz_05979 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.l_local_tz_05979 (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_0.r_local_tz_05979 (k UInt64, ts String) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE shard_1.r_local_tz_05979 (k UInt64, ts String) ENGINE = MergeTree ORDER BY k;
+
+SET session_timezone = 'UTC';
+CREATE TABLE l_dist_tz_05979 (k UInt64)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'l_local_tz_05979', k);
+CREATE TABLE r_dist_tz_05979 (k UInt64, ts DateTime)
+ENGINE = Distributed('test_cluster_two_shards_different_databases', '', 'r_local_tz_05979', k);
+
+INSERT INTO l_dist_tz_05979 VALUES (1);
+INSERT INTO r_dist_tz_05979 VALUES (1, '2026-12-01 12:00:00');
+
+SELECT 'implicit_timezone_datetime_preserved';
+SELECT toUnixTimestamp(r.ts)
+FROM l_dist_tz_05979 AS l GLOBAL INNER ALL JOIN r_dist_tz_05979 AS r ON l.k = r.k
+SETTINGS optimize_global_join_by_sharding_key = 0, session_timezone = 'Asia/Tokyo';
+
+SELECT toUnixTimestamp(r.ts)
+FROM l_dist_tz_05979 AS l GLOBAL INNER ALL JOIN r_dist_tz_05979 AS r ON l.k = r.k
+SETTINGS optimize_global_join_by_sharding_key = 1, session_timezone = 'Asia/Tokyo';
+
+-- Authorization and row-policy guardrails on Distributed wrappers.
+SELECT 'access_and_row_policy_guards';
+CREATE USER u_05979 IDENTIFIED WITH no_password;
+GRANT SELECT ON l_dist_05979 TO u_05979;
+
+-- Missing right-table SELECT grant must be rejected identically for optimize = 0 and 1.
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0; -- { serverError ACCESS_DENIED }
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1; -- { serverError ACCESS_DENIED }
+
+GRANT SELECT ON r_dist_05979 TO u_05979;
+
+-- Once granted, both modes succeed and return identical results (and optimize = 1 localizes).
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0;
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1, max_rows_to_transfer = 10;
+
+-- Row policy on the right Distributed wrapper must not be bypassed by localization.
+CREATE ROW POLICY rp_r_05979 ON r_dist_05979 FOR SELECT USING rk != 1 TO u_05979;
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0; -- { serverError ILLEGAL_PREWHERE }
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1; -- { serverError ILLEGAL_PREWHERE }
+
+DROP ROW POLICY rp_r_05979 ON r_dist_05979;
+
+-- Row policy on the left Distributed wrapper must also reject identically.
+CREATE ROW POLICY rp_l_05979 ON l_dist_05979 FOR SELECT USING k != 1 TO u_05979;
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 0; -- { serverError ILLEGAL_PREWHERE }
+
+EXECUTE AS u_05979 SELECT count()
+FROM l_dist_05979 AS l GLOBAL INNER ALL JOIN r_dist_05979 AS r ON l.k = r.rk
+SETTINGS optimize_global_join_by_sharding_key = 1; -- { serverError ILLEGAL_PREWHERE }
+
+DROP ROW POLICY rp_l_05979 ON l_dist_05979;
+DROP USER u_05979;
+
 -- Cleanup
 DROP TABLE l_dist_05979;
 DROP TABLE r_dist_05979;
 DROP TABLE l_dist_hash_05979;
 DROP TABLE r_dist_hash_05979;
+DROP TABLE l_dist_tz_05979;
+DROP TABLE r_dist_tz_05979;
 DROP TABLE shard_0.l_local_05979;
 DROP TABLE shard_1.l_local_05979;
 DROP TABLE shard_0.r_local_05979;
@@ -92,3 +182,7 @@ DROP TABLE shard_0.l_local_hash_05979;
 DROP TABLE shard_1.l_local_hash_05979;
 DROP TABLE shard_0.r_local_hash_05979;
 DROP TABLE shard_1.r_local_hash_05979;
+DROP TABLE shard_0.l_local_tz_05979;
+DROP TABLE shard_1.l_local_tz_05979;
+DROP TABLE shard_0.r_local_tz_05979;
+DROP TABLE shard_1.r_local_tz_05979;
