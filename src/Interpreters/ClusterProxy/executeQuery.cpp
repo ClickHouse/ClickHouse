@@ -367,7 +367,7 @@ void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query)
     removeSettingsFromQuery(query, names);
 }
 
-static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & cluster,
+ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & cluster,
     bool is_remote_function,
     ContextPtr context,
     const Settings & settings,
@@ -1849,7 +1849,11 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
             /// read: it is excluded, and the other replicas insert its share.
             RemoteQueryExecutor::Extension{
-                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_without_table = true});
+                .parallel_reading_coordinator = *coordinator,
+                .replica_info = replica_info,
+                .distributed_top_k_coordinator = nullptr,
+                .distributed_top_k_participant = std::nullopt,
+                .skip_replica_without_table = true});
         remote_query_executor->setLogger(logger);
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(

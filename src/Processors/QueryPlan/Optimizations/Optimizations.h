@@ -523,6 +523,13 @@ void resolveMaterializingCTEs(const QueryPlanOptimizationSettings & optimization
 /// in case it was enabled for local plan
 void enableMemoryBoundMerging(QueryPlan::Node & node);
 
+bool planReadsFromRemote(QueryPlan::Node & root);
+
+/// Uses the settings of the query that created the placeholder (`ReadFromRemotePlanStep::getPushdownSettings`).
+void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+
+void finalizeReadFromRemotePlan(QueryPlan::Node & root, bool walk_child_plans);
+
 }
 
 }
