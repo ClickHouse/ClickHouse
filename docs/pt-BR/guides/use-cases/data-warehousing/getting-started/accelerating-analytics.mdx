@@ -129,12 +129,10 @@ Criamos uma tabela MergeTree com algum cuidado para otimizar o esquema. Observe 
 
 * **Sem os wrappers `Nullable`** - remover `Nullable` melhora a eficiência de armazenamento e o desempenho das consultas.
 * **`LowCardinality(String)`** nas colunas `level`, `instance_type`, `thread_name` e `check_name` - codifica colunas com poucos valores distintos usando dicionário, para melhor compressão e filtragem mais rápida.
-* **Um [índice de texto completo](/pt-BR/reference/engines/table-engines/mergetree-family/textindexes)** na coluna `message` - acelera pesquisas de texto baseadas em tokens, como `hasToken(message, 'error')`.
+* **Um [índice de texto completo](/pt-BR/reference/engines/table-engines/mergetree-family/textindexes)** na coluna `message` - acelera buscas textuais baseadas em tokens, como `hasToken(message, 'error')`.
 * **Uma chave `ORDER BY`** de `(instance_type, thread_name, toStartOfMinute(event_time))` - alinha os dados em disco com padrões de filtro comuns para que o [índice primário esparso](/pt-BR/guides/clickhouse/data-modelling/sparse-primary-indexes) possa ignorar grânulos irrelevantes.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  Nas versões 25.12 a 26.1, habilite o índice de texto com `SET enable_full_text_index = 1;` antes de criar a tabela.
+</Note>
 
 ### Inserir dados do catálogo {#insert-data}
 

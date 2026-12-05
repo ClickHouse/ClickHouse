@@ -125,7 +125,7 @@ La requête prend près de **9 secondes** car ClickHouse doit effectuer un parc
 
 ### Créer une table optimisée {#create-table}
 
-Nous créons une table MergeTree avec un schéma optimisé. Notez quelques différences clés par rapport au schéma Iceberg :
+Nous créons une table MergeTree avec un schéma optimisé. Notez quelques différences clés par rapport au schéma Iceberg :
 
 * **Pas d’encapsulation `Nullable`** - supprimer `Nullable` améliore l’efficacité du stockage et les performances des requêtes.
 * **`LowCardinality(String)`** sur les colonnes `level`, `instance_type`, `thread_name` et `check_name` - encode par dictionnaire une colonne comportant peu de valeurs distinctes, pour une meilleure compression et un filtrage plus rapide.
@@ -133,8 +133,6 @@ Nous créons une table MergeTree avec un schéma optimisé. Notez quelques diff�
 * **Une clé `ORDER BY`** de `(instance_type, thread_name, toStartOfMinute(event_time))` - aligne les données sur le disque avec les filtres les plus courants afin que l’[index primaire épars](/fr/guides/clickhouse/data-modelling/sparse-primary-indexes) puisse ignorer les granules non pertinentes.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  Dans les versions 25.12 à 26.1, activez l’index de texte avec `SET enable_full_text_index = 1;` avant de créer la table.
+</Note>
 
 ### Insérer des données depuis le catalogue {#insert-data}
 

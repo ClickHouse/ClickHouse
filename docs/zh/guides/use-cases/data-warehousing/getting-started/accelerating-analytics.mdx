@@ -133,8 +133,6 @@ Peak memory usage: 4.35 GiB.
 * **`ORDER BY` 键为 `(instance_type, thread_name, toStartOfMinute(event_time))`** - 让磁盘上的数据布局与常见过滤模式对齐，从而使[稀疏主索引](/zh/guides/clickhouse/data-modelling/sparse-primary-indexes)能够跳过无关的粒度。
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  在 25.12 至 26.1 版本中，请先执行 `SET enable_full_text_index = 1;` 启用文本索引，再创建表。
+</Note>
 
 ### 从目录中插入数据 {#insert-data}
 

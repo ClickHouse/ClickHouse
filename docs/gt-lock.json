@@ -7,42 +7,42 @@
       "versionId": "3b52b1a041f416ca19a44b8339879295c1c3ecc980d09d80cca72f8ebad41de2",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-05T18:32:31.055Z",
+          "updatedAt": "2026-12-05T19:35:40.126Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "es": {
-          "updatedAt": "2026-12-05T18:32:29.993Z",
+          "updatedAt": "2026-12-05T19:35:39.450Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "zh": {
-          "updatedAt": "2026-12-05T18:32:30.727Z",
+          "updatedAt": "2026-12-05T19:35:39.940Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-05T18:32:30.442Z",
+          "updatedAt": "2026-12-05T19:35:39.752Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ja": {
-          "updatedAt": "2026-12-05T18:32:30.155Z",
+          "updatedAt": "2026-12-05T19:35:39.548Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ru": {
-          "updatedAt": "2026-12-05T18:32:30.585Z",
+          "updatedAt": "2026-12-05T19:35:39.846Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ar": {
-          "updatedAt": "2026-12-05T18:32:30.881Z",
+          "updatedAt": "2026-12-05T19:35:40.031Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         },
         "ko": {
-          "updatedAt": "2026-12-05T18:32:30.294Z",
+          "updatedAt": "2026-12-05T19:35:39.647Z",
           "fileName": "docs.json",
           "postProcessHash": "1406dc81df9a90e5e07e10ff44253a48696b4cef13cf164afb53078192a6f3af"
         }
@@ -40748,47 +40748,47 @@
     },
     {
       "fileId": "3be731efca5840157ba2df0d1f0b03992638b6bdf57feec2909c439093b22257",
-      "versionId": "ffbd1174426fd463f21b859cf88e4407abae12c6111a7ae064170f07030826ed",
+      "versionId": "e6bdcbaaa1d260ae0a64a7dac6e673d77fafb68a8521fed9f576169a277c5883",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-01T23:24:10.033Z",
-          "fileName": "ru/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "dae0d8a48e8e1e13e14915256cdaa1cb43023f3bd7e367f8dc3f2d1962611eb0"
-        },
-        "es": {
-          "updatedAt": "2026-12-01T23:24:10.035Z",
-          "fileName": "es/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "567ee58d6e9e1d83d1041ba09c80135a0c4b7ecb892b1e8a894537d6242b749e"
-        },
-        "zh": {
-          "updatedAt": "2026-12-01T23:24:10.080Z",
-          "fileName": "zh/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "3642e168596ebbba2a0d8f604221ffb68c8de59722261611d5e3aa2bc2e623fc"
-        },
-        "ja": {
-          "updatedAt": "2026-12-01T23:24:10.080Z",
-          "fileName": "ja/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "50427cec73fc69b263c1f35a54efd88cb71155496ab8c017b2de8b4ca9b0a1c1"
-        },
-        "ar": {
-          "updatedAt": "2026-12-01T23:24:10.081Z",
-          "fileName": "ar/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "62440e89a114f327b0d8a2fcdfdd4c43ff50f37b32dacb4a39adcd55e9e18bc6"
-        },
         "ko": {
-          "updatedAt": "2026-12-01T23:24:10.083Z",
+          "updatedAt": "2026-12-05T19:35:42.625Z",
           "fileName": "ko/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "ca272521c14bbb27827bc98755d83bb9d1ffc7645be09b75b0544565392d6a27"
+          "postProcessHash": "e031a1bc44fb9cbdc0f8f8a50c32fbf38281deeb19ec6afcdfb19e1a68da0e69"
+        },
+        "ru": {
+          "updatedAt": "2026-12-05T19:35:42.626Z",
+          "fileName": "ru/integrations/connectors/tools/third-party-libraries.mdx",
+          "postProcessHash": "3387f1885eb1cc660d7b7193f88a8856e59af656a0335f31564a46af1146c753"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-01T23:24:10.085Z",
+          "updatedAt": "2026-12-05T19:35:42.627Z",
           "fileName": "pt-BR/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "3cc76b90973f7e195c5a103dea520cf238ddfc6654c79a41769de9c61765b4ff"
+          "postProcessHash": "365b1c342db465645418ce82cb1cdd60c934298df8dd690310241c402ee66bb5"
         },
         "fr": {
-          "updatedAt": "2026-12-01T23:24:10.090Z",
+          "updatedAt": "2026-12-05T19:35:42.627Z",
           "fileName": "fr/integrations/connectors/tools/third-party-libraries.mdx",
-          "postProcessHash": "0bffcf6febeac3204cd4f654a4408398f052c7a518c07f4a963a64882b516a89"
+          "postProcessHash": "654a37cd4d055ff16a22a11177a00ac7af784894ce532309d045afe539d04588"
+        },
+        "zh": {
+          "updatedAt": "2026-12-05T19:35:42.627Z",
+          "fileName": "zh/integrations/connectors/tools/third-party-libraries.mdx",
+          "postProcessHash": "ce3a7ce57c36dc289892cad42bc0bd664c0113e477b907aac1090e6326b6aed8"
+        },
+        "ja": {
+          "updatedAt": "2026-12-05T19:35:42.627Z",
+          "fileName": "ja/integrations/connectors/tools/third-party-libraries.mdx",
+          "postProcessHash": "a0dd7aea1a50bedd091832f3427762cf4e0dcfd062ab2b84d220c56fc461fdc1"
+        },
+        "ar": {
+          "updatedAt": "2026-12-05T19:35:42.628Z",
+          "fileName": "ar/integrations/connectors/tools/third-party-libraries.mdx",
+          "postProcessHash": "7aeb3fc6c572e985c3c6d141402f8a51171953f88f931f2631699da51d27a32e"
+        },
+        "es": {
+          "updatedAt": "2026-12-05T19:35:42.628Z",
+          "fileName": "es/integrations/connectors/tools/third-party-libraries.mdx",
+          "postProcessHash": "92be02e3393cabf9ae8ccc6de062595678024ea6aa7b980e40b32478c3dab66b"
         }
       },
       "fileName": "integrations/connectors/tools/third-party-libraries.mdx"
@@ -76197,47 +76197,47 @@
     },
     {
       "fileId": "4f40efa70d733f3b3183137df51910dd7b0f5220dffa97950d3986fe20881430",
-      "versionId": "97d39e61a3bf05935f99b9e81da315b24e5b2ef3c8a78d5ded019a0f07b67d72",
+      "versionId": "1ba824f209557da325a4189c5e2f13b8c37c78f051648b2370e045d463934476",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-30T09:38:15.145Z",
-          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "79bc663d5646a31c58c8ae68f4d0cbeac4a86995a947c266e306686393aba079"
-        },
-        "es": {
-          "updatedAt": "2026-11-30T09:38:15.158Z",
-          "fileName": "es/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "4191ab5256eb942a4931bd7915ca95350fe2f72fd5b02c87929d824500a94596"
-        },
-        "ar": {
-          "updatedAt": "2026-11-30T09:38:15.160Z",
-          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "ce9ba21a579be69ace6b7397af4667c069f56bd5798b5c585e577bc8c843ad53"
-        },
         "zh": {
-          "updatedAt": "2026-11-30T09:38:15.193Z",
+          "updatedAt": "2026-12-05T19:35:42.618Z",
           "fileName": "zh/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "72ee399a501c73b4bb45af6866d553c3316d4e5d0d876d38b5b6a0d239163766"
+          "postProcessHash": "b176f716cccfa7b665ae87f192cdb75022c51e95c58d7164851c28bc6b283292"
         },
         "ko": {
-          "updatedAt": "2026-11-30T09:38:15.194Z",
+          "updatedAt": "2026-12-05T19:35:42.622Z",
           "fileName": "ko/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "8725f44dad4119deff03b51d4bea1e5e0cbc52427fdf8772fa04b564c1d67caa"
+          "postProcessHash": "2280400ddc58117709e9e723e088bdb6640cb5d69123c0b35ddd09fab2c88899"
         },
-        "ru": {
-          "updatedAt": "2026-11-30T09:38:15.196Z",
-          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "0247b96bc603e1d55037752ef9bdd88432d94089bdd4837de197bf360b6e9047"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-30T09:38:15.202Z",
-          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "d1b12f7acc86bccd8c6ce7b5a7079d97e99d00dff99fba591a196f8ca73414af"
+        "es": {
+          "updatedAt": "2026-12-05T19:35:42.623Z",
+          "fileName": "es/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "49753a440284c0e2140f4baf2d47da6c1504f3473cb1a9ab37eeeb031a3bc2b2"
         },
         "fr": {
-          "updatedAt": "2026-11-30T09:38:15.202Z",
+          "updatedAt": "2026-12-05T19:35:42.623Z",
           "fileName": "fr/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
-          "postProcessHash": "1f48ca954cb0ec9a9c4080cc6a9d63d120ca266e751b05f49ad3721a91727789"
+          "postProcessHash": "f5969ab8276cd7c9c40964245a44a80e5fb40f45d8175419c72b35b9ff905a3f"
+        },
+        "ar": {
+          "updatedAt": "2026-12-05T19:35:42.624Z",
+          "fileName": "ar/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "a878854f16bcd68a3e27f97d2bb945d7a388ea9d95de88078f46901618b84d59"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-05T19:35:42.625Z",
+          "fileName": "pt-BR/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "37f2ed4bf001470c02644e7f8fc60b683ec85b789f8a874c64f19471e0999b5d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-05T19:35:42.625Z",
+          "fileName": "ru/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "4dfd0f6e2554267848b02125ed2d697d0c94124a6299cf0e36ee21083d575a4c"
+        },
+        "ja": {
+          "updatedAt": "2026-12-05T19:35:42.628Z",
+          "fileName": "ja/guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx",
+          "postProcessHash": "4e479a8170866e7a23825ce93100c7ddfa7acfc57ee0ac6b4cd1ad98ca3ce93c"
         }
       },
       "fileName": "guides/use-cases/data-warehousing/getting-started/accelerating-analytics.mdx"
@@ -76905,47 +76905,47 @@
     },
     {
       "fileId": "5a6727213ba6c0d920ae156d58bb9620aca91f4a3f2876d993f70b8f80ae7c3d",
-      "versionId": "a50e38c2ad5af76e07024595fa0d43834831764309be53ac30b913edff8ba0b2",
+      "versionId": "cef7c3a81de0bfb78752d485a7d44a0db5802a8153845692148f7d02a5013d43",
       "translations": {
+        "fr": {
+          "updatedAt": "2026-12-05T19:35:42.619Z",
+          "fileName": "fr/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
+          "postProcessHash": "ad5cc1eb1cc3ab05ddbcaaca060a850ed04f7e366788763d9188d33c34fd0709"
+        },
         "es": {
-          "updatedAt": "2026-11-17T19:23:09.373Z",
+          "updatedAt": "2026-12-05T19:35:42.620Z",
           "fileName": "es/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "de23b9ce28df8f7b66cd2d912bd9d3ff1c637a10af103ad55bfdeeae9071f009"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.373Z",
-          "fileName": "ja/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "1b7f7fc5b0103e2ca657a848eef49b1f98a3c5a04b7666b1a2da93486733a1d9"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.373Z",
-          "fileName": "ko/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "226bbff5bf6a1b18d395f2daaee4f39c0770334bd92d024843ac2b22a3ed8831"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.373Z",
-          "fileName": "pt-BR/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "fd2375290456c4c9415ed64a51913740d20fc6821be235c01880516a32da7ca5"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.373Z",
-          "fileName": "ru/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "59f857567174f8549bcbbd3fa52f15623f4e5caa8f6eeaabdc8d5fd12b1c2852"
+          "postProcessHash": "acc28510ec4600b23d7df0f12713913b0eff98cae13d4a1a9083b33b6b74418a"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.374Z",
+          "updatedAt": "2026-12-05T19:35:42.621Z",
           "fileName": "zh/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "b46b7f4f276e9a216c1ab9f650468b37c641d7a04b6759715e37bcd1c0d07b56"
+          "postProcessHash": "69c2c152c7864d1f2352f31c6b97aedec188cfbb4bbf788eb72ac78626703324"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-05T19:35:42.622Z",
+          "fileName": "pt-BR/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
+          "postProcessHash": "e52d4fb75334b71440aa8f7adb844a19f10ec43b885fc09707cc2f717b3fec0c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-05T19:35:42.623Z",
+          "fileName": "ko/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
+          "postProcessHash": "13f88e049c6f2998ec4e48f3f0536ba7a00ea0f69c692c8678f2e55db63ce31d"
+        },
+        "ru": {
+          "updatedAt": "2026-12-05T19:35:42.624Z",
+          "fileName": "ru/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
+          "postProcessHash": "9d69964d746b4548e2733b86b38b38d9fcb87bc3b10287e1573c3322dd447733"
+        },
+        "ja": {
+          "updatedAt": "2026-12-05T19:35:42.626Z",
+          "fileName": "ja/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
+          "postProcessHash": "e2dbdc1f349c45b6ad57350a25612e2565c38f4da3116934402022822ae9aaf4"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.374Z",
+          "updatedAt": "2026-12-05T19:35:42.628Z",
           "fileName": "ar/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "6f01208ce4a8eb56f8b4ff38ba8e708de2b0567be82bfc54467fed7af7e0ba8d"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T19:23:09.374Z",
-          "fileName": "fr/guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx",
-          "postProcessHash": "4277bf091422fe4f04a228a6bfbc055b3d090ba8cab46184240595edec530b64"
+          "postProcessHash": "8f9fd248f776e3bb694b95d67c78691742dd50e85d0efa4e0d8b6a5b859d7f02"
         }
       },
       "fileName": "guides/use-cases/real-time-analytics/time-series/date-time-data-types.mdx"

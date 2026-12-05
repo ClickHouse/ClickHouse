@@ -133,8 +133,6 @@ Creamos una tabla MergeTree prestando especial atención a la optimización del 
 * **Una clave `ORDER BY`** de `(instance_type, thread_name, toStartOfMinute(event_time))`: alinea los datos en disco con patrones de filtro habituales para que el [índice primario disperso](/es/guides/clickhouse/data-modelling/sparse-primary-indexes) pueda omitir gránulos irrelevantes.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  En las versiones 25.12 a 26.1, active el índice de texto con `SET enable_full_text_index = 1;` antes de crear la tabla.
+</Note>
 
 ### Insertar datos desde el catálogo {#insert-data}
 

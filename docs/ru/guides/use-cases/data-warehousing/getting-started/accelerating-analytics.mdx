@@ -129,12 +129,10 @@ LIMIT 5
 
 * **Без обёрток `Nullable`** — отказ от `Nullable` повышает эффективность хранения и производительность запросов.
 * **`LowCardinality(String)`** для столбцов `level`, `instance_type`, `thread_name` и `check_name` — использует словарное кодирование для столбцов с небольшим числом различных значений, что улучшает сжатие и ускоряет фильтрацию.
-* **[полнотекстовый индекс](/ru/reference/engines/table-engines/mergetree-family/textindexes)** для столбца `message` — ускоряет полнотекстовый поиск по токенам, например `hasToken(message, 'error')`.
+* **[полнотекстовый индекс](/ru/reference/engines/table-engines/mergetree-family/textindexes)** для столбца `message` — ускоряет текстовый поиск по токенам, например `hasToken(message, 'error')`.
 * **Ключ `ORDER BY`** `(instance_type, thread_name, toStartOfMinute(event_time))` — организует данные на диске в соответствии с типичными условиями фильтрации, чтобы [разреженный первичный индекс](/ru/guides/clickhouse/data-modelling/sparse-primary-indexes) мог пропускать нерелевантные гранулы.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  В версиях с 25.12 по 26.1 перед созданием таблицы включите текстовый индекс командой `SET enable_full_text_index = 1;`.
+</Note>
 
 ### Вставка данных из каталога {#insert-data}
 

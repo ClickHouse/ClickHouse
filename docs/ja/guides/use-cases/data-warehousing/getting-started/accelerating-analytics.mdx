@@ -129,12 +129,10 @@ Peak memory usage: 4.35 GiB.
 
 * **`Nullable` ラッパーを使わない** - `Nullable` を外すことで、ストレージ効率とクエリ性能が向上します。
 * **`level`、`instance_type`、`thread_name`、`check_name` カラムに対する `LowCardinality(String)`** - 値の種類が少ないカラムを辞書エンコードし、圧縮効率を高め、フィルタリングを高速化します。
-* **`message` カラムの [テキスト索引](/ja/reference/engines/table-engines/mergetree-family/textindexes)** - `hasToken(message, 'error')` のようなトークンベースのテキスト検索を高速化します。
+* **`message` カラムの [全文索引](/ja/reference/engines/table-engines/mergetree-family/textindexes)** - `hasToken(message, 'error')` のようなトークンベースのテキスト検索を高速化します。
 * **`(instance_type, thread_name, toStartOfMinute(event_time))` という `ORDER BY` キー** - 一般的なフィルタパターンに合わせてディスク上のデータを配置することで、[スパースプライマリインデックス](/ja/guides/clickhouse/data-modelling/sparse-primary-indexes) が不要なグラニュールをスキップできるようになります。
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  バージョン 25.12 から 26.1 では、テーブルを作成する前に `SET enable_full_text_index = 1;` を実行して全文索引を有効化してください。
+</Note>
 
 ### カタログからデータを取り込む {#insert-data}
 

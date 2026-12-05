@@ -123,18 +123,16 @@ Peak memory usage: 4.35 GiB.
 
 ## إدخال البيانات إلى MergeTree {#load-data}
 
-### أنشئ جدولًا مُحسَّنًا {#create-table}
+### أنشئ جدولًا مُحسَّنًا {#create-table}
 
 ننشيء جدول MergeTree مع بذل بعض الجهد لتحسين المخطط. لاحظ بعض الاختلافات الرئيسية مقارنةً بمخطط Iceberg:
 
-* **من دون مغلِّفات `Nullable`** - تؤدي إزالة `Nullable` إلى تحسين كفاءة التخزين وأداء الاستعلامات.
+* **من دون مغلِّفات `Nullable`** - تؤدي إزالة `Nullable` إلى تحسين كفاءة التخزين وأداء الاستعلامات.
 * **`LowCardinality(String)`** في الأعمدة `level` و`instance_type` و`thread_name` و`check_name` - يطبّق ترميزًا قاموسيًا على العمود عندما يكون عدد القيم المميّزة فيه قليلًا، مما يحسّن الضغط ويُسرّع التصفية.
 * **[فهرس النص الكامل](/ar/reference/engines/table-engines/mergetree-family/textindexes)** على العمود `message` - يسرّع عمليات البحث النصي المعتمدة على الرموز مثل `hasToken(message, 'error')`.
 * **مفتاح `ORDER BY`** بالقيمة `(instance_type, thread_name, toStartOfMinute(event_time))` - يرتّب البيانات على القرص بما يتوافق مع أنماط التصفية الشائعة، بحيث يتمكن [الفهرس الأساسي المتناثر](/ar/guides/clickhouse/data-modelling/sparse-primary-indexes) من تخطّي الحبيبات غير ذات الصلة.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  في الإصدارات من 25.12 إلى 26.1، فعّل الفهرس النصي باستخدام `SET enable_full_text_index = 1;` قبل إنشاء الجدول.
+</Note>
 
 ### إدراج البيانات من الكتالوج {#insert-data}
 

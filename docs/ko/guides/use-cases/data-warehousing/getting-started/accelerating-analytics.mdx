@@ -133,8 +133,6 @@ Peak memory usage: 4.35 GiB.
 * **`(instance_type, thread_name, toStartOfMinute(event_time))`로 지정한 `ORDER BY` 키** - 자주 사용하는 필터 패턴에 맞춰 디스크에 데이터를 정렬하므로 [희소 프라이머리 인덱스](/ko/guides/clickhouse/data-modelling/sparse-primary-indexes)가 관련 없는 그래뉼을 건너뛸 수 있습니다.
 
 ```sql
-SET enable_full_text_index = 1;
-
 CREATE TABLE single_day_log
 (
     `pull_request_number` Int64,
@@ -161,6 +159,10 @@ CREATE TABLE single_day_log
 ENGINE = MergeTree
 ORDER BY (instance_type, thread_name, toStartOfMinute(event_time))
 ```
+
+<Note>
+  25.12~26.1 버전에서는 테이블을 생성하기 전에 `SET enable_full_text_index = 1;`을 실행하여 텍스트 인덱스를 활성화하십시오.
+</Note>
 
 ### 카탈로그에서 데이터 삽입 {#insert-data}
 
