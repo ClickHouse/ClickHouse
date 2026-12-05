@@ -76,6 +76,7 @@ class CompressionCodecLZ4HC : public CompressionCodecLZ4
 public:
     explicit CompressionCodecLZ4HC(int level_);
     ASTPtr getCodecDescription() const override;
+    void updateHash(SipHash & hash) const override;
 
 protected:
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
@@ -268,7 +269,16 @@ CompressionCodecLZ4HC::CompressionCodecLZ4HC(int level_)
 
 ASTPtr CompressionCodecLZ4HC::getCodecDescription() const
 {
-    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(level))});
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    const Field level_field = level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level));
+    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(level_field)});
+}
+
+void CompressionCodecLZ4HC::updateHash(SipHash & hash) const
+{
+    /// The hash orders the streams in the checksums of a Compact part, which replicas of different versions compare,
+    /// so it must not change: a negative level is still hashed as `UInt64`.
+    makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(level))})->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 
