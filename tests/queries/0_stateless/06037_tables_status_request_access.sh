@@ -60,8 +60,9 @@ with socket.create_connection((host, port), timeout=30) as sock:
                  + varint(54429) + string('default') + string(user) + string(''))
     assert read_varint() == 0
     read_string(), read_varint(), read_varint(), read_varint(), read_string(), read_string(), read_varint()
-    sock.sendall(varint(5) + varint(3) + string(db) + string('granted')
-                 + string(db) + string('secret') + string(db) + string('missing'))
+    sock.sendall(varint(5) + varint(4) + string(db) + string('granted')
+                 + string(db) + string('secret') + string(db) + string('missing')
+                 + string('') + string('missing'))
     assert read_varint() == 9
     for _ in range(read_varint()):
         database, table = read_string(), read_string()

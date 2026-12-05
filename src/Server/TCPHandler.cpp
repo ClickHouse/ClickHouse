@@ -1932,8 +1932,9 @@ void TCPHandler::processTablesStatusRequest()
     {
         auto resolved_id = context_to_resolve_table_names->tryResolveStorageID({table_name.database, table_name.table});
         if (!is_interserver_mode
-            && !context_to_resolve_table_names->getAccess()->isGranted(
-                AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName()))
+            && (!resolved_id || !resolved_id.hasDatabase()
+                || !context_to_resolve_table_names->getAccess()->isGranted(
+                AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName())))
             continue;
 
         StoragePtr table = DatabaseCatalog::instance().tryGetTable(resolved_id, context_to_resolve_table_names);
