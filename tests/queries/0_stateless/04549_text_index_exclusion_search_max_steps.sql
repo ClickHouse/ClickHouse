@@ -124,6 +124,34 @@ SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'nee
 SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_9_postings';
 SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE hasToken(s, 'needle') AND hasToken(s, 'common')
 SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_9_search';
+-- An `IN` is one search per element, so it keeps the search, except with the `array` tokenizer, which folds it into
+-- one `hasAnyTokens` search over the union of the elements and so takes the posting list.
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s IN ('common word10 needle', 'common word4096 needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_10_postings';
+SELECT count(), sum(id) FROM t_text_index_exclusion_steps WHERE s IN ('common word10 needle', 'common word4096 needle')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_10_search';
+
+DROP TABLE IF EXISTS t_text_index_marks_array;
+
+CREATE TABLE t_text_index_marks_array
+(
+    id UInt64,
+    s String,
+    INDEX idx_s (s) TYPE text(tokenizer = array)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 8;
+
+INSERT INTO t_text_index_marks_array
+SELECT number, if(number IN (10, 4096, 9990), 'needle', concat('word', toString(number)))
+FROM numbers(10000);
+
+OPTIMIZE TABLE t_text_index_marks_array FINAL;
+
+SELECT count(), sum(id) FROM t_text_index_marks_array WHERE s IN ('needle', 'word77')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 0, log_comment = '04549_marks_11_postings';
+SELECT count(), sum(id) FROM t_text_index_marks_array WHERE s IN ('needle', 'word77')
+SETTINGS merge_tree_generic_exclusion_search_max_steps = 1000000000, log_comment = '04549_marks_11_search';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -140,7 +168,7 @@ GROUP BY c
 ORDER BY c;
 
 -- Which algorithm selected the marks of each query above: the posting list for a single text search without a budget,
--- the search otherwise (a budget, or two text searches).
+-- the search otherwise (a budget, two text searches, or an IN with one search per element).
 SELECT
     toUInt32(extract(log_comment, '^04549_marks_(\\d+)_')) AS c,
     extract(log_comment, '_(postings|search)$') AS side,
@@ -154,3 +182,4 @@ WHERE event_date >= yesterday()
 ORDER BY c, side;
 
 DROP TABLE t_text_index_exclusion_steps;
+DROP TABLE t_text_index_marks_array;
