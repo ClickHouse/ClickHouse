@@ -88,6 +88,40 @@ ASTPtr toDateTime(const ASTPtr & argument)
     return makeASTFunction("parseDateTime64BestEffortOrNull", asString(argument), lit(static_cast<UInt64>(7)), litS("UTC"));
 }
 
+/// The start of the period containing `moment`, or of the one after it. `toStartOfWeek`, `toStartOfMonth`
+/// and `toStartOfYear` return a `Date`, so the period is stepped as a date and only then widened back to a
+/// datetime in the time zone of the argument: a period that starts in a midnight DST gap has no local
+/// midnight to step from. The lambda keeps `moment` in the tree once, however deeply calls are nested.
+ASTPtr truncateTo(const String & name, const String & interval, const ASTPtr & moment, bool next_period)
+{
+    if (name == "toStartOfDay")
+    {
+        ASTPtr start = makeASTFunction(name, moment);
+        return next_period ? ASTPtr(makeASTFunction("plus", start, makeASTFunction(interval, litI(1)))) : start;
+    }
+    const auto x = [] { return ASTPtr(make_intrusive<ASTIdentifier>("kql_moment")); };
+    const auto converted = [&] { return ASTPtr(makeASTFunction("toDateTime64", x(), lit(static_cast<UInt64>(7)))); };
+    ASTPtr date = name == "toStartOfWeek" ? makeASTFunction(name, converted(), lit(static_cast<UInt64>(0))) : makeASTFunction(name, converted());
+    if (next_period)
+        date = makeASTFunction("plus", date, makeASTFunction(interval, litI(1)));
+    ASTPtr time_zone = makeASTFunction(
+        "timeZoneOf",
+        makeASTFunction(
+            "ifNull",
+            converted(),
+            makeASTFunction("toDateTime64", lit(static_cast<UInt64>(0)), lit(static_cast<UInt64>(7)), litS("UTC"))));
+    ASTPtr body = makeASTFunction(
+        "if",
+        makeASTFunction("isNull", x()),
+        lit(Field()),
+        makeASTFunction("toDateTime64", date, lit(static_cast<UInt64>(7)), time_zone));
+    ASTPtr map = makeASTFunction(
+        "arrayMap",
+        makeASTFunction("lambda", makeASTFunction("tuple", x()), body),
+        makeASTFunction("array", moment));
+    return makeASTFunction("arrayElement", map, litI(1));
+}
+
 /// Builds `match(haystack, <anchored, quoted needle>)`.
 ///
 /// The needle is quoted at *runtime* with `regexpQuoteMeta`, so a needle containing regex
@@ -616,9 +650,7 @@ const std::map<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    if (name == "toStartOfWeek")
-                        return makeASTFunction(name, moment, litI(0));
-                    return makeASTFunction(name, moment);
+                    return truncateTo(name, interval, moment, false);
                 }};
         };
         result.emplace("startofday", start_of("toStartOfDay", "toIntervalDay"));
@@ -638,9 +670,7 @@ const std::map<String, Entry> & scalarFunctions()
                     ASTPtr moment = arguments[0];
                     if (arguments.size() == 2)
                         moment = makeASTFunction("plus", moment, makeASTFunction(interval, arguments[1]));
-                    ASTPtr start = name == "toStartOfWeek" ? ASTPtr(makeASTFunction(name, moment, litI(0)))
-                                                           : ASTPtr(makeASTFunction(name, moment));
-                    ASTPtr next = makeASTFunction("plus", start, makeASTFunction(interval, litI(1)));
+                    ASTPtr next = truncateTo(name, interval, moment, true);
                     return makeASTFunction("minus", next, makeASTFunction("toIntervalNanosecond", litI(100)));
                 }};
         };
