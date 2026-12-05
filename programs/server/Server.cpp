@@ -12,8 +12,6 @@
 #include <Poco/Net/NetException.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Util/LayeredConfiguration.h>
-#include <Poco/Util/MapConfiguration.h>
-#include <Poco/Util/SystemConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
 #include <Poco/Config.h>
@@ -551,8 +549,6 @@ namespace ServerSetting
     extern const ServerSettingsBool startup_scripts_throw_on_error;
     extern const ServerSettingsUInt64 keeper_server_socket_receive_timeout_sec;
     extern const ServerSettingsUInt64 keeper_server_socket_send_timeout_sec;
-    extern const ServerSettingsString hdfs_libhdfs3_conf;
-    extern const ServerSettingsString config_file;
     extern const ServerSettingsString users_to_ignore_early_memory_limit_check;
 }
 
@@ -955,13 +951,6 @@ int Server::run()
 
 void Server::initialize(Poco::Util::Application & self)
 {
-    Poco::AutoPtr<Poco::Util::MapConfiguration> properties(new Poco::Util::MapConfiguration);
-    Poco::Util::AbstractConfiguration::Keys property_keys;
-    config().keys("application", property_keys);
-    for (const auto & key : property_keys)
-        properties->setString("application." + key, config().getRawString("application." + key));
-    application_properties = properties;
-
     ConfigProcessor::registerEmbeddedConfig("config.xml", std::string_view(reinterpret_cast<const char *>(resource_embedded_xml), std::size(resource_embedded_xml)));
     BaseDaemon::initialize(self);
     logger().information("starting up");
@@ -1430,24 +1419,6 @@ try
     StackTrace::setShowAddresses(server_settings[ServerSetting::show_addresses_in_stack_traces]);
 
     ProfileEvents::setUserPerCPUEnabled(server_settings[ServerSetting::user_profile_events_per_cpu]);
-
-#if USE_HDFS
-    /// This will point libhdfs3 to the right location for its config.
-    /// Note: this has to be done once at server initialization, because 'setenv' is not thread-safe.
-
-    String libhdfs3_conf = server_settings[ServerSetting::hdfs_libhdfs3_conf];
-    if (!libhdfs3_conf.empty())
-    {
-        if (std::filesystem::path{libhdfs3_conf}.is_relative() && !std::filesystem::exists(libhdfs3_conf))
-        {
-            const String config_path = server_settings[ServerSetting::config_file];
-            const auto config_dir = std::filesystem::path{config_path}.remove_filename();
-            if (std::filesystem::exists(config_dir / libhdfs3_conf))
-                libhdfs3_conf = std::filesystem::absolute(config_dir / libhdfs3_conf);
-        }
-        setenv("LIBHDFS3_CONF", libhdfs3_conf.c_str(), true /* overwrite */); // NOLINT
-    }
-#endif
 
     if (auto total_numa_memory = getNumaNodesTotalMemory(); total_numa_memory.has_value())
     {
@@ -1970,8 +1941,8 @@ try
 
     Settings::checkNoSettingNamesAtTopLevel(config(), config_path);
     /// Validate the loaded XML config directly (not the layered config) so that command-line
-    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and Poco-internal
-    /// layers (`system`, `application`) are not mistaken for unknown top-level config keys.
+    /// options injected by `argsToConfig` (`--config-file`, `--daemon`, `-C`, ...) and the Poco-internal
+    /// layer (`application`) are not mistaken for unknown top-level config keys.
     /// The `skip_check_for_incorrect_settings` escape hatch is resolved from the layered `config()`,
     /// so it works when supplied from the command line as well as from the config file.
     ServerSettings::checkUnknownSettings(
@@ -2827,13 +2798,11 @@ try
                     incoming_server_settings[ServerSetting::reader_executor_memory_pressure_critical_level_pct]);
             }
 
-            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it must have
-            /// the command line on top of the file and, like `config()`, resolve `${application.*}` and `${system.*}` references.
+            /// The Prometheus check below, the reloaders and `latest_config` keep the configuration they are given, so it
+            /// must have the command line on top of the file.
             Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
             file_and_command_line->add(loaded_config, PRIO_DEFAULT);
             argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
-            file_and_command_line->add(application_properties, PRIO_APPLICATION, /* shared */ true);
-            file_and_command_line->add(new Poco::Util::SystemConfiguration, PRIO_SYSTEM, /* shared */ false);
             const ConfigurationPtr reload_config = file_and_command_line;
 
             /// Fail closed on a Prometheus constant label that collides with a label an endpoint writes
