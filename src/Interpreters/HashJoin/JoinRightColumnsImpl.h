@@ -120,6 +120,58 @@ static ALWAYS_INLINE bool hasPassingPair(const PaddedPODArray<UInt8> & filter_fl
     return !memoryIsZero(filter_flags.data(), begin, end);
 }
 
+/// The right columns that the additional filter reads, for all candidate pairs, in the order of
+/// `additional_filter_required_rhs_pos`.
+template <typename AddedColumns>
+static MutableColumns
+buildRightFilterColumns(const NamesAndTypesList & required_cols, const PODArray<UInt64> & selected_rows, AddedColumns & added_columns)
+{
+    const auto & rhs_pos = added_columns.additional_filter_required_rhs_pos;
+    MutableColumns rhs_columns;
+    rhs_columns.reserve(rhs_pos.size());
+    auto rhs_pos_it = rhs_pos.begin();
+    size_t pos = 0;
+    for (const auto & req_col : required_cols)
+    {
+        if (rhs_pos_it != rhs_pos.end() && pos == rhs_pos_it->first)
+        {
+            rhs_columns.push_back(req_col.type->createColumn());
+            ++rhs_pos_it;
+        }
+        ++pos;
+    }
+
+    /// The batched copy has a fixed cost per call, so a small batch is copied one row at a time.
+    static constexpr size_t min_pairs_for_batched_copy = 1024;
+    const bool batched = selected_rows.size() >= min_pairs_for_batched_copy;
+    if (batched)
+    {
+        added_columns.planAdditionalFilterGather();
+        const RefWordSelection selection{
+            .begin = selected_rows.data(),
+            .end = selected_rows.data() + selected_rows.size(),
+            .rows = selected_rows.size(),
+            .shape = RefWordShape::Flat};
+        gatherJoinOutputColumns(
+            rhs_columns, added_columns.additional_filter_gather, selection, added_columns.additional_filter_row_store_row_length);
+    }
+
+    for (size_t rhs_idx = 0; rhs_idx < rhs_columns.size(); ++rhs_idx)
+    {
+        if (batched && added_columns.additional_filter_gather[rhs_idx].node)
+            continue;
+        const size_t saved_pos = rhs_pos[rhs_idx].second;
+        IColumn & column = *rhs_columns[rhs_idx];
+        for (const UInt64 selected_row : selected_rows)
+        {
+            const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
+            const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), saved_pos);
+            column.insertFrom(*src_col, row_pos);
+        }
+    }
+    return rhs_columns;
+}
+
 template <typename AddedColumns>
 static ColumnPtr buildAdditionalFilter(
     size_t first_row,
@@ -153,50 +205,7 @@ static ColumnPtr buildAdditionalFilter(
             break;
         }
 
-        /// The right columns of all candidate pairs.
-        MutableColumns rhs_columns;
-        rhs_columns.reserve(added_columns.additional_filter_required_rhs_pos.size());
-        {
-            auto rhs_pos_it = added_columns.additional_filter_required_rhs_pos.begin();
-            size_t pos = 0;
-            for (const auto & req_col : required_cols)
-            {
-                if (rhs_pos_it != added_columns.additional_filter_required_rhs_pos.end() && pos == rhs_pos_it->first)
-                {
-                    rhs_columns.push_back(req_col.type->createColumn());
-                    ++rhs_pos_it;
-                }
-                ++pos;
-            }
-            /// The batched copy has a fixed cost per call, so a small batch is copied one row at a time.
-            static constexpr size_t min_pairs_for_batched_copy = 1024;
-            const bool batched = selected_rows.size() >= min_pairs_for_batched_copy;
-            if (batched)
-            {
-                added_columns.planAdditionalFilterGather();
-                const RefWordSelection selection{
-                    .begin = selected_rows.data(),
-                    .end = selected_rows.data() + selected_rows.size(),
-                    .rows = selected_rows.size(),
-                    .shape = RefWordShape::Flat};
-                gatherJoinOutputColumns(
-                    rhs_columns, added_columns.additional_filter_gather, selection, added_columns.additional_filter_row_store_row_length);
-            }
-
-            for (size_t rhs_idx = 0; rhs_idx < rhs_columns.size(); ++rhs_idx)
-            {
-                if (batched && added_columns.additional_filter_gather[rhs_idx].node)
-                    continue;
-                const size_t saved_pos = added_columns.additional_filter_required_rhs_pos[rhs_idx].second;
-                IColumn & column = *rhs_columns[rhs_idx];
-                for (const UInt64 selected_row : selected_rows)
-                {
-                    const auto * block = added_columns.lazy_output.stored_columns[refWordBlockNo(selected_row)];
-                    const auto [src_col, row_pos] = getBlockColumnAndRow(block, refWordRowNo(selected_row), saved_pos);
-                    column.insertFrom(*src_col, row_pos);
-                }
-            }
-        }
+        MutableColumns rhs_columns = buildRightFilterColumns(required_cols, selected_rows, added_columns);
 
         ColumnsWithTypeAndName required_columns;
         required_columns.reserve(required_cols.size());
