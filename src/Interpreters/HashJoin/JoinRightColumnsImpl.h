@@ -694,6 +694,9 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
     JoinStuff::JoinUsedFlags & used_flags = data.used_flags;
     const size_t num_disjuncts = data.tables.size();
     const bool flag_per_row = Features::right || Features::full || num_disjuncts > 1;
+    /// A right row of these joins gets its result from its first passing pair, so a used row does not need more pairs.
+    static constexpr bool skip_used_right_rows
+        = Features::right && Features::need_flags && (Features::is_semi_join || Features::is_any_join || Features::is_anti_join);
 
     const size_t batch_position = data.batch_first_row - data.first_row;
     if (batch_position == 0)
@@ -745,8 +748,13 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                         || first_equal_rows->isFirst(word, data.batch_first_row + i))
                     {
                         for (const UInt64 ref_word : refsOf(word))
+                        {
+                            if constexpr (skip_used_right_rows)
+                                if (used_flags.isUsed(refWordBlockNo(ref_word), refWordRowNo(ref_word)))
+                                    continue;
                             selected_rows.push_back(ref_word);
-                        current_added_rows += pairs;
+                            ++current_added_rows;
+                        }
                     }
                 }
                 row_replicate_offset.push_back(current_added_rows);
