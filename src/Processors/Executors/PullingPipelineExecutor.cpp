@@ -53,6 +53,7 @@ bool PullingPipelineExecutor::pull(Chunk & chunk)
         executor = createExecutor(pipeline.processors, pipeline.process_list_element);
         executor->setReadProgressCallback(pipeline.getReadProgressCallback());
         executor->setStepProfiler(pipeline.getStepProfiler());
+        executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
     }
 
     /// Throws when the time limit is exceeded with `timeout_overflow_mode = 'throw'`. With 'break' the partial result

@@ -10,6 +10,7 @@
 #include <functional>
 
 #include <Processors/IProcessor_fwd.h>
+#include <Processors/ProcessorsProfileLogInfo.h>
 #include <memory>
 
 namespace DB
@@ -163,6 +164,13 @@ public:
 
     const Processors & getProcessors() const { return *processors; }
 
+    /// The profiles of the processors that the executor removed from the pipeline during execution, which
+    /// `getProcessors` no longer returns.
+    const RemovedProcessorProfiles & getRemovedProcessorProfiles() const { return *removed_processor_profiles; }
+
+    /// The profiles of every processor that the pipeline ran: the remaining ones and the removed ones.
+    VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
+
     /// For pulling pipeline, convert structure to expected.
     /// Trash, need to remove later.
     void convertStructureTo(const ColumnsWithTypeAndName & columns, const ContextPtr & context);
@@ -184,6 +192,8 @@ private:
     StepProfilerPtr step_profiler;
 
     std::shared_ptr<Processors> processors;
+    /// Shared with the executor, which adds the profile of every processor that it removes from `processors`.
+    RemovedProcessorProfilesPtr removed_processor_profiles = std::make_shared<RemovedProcessorProfiles>();
 
     InputPort * input = nullptr;
 
