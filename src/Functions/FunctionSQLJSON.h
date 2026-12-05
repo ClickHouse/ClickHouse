@@ -5,6 +5,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnTuple.h>
@@ -12,11 +13,17 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Common/DateLUT.h>
 #include <Common/JSONParsers/DummyJSONParser.h>
+#include <Common/JSONParsers/JSONElementFormatter.h>
+#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/ObjectColumnJSONParser.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/JSONPath/Generator/GeneratorJSONPath.h>
@@ -105,7 +112,7 @@ public:
     /// serialize the json element into column's buffer directly
     void addElement(const Element & element)
     {
-        formatter.append(element.getElement());
+        formatter.append(element);
     }
     void commit()
     {
@@ -143,12 +150,67 @@ public:
         return parser.parse(json, document);
     }
 
+    /// Reads the first argument row by row: a `String` is parsed, a `JSON` is read from the column by `ObjectColumnJSONParser`.
+    template <class JSONParser>
+    class DocumentReader
+    {
+    public:
+        using Element = typename JSONParser::Element;
+        static constexpr bool reads_json_type = requires(JSONParser & parser, size_t row) { parser.getDocument(row); };
+
+        DocumentReader(const ColumnWithTypeAndName & json, const FormatSettings & format_settings, const char * function_name)
+            : column(*json.column)
+        {
+            if (!(reads_json_type ? isObject(json.type) : isString(json.type)))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "The first argument of JSONPath functions must be a String or JSON, illegal type: {}", json.type->getName());
+
+            if constexpr (reads_json_type)
+            {
+                const IColumn * data = &column;
+                if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
+                {
+                    data = &column_const->getDataColumn();
+                    is_const = true;
+                }
+                parser.prepare(
+                    assert_cast<const ColumnObject &>(*data), assert_cast<const DataTypeObject &>(*json.type), format_settings, function_name);
+            }
+            else
+                strings = checkAndGetColumn<ColumnString>(&column);
+        }
+
+        bool read(size_t row, Element & document)
+        {
+            if constexpr (reads_json_type)
+            {
+                document = parser.getDocument(is_const ? 0 : row);
+                return true;
+            }
+            else
+                return parseJSON(parser, column.getDataAt(row), strings, row, document);
+        }
+
+    private:
+        const IColumn & column;
+        const ColumnString * strings = nullptr;
+        bool is_const = false;
+        JSONParser parser;
+    };
+
     /// Single-path executor: parses one JSONPath, applies Impl per row.
     template <typename Name, typename Impl, class JSONParser>
     class Executor
     {
     public:
-        static ColumnPtr run(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex)
+        static ColumnPtr run(
+            const ColumnsWithTypeAndName & arguments,
+            const DataTypePtr & result_type,
+            size_t input_rows_count,
+            uint32_t parse_depth,
+            uint32_t parse_backtracks,
+            bool function_json_value_return_type_allow_complex,
+            const FormatSettings & format_settings)
         {
             MutableColumnPtr to{result_type->createColumn()};
             to->reserve(input_rows_count);
@@ -158,14 +220,7 @@ public:
                 throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "JSONPath functions require at least 2 arguments");
             }
 
-            const auto & json_column = arguments[0];
-
-            if (!isString(json_column.type))
-            {
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                                "JSONPath functions require first argument to be JSON of string, illegal type: {}",
-                                json_column.type->getName());
-            }
+            DocumentReader<JSONParser> reader(arguments[0], format_settings, Name::name);
 
             const auto & json_path_column = arguments[1];
 
@@ -201,7 +256,6 @@ public:
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unable to parse JSONPath");
             }
 
-            JSONParser json_parser;
             using Element = typename JSONParser::Element;
             Element document;
             bool document_ok = false;
@@ -209,11 +263,9 @@ public:
             /// Parse JSON for every row
             Impl impl;
             GeneratorJSONPath<JSONParser> generator_json_path(res);
-            const auto * json_strings = checkAndGetColumn<ColumnString>(json_column.column.get());
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                std::string_view json = json_column.column->getDataAt(i);
-                document_ok = parseJSON(json_parser, json, json_strings, i, document);
+                document_ok = reader.read(i, document);
 
                 bool added_to_column = false;
                 if (document_ok)
@@ -251,14 +303,13 @@ public:
             size_t input_rows_count,
             uint32_t parse_depth,
             uint32_t parse_backtracks,
-            bool function_json_value_return_type_allow_complex)
+            bool function_json_value_return_type_allow_complex,
+            const FormatSettings & format_settings,
+            const char * function_name)
         {
-            const auto & json_column = arguments[0];
             const auto & path_column = arguments[1];
 
-            if (!isString(json_column.type))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "First argument of JSONPath functions must be a String, got: {}", json_column.type->getName());
+            DocumentReader<JSONParser> reader(arguments[0], format_settings, function_name);
 
             if (!isColumnConst(*path_column.column))
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -275,15 +326,12 @@ public:
             VectorWithMemoryTracking<std::shared_ptr<GeneratorJSONPath<JSONParser>>> generators;
             PlanNode plan = buildPlan(*to, const_data, path_column.type, 0, parse_depth, parse_backtracks, generators);
 
-            JSONParser json_parser;
             Element document;
             Impl impl;
-            const auto * json_strings = checkAndGetColumn<ColumnString>(json_column.column.get());
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                std::string_view json = json_column.column->getDataAt(i);
-                bool document_ok = parseJSON(json_parser, json, json_strings, i, document);
+                bool document_ok = reader.read(i, document);
 
                 size_t gen_idx = 0;
                 executePlan(plan, document, generators, gen_idx, document_ok, impl, function_json_value_return_type_allow_complex);
@@ -499,9 +547,21 @@ public:
           max_parser_backtracks(context_->getSettingsRef()[Setting::max_parser_backtracks]),
           allow_simdjson(context_->getSettingsRef()[Setting::allow_simdjson]),
           function_json_value_return_type_allow_complex(context_->getSettingsRef()[Setting::function_json_value_return_type_allow_complex]),
-          function_json_value_return_type_allow_nullable(context_->getSettingsRef()[Setting::function_json_value_return_type_allow_nullable])
+          function_json_value_return_type_allow_nullable(context_->getSettingsRef()[Setting::function_json_value_return_type_allow_nullable]),
+          format_settings(getFormatSettings(context_))
     {
+        SipHash hash;
+        hash.update(max_parser_depth);
+        hash.update(max_parser_backtracks);
+        hash.update(allow_simdjson);
+        hash.update(function_json_value_return_type_allow_complex);
+        hash.update(function_json_value_return_type_allow_nullable);
+        hash.update(getFormatSettingsHash(context_->getSettingsRef()));
+        settings_hash = hash.get64();
     }
+
+    /// The captured settings decide the result, see `IFunctionBase::updateHash`.
+    void updateHash(SipHash & hash) const override { hash.update(settings_hash); }
 
     static constexpr auto name = Name::name;
     [[nodiscard]] String getName() const override { return Name::name; }
@@ -557,13 +617,20 @@ public:
         /// 4. Execute functions: call getNextItem on generator and handle each item
         unsigned parse_depth = static_cast<unsigned>(max_parser_depth);
         unsigned parse_backtracks = static_cast<unsigned>(max_parser_backtracks);
+        if (isObject(arguments[0].type))
+        {
+            /// A `DateTime` without a time zone in its type is written in the server time zone, as by `JSONExtractLeafValues`.
+            DateLUT::ServerTimezoneScope server_timezone_scope;
+            return Impl<ObjectColumnJSONParser, JSONStringSerializer<ObjectColumnJSONParser::Element, JSONElementFormatter<ObjectColumnJSONParser>>>::execute(
+                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex, format_settings);
+        }
 #if USE_SIMDJSON
         if (allow_simdjson)
-            return Impl<SimdJSONParser, JSONStringSerializer<SimdJSONParser::Element, SimdJSONElementFormatter>>::execute(
-                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+            return Impl<SimdJSONParser, JSONStringSerializer<SimdJSONParser::Element, JSONElementFormatter<SimdJSONParser>>>::execute(
+                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex, format_settings);
 #endif
         return Impl<DummyJSONParser, DefaultJSONStringSerializer<DummyJSONParser::Element>>::execute(
-            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex, format_settings);
     }
 private:
     const size_t max_parser_depth;
@@ -571,6 +638,8 @@ private:
     const bool allow_simdjson;
     const bool function_json_value_return_type_allow_complex;
     const bool function_json_value_return_type_allow_nullable;
+    const FormatSettings format_settings;
+    UInt64 settings_hash;
 };
 
 struct NameJSONExists
@@ -650,14 +719,17 @@ public:
     }
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
-                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex)
+                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex,
+                             const FormatSettings & format_settings)
     {
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
             return FunctionSQLJSONHelpers::MultiPathExecutor<JSONExistsImpl, JSONParser>::run(
-                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+                format_settings, NameJSONExists::name);
 
         return FunctionSQLJSONHelpers::Executor<NameJSONExists, JSONExistsImpl, JSONParser>::run(
-            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+            format_settings);
     }
 };
 
@@ -766,14 +838,17 @@ public:
     }
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
-                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex)
+                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex,
+                             const FormatSettings & format_settings)
     {
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
             return FunctionSQLJSONHelpers::MultiPathExecutor<JSONValueImpl, JSONParser>::run(
-                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+                format_settings, NameJSONValue::name);
 
         return FunctionSQLJSONHelpers::Executor<NameJSONValue, JSONValueImpl, JSONParser>::run(
-            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+            format_settings);
     }
 };
 
@@ -858,14 +933,17 @@ public:
     }
 
     static ColumnPtr execute(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
-                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex)
+                             uint32_t parse_depth, uint32_t parse_backtracks, bool function_json_value_return_type_allow_complex,
+                             const FormatSettings & format_settings)
     {
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
             return FunctionSQLJSONHelpers::MultiPathExecutor<JSONQueryImpl, JSONParser>::run(
-                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+                arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+                format_settings, NameJSONQuery::name);
 
         return FunctionSQLJSONHelpers::Executor<NameJSONQuery, JSONQueryImpl, JSONParser>::run(
-            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex);
+            arguments, result_type, input_rows_count, parse_depth, parse_backtracks, function_json_value_return_type_allow_complex,
+            format_settings);
     }
 };
 

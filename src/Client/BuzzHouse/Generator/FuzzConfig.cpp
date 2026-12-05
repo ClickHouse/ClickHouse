@@ -1,6 +1,7 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
 
+#include <charconv>
 #include <ranges>
 #include <Core/Settings.h>
 #include <IO/copyData.h>
