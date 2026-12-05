@@ -1670,8 +1670,10 @@ until all the dictionaries finish their loading (successfully or not) before rec
 ```
 )", 0) \
     DECLARE(Bool, process_query_plan_packet, false, R"(
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
