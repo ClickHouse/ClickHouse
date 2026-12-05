@@ -278,7 +278,8 @@ void MergeSortingTransform::generate()
                 {
                     return std::make_shared<GroupLimitSortedTransform>(
                         "DistinctSortedTransform", headers, header, description, /*seen_rows_column=*/ std::nullopt,
-                        /*group_offset=*/ 0, /*group_limit_end=*/ 1, block_size, /*max_block_size_bytes=*/ 0);
+                        /*precedence_description=*/ SortDescription{}, /*group_offset=*/ 0, /*group_limit_end=*/ 1,
+                        block_size, /*max_block_size_bytes=*/ 0);
                 };
                 final_merge = merge;
             }

@@ -15,14 +15,19 @@ namespace DB
 /// rows whose rank within their group falls into `[group_offset, group_limit_end)`, as in the spill runs of a
 /// group limit (`DISTINCT` or `LIMIT BY`). If set, `seen_rows_column` is the unsigned integer column of the
 /// rows seen before spilling. An input that carries it holds only seen rows, whose counts are positive. An
-/// input without it holds only input rows, and the merge appends zero counts of its type to every chunk, so
-/// that all cursors compare the same columns. Without `seen_rows_column`, all rows are input rows. Seen
-/// inputs need only the keys and the counts; input-row inputs also provide every output column by name. An
-/// input-row chunk holds at most `group_limit_end` rows of a group, in source order; seen chunks may contain
+/// input without it holds only input rows. Without `seen_rows_column`, all rows are input rows. Seen inputs
+/// need only the keys and the counts; input-row inputs also provide every output column by name. An input-row
+/// chunk holds at most `group_limit_end` rows of a group, in precedence order; seen chunks may contain
 /// sort-equal keys.
-/// Within a group, seen rows come first and their counts start the rank; input rows follow in source order
+/// Within a group, seen rows come first and their counts start the rank; input rows follow in precedence order
 /// and each takes the next rank. Seen rows are never emitted. With the window `[0, 1)` of `DISTINCT`, equal
-/// keys retain the first input row in source order.
+/// keys retain the first input row in precedence order. The precedence order is `precedence_description`, a
+/// sort by output columns without collators, and then the source order. Every input is sorted by the keys,
+/// the seen counts descending and `precedence_description`, which is the order that the merge compares (see
+/// `inputSortDescription`). An input that lacks a column of this order gets it with default values in every
+/// chunk, so that all cursors compare the same columns: zero seen counts for input rows, and the precedence
+/// columns of seen rows, which never decide a rank because the positive counts already sort the seen rows
+/// first.
 /// An output block ends after `max_block_size_rows` consumed rows, seen and skipped rows included, or with
 /// the first row at which it holds at least `MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS` rows and its estimated
 /// size reaches `max_block_size_bytes`, unless that is 0. The estimate counts each row as the average output
@@ -36,6 +41,7 @@ public:
         SharedHeader output_header_,
         SortDescription key_description,
         const std::optional<NameAndTypePair> & seen_rows_column,
+        const SortDescription & precedence_description,
         UInt64 group_offset_,
         UInt64 group_limit_end_,
         size_t max_block_size_rows_,
@@ -77,13 +83,15 @@ private:
     /// Selects output columns while retaining chunk information and ownership of their values.
     [[nodiscard]] Chunk projectOutput(Chunk chunk, size_t source_num) const;
 
-    /// Appends zero seen counts to a chunk of an input-row input.
-    void addZeroSeenRows(Chunk & chunk) const;
+    /// Appends the columns of the merge order that the input of `source_num` lacks, with default values.
+    void addMissingSortColumns(Chunk & chunk, size_t source_num) const;
 
     struct Source
     {
-        /// The header of the input, with the appended seen counts of an input-row input.
+        /// The header of the input, with the appended columns of the merge order that it lacks.
         SharedHeader header;
+        /// The columns of the merge order that the input lacks, which the merge appends with default values.
+        VectorWithMemoryTracking<NameAndTypePair> missing_sort_columns;
         /// Whether the input holds seen rows, which its header shows by carrying the seen-rows column.
         bool holds_seen_rows = false;
         /// The positions of the output columns in `header`; empty for an input of seen rows.
@@ -99,7 +107,10 @@ private:
     /// The seen-count column of the seen inputs, which the merge adds with zero counts to the input-row
     /// inputs that omit it.
     const std::optional<NameAndTypePair> seen_column;
-    /// The order of the inputs (see `inputSortDescription`).
+    /// The columns of `precedence_description`, which the merge adds with default values to the seen inputs that
+    /// omit them.
+    VectorWithMemoryTracking<NameAndTypePair> precedence_columns;
+    /// The order of the inputs: `inputSortDescription`, followed by `precedence_description`.
     SortDescription description;
     const size_t num_key_columns;
     const UInt64 group_offset;
