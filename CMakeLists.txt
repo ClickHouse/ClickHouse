@@ -723,19 +723,20 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         # The cost in diagnostics is the one of `--icf=all`: a stack trace or a profile attributes a merged function
         # to the remaining copy, or to no function in the last case.
         option (ENABLE_MERGE_FUNCTIONS "Merge identical functions in the ThinLTO backend of lld" ON)
-        # With `-mergefunc-use-aliases` the pass makes a merged function an alias of the remaining copy instead
-        # of a jump to it, when the address of the function is not significant: constructors, destructors and
-        # virtual methods. That removes most of the jumps (124 thousand functions -> 17 thousand), and the jumps
-        # are not free: each one is one more line of the instruction cache in the code that runs once per block.
-        # On aarch64 (Neoverse V2), in the queries with cheap blocks that the performance tests flagged, the binary
-        # with the jumps needed 16-24% more cycles than the one without the merging for the same number of
-        # instructions, and the binary with aliases 0-9%.
-        # But lld 23 crashes in the pass with this option (https://github.com/ClickHouse/ClickHouse/issues/137457):
-        # in the x86-64 build, and in the aarch64 build as well, where it failed every `Build (arm_release)` of
-        # master and a third of the builds of pull requests. So the option is not used: x86-64 merges with the
-        # jumps, and aarch64, where the jumps cost that much, does not merge until the crash is solved.
-        if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
+        if (ENABLE_MERGE_FUNCTIONS)
             set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
+            # With `-mergefunc-use-aliases` the pass makes a merged function an alias of the remaining copy instead
+            # of a jump to it, when the address of the function is not significant: constructors, destructors and
+            # virtual methods. That removes most of the jumps (124 thousand functions -> 17 thousand), and the jumps
+            # are not free: each one is one more line of the instruction cache in the code that runs once per block.
+            # On aarch64 (Neoverse V2), in the queries with cheap blocks that the performance tests flagged, the binary
+            # with the jumps needed 16-24% more cycles than the one without the merging for the same number of
+            # instructions, and the binary with aliases 0-9%.
+            # lld 23 crashes in the pass with this option in the x86-64 build
+            # (https://github.com/ClickHouse/ClickHouse/issues/137457), so it is used on aarch64 only.
+            if (ARCH_AARCH64)
+                set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-mergefunc-use-aliases")
+            endif ()
         endif ()
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
