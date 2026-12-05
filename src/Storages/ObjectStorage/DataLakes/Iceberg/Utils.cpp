@@ -1,4 +1,5 @@
 
+#include <cctype>
 #include <charconv>
 #include <memory>
 #include <string>
@@ -24,6 +25,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStateSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
@@ -54,6 +56,15 @@
 
 #if USE_AVRO
 
+namespace ProfileEvents
+{
+    /// Repeated here for the style check, which wants an event used in a file declared in that file;
+    /// the cache header declares the hits and misses next to the cache itself.
+    extern const Event IcebergMetadataFilesCacheHits;
+    extern const Event IcebergMetadataFilesCacheMisses;
+    extern const Event IcebergMetadataFilesCacheSkipped;
+}
+
 #include <Processors/Formats/Impl/AvroRowInputFormat.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
@@ -63,11 +74,11 @@
 
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Poco/URI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Storages/ObjectStorage/Utils.h>
 
@@ -693,7 +704,14 @@ bool commitMetadataFile(
 
             committed = hasSnapshot(
                 getMetadataJSONObject(
-                    attempted_path, object_storage, nullptr, context, log, metadata_file_info.compression_method, std::nullopt),
+                    attempted_path,
+                    object_storage,
+                    nullptr,
+                    context,
+                    log,
+                    metadata_file_info.compression_method,
+                    std::nullopt,
+                    /* table_identity */ {}),
                 snapshot_id);
             if (committed)
                 LOG_INFO(log, "Commit of snapshot {} reported a failure, but {} holds it", snapshot_id, attempted_path);
@@ -866,6 +884,90 @@ std::string normalizeUuid(const std::string & uuid)
         }
     }
     return result;
+}
+
+bool cachedLocationMatchesTableRoot(
+    std::string_view cached_location, std::string_view table_namespace, std::string_view table_root, std::string_view table_backend_type)
+{
+    while (table_root.ends_with('/'))
+        table_root.remove_suffix(1);
+    while (table_root.starts_with('/'))
+        table_root.remove_prefix(1);
+    if (table_namespace.empty() && table_root.empty())
+        return true;
+
+    /// Split `cached_location` into an optional scheme, an optional authority (bucket/container,
+    /// possibly in the authority-bearing form used by Spark/Azure, e.g.
+    /// "container@account.blob.core.windows.net"), and the key path. A location with no scheme is
+    /// an absolute/relative filesystem-style path, as written natively by ClickHouse for
+    /// namespace-less backends (HDFS/Local).
+    const Poco::URI uri{std::string(cached_location)};
+    const std::string & scheme = uri.getScheme();
+    const std::string authority = uri.getAuthority();
+    std::string_view path = uri.getPath();
+
+    /// Reject cross-backend collisions outright: a stale `catalog_uuid_hint` must not accept
+    /// another backend's cached `metadata.json` just because a bucket/container name or key path
+    /// happens to coincide (e.g. a Local table's schemeless location must never accept an
+    /// `s3://`/`hdfs://` location, and an S3 bucket must never accept a Azure `wasb://` location
+    /// merely because the leading authority component matches the bucket name). Scheme
+    /// equivalences (`file` -> Local, `s3a`/`gs`/`oss` -> S3, `wasb`/`abfss` -> Azure) come from
+    /// `DataLake::tryParseStorageTypeFromString`; a scheme it does not recognize names no known
+    /// backend and is rejected. A schemeless `cached_location` is exempted from this check: with
+    /// `write_full_path_in_iceberg_metadata` off (the default), ClickHouse itself writes a
+    /// schemeless `location` regardless of backend, so rejecting it here would defeat the
+    /// UUID-hint fast path for the default configuration on every non-Local backend.
+    if (!scheme.empty())
+    {
+        const auto location_backend = DataLake::tryParseStorageTypeFromString(scheme);
+        const auto table_backend = DataLake::tryParseStorageTypeFromString(std::string(table_backend_type));
+        if (!location_backend || !table_backend || *location_backend != *table_backend)
+            return false;
+    }
+
+    while (path.starts_with('/'))
+        path.remove_prefix(1);
+    while (path.ends_with('/'))
+        path.remove_suffix(1);
+
+    if (path != table_root)
+        return false;
+
+    /// A schemeless `cached_location` (ClickHouse's default write format, see above) carries no
+    /// authority to validate against `table_namespace` here. That used to be a problem when the
+    /// cache key was just uuid+path: two different tables in different buckets/containers but the
+    /// same key path could produce the same schemeless location. But the only caller of this
+    /// function probes the cache with a key that already includes the physical backend identity
+    /// (`IObjectStorageConfiguration::getDataSourceDescription`, which itself encodes the
+    /// bucket/container), so a cache hit here can only come from a write made by a table on the
+    /// exact same backend -- the bucket/container is already validated at the cache-key level, and
+    /// the exact `table_root` path match above is sufficient.
+    if (scheme.empty())
+        return true;
+
+    /// Namespace-less backends (HDFS/Local, where `getNamespace()` is always empty) have no
+    /// namespace to validate: `IcebergPathResolver` already accepts authority-bearing locations
+    /// such as `hdfs://namenode:8020/...` or `hdfs://user@nameservice/...` for these backends, so
+    /// requiring an empty authority here would reject valid cached entries and defeat the
+    /// UUID-hint fast path for every namespace-less table.
+    if (table_namespace.empty())
+        return true;
+
+    /// Compare the namespace exactly, not just the trailing path: a suffix-only check would
+    /// accept a same-named key living in a different bucket (e.g. a stale `catalog_uuid_hint`
+    /// colliding with another table's UUID whose `location` is `s3://other-bucket/<same key>`),
+    /// which must be rejected. Authority-bearing forms ("container@account...") are accepted as
+    /// long as the namespace is the leading component before '@'.
+    return authority == table_namespace || authority.starts_with(std::string(table_namespace) + "@");
+}
+
+std::string deriveTableNamespaceForLocationCheck(std::string_view configuration_namespace, std::string_view configuration_raw_uri)
+{
+    if (!configuration_namespace.empty())
+        return std::string(configuration_namespace);
+
+    const Poco::URI uri{std::string(configuration_raw_uri)};
+    return uri.getAuthority();
 }
 
 String readMetadataJSONString(
@@ -1193,6 +1295,7 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     LoggerPtr log,
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity,
     bool validate)
 {
     auto read_fn = [&]()
@@ -1202,6 +1305,9 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
 
     if (!metadata_cache || !table_uuid.has_value())
     {
+        /// The cache exists but there is no UUID to key a cell by, so this read is unconditional.
+        if (metadata_cache)
+            ProfileEvents::increment(ProfileEvents::IcebergMetadataFilesCacheSkipped);
         auto metadata_json_str = read_fn();
         auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(
             parseMetadataJSONString(metadata_json_str, metadata_file_path), metadata_json_str.size());
@@ -1221,7 +1327,7 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
             IcebergSchemaProcessor::checkTableSchemas(metadata);
         };
     return metadata_cache->getOrSetTableMetadataCell(
-        IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
+        IcebergMetadataFilesCache::getKey(table_identity.data_source_description, *table_uuid, metadata_file_path),
         [&]()
         {
             auto metadata_json_str = read_fn();
@@ -1239,10 +1345,19 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
     LoggerPtr log,
     CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity,
     bool validate)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
+        metadata_file_path,
+        object_storage,
+        metadata_cache,
+        local_context,
+        log,
+        compression_method,
+        table_uuid,
+        table_identity,
+        validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1252,10 +1367,19 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     const ContextPtr & local_context,
     LoggerPtr log,
     CompressionMethod compression_method,
-    const std::optional<String> & table_uuid)
+    const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity)
 {
     return getMetadataJSONObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path,
+        object_storage,
+        metadata_cache,
+        local_context,
+        log,
+        compression_method,
+        table_uuid,
+        table_identity,
+        /* validate = */ true);
 }
 
 IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
@@ -1265,10 +1389,19 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     const ContextPtr & local_context,
     LoggerPtr log,
     CompressionMethod compression_method,
-    const std::optional<String> & table_uuid)
+    const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path,
+        object_storage,
+        metadata_cache,
+        local_context,
+        log,
+        compression_method,
+        table_uuid,
+        table_identity,
+        /* validate = */ true);
 }
 
 /// Returns type and required
@@ -2011,6 +2144,8 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     IcebergMetadataFilesCachePtr metadata_cache,
     const String & table_path,
     const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity,
+    bool use_table_uuid_for_metadata_file_selection,
     const ContextPtr & local_context,
     bool force_fetch_latest_metadata,
     LoadFunc && load_fn)
@@ -2021,11 +2156,21 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     if (force_fetch_latest_metadata)
         tolerated_staleness_ms = 0;
 
-    if (metadata_cache)
+    /// The explicit `iceberg_metadata_table_uuid` selection way picks a metadata file by filtering
+    /// this table's `metadata/` directory by `table-uuid`, so its result is only valid for that
+    /// exact (table path, UUID) pair. The latest-version cache references a cell by the table path
+    /// alone (see `IcebergMetadataFilesCache::getLatestVersionKey`), which would let a query with a
+    /// different `iceberg_metadata_table_uuid` under the same path reuse this selection. That
+    /// cannot be validated here, so this selection way neither probes nor populates the
+    /// latest-version cache and always scans `metadata/` -- which is what the setting asks for in
+    /// the first place.
+    const bool uuid_selects_metadata_file = table_uuid.has_value() && use_table_uuid_for_metadata_file_selection;
+
+    if (metadata_cache && !uuid_selects_metadata_file)
     {
         return metadata_cache->getOrSetLatestMetadataVersion(
+            table_identity.data_source_description,
             table_path,
-            table_uuid,
             load_fn,
             tolerated_staleness_ms
         )->latest_metadata;
@@ -2052,6 +2197,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     std::optional<String> table_uuid,
+    const TableStorageIdentity & table_identity,
     bool use_table_uuid_for_metadata_file_selection,
     bool force_fetch_latest_metadata,
     bool ignore_metadata_pointer_overrides)
@@ -2235,9 +2381,69 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
             if (need_all_metadata_files_parsing)
             {
-                /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
-                auto metadata_file_object = getMetadataJSONObjectImpl(
-                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
+                /// `table_uuid` here is the one the caller asked for (e.g. from
+                /// `iceberg_metadata_table_uuid`), not yet known to belong to this file. Probing the
+                /// cache with it is safe; inserting under it before checking would poison the entry
+                /// of whatever table really owns that UUID. And matching `table-uuid` is not enough
+                /// on its own: `metadata_file_path` is relative, so two tables on the same backend
+                /// collide on the same key when one of them is queried with the other's UUID -- the
+                /// cached `location` has to name this table's own namespace and root too, exactly as
+                /// the `catalog_uuid_hint` path in `IcebergMetadata.cpp` requires. Hits and misses
+                /// are counted once here, after verification: a cell that is found but fails it is
+                /// not a hit, and a probe that missed must not be counted as `Skipped` as well.
+                IcebergMetadataFilesCacheCellPtr metadata_file_cell;
+                bool content_cache_hit = false;
+                if (metadata_cache && table_uuid.has_value())
+                {
+                    auto candidate = metadata_cache->tryGetTableMetadataCell(
+                        IcebergMetadataFilesCache::getKey(
+                            table_identity.data_source_description, normalizeUuid(*table_uuid), metadata_file_path));
+                    if (candidate)
+                    {
+                        auto & candidate_metadata = candidate->getMetadataObject();
+                        if (candidate_metadata->has(Iceberg::f_table_uuid)
+                            && normalizeUuid(candidate_metadata->getValue<String>(Iceberg::f_table_uuid)) == normalizeUuid(*table_uuid)
+                            && candidate_metadata->has(Iceberg::f_location)
+                            && cachedLocationMatchesTableRoot(
+                                candidate_metadata->getValue<String>(Iceberg::f_location),
+                                table_identity.table_namespace,
+                                table_path,
+                                table_identity.backend_type))
+                        {
+                            content_cache_hit = true;
+                            metadata_file_cell = std::move(candidate);
+                        }
+                    }
+                    ProfileEvents::increment(content_cache_hit
+                        ? ProfileEvents::IcebergMetadataFilesCacheHits
+                        : ProfileEvents::IcebergMetadataFilesCacheMisses);
+                }
+
+                if (!metadata_file_cell)
+                {
+                    /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
+                    /// The cache is left out of the read: this fetch was just counted above, and the
+                    /// cell is written below only once the UUID inside it is known.
+                    metadata_file_cell = getMetadataJSONManagedObjectImpl(
+                        metadata_file_path,
+                        object_storage,
+                        nullptr,
+                        local_context,
+                        log,
+                        compression_method,
+                        /* table_uuid */ std::nullopt,
+                        table_identity,
+                        /* validate = */ false);
+                    auto & loaded_metadata = metadata_file_cell->getMetadataObject();
+                    if (metadata_cache && loaded_metadata->has(Iceberg::f_table_uuid))
+                        metadata_cache->setTableMetadata(
+                            IcebergMetadataFilesCache::getKey(
+                                table_identity.data_source_description,
+                                normalizeUuid(loaded_metadata->getValue<String>(Iceberg::f_table_uuid)),
+                                metadata_file_path),
+                            metadata_file_cell);
+                }
+                auto metadata_file_object = metadata_file_cell->getMetadataObject();
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
                 {
                     if (metadata_file_object->has(Iceberg::f_table_uuid))
@@ -2402,7 +2608,15 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             getCompressionMethodFromMetadataFile(latest_metadata_file_info.path)};
     };
 
-    return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);
+    return getOrLoadLatestMetadataFileAndVersion(
+        metadata_cache,
+        table_path,
+        table_uuid,
+        table_identity,
+        use_table_uuid_for_metadata_file_selection,
+        local_context,
+        force_fetch_latest_metadata,
+        load_fn);
 }
 
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
@@ -2413,6 +2627,7 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ContextPtr & local_context,
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata,
     bool ignore_metadata_pointer_overrides)
@@ -2435,18 +2650,13 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     }
     else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_table_uuid].changed)
     {
+        /// NOTE: `table_uuid` is the one captured when this table was first opened and is never
+        ///       refreshed (`IcebergMetadata::update` only drops the cached latest metadata), so
+        ///       comparing against it would reject a correct `iceberg_metadata_table_uuid` for a
+        ///       table whose directory was replaced by a writer with a new `table-uuid`. The
+        ///       selection below filters `metadata/` by `table-uuid` against the files as they are
+        ///       on storage now, which is the authoritative check.
         String explicit_table_uuid = data_lake_settings[DataLakeStorageSetting::iceberg_metadata_table_uuid].value;
-        if (table_uuid.has_value())
-        {
-            if (normalizeUuid(explicit_table_uuid) != table_uuid.value())
-            {
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Explicit table UUID '{}' doesn't match the one from table properties '{}'",
-                    normalizeUuid(explicit_table_uuid),
-                    table_uuid.value());
-            }
-        }
         LOG_TEST(
             log,
             "Explicit table UUID is specified {}, will read the latest metadata file for Iceberg table at path {}",
@@ -2459,6 +2669,7 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             metadata_cache,
             local_context,
             normalizeUuid(explicit_table_uuid),
+            table_identity,
             true,
             force_fetch_latest_metadata,
             ignore_metadata_pointer_overrides);
@@ -2489,11 +2700,22 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
                 metadata_cache,
                 local_context,
                 table_uuid,
+                table_identity,
                 false,
                 /* force_fetch_latest_metadata */ true,
                 ignore_metadata_pointer_overrides);
         };
-        return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);
+        /// The version hint names the file, the UUID does not select it, so the latest-version
+        /// cache stays usable here.
+        return getOrLoadLatestMetadataFileAndVersion(
+            metadata_cache,
+            table_path,
+            table_uuid,
+            table_identity,
+            /* use_table_uuid_for_metadata_file_selection */ false,
+            local_context,
+            force_fetch_latest_metadata,
+            load_fn);
     }
 
     {
@@ -2504,6 +2726,7 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             metadata_cache,
             local_context,
             table_uuid,
+            table_identity,
             false,
             force_fetch_latest_metadata,
             ignore_metadata_pointer_overrides);
@@ -2539,6 +2762,7 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     const ContextPtr & local_context,
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
+    const TableStorageIdentity & table_identity,
     CompressionMethod known_compression_method,
     bool ignore_metadata_pointer_overrides)
 {
@@ -2551,6 +2775,7 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
             local_context,
             log,
             table_uuid,
+            table_identity,
             known_compression_method,
             /* force_fetch_latest_metadata */ true,
             ignore_metadata_pointer_overrides);
@@ -2568,6 +2793,7 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
         local_context,
         log,
         table_uuid,
+        table_identity,
         known_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ false);

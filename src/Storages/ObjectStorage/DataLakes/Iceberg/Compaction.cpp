@@ -59,6 +59,7 @@ namespace DB::ErrorCodes
 
 namespace DB::Setting
 {
+    extern const SettingsBool use_iceberg_metadata_files_cache;
     extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
     extern const SettingsBool iceberg_insert_single_manifest_for_all_partitions;
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
@@ -216,21 +217,31 @@ static Plan getPlan(
     Plan plan;
     plan.generator = FileNamesGenerator(persistent_table_components.path_resolver.getTableLocation(), false, compression_method, write_format);
 
-    const auto [metadata_version, metadata_file_path, _, _2] = getLatestOrExplicitMetadataFileAndVersion(
+    const auto effective_cache = context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+        ? persistent_table_components.metadata_cache : nullptr;
+    const auto [metadata_version, metadata_file_path, resolved_compression_method, _] = getLatestOrExplicitMetadataFileAndVersion(
         object_storage,
         persistent_table_components.table_path,
         data_lake_settings,
-        persistent_table_components.metadata_cache,
+        effective_cache,
         context,
         log.get(),
         persistent_table_components.table_uuid,
+        persistent_table_components.table_identity,
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ true);
     plan.generator.setVersion(metadata_version + 1);
 
+    /// Use `resolved_compression_method` (derived from the actual selected metadata file), not the
+    /// `compression_method` argument -- that one is the write-target codec for newly generated
+    /// files, which may differ from the codec of the metadata file being read here.
+    /// A private copy: `plan.initial_metadata_object` outlives this call, while the object returned here is the
+    /// shared one living in a `use_iceberg_metadata_files_cache` cache cell.
     Poco::JSON::Object::Ptr initial_metadata_object
-        = deepCopy(getMetadataJSONObject(metadata_file_path, object_storage, persistent_table_components.metadata_cache, context, log, compression_method, persistent_table_components.table_uuid));
+        = deepCopy(getMetadataJSONObject(
+            metadata_file_path, object_storage, effective_cache, context, log, resolved_compression_method,
+            persistent_table_components.table_uuid, persistent_table_components.table_identity));
 
     /// Exactly version 2: v1 lacks the sequence-number machinery the rewrite relies on, and
     /// a v3 table must not be accepted either -- writeMetadataFiles rebuilds the metadata
@@ -1339,33 +1350,42 @@ void compactIcebergManifests(
     LOG_INFO(log, "Starting manifest-only compaction for Iceberg table");
 
     const size_t min_count_to_compact = context_->getSettingsRef()[DB::Setting::iceberg_manifest_min_count_to_compact];
+    const auto effective_cache = context_->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+        ? persistent_table_components.metadata_cache : nullptr;
 
     for (size_t attempt = 0; attempt < MAX_COMPACTION_RETRIES; ++attempt)
     {
         if (attempt > 0)
             LOG_INFO(log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
 
-        const auto [metadata_version, metadata_file_path, _, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
-            object_storage_,
-            catalog,
-            table_id.getTableName(),
-            persistent_table_components.table_path,
-            data_lake_settings,
-            persistent_table_components.metadata_cache,
-            context_,
-            log.get(),
-            persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method,
-            /* ignore_metadata_pointer_overrides */ true);
+        const auto [metadata_version, metadata_file_path, resolved_compression_method, base_catalog_metadata_location]
+            = getLatestMetadataFileAndVersionWithCatalog(
+                object_storage_,
+                catalog,
+                table_id.getTableName(),
+                persistent_table_components.table_path,
+                data_lake_settings,
+                effective_cache,
+                context_,
+                log.get(),
+                persistent_table_components.table_uuid,
+                persistent_table_components.table_identity,
+                persistent_table_components.metadata_compression_method,
+                /* ignore_metadata_pointer_overrides */ true);
 
+        /// Read the metadata with `resolved_compression_method` (derived from the file the catalog actually
+        /// points at) rather than the `persistent_table_components.metadata_compression_method` captured at
+        /// construction time: an external writer may have changed the metadata compression between queries
+        /// on this reused `IcebergMetadata` instance.
         auto metadata_object = deepCopy(getMetadataJSONObject(
             metadata_file_path,
             object_storage_,
-            persistent_table_components.metadata_cache,
+            effective_cache,
             context_,
             log,
-            persistent_table_components.metadata_compression_method,
-            persistent_table_components.table_uuid));
+            resolved_compression_method,
+            persistent_table_components.table_uuid,
+            persistent_table_components.table_identity));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
         const Int32 format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
@@ -1404,12 +1424,7 @@ void compactIcebergManifests(
                 table_id))
         {
             // Invalidate metadata cache so the next reader picks up the new state
-            if (persistent_table_components.metadata_cache)
-            {
-                persistent_table_components.metadata_cache->remove(persistent_table_components.table_path);
-                if (persistent_table_components.table_uuid)
-                    persistent_table_components.metadata_cache->remove(*persistent_table_components.table_uuid);
-            }
+            persistent_table_components.invalidateMetadataCache();
             LOG_INFO(log, "Successfully compacted manifest list");
             return;
         }
@@ -1490,9 +1505,17 @@ void compactIcebergTable(
                 write_format,
                 persistent_table_components.table_path,
                 column_sketches ? &*column_sketches : nullptr))
+        {
+            /// Invalidate before removing old files: a reader that races in between must miss the cache and
+            /// re-read the new metadata rather than hit a stale entry pointing at files `clearOldFiles`
+            /// is about to delete.
+            persistent_table_components.invalidateMetadataCache();
             clearOldFiles(object_storage_, old_files);
+        }
         else
-            LOG_WARNING(getLogger("IcebergCompaction"), "Compacted metadata was written but its version hint was not confirmed; old files were retained");
+            LOG_WARNING(
+                getLogger("IcebergCompaction"),
+                "Compacted metadata was written but its version hint was not confirmed; old files were retained");
     }
 }
 

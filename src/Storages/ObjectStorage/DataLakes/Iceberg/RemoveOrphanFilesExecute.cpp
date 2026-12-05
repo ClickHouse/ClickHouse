@@ -38,6 +38,7 @@ namespace Setting
 {
 extern const SettingsUInt64 iceberg_orphan_files_older_than_seconds;
 extern const SettingsUInt64 iceberg_orphan_files_min_retention_seconds;
+extern const SettingsBool use_iceberg_metadata_files_cache;
 }
 
 namespace Iceberg
@@ -344,27 +345,31 @@ Pipe executeRemoveOrphanFiles(
     /// between queries. Resolve the same metadata file the scan below roots at, so the
     /// gate and the scan judge one table state.
     auto log = getLogger("IcebergRemoveOrphanFiles");
+    const auto effective_cache = context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache]
+        ? persistent_components.metadata_cache : nullptr;
     auto [_metadata_version, latest_metadata_path, compression_method, _] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_name,
         persistent_components.table_path,
         data_lake_settings,
-        persistent_components.metadata_cache,
+        effective_cache,
         context,
         log.get(),
         persistent_components.table_uuid,
+        persistent_components.table_identity,
         persistent_components.metadata_compression_method,
         /* ignore_metadata_pointer_overrides */ true);
 
     auto latest_metadata = getMetadataJSONObject(
         latest_metadata_path,
         object_storage,
-        persistent_components.metadata_cache,
+        effective_cache,
         context,
         log,
         compression_method,
-        persistent_components.table_uuid);
+        persistent_components.table_uuid,
+        persistent_components.table_identity);
 
     Int32 current_format_version = latest_metadata->getValue<Int32>(f_format_version);
     if (current_format_version < 2)
