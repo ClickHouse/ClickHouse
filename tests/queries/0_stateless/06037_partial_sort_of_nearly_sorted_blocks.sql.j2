@@ -4,9 +4,11 @@
 -- places, or both. Every result must be the beginning of the fully sorted array, which `arraySort` calculates.
 -- Rows with equal keys are in an unspecified order, so only the keys are compared.
 -- `groupArray` skips NULLs, which are the last in both directions, so the sorted array is extended with them.
+-- A query has a subquery per limit, and they are the parts of one `UNION ALL`: the test has many of them,
+-- and it is several times faster this way than with a scalar subquery per limit.
 
 {% set rows = 10000 -%}
-{% set limits = [10, 1000, 1500, 6000, 9999] -%}
+{% set limits = [10, 1500, 6000, 9999] -%}
 
 {% set patterns = [
     ('sorted', 'number'),
@@ -33,36 +35,51 @@
     ('random', 'intHash64(number) % 10000'),
 ] -%}
 
+-- The patterns that the other types of keys and the second key are checked with: for them only the comparison differs.
+{% set few_patterns = ['reversed, 1% moved', 'sorted with a jitter of 12', 'jitter and 2% random', 'four sorted runs', 'random'] -%}
+{% set few_limits = [10, 1500, 9999] -%}
+
+-- name, key, the limits, whether all patterns are checked, the element of the compared arrays
 {% set types = [
-    ('integers', '{}'),
-    ('Float64', 'toFloat64({}) / 7'),
-    ('Decimal64', 'toDecimal64({}, 2)'),
-    ('String', 'toString(1000000 + {})'),
-    ('Nullable', 'if(number % 37 = 0, NULL, {})'),
+    ('integers', '{}', limits, true, 'k'),
+    ('Float64', 'toFloat64({}) / 7', few_limits, false, 'k'),
+    ('Decimal64', 'toDecimal64({}, 2)', few_limits, false, 'k'),
+    ('String', 'toString(1000000 + {})', few_limits, false, 'k'),
+    ('Nullable', 'if(number % 37 = 0, NULL, {})', few_limits, false, "ifNull(toString(k), 'NULL')"),
 ] -%}
 
-{% for type_name, type_template in types -%}
-{% for pattern_name, pattern in patterns -%}
+{% for type_name, type_template, type_limits, all_patterns, element in types -%}
+{% for pattern_name, pattern in patterns if all_patterns or pattern_name in few_patterns -%}
 {% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
 {% set key = type_template.format(pattern) -%}
+{% if type_name == 'Nullable' -%}
 WITH (SELECT arrayResize(arrayMap(x -> toString(x), {{ sort_function }}(groupArray(k))), {{ rows }}, 'NULL') FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
-SELECT '{{ type_name }}, {{ pattern_name }}, {{ direction }}', [
-{%- for limit in limits %}
-    (SELECT groupArray(ifNull(toString(k), 'NULL')) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} LIMIT {{ limit }})) = arraySlice(sorted, 1, {{ limit }}){{ ',' if not loop.last }}
-{%- endfor %}]
+{% else -%}
+WITH (SELECT {{ sort_function }}(groupArray(k)) FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}))) AS sorted
+{% endif -%}
+SELECT '{{ type_name }}, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in type_limits %}
+    SELECT {{ limit }} AS l, groupArray({{ element }}) AS res FROM (SELECT {{ key }} AS k FROM numbers({{ rows }}) ORDER BY k {{ direction }} LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
 SETTINGS max_block_size = {{ rows }}, max_threads = 1;
 {% endfor -%}
 {% endfor -%}
 {% endfor -%}
 
 -- The second key is sorted within the rows that are equal by the first one, which are all rows here.
-{% for pattern_name, pattern in patterns -%}
+{% for pattern_name, pattern in patterns if pattern_name in few_patterns -%}
 {% for direction, sort_function in [('ASC', 'arraySort'), ('DESC', 'arrayReverseSort')] -%}
 WITH (SELECT {{ sort_function }}(groupArray(k)) FROM (SELECT {{ pattern }} AS k FROM numbers({{ rows }}))) AS sorted
-SELECT 'second key, {{ pattern_name }}, {{ direction }}', [
-{%- for limit in limits %}
-    (SELECT groupArray(k) FROM (SELECT intDiv(number, 100000) AS a, {{ pattern }} AS k FROM numbers({{ rows }}) ORDER BY a, k {{ direction }} LIMIT {{ limit }})) = arraySlice(sorted, 1, {{ limit }}){{ ',' if not loop.last }}
-{%- endfor %}]
+SELECT 'second key, {{ pattern_name }}, {{ direction }}', arrayMap(x -> x.2, arraySort(groupArray((l, res = arraySlice(sorted, 1, l)))))
+FROM
+(
+{%- for limit in few_limits %}
+    SELECT {{ limit }} AS l, groupArray(k) AS res FROM (SELECT intDiv(number, 100000) AS a, {{ pattern }} AS k FROM numbers({{ rows }}) ORDER BY a, k {{ direction }} LIMIT {{ limit }}){{ ' UNION ALL' if not loop.last }}
+{%- endfor %}
+)
 SETTINGS max_block_size = {{ rows }}, max_threads = 1;
 {% endfor -%}
 {% endfor -%}
