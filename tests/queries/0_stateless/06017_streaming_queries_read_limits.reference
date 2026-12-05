@@ -1,0 +1,6 @@
+break rows 30	30
+break bytes 1	10
+break union	1
+break unbounded	30
+refresh 1	30
+refresh 2	60	60
