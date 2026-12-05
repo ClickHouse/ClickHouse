@@ -3,6 +3,7 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTLiteral.h>
@@ -42,6 +43,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INTERNAL_REDIS_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 class RedisDataSource final : public ISource
@@ -108,24 +110,29 @@ public:
         if (iterator == 0)
             return {};
 
-        RedisArray scan_keys;
-        RedisIterator next_iterator;
+        RedisKeys scan_keys;
+        RedisIterator next_iterator = 0;
 
         std::tie(next_iterator, scan_keys) = storage.scan(iterator == -1 ? 0 : iterator, pattern, max_block_size);
         iterator = next_iterator;
 
         /// redis scan can return nothing
-        if (scan_keys.isNull() || scan_keys.size() == 0)
+        if (scan_keys.empty())
             return generateFullScan();
 
         const auto & sample_block = getPort().getHeader();
         MutableColumns columns = sample_block.cloneEmptyColumns();
 
-        RedisArray values = storage.multiGet(scan_keys);
-        for (size_t i = 0; i < scan_keys.size() && !values.get<RedisBulkString>(i).isNull(); i++)
+        const auto values = storage.multiGet(scan_keys);
+        for (size_t i = 0; i < scan_keys.size(); ++i)
         {
-            fillColumns(scan_keys.get<RedisBulkString>(i).value(),
-                        values.get<RedisBulkString>(i).value(),
+            /// MGET answers by position, and a scanned key can hold another Redis type or expire
+            /// before the MGET runs, so a nil marks one absent value, not the end of the batch.
+            if (values[i].isNilBulkString())
+                continue;
+
+            fillColumns(scan_keys[i],
+                        values[i].getBulkString(),
                         primary_key_pos, sample_block, columns
             );
         }
@@ -146,7 +153,7 @@ private:
     FieldVector::const_iterator it;
 
     /// For full scan
-    RedisIterator iterator;
+    RedisIterator iterator{};
     String pattern;
 
     const size_t max_block_size;
@@ -188,7 +195,7 @@ void RedisSink::consume(Chunk & chunk)
     WriteBufferFromOwnString wb_key;
     WriteBufferFromOwnString wb_value;
 
-    RedisArray data;
+    RedisKeys data;
     for (size_t i = 0; i < rows; ++i)
     {
         wb_key.restart();
@@ -197,11 +204,11 @@ void RedisSink::consume(Chunk & chunk)
         size_t idx = 0;
         for (const auto & elem : block)
         {
-            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
+            elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
             ++idx;
         }
-        data.add(wb_key.str());
-        data.add(wb_value.str());
+        data.push_back(wb_key.str());
+        data.push_back(wb_value.str());
     }
 
     storage.multiSet(data);
@@ -234,7 +241,7 @@ VirtualColumnsDescription StorageRedis::createVirtuals()
 class ReadFromRedis : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromRedis"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromRedis"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -312,8 +319,8 @@ void ReadFromRedis::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         size_t num_threads = std::min<size_t>(num_streams, keys->size());
         num_threads = std::min<size_t>(num_threads, storage.configuration.pool_size);
 
-        assert(num_keys <= std::numeric_limits<uint32_t>::max());
-        assert(num_threads <= std::numeric_limits<uint32_t>::max());
+        chassert(num_keys <= std::numeric_limits<uint32_t>::max());
+        chassert(num_threads <= std::numeric_limits<uint32_t>::max());
 
         for (size_t thread_idx = 0; thread_idx < num_threads; ++thread_idx)
         {
@@ -379,7 +386,7 @@ namespace
 
             configuration.host = named_collection->getAny<String>({"host", "hostname"});
             configuration.port = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("port", 6379));
-            configuration.password = named_collection->getOrDefault<String>("password", DEFAULT_REDIS_PASSWORD);
+            configuration.password = named_collection->getOrDefault<SecretString>("password", SecretString());
             configuration.db_index = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("db_index", DEFAULT_REDIS_DB_INDEX));
             configuration.pool_size = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("pool_size", DEFAULT_REDIS_POOL_SIZE));
         }
@@ -400,7 +407,7 @@ namespace
             if (engine_args.size() > 2)
                 configuration.password = checkAndGetLiteralArgument<String>(engine_args[2], "password");
             else
-                configuration.password = DEFAULT_REDIS_PASSWORD;
+                configuration.password.clear();
             if (engine_args.size() > 3)
                 configuration.pool_size = static_cast<uint32_t>(checkAndGetLiteralArgument<UInt64>(engine_args[3], "pool_size"));
             else
@@ -437,35 +444,34 @@ namespace
 
 Chunk StorageRedis::getBySerializedKeys(const std::vector<std::string> & keys, PaddedPODArray<UInt8> * null_map) const
 {
-    RedisArray redis_keys;
-    for (const auto & key : keys)
-        redis_keys.add(key);
-    return getBySerializedKeys(redis_keys, null_map);
-}
-
-Chunk StorageRedis::getBySerializedKeys(const RedisArray & keys, PaddedPODArray<UInt8> * null_map) const
-{
-    Block sample_block = getInMemoryMetadataPtr(getContext(), false)->getSampleBlock();
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    Block sample_block = metadata_snapshot->getSampleBlock();
 
     size_t primary_key_pos = getPrimaryKeyPos(sample_block, getPrimaryKey());
     MutableColumns columns = sample_block.cloneEmptyColumns();
 
-    RedisArray values = multiGet(keys);
-    if (values.isNull() || values.size() == 0)
+    const auto values = multiGet(keys);
+    if (values.empty())
         return Chunk(std::move(columns), 0);
 
-    if (null_map)
-    {
-        null_map->clear();
-        null_map->resize_fill(keys.size(), 1);
-    }
+    if (null_map && null_map->size() != keys.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "StorageRedis::getBySerializedKeys: null_map size {} does not match keys size {}",
+            null_map->size(), keys.size());
 
-    for (size_t i = 0; i < values.size(); ++i)
+    for (size_t i = 0; i < keys.size(); ++i)
     {
-        if (!values.get<RedisBulkString>(i).isNull())
+        if (null_map && !(*null_map)[i])
         {
-            fillColumns(keys.get<RedisBulkString>(i).value(),
-                        values.get<RedisBulkString>(i).value(),
+            for (size_t col_idx = 0; col_idx < sample_block.columns(); ++col_idx)
+                columns[col_idx]->insert(sample_block.getByPosition(col_idx).type->getDefault());
+            continue;
+        }
+
+        if (!values[i].isNilBulkString())
+        {
+            fillColumns(keys[i],
+                        values[i].getBulkString(),
                         primary_key_pos, sample_block, columns
             );
         }
@@ -486,55 +492,80 @@ Chunk StorageRedis::getBySerializedKeys(const RedisArray & keys, PaddedPODArray<
     return Chunk(std::move(columns), num_rows);
 }
 
-std::pair<RedisIterator, RedisArray> StorageRedis::scan(RedisIterator iterator, const String & pattern, uint64_t max_count)
+std::pair<RedisIterator, RedisKeys> StorageRedis::scan(RedisIterator iterator, const String & pattern, uint64_t max_count)
 {
     auto connection = getRedisConnection(pool, configuration);
     RedisCommand scan("SCAN");
-    scan << toString(iterator) << "MATCH" << pattern << "COUNT" << toString(max_count);
+    scan.add(toString(iterator)).add("MATCH").add(pattern).add("COUNT").add(toString(max_count));
 
-    const auto & result = connection->client->execute<RedisArray>(scan);
-    RedisIterator next = parse<RedisIterator>(result.get<RedisBulkString>(0).value());
+    RedisReply reply = connection->client->execute(scan);
+    auto & result = reply.getArray();
+    if (result.size() < 2)
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Redis table {} returned {} elements for SCAN, expected an iterator and keys",
+            getStorageID().getFullNameNotQuoted(),
+            result.size());
 
-    return {next, result.get<RedisArray>(1)};
+    RedisIterator next = parse<RedisIterator>(result[0].getBulkString());
+
+    RedisKeys keys;
+    for (auto & key : result[1].getArray())
+        keys.push_back(std::move(key.getBulkString()));
+
+    return {next, std::move(keys)};
 }
 
-RedisArray StorageRedis::multiGet(const RedisArray & keys) const
+VectorWithMemoryTracking<RedisReply> StorageRedis::multiGet(std::span<const String> keys) const
 {
-    if (keys.isNull() || keys.size() == 0)
+    if (keys.empty())
         return {};
 
     auto connection = getRedisConnection(pool, configuration);
 
     RedisCommand cmd_mget("MGET");
-    for (size_t i = 0; i < keys.size(); ++i)
-        cmd_mget.add(keys.get<RedisBulkString>(i));
+    for (const auto & key : keys)
+        cmd_mget.add(key);
 
-    return connection->client->execute<RedisArray>(cmd_mget);
+    RedisReply reply = connection->client->execute(cmd_mget);
+    auto & values = reply.getArray();
+
+    /// Callers pair the reply with the request by position, into arrays sized from `keys`.
+    if (values.size() != keys.size())
+        throw Exception(
+            ErrorCodes::INTERNAL_REDIS_ERROR,
+            "Redis table {} returned {} values for MGET of {} keys",
+            getStorageID().getFullNameNotQuoted(),
+            values.size(),
+            keys.size());
+
+    return std::move(values);
 }
 
-void StorageRedis::multiSet(const RedisArray & data) const
+void StorageRedis::multiSet(std::span<const String> data) const
 {
     auto connection = getRedisConnection(pool, configuration);
 
-    RedisCommand cmd_mget("MSET");
-    for (size_t i = 0; i < data.size(); ++i)
-        cmd_mget.add(data.get<RedisBulkString>(i));
+    RedisCommand cmd_mset("MSET");
+    for (const auto & elem : data)
+        cmd_mset.add(elem);
 
-    auto ret = connection->client->execute<RedisSimpleString>(cmd_mget);
+    const RedisReply reply = connection->client->execute(cmd_mset);
+    const auto & ret = reply.getSimpleString();
     if (ret != "OK")
         throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR, "Fail to write to redis table {}, for {}", getStorageID().getFullNameNotQuoted(), ret);
 }
 
-RedisInteger StorageRedis::multiDelete(const RedisArray & keys) const
+Int64 StorageRedis::multiDelete(std::span<const String> keys) const
 {
     auto connection = getRedisConnection(pool, configuration);
 
     RedisCommand cmd("DEL");
-    for (size_t i = 0; i < keys.size(); ++i)
-        cmd.add(keys.get<RedisBulkString>(i));
+    for (const auto & key : keys)
+        cmd.add(key);
 
-    auto ret = connection->client->execute<RedisInteger>(cmd);
-    if (ret != static_cast<RedisInteger>(keys.size()))
+    const Int64 ret = connection->client->execute(cmd).getInteger();
+    if (ret != static_cast<Int64>(keys.size()))
         LOG_DEBUG(
             log,
             "Try to delete {} rows but actually deleted {} rows from redis table {}.",
@@ -550,7 +581,15 @@ Chunk StorageRedis::getByKeys(const ColumnsWithTypeAndName & keys, const Names &
     if (keys.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageRedis supports only one key, got: {}", keys.size());
 
-    auto raw_keys = serializeKeysToRawString(keys[0]);
+    /// `StorageMetadataHandle` owns the snapshot, so it has to be bound to a named local:
+    /// `operator->` is deleted on a temporary.
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    auto pk_type = metadata_snapshot->getSampleBlock().getByName(primary_key).type;
+    /// `null_map` is an output parameter, so start from a clean state: `resize_fill` alone would keep
+    /// pre-existing values if the caller passed an already sized array.
+    null_map.clear();
+    null_map.resize_fill(keys[0].column->size(), 1);
+    auto raw_keys = serializeKeysToRawString(keys[0], pk_type, &null_map);
 
     if (raw_keys.size() != keys[0].column->size())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Assertion failed: {} != {}", raw_keys.size(), keys[0].column->size());
@@ -560,7 +599,8 @@ Chunk StorageRedis::getByKeys(const ColumnsWithTypeAndName & keys, const Names &
 
 Block StorageRedis::getSampleBlock(const Names &) const
 {
-    return getInMemoryMetadataPtr(getContext(), false)->getSampleBlock();
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    return metadata_snapshot->getSampleBlock();
 }
 
 SinkToStoragePtr StorageRedis::write(
@@ -577,13 +617,14 @@ void StorageRedis::truncate(const ASTPtr & query, const StorageMetadataPtr &, Co
     auto connection = getRedisConnection(pool, configuration);
 
     auto * truncate_query = query->as<ASTDropQuery>();
-    assert(truncate_query != nullptr);
+    chassert(truncate_query != nullptr);
 
     RedisCommand cmd_flush_db("FLUSHDB");
     if (!truncate_query->sync)
         cmd_flush_db.add("ASYNC");
 
-    auto ret = connection->client->execute<RedisSimpleString>(cmd_flush_db);
+    const RedisReply reply = connection->client->execute(cmd_flush_db);
+    const auto & ret = reply.getSimpleString();
 
     if (ret != "OK")
         throw Exception(ErrorCodes::INTERNAL_REDIS_ERROR, "Fail to truncate redis table {}, for {}", getStorageID().getFullNameNotQuoted(), ret);
@@ -607,7 +648,7 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
     if (commands.empty())
         return;
 
-    assert(commands.size() == 1);
+    chassert(commands.size() == 1);
 
     auto metadata_snapshot = getInMemoryMetadataPtr(context_, false);
     auto physical_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
@@ -637,21 +678,22 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
             auto column = column_type_name.column;
             auto size = column->size();
 
-            RedisArray keys;
+            RedisKeys keys;
             WriteBufferFromOwnString wb_key;
             for (size_t i = 0; i < size; ++i)
             {
                 wb_key.restart();
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
-                keys.add(wb_key.str());
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
+                keys.push_back(wb_key.str());
             }
             multiDelete(keys);
         }
         return;
     }
 
-    assert(commands.front().type == MutationCommand::Type::UPDATE);
-    if (commands.front().column_to_update_expression.contains(primary_key))
+    chassert(commands.front().type == MutationCommand::Type::UPDATE);
+    auto alter = commands.front().ast();
+    if (getColumnToUpdateExpression(*alter).contains(primary_key))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary key cannot be updated (cannot update column {})", primary_key);
 
     MutationsInterpreter::Settings settings(true);
@@ -673,6 +715,7 @@ void StorageRedis::mutate(const MutationCommands & commands, ContextPtr context_
 }
 
 /// TODO support ttl
+void registerStorageRedis(StorageFactory & factory);
 void registerStorageRedis(StorageFactory & factory)
 {
     StorageFactory::StorageFeatures features{
@@ -681,7 +724,157 @@ void registerStorageRedis(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REDIS,
     };
 
-    factory.registerStorage("Redis", createStorageRedis, features);
+    /// Redis('host:port', 'db_index', 'password', 'pool_size')
+    factory.registerStorage("Redis", createStorageRedis, SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}}, features, Documentation{
+        .description = R"DOCS_MD(
+This engine allows integrating ClickHouse with [Redis](https://redis.io/). For Redis takes kv model, we strongly recommend you only query it in a point way, such as `where k=xx` or `where k in (xx, xx)`.
+
+## Creating a table {#creating-a-table}
+
+```sql
+CREATE TABLE [IF NOT EXISTS] [db.]table_name
+(
+    name1 [type1],
+    name2 [type2],
+    ...
+) ENGINE = Redis({host:port[, db_index[, password[, pool_size]]] | named_collection[, option=value [,..]] })
+PRIMARY KEY(primary_key_name);
+```
+
+**Engine Parameters**
+
+- `host:port` — Redis server address, you can ignore port and default Redis port 6379 will be used.
+- `db_index` — Redis db index range from 0 to 15, default is 0.
+- `password` — User password, default is blank string.
+- `pool_size` — Redis max connection pool size, default is 16.
+- `primary_key_name` - any column name in the column list.
+
+<Note title="Serialization">
+`PRIMARY KEY` supports only one column. The primary key will be serialized in binary as a Redis key.
+Columns other than the primary key will be serialized in binary as Redis value in corresponding order.
+Full scans with `SELECT * FROM redis_table` can fail with binary deserialization errors if the selected Redis database contains keys or values that were not written by ClickHouse.
+</Note>
+
+Arguments also can be passed using [named collections](/concepts/features/configuration/server-config/named-collections). In this case `host` and `port` should be specified separately. This approach is recommended for production environment. At this moment, all parameters passed using named collections to redis are required.
+
+<Note title="Filtering">
+Queries with `key equals` or `in filtering` will be optimized to multi keys lookup from Redis. If queries without filtering key full table scan will happen which is a heavy operation.
+</Note>
+
+## Usage example {#usage-example}
+
+Create a table in ClickHouse using `Redis` engine with plain arguments:
+
+```sql title="Query"
+CREATE TABLE redis_table
+(
+    `key` String,
+    `v1` UInt32,
+    `v2` String,
+    `v3` Float32
+)
+ENGINE = Redis('redis1:6379') PRIMARY KEY(key);
+```
+
+Or using [named collections](/concepts/features/configuration/server-config/named-collections):
+
+```xml
+<named_collections>
+    <redis_creds>
+        <host>localhost</host>
+        <port>6379</port>
+        <password>****</password>
+        <pool_size>16</pool_size>
+        <db_index>0</db_index>
+    </redis_creds>
+</named_collections>
+```
+
+```sql title="Query"
+CREATE TABLE redis_table
+(
+    `key` String,
+    `v1` UInt32,
+    `v2` String,
+    `v3` Float32
+)
+ENGINE = Redis(redis_creds) PRIMARY KEY(key);
+```
+
+Insert:
+
+```sql title="Query"
+INSERT INTO redis_table VALUES('1', 1, '1', 1.0), ('2', 2, '2', 2.0);
+```
+
+```sql title="Query"
+SELECT COUNT(*) FROM redis_table;
+```
+
+```text title="Response"
+┌─count()─┐
+│       2 │
+└─────────┘
+```
+
+```sql title="Query"
+SELECT * FROM redis_table WHERE key='1';
+```
+
+```text title="Response"
+┌─key─┬─v1─┬─v2─┬─v3─┐
+│ 1   │  1 │ 1  │  1 │
+└─────┴────┴────┴────┘
+```
+
+```sql title="Query"
+SELECT * FROM redis_table WHERE v1=2;
+```
+
+```text title="Response"
+┌─key─┬─v1─┬─v2─┬─v3─┐
+│ 2   │  2 │ 2  │  2 │
+└─────┴────┴────┴────┘
+```
+
+Update:
+
+Note that the primary key cannot be updated.
+
+```sql title="Query"
+ALTER TABLE redis_table UPDATE v1=2 WHERE key='1';
+```
+
+Delete:
+
+```sql title="Query"
+ALTER TABLE redis_table DELETE WHERE key='1';
+```
+
+Truncate:
+
+Flush Redis db asynchronously. Also `Truncate` support SYNC mode.
+
+```sql title="Query"
+TRUNCATE TABLE redis_table SYNC;
+```
+
+Join:
+
+Join with other tables.
+
+```sql title="Query"
+SELECT * FROM redis_table JOIN merge_tree_table ON merge_tree_table.key=redis_table.key;
+```
+
+## Limitations {#limitations}
+
+Redis engine also supports scanning queries, such as `where k > xx`, but it has some limitations:
+1. Scanning query may produce some duplicated keys in a very rare case when it is rehashing. See details in [Redis Scan](https://github.com/redis/redis/blob/e4d183afd33e0b2e6e8d1c79a832f678a04a7886/src/dict.c#L1186-L1269).
+2. During the scanning, keys could be created and deleted, so the resulting dataset can not represent a valid point in time.
+)DOCS_MD",
+        .syntax = "ENGINE = Redis('host:port' [, db_index [, password [, pool_size]]]) PRIMARY KEY(key)",
+        .related = {"EmbeddedRocksDB"}});
 }
 
 }

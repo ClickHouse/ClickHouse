@@ -9,6 +9,8 @@ ORDER BY (id, user_id)
 UNIQUE KEY (id)
 SETTINGS index_granularity = 8192
 (id)
+1
+1
 CREATE TABLE default.uk_t_rt
 (
     `id` UInt64,
@@ -43,3 +45,5 @@ ORDER BY tuple(id)
 UNIQUE KEY (id)
 SETTINGS index_granularity = 8192
 (id)
+unique_key_engine_rejected_on_attach
+unique_key_attach_needs_experimental_setting

@@ -1,13 +1,19 @@
 import json
 import os
 import typing
+import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
-from .http_auth_server import GOOD_PASSWORD, USER_RESPONSES
+from .http_auth_server import (
+    EARLY_HINTS_USER,
+    GOOD_PASSWORD,
+    RETRY_USER,
+    USER_RESPONSES,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -36,7 +42,7 @@ def run_echo_server():
 
     def check_server() -> str:
         return instance.exec_in_container(
-            ["curl", "-s", f"http://localhost:8000/health"],
+            ["curl", "-s", "http://localhost:8000/health"],
             nothrow=True,
         )
 
@@ -107,8 +113,8 @@ def test_header_failed(started_cluster: ClickHouseCluster):
                 "-H",
                 f"{header_name}: ok",
                 "--data",
-                f"SELECT 2+2",
-                f"http://localhost:8123",
+                "SELECT 2+2",
+                "http://localhost:8123",
             ],
             nothrow=True,
         )
@@ -139,3 +145,50 @@ def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster)
         if isinstance(response, dict):
             for key, value in response.get("settings", {}).items():
                 assert query_settings.get(key) == value
+
+
+def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluster):
+    """The authentication server sends `103 Early Hints` before every final response to this user:
+    the client skips it and uses the final response, and the next request on the same connection
+    gets its own response."""
+    instance.query(
+        f"CREATE USER {EARLY_HINTS_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+        assert (
+            f"{EARLY_HINTS_USER}: Authentication failed"
+            in instance.query_and_get_error(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password="bad_password"
+            )
+        )
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {EARLY_HINTS_USER}")
+
+
+def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
+    """The client rejects the first response to this user, which has too many interim responses,
+    and the retry of the request gets the final response."""
+    # A new name for every run: the server rejects the first request per name.
+    user = f"{RETRY_USER}_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE USER {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query("SELECT currentUser()", user=user, password=GOOD_PASSWORD)
+            == f"{user}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {user}")

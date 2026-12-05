@@ -1,8 +1,8 @@
 #include <Core/SettingsChangesHistory.h>
 
-#include <Core/SettingsEnums.h>
-
 #include <Common/Exception.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -12,50 +12,21 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-static void addSettingsChanges(
-    VersionToSettingsChangesMap & settings_changes_history,
-    std::string_view version,
-    SettingsChangesHistory::SettingsChanges && changes)
+void addSettingChangesHistory(
+    VersionToSettingsChangesMap & history,
+    std::string_view setting_name,
+    std::initializer_list<SettingsChangesHistory::SettingChangeRecord> records)
 {
-    /// Forbid duplicate versions
-    auto [_, inserted] = settings_changes_history.emplace(ClickHouseVersion(version), std::move(changes));
-    if (!inserted)
-        throw Exception{ErrorCodes::LOGICAL_ERROR, "Detected duplicate version '{}'", ClickHouseVersion(version).toString()};
-}
-
-const VersionToSettingsChangesMap & getSettingsChangesHistory()
-{
-    static VersionToSettingsChangesMap settings_changes_history;
-    static std::once_flag initialized_flag;
-    std::call_once(initialized_flag, [&]
+    std::optional<ClickHouseVersion> newer_version;
+    for (const auto & record : records)
     {
-        // clang-format off
-        /// History of settings changes that controls some backward incompatible changes
-        /// across all ClickHouse versions. It maps ClickHouse version to settings changes that were done
-        /// in this version. This history contains both changes to existing settings and newly added settings.
-        /// Settings changes is a vector of structs
-        ///     {setting_name, previous_value, new_value, reason}.
-        /// For newly added setting choose the most appropriate previous_value (for example, if new setting
-        /// controls new feature and it's 'true' by default, use 'false' as previous_value).
-        /// It's used to implement `compatibility` setting (see https://github.com/ClickHouse/ClickHouse/issues/35972)
-        /// Note: please check if the key already exists to prevent duplicate entries.
-        addSettingsChanges(settings_changes_history, "26.6",
-        {
-            {"allow_experimental_text_index_lazy_apply", false, false, "New setting to gate experimental lazy posting list apply mode"},
-            {"text_index_posting_list_apply_mode", "materialize", "materialize", "New setting for lazy posting list apply mode"},
-            {"text_index_density_threshold", 0.2, 0.2, "New setting for lazy posting list density threshold"},
-            {"optimize_prewhere_after_pushdown", false, false, "New setting that enables a second PREWHERE promotion pass to merge filters deposited above a MergeTree read step by later optimizations (predicate pushdown through JOIN, projection rewrites) into the existing PREWHERE chain."},
-            {"allow_limit_by_partitions_independently", false, true, "New setting to enable independent per-partition evaluation of `LIMIT BY` when the partition expression is a deterministic function of the `LIMIT BY` columns."},
-        });
-        addSettingsChanges(settings_changes_history, "26.5",
-        {
-            {"defer_partition_pruning_after_final", true, true, "Setting newly added in 26.5 to gate the FINAL partition-pruning behavior that shipped silently in 26.3 (https://github.com/ClickHouse/ClickHouse/pull/98242). The meaningful semantic change is registered under the 26.3 block so `compatibility = '26.2'` reverts it; this entry exists so the upgrade-from-26.4 check accepts the newly-introduced name."},
-            {"optimize_trivial_group_by_limit_query", false, true, "New setting that limits aggregation to at most LIMIT distinct keys for `SELECT key_expr FROM t GROUP BY key_expr LIMIT n` queries."},
-            {"date_time_input_format", "basic", "best_effort", "Better usability"},
-            {"cast_string_to_date_time_mode", "basic", "best_effort", "Better usability"},
-            {"paimon_target_snapshot_id", -1, -1, "New setting."},
-            {"max_consume_snapshots", 0, 0, "New setting."},
-            {"allow_experimental_paimon_storage_engine", false, false, "New setting."},
+        ClickHouseVersion version(record.version);
+        if (newer_version && version >= *newer_version)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "The history of setting '{}' must list each version once, newest first, but '{}' follows '{}'",
+                setting_name, version.toString(), newer_version->toString());
+        newer_version = version;
 
             {"optimize_dictget_tuple_element", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."},
             {"parallel_replicas_prefer_local_replica", true, true, "New setting. When disabled, replicas for parallel reading are selected purely by the load balancing algorithm without forcing the local replica into the set."},
@@ -189,7 +160,6 @@ const VersionToSettingsChangesMap & getSettingsChangesHistory()
             {"iceberg_expire_default_max_ref_age_ms", 9223372036854775807, 9223372036854775807, "New setting."},
             {"max_skip_unavailable_shards_num", 0, 0, "New setting to limit the number of shards that can be silently skipped when skip_unavailable_shards is enabled."},
             {"max_skip_unavailable_shards_ratio", 0, 0, "New setting to limit the ratio of shards that can be silently skipped when skip_unavailable_shards is enabled."},
-            {"use_declared_schema_for_parameterized_views", false, false, "New setting"},
         });
         addSettingsChanges(settings_changes_history, "26.2",
         {
@@ -1452,6 +1422,9 @@ const VersionToSettingsChangesMap & getMergeTreeSettingsChangesHistory()
     });
 
     return merge_tree_settings_changes_history;
+        history[version].push_back(
+            {String(setting_name), record.previous_value, record.new_value, String(record.reason), record.compatibility_mode});
+    }
 }
 
 }

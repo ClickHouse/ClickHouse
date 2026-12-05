@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/IOutputFormat.h>
+#include <Common/DequeWithMemoryTracking.h>
 
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
@@ -13,7 +14,6 @@
 #include <IO/WriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
 
-#include <deque>
 #include <atomic>
 
 
@@ -96,17 +96,17 @@ public:
         buf.finalize();
 
         /// Just heuristic. We need one thread for collecting, one thread for receiving chunks
-        /// and n threads for formatting.
-        processing_units.resize(std::min(params.max_threads_for_parallel_formatting + 2, size_t{1024}));
+        /// and n threads for formatting. Cap before adding, because the number of threads comes from a setting.
+        processing_units.resize(std::min(params.max_threads_for_parallel_formatting, size_t{1022}) + 2);
 
         /// Do not put any code that could throw an exception under this line.
         /// Because otherwise the destructor of this class won't be called and this thread won't be joined.
         /// Also some race condition is possible, because collector_thread runs in parallel with
         /// the destruction of the objects already created in this scope.
-        collector_thread = ThreadFromGlobalPool([thread_group = getCurrentThreadGroup(), this]
+        collector_thread = ThreadFromGlobalPool(attachedJob(ThreadName::PARALLEL_FORMATER_COLLECTOR, [this]
         {
-            collectorThreadFunction(thread_group);
-        });
+            collectorThreadFunction();
+        }));
     }
 
     ~ParallelFormattingOutputFormat() override
@@ -221,7 +221,7 @@ private:
         Memory<> segment;
         size_t actual_memory_size{0};
         Statistics statistics;
-        size_t rows_num;
+        size_t rows_num{};
     };
 
     Poco::Event collector_finished{};
@@ -237,7 +237,7 @@ private:
     std::exception_ptr background_exception = nullptr;
 
     /// We use deque, because ProcessingUnit doesn't have move or copy constructor.
-    std::deque<ProcessingUnit> processing_units;
+    DequeWithMemoryTracking<ProcessingUnit> processing_units;
 
     std::mutex mutex;
     std::atomic_bool emergency_stop{false};
@@ -292,17 +292,17 @@ private:
 
     void scheduleFormatterThreadForUnitWithNumber(size_t ticket_number, size_t first_row_num)
     {
-        pool.scheduleOrThrowOnError([this, thread_group = getCurrentThreadGroup(), ticket_number, first_row_num]
+        pool.scheduleOrThrowOnError(attachedJob(ThreadName::PARALLEL_FORMATER, [this, ticket_number, first_row_num]
         {
-            formatterThreadFunction(ticket_number, first_row_num, thread_group);
-        });
+            formatterThreadFunction(ticket_number, first_row_num);
+        }));
     }
 
     /// Collects all temporary buffers into main WriteBuffer.
-    void collectorThreadFunction(const ThreadGroupPtr & thread_group);
+    void collectorThreadFunction();
 
     /// This function is executed in ThreadPool and the only purpose of it is to format one Chunk into a continuous buffer in memory.
-    void formatterThreadFunction(size_t current_unit_number, size_t first_row_num, const ThreadGroupPtr & thread_group);
+    void formatterThreadFunction(size_t current_unit_number, size_t first_row_num);
 
     void setRowsBeforeLimit(size_t rows_before_limit) override
     {

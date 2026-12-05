@@ -19,6 +19,7 @@
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
 namespace ProfileEvents
@@ -119,6 +120,33 @@ static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::
     columns[i]->insert(snapshot.temp_data_on_disk_usage);
 }
 
+void subtractIncrements(DB::Block & block, Event event, UInt64 & amount)
+{
+    using namespace DB;
+
+    if (amount == 0 || block.rows() == 0)
+        return;
+
+    const auto & types = typeid_cast<const ColumnInt8 &>(*block.getByName("type").column).getData();
+    const auto & names = typeid_cast<const ColumnString &>(*block.getByName("name").column);
+    auto & value_column = block.getByName("value").column;
+    auto mutable_values = IColumn::mutate(std::move(value_column));
+    auto & values = typeid_cast<ColumnInt64 &>(*mutable_values).getData();
+
+    const std::string_view event_name = getName(event);
+    for (size_t row = 0; row < values.size() && amount != 0; ++row)
+    {
+        if (types[row] != Type::INCREMENT || values[row] <= 0 || names.getDataAt(row) != event_name)
+            continue;
+
+        const UInt64 subtracted = std::min(static_cast<UInt64>(values[row]), amount);
+        values[row] -= static_cast<Int64>(subtracted);
+        amount -= subtracted;
+    }
+
+    value_column = std::move(mutable_values);
+}
+
 DB::Block getSampleBlock()
 {
     using namespace DB;
@@ -136,6 +164,22 @@ DB::Block getSampleBlock()
         temp_columns.emplace_back(name_and_type.type, name_and_type.name);
 
     return Block(std::move(temp_columns));
+}
+
+void checkBlockStructure(const DB::Block & block)
+{
+    using namespace DB;
+
+    static const Block sample_block = getSampleBlock();
+
+    /// Not `blocksHaveEqualStructure`: a sparse column of the expected type is as unusable for the
+    /// consumers as a column of another type.
+    if (!blocksHaveIdenticalStructure(sample_block, block))
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block with profile events: {}, expected: {}",
+            block.dumpStructure(),
+            sample_block.dumpStructure());
 }
 
 DB::Block getProfileEvents(
@@ -176,7 +220,7 @@ DB::Block getProfileEvents(
             prev_group_snapshot != last_sent_snapshots.end()
             ? CountersIncrement(group_counters, prev_group_snapshot->second)
             : CountersIncrement(group_counters);
-        new_snapshots[0] = std::move(group_counters);
+        new_snapshots.emplace(0, std::move(group_counters));
     }
     last_sent_snapshots = std::move(new_snapshots);
 
@@ -193,6 +237,11 @@ DB::Block getProfileEvents(
     /// after the queue creation decision was already made during connection setup.
     while (profile_queue && profile_queue->tryPop(curr_block))
     {
+        /// The blocks of the queue are the packets of other servers. They are checked where they are
+        /// received (see `Connection::receiveProfileEvents`), but the columns are appended below by position
+        /// and without a check of their types, so whatever has put a block into the queue, it must fit.
+        checkBlockStructure(curr_block);
+
         auto curr_columns = curr_block.getColumns();
         for (size_t j = 0; j < curr_columns.size(); ++j)
             columns[j]->insertRangeFrom(*curr_columns[j], 0, curr_columns[j]->size());

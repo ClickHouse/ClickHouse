@@ -17,10 +17,8 @@ struct MergeSelectorChoice
 {
     PartsRange range;
     PartsRange range_patches;
-    MergeType merge_type;
-
-    /// If this merges down to a single part in a partition
-    bool final = false;
+    MergeType merge_type{};
+    MergeCoverage merge_coverage = MergeCoverage::PartitionSegment;
 };
 using MergeSelectorChoices = std::vector<MergeSelectorChoice>;
 
@@ -46,8 +44,6 @@ public:
         const IMergePredicate & predicate,
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeSettingsPtr & merge_tree_settings,
-        const PartitionIdToTTLs & next_delete_times,
-        const PartitionIdToTTLs & next_recompress_times,
         bool can_use_ttl_merges,
         time_t current_time) const;
 };

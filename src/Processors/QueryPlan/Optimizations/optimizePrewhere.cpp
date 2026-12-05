@@ -1,34 +1,44 @@
+#include <algorithm>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <Databases/enableAllExperimentalSettings.h>
 #include <Functions/FunctionsLogical.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
+    extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool vector_search_with_rescoring;
-}
-
-namespace ErrorCodes
-{
-extern const int LOGICAL_ERROR;
 }
 
 namespace QueryPlanOptimizations
@@ -48,13 +58,53 @@ static void removeFromOutput(ActionsDAG & dag, const std::string name)
     }
 }
 
+static bool shouldSuppressPrewhereForVectorSearch(const ReadFromMergeTree & read_from_merge_tree_step, const Settings & settings)
+{
+    if (!read_from_merge_tree_step.getVectorSearchParameters().has_value())
+        return false;
+
+    if (read_from_merge_tree_step.isParallelReadingFromReplicas())
+        return false;
+
+    auto analyzed_result = read_from_merge_tree_step.getAnalyzedResult();
+    analyzed_result = analyzed_result ? analyzed_result : read_from_merge_tree_step.selectRangesToRead();
+    if (!analyzed_result)
+        return false;
+
+    if (settings[Setting::vector_search_with_rescoring])
+    {
+        if (read_from_merge_tree_step.isQueryWithFinal())
+            return false;
+
+        for (const auto & part_with_ranges : analyzed_result->parts_with_ranges)
+        {
+            if (!part_with_ranges.ranges.empty() && !part_with_ranges.read_hints.vector_search_results.has_value())
+                return false;
+        }
+
+        return true;
+    }
+
+    for (const auto & part_with_ranges : analyzed_result->parts_with_ranges)
+    {
+        if (!part_with_ranges.ranges.empty()
+            && (!part_with_ranges.read_hints.vector_search_results.has_value()
+                || !part_with_ranges.read_hints.vector_search_results->distances.has_value()))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 ActionsDAG splitAndFillPrewhereInfo(
     PrewhereInfoPtr & prewhere_info,
     bool remove_prewhere_column,
     ActionsDAG filter_expression,
     const String & filter_column_name,
-    const std::unordered_set<const ActionsDAG::Node *> & prewhere_nodes,
-    const std::list<const ActionsDAG::Node *> & prewhere_nodes_list)
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes,
+    const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list)
 {
     prewhere_info->need_filter = true;
     prewhere_info->remove_prewhere_column = remove_prewhere_column;
@@ -84,7 +134,7 @@ ActionsDAG splitAndFillPrewhereInfo(
     ///
     /// So, here we restore removed inputs for PREWHERE actions
     {
-        std::unordered_set<const ActionsDAG::Node *> first_outputs(
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> first_outputs(
             split_result.first.getOutputs().begin(), split_result.first.getOutputs().end());
         for (const auto * input : split_result.first.getInputs())
         {
@@ -109,7 +159,15 @@ ActionsDAG splitAndFillPrewhereInfo(
     {
         prewhere_info->prewhere_column_name = conditions.front()->result_name;
         if (prewhere_info->remove_prewhere_column)
-            prewhere_info->prewhere_actions.getOutputs().push_back(conditions.front());
+        {
+            /// If the prewhere column is removed, then let's add it back. If it is already in the outputs,
+            /// that means the prewhere column is needed later, so let's keep it.
+            auto & outputs = prewhere_info->prewhere_actions.getOutputs();
+            if (std::find(outputs.begin(), outputs.end(), conditions.front()) == outputs.end())
+                outputs.push_back(conditions.front());
+            else
+                prewhere_info->remove_prewhere_column = false;
+        }
     }
     else
     {
@@ -124,7 +182,127 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
-void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns)
+/// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
+/// A lambda is stateful if any function in its body is, and expensive if any is, so it can be both while none of its functions is.
+static bool isRowDependentFunction(const IFunctionBase & function)
+{
+    if (!function.isStateful())
+        return false;
+    if (!function.isExpensive())
+        return true;
+    if (const auto * expression = typeid_cast<const FunctionExpression *>(&function))
+        return hasRowDependentFunctions(expression->getAcionsDAG());
+    if (const auto * capture = typeid_cast<const FunctionCapture *>(&function))
+        return hasRowDependentFunctions(capture->getAcionsDAG());
+    return false;
+}
+
+bool hasRowDependentFunctions(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
+    });
+}
+
+/// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
+static bool hasStatefulDefaultOfMissingColumn(
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const RangesInDataParts & parts,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const ContextPtr & context,
+    ContextMutablePtr & defaults_context,
+    NameSet & visited_columns)
+{
+    checkStackSize();
+
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    String name_in_storage = column ? column->getNameInStorage() : column_name;
+    if (!visited_columns.insert(name_in_storage).second)
+        return false;
+
+    auto column_default = columns.getDefault(name_in_storage);
+    if (!column_default || !column_default->expression)
+        return false;
+
+    auto current_column = columns.tryGetPhysical(name_in_storage);
+
+    /// Like the reader, find the column in the part, following pending renames and drops.
+    auto is_read_without_default = [&](const auto & part)
+    {
+        String name_in_part = name_in_storage;
+        if (mutations_snapshot)
+        {
+            /// Only renames and drops matter here, and data mutations may throw if they cannot be applied on fly.
+            MutationCommands metadata_commands;
+            for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part))
+                if (AlterConversions::isSupportedMetadataMutation(command.type))
+                    metadata_commands.push_back(command);
+
+            AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
+            if (conversions.isColumnRenamed(name_in_storage))
+                name_in_part = conversions.getColumnOldName(name_in_storage);
+            if (conversions.isColumnDropped(name_in_part) || conversions.isColumnDropped(name_in_storage))
+                return false;
+        }
+
+        auto column_in_part = part.data_part->getColumnsDescription().tryGetPhysical(name_in_part);
+        if (!column_in_part)
+            return false;
+
+        /// Reading a Nullable column as a non-Nullable one replaces NULLs with the default.
+        return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
+            || isNullableOrLowCardinalityNullable(current_column->type);
+    };
+    if (std::ranges::all_of(parts, is_read_without_default))
+        return false;
+
+    /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
+    if (!defaults_context)
+    {
+        defaults_context = Context::createCopy(context);
+        enableAllExperimentalSettings(defaults_context);
+    }
+
+    /// Building a function of the default may throw, e.g. if the user has no privilege for it. The part may still be
+    /// skipped by the primary key or a skip index, so keep the filter in WHERE and let the reader decide.
+    TablesWithColumns tables;
+    ExpressionInfoVisitor::Data expression_info{WithContext{defaults_context}, tables};
+    try
+    {
+        ExpressionInfoVisitor(expression_info).visit(column_default->expression);
+    }
+    catch (const Exception &)
+    {
+        return true;
+    }
+    if (expression_info.is_stateful_function)
+        return true;
+
+    IdentifierNameSet identifiers;
+    column_default->expression->collectIdentifierNames(identifiers);
+    for (const auto & identifier : identifiers)
+        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+            return true;
+
+    return false;
+}
+
+bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
+{
+    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    ContextMutablePtr defaults_context;
+    NameSet visited_columns;
+    return std::ranges::any_of(columns, [&](const String & column)
+    {
+        return hasStatefulDefaultOfMissingColumn(
+            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            visited_columns);
+    });
+}
+
+void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_columns, const bool suppress_for_vector_search)
 {
     /// Assume that there are at least 2 nodes:
     /// 1. FilterNode - parent_node
@@ -156,7 +334,8 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const auto & settings = context->getSettingsRef();
 
     PrewhereInfoPtr existing_prewhere_info = source_step_with_filter->getPrewhereInfo();
-    if (existing_prewhere_info && !settings[Setting::optimize_prewhere_after_pushdown])
+    if (existing_prewhere_info
+        && (!settings[Setting::optimize_prewhere_after_pushdown] || !source_step_with_filter->canUpdatePrewhereInfoMultipleTimes()))
         return;
 
     bool is_final = source_step_with_filter->isQueryWithFinal();
@@ -164,22 +343,16 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (!optimize)
         return;
 
-    auto column_sizes = storage.getColumnSizes();
-    if (column_sizes.empty())
-        return;
-
-    /// These two optimizations conflict:
-    /// - vector search lookups with disabled rescoring
-    /// - PREWHERE
-    /// The former is more impactful, therefore disable PREWHERE if both may be used.
     auto * read_from_merge_tree_step = typeid_cast<ReadFromMergeTree *>(child_node->step.get());
-    if (read_from_merge_tree_step && read_from_merge_tree_step->getVectorSearchParameters().has_value() && !settings[Setting::vector_search_with_rescoring])
+
+    /// If PREWHERE is deferred after FINAL, moving conditions cannot save any reads, and the moved conditions
+    /// would escape the already-made deferral decision and run before a deferred row policy
+    if (is_final && read_from_merge_tree_step && read_from_merge_tree_step->isPrewhereDeferredAfterFinal())
         return;
 
-    /// Extract column compressed sizes
-    std::unordered_map<std::string, UInt64> column_compressed_sizes;
-    for (const auto & [name, sizes] : column_sizes)
-        column_compressed_sizes[name] = sizes.data_compressed;
+    /// A stateful function in the filter expression would be calculated only on the rows that passed PREWHERE.
+    if (hasRowDependentFunctions(filter_step->getExpression()))
+        return;
 
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
@@ -188,18 +361,86 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
+    /// Candidate parallel-replica plans have not applied filters yet. Keep their existing
+    /// column-size estimates until pruning filters or analyzed parts are available.
+    const bool use_pruned_parts = read_from_merge_tree_step
+        && (read_from_merge_tree_step->getIndexes() || read_from_merge_tree_step->getAnalyzedResult());
+    ReadFromMergeTree::PartsForPrewhere prewhere_parts;
+    if (use_pruned_parts)
+        prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
+
+    /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
+    if (read_from_merge_tree_step
+        && hasStatefulDefaultOfMissingColumns(
+            *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
+        return;
+
+    auto column_sizes = use_pruned_parts
+        ? read_from_merge_tree_step->getColumnSizesForPrewhere(queried_columns, prewhere_parts.parts)
+        : storage.getColumnSizes(queried_columns, settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+    if (column_sizes.empty())
+        return;
+
+    /// These two optimizations conflict:
+    /// - vector search lookups
+    /// - PREWHERE
+    /// The former is more impactful, therefore disable PREWHERE if the vector
+    /// second pass can actually use the vector-search read hints.
+    if (suppress_for_vector_search && read_from_merge_tree_step && shouldSuppressPrewhereForVectorSearch(*read_from_merge_tree_step, settings))
+        return;
+
+    /// Extract column compressed sizes
+    UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
+    for (const auto & [name, sizes] : column_sizes)
+        column_compressed_sizes[name] = sizes.data_compressed;
+
+    /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
+    ConditionSelectivityEstimatorPtr selectivity_estimator;
+    if (has_multiple_conditions && read_from_merge_tree_step)
+    {
+        if (!use_pruned_parts)
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(queried_columns, &filter_root_node);
+        else if (prewhere_parts.use_statistics)
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
+    }
+
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
         storage_snapshot,
-        (has_multiple_conditions && read_from_merge_tree_step) ? read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns) : nullptr,
+        std::move(selectivity_estimator),
         queried_columns,
         storage.supportedPrewhereColumns(),
+        storage.supportedPrewhereColumnsIncludeSubcolumns(),
         getLogger("QueryPlanOptimizePrewhere")};
+
+    /// The existing PREWHERE and the row policy observe the values of the columns they read
+    /// before the moved conditions are applied, so these columns cannot be filtered during the scan.
+    NameSet columns_read_before_filter;
+    if (existing_prewhere_info)
+        for (const auto & input : existing_prewhere_info->prewhere_actions.getInputs())
+            columns_read_before_filter.insert(input->result_name);
+    if (auto row_level_filter = source_step_with_filter->getRowLevelFilter())
+        for (const auto & input : row_level_filter->actions.getInputs())
+            columns_read_before_filter.insert(input->result_name);
+    /// `installTopKDynamicFilter` runs later and prepends `__topKFilter` to PREWHERE, so it reads its column too.
+    String top_k_filter_column;
+    if (read_from_merge_tree_step && read_from_merge_tree_step->hasPendingTopKDynamicFilter())
+    {
+        const auto & column = read_from_merge_tree_step->getTopKFilterInfo()->column_name;
+        columns_read_before_filter.insert(column);
+        /// Only then a condition on that column alone gets its own read step after `__topKFilter` (see `tryBuildPrewhereSteps`).
+        if (settings[Setting::enable_multiple_prewhere_read_steps]
+            && read_from_merge_tree_step->canReadColumnsAhead({column}, read_from_merge_tree_step->getParts()))
+            top_k_filter_column = column;
+    }
 
     auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
         filter_step->getFilterColumnName(),
         source_step_with_filter->getContext(),
-        is_final);
+        is_final,
+        columns_read_before_filter,
+        top_k_filter_column,
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
 
     if (optimize_result.prewhere_nodes.empty())
         return;
@@ -263,11 +504,13 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     QueryPlanStepPtr new_step;
     if (!optimize_result.fully_moved_to_prewhere)
     {
-        new_step = std::make_unique<FilterStep>(
+        auto new_filter_step = std::make_unique<FilterStep>(
             source_step_with_filter->getOutputHeader(),
             std::move(remaining_expr),
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
+        new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
+        new_step = std::move(new_filter_step);
     }
     else
     {
@@ -283,39 +526,64 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     if (!remove_unused_columns)
         return;
 
-    auto & parent_step = parent_node.step;
-    if (source_step_with_filter->canRemoveUnusedColumns() && source_step_with_filter->canRemoveColumnsFromOutput()
-        && parent_step->canRemoveUnusedColumns())
+    /// Keep the outputs as they are, and prune what the new step and the read below it no longer need. A column the
+    /// read keeps anyway - `ReadFromMergeTree` with FINAL keeps the sorting key for the merge - is consumed by the step.
+    removeUnusedColumns(parent_node, RemoveUnusedColumnsMode::Local);
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    assertBlocksHaveEqualStructure(
+        *source_step_with_filter->getOutputHeader(),
+        *parent_node.step->getInputHeaders()[0],
+        "after removing unused columns in optimizePrewhere");
+#endif
+}
+
+bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
+{
+    /// Of the filters only the `WHERE` of the query of a view is merged. A row policy or an additional filter must see the rows first.
+    auto is_child_where = [&] { return node.children.size() == 1 && node.children.front()->step->getStepDescription() == "WHERE"; };
+    while (tryMergeExpressions(&node, nodes, {}) || (is_child_where() && tryMergeFilters(&node, nodes, {})))
     {
-        NameMultiSet required_outputs;
-
-        for (const auto & column_name_and_type : *parent_step->getOutputHeader())
-            required_outputs.insert(column_name_and_type.name);
-
-        const auto result = parent_step->removeUnusedColumns(required_outputs, true);
-
-        if (result == IQueryPlanStep::RemovedUnusedColumns::OutputAndInput)
-        {
-            required_outputs.clear();
-            for (const auto & column_name_and_type : *parent_step->getInputHeaders().at(0))
-                required_outputs.insert(column_name_and_type.name);
-
-            source_step_with_filter->removeUnusedColumns(required_outputs, true);
-
-            // Here the output of the source step should match the input of the parent step, even though that is not
-            // generally true after unused column removal. There might be outputs that are not removed in some step
-            // (e.g. JoinLogicalStep). However as currently the only source that implements unused column removal is
-            // ReadFromMergeTree, which can remove any columns, therefore let's throw a logical error in case this is
-            // not true.
-            if (!blocksHaveEqualStructure(*parent_step->getInputHeaders().at(0), *source_step_with_filter->getOutputHeader()))
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Input-output header mismatch after removing unused columns after pushing down filters to prewhere. Input header: {}, "
-                    "output header: {}",
-                    parent_step->getInputHeaders().at(0)->dumpStructure(),
-                    source_step_with_filter->getOutputHeader()->dumpStructure());
-        }
     }
+
+    if (node.children.size() != 1)
+        return false;
+
+    /// A table without data is not read at all.
+    const auto & child_step = node.children.front()->step;
+    if (typeid_cast<const ReadNothingStep *>(child_step.get()))
+        return true;
+
+    auto * source = dynamic_cast<SourceStepWithFilter *>(child_step.get());
+    if (!source || source->getPrewhereInfo() || source->isQueryWithFinal())
+        return false;
+
+    const auto & storage_snapshot = source->getStorageSnapshot();
+    const auto & storage = storage_snapshot->storage;
+    if (!storage.canMoveConditionsToPrewhere())
+        return false;
+
+    /// A function that depends on other rows, like `rowNumberInAllBlocks`, would see only the rows that pass the filter.
+    auto & filter_step = typeid_cast<FilterStep &>(*node.step);
+    auto & dag = filter_step.getExpression();
+    if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
+        return false;
+
+    const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
+    if (const auto supported_columns = storage.supportedPrewhereColumns())
+        for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
+            if (!prewhereSupportedColumnsContain(*supported_columns,
+                    storage.supportedPrewhereColumnsIncludeSubcolumns(), storage_snapshot->metadata->getColumns(), input->result_name))
+                return false;
+
+    auto prewhere_info = std::make_shared<PrewhereInfo>();
+    auto remaining_expression = splitAndFillPrewhereInfo(
+        prewhere_info, filter_step.removesFilterColumn(), std::move(dag), filter_step.getFilterColumnName(), {&condition}, {&condition});
+    source->updatePrewhereInfo(prewhere_info);
+
+    auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));
+    expression_step->setStepDescription(filter_step);
+    node.step = std::move(expression_step);
+    return true;
 }
 
 }

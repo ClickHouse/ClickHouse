@@ -1,29 +1,28 @@
 -- Case 1: UInt64 >= 2^53, query in range, should NOT prune
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.test_stats_exceeds)
-        Indexes:
-          Min-Max
-            Keys:
-              dt
-            Condition: (dt in [20089, 20089])
-            Parts: 1/1
-            Granules: 1/1
-          Partition
-            Keys:
-              toYYYYMMDD(dt)
-            Condition: (toYYYYMMDD(dt) in [20250101, 20250101])
-            Parts: 1/1
-            Granules: 1/1
-          Ranges: 1
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.test_stats_exceeds)
+      Indexes:
+        Min-Max
+          Keys:
+            dt
+          Condition: (dt in [20089, 20089])
+          Parts: 1/1
+          Granules: 1/1
+        Partition
+          Keys:
+            toYYYYMMDD(dt)
+          Condition: (toYYYYMMDD(dt) in [20250101, 20250101])
+          Parts: 1/1
+          Granules: 1/1
+        Ranges: 1
 1
 -- Case 1: UInt64 >= 2^53, query out of range, should prune
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -50,7 +49,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -77,7 +76,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -104,7 +103,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -130,29 +129,28 @@ Expression ((Project names + Projection))
 -- Case 3: Int64 query = max, should NOT prune
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.test_stats_exceeds)
-        Indexes:
-          Min-Max
-            Keys:
-              dt
-            Condition: (dt in [20091, 20091])
-            Parts: 1/3
-            Granules: 1/3
-          Partition
-            Keys:
-              toYYYYMMDD(dt)
-            Condition: (toYYYYMMDD(dt) in [20250103, 20250103])
-            Parts: 1/1
-            Granules: 1/1
-          Ranges: 1
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.test_stats_exceeds)
+      Indexes:
+        Min-Max
+          Keys:
+            dt
+          Condition: (dt in [20091, 20091])
+          Parts: 1/3
+          Granules: 1/3
+        Partition
+          Keys:
+            toYYYYMMDD(dt)
+          Condition: (toYYYYMMDD(dt) in [20250103, 20250103])
+          Parts: 1/1
+          Granules: 1/1
+        Ranges: 1
 1
 -- Case 3: Int64 query < min (beyond -2^53), should prune
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -179,7 +177,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -206,7 +204,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -232,29 +230,28 @@ Expression ((Project names + Projection))
 -- Case 6.1: Decimal32(0) query at max, should NOT prune
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.test_stats_exceeds)
-        Indexes:
-          Min-Max
-            Keys:
-              dt
-            Condition: (dt in [20094, 20094])
-            Parts: 1/6
-            Granules: 1/6
-          Partition
-            Keys:
-              toYYYYMMDD(dt)
-            Condition: (toYYYYMMDD(dt) in [20250106, 20250106])
-            Parts: 1/1
-            Granules: 1/1
-          Ranges: 1
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.test_stats_exceeds)
+      Indexes:
+        Min-Max
+          Keys:
+            dt
+          Condition: (dt in [20094, 20094])
+          Parts: 1/6
+          Granules: 1/6
+        Partition
+          Keys:
+            toYYYYMMDD(dt)
+          Condition: (toYYYYMMDD(dt) in [20250106, 20250106])
+          Parts: 1/1
+          Granules: 1/1
+        Ranges: 1
 1
 -- Case 6.2: Decimal32(0) query < min, should prune
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -280,50 +277,48 @@ Expression ((Project names + Projection))
 -- Case 6.3: Decimal32(9) query at max, should NOT prune
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.test_stats_exceeds)
-        Indexes:
-          Min-Max
-            Keys:
-              dt
-            Condition: (dt in [20095, 20095])
-            Parts: 1/7
-            Granules: 1/7
-          Partition
-            Keys:
-              toYYYYMMDD(dt)
-            Condition: (toYYYYMMDD(dt) in [20250107, 20250107])
-            Parts: 1/1
-            Granules: 1/1
-          Ranges: 1
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.test_stats_exceeds)
+      Indexes:
+        Min-Max
+          Keys:
+            dt
+          Condition: (dt in [20095, 20095])
+          Parts: 1/7
+          Granules: 1/7
+        Partition
+          Keys:
+            toYYYYMMDD(dt)
+          Condition: (toYYYYMMDD(dt) in [20250107, 20250107])
+          Parts: 1/1
+          Granules: 1/1
+        Ranges: 1
 1
 -- Case 7: Int64 <= -2^53, query in range, should NOT prune
 Expression ((Project names + Projection))
   Aggregating
-    Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.test_stats_exceeds)
-        Indexes:
-          Min-Max
-            Keys:
-              dt
-            Condition: (dt in [20096, 20096])
-            Parts: 1/8
-            Granules: 1/8
-          Partition
-            Keys:
-              toYYYYMMDD(dt)
-            Condition: (toYYYYMMDD(dt) in [20250108, 20250108])
-            Parts: 1/1
-            Granules: 1/1
-          Ranges: 1
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.test_stats_exceeds)
+      Indexes:
+        Min-Max
+          Keys:
+            dt
+          Condition: (dt in [20096, 20096])
+          Parts: 1/8
+          Granules: 1/8
+        Partition
+          Keys:
+            toYYYYMMDD(dt)
+          Condition: (toYYYYMMDD(dt) in [20250108, 20250108])
+          Parts: 1/1
+          Granules: 1/1
+        Ranges: 1
 1
 -- Case 7: Int64 <= -2^53, query out of range, should prune
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -350,7 +345,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -377,7 +372,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -404,7 +399,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max
@@ -431,7 +426,7 @@ Expression ((Project names + Projection))
 Expression ((Project names + Projection))
   Aggregating
     Expression (Before GROUP BY)
-      Expression ((WHERE + Change column names to column identifiers))
+      Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_stats_exceeds)
         Indexes:
           Min-Max

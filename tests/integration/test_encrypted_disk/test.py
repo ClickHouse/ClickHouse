@@ -508,7 +508,9 @@ def test_backup_restore(
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        SETTINGS storage_policy='{old_storage_policy}'
+        -- min_bytes_for_full_part_storage=0: the test reads `data.bin` from the backup, and on object
+        -- storage a small part is in packed storage by default, with no separate `data.bin`.
+        SETTINGS storage_policy='{old_storage_policy}', min_bytes_for_full_part_storage=0
         """
     )
 
@@ -553,7 +555,7 @@ def test_backup_restore(
             found_encrypted_in_backup = file.read().startswith(b"ENC")
             assert found_encrypted_in_backup == expect_encrypted_in_backup
 
-    node.query(f"DROP TABLE encrypted_test SYNC")
+    node.query("DROP TABLE encrypted_test SYNC")
 
     if storage_policy_changed:
         node.query(
