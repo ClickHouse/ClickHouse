@@ -64,11 +64,7 @@ bool stageDependsOnTransitively(
     return false;
 }
 
-struct RuntimeFilterApplication
-{
-    String filter_key; /// Value of the label constant: the rendezvous key.
-    String key_column; /// The probed input column; empty when the probed key is not a plain column.
-};
+}
 
 /// Collects every `__applyFilter` call in the DAG. Only FUNCTION nodes count, so a leftover alias whose
 /// computation was pushed further down is ignored. Matching uses the label's value, a random key that
@@ -129,6 +125,9 @@ void collectStepApplications(const IQueryPlanStep & step, VectorWithMemoryTracki
     }
 #endif
 }
+
+namespace
+{
 
 struct FilterProducer
 {

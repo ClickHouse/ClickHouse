@@ -1,0 +1,28 @@
+400
+with runtime filters: the size of b that the runtime filter of the join with c reduced
+1
+without runtime filters: no size below the 250 rows of b
+0
+with runtime filters, b not reduced in this plan: its layout not chosen by the reduced size
+1
+400
+after a run without runtime filters: the measured size of b
+1
+400
+after another run with runtime filters, with them: the reduced size of b
+1
+after another run with runtime filters, without them: still the measured size of b
+1	0
+400
+b read through Merge, with runtime filters: the reduced size of b
+1
+b read through Merge, without runtime filters: no size below the 250 rows of b
+0
+1000
+10000
+g grown to 10000 rows, after a run with a runtime filter: without runtime filters, the 1000 rows before it grew
+1
+10000
+after a run without runtime filters: no size below the 10000 rows of g, and g builds on several threads
+0
+1
