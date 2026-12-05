@@ -228,8 +228,7 @@ struct UnaryFunctionVectorized
     static constexpr auto rows_per_iteration = 1;
     static constexpr bool always_returns_float64 = true;
     static constexpr bool convert_arguments_first = !inline_function;
-    /// The per-row loop of an inlined function starts on a cache line, so the number of lines it spans does not depend
-    /// on the code before it. 1 keeps the default alignment for a loop around a libm call.
+    /// The per-row loop of an inlined function starts on a cache line, so the lines it spans do not depend on the code before it.
     static constexpr size_t loop_alignment = inline_function ? 64 : 1;
 
     template <typename T>
