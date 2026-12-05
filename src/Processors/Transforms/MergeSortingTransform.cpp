@@ -98,11 +98,13 @@ IProcessor::Status MergeSortingTransform::prepareSerialize()
 
 void MergeSortingTransform::consume(Chunk chunk)
 {
-
-    /// Accumulate sorted input chunks in memory. When the configured spill thresholds are exceeded,
-    /// merge the buffered chunks into a sorted stream and write it to a temporary file. At the end of
-    /// input, `ExternalMergeSource` reduces excess files through intermediate merges, then merges the
-    /// remaining files with the chunks still in memory. Without spill files, merge only in memory.
+    /** Algorithm:
+      * - read to memory blocks from source stream;
+      * - if too many of them and if external sorting is enabled,
+      *   - merge all blocks to sorted stream and write it to temporary file;
+      * - at the end, `ExternalMergeSource` merges all sorted streams from temporary files and also from rest of
+      *   blocks in memory; when there are too many files, it first merges some of them into new files.
+      */
 
     /// If there were only const columns in sort description, then there is no need to sort.
     /// Return the chunk as is.
