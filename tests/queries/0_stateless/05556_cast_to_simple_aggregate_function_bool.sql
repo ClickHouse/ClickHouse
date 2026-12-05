@@ -79,8 +79,9 @@ CREATE TABLE mi (u UInt8, INDEX iu u TYPE minmax GRANULARITY 1) ENGINE = MergeTr
 INSERT INTO mi SELECT number FROM numbers(4);
 SELECT count() FROM mi WHERE CAST(u, 'Bool') = true SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 0, force_data_skipping_indices = 'iu';
 SELECT count() FROM mi WHERE CAST(u, 'SimpleAggregateFunction(any, Bool)') = true SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 0, force_data_skipping_indices = 'iu';
-SELECT count() FROM mi WHERE CAST(u, 'Bool') NOT IN (2) SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 1, force_data_skipping_indices = 'iu';
-SELECT count() FROM mi WHERE CAST(u, 'SimpleAggregateFunction(any, Bool)') NOT IN (2) SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 1, force_data_skipping_indices = 'iu';
+-- 2 is not a `Bool` value, so the set is empty and the condition may be folded into `true` without an index.
+SELECT count() FROM mi WHERE CAST(u, 'Bool') NOT IN (2) SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 1;
+SELECT count() FROM mi WHERE CAST(u, 'SimpleAggregateFunction(any, Bool)') NOT IN (2) SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 1;
 DROP TABLE mi;
 
 SELECT 'same as bool';

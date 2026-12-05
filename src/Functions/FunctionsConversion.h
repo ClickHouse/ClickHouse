@@ -323,7 +323,7 @@ struct ToDateTimeImpl
             return static_cast<UInt32>(dt64);
         else
         {
-            if (dt64 < 0 || dt64 >= MAX_DATETIME_TIMESTAMP)
+            if (dt64 < 0 || dt64 > MAX_DATETIME_TIMESTAMP)
             {
                 if constexpr (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
                     return dt64 < 0 ? 0 : std::numeric_limits<UInt32>::max();
