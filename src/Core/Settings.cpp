@@ -6963,6 +6963,40 @@ Note that this is a compatibility setting for the analyzer to allow running some
         {"25.6", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.5", true, true, "New setting for backward compatibility with the old analyzer."}, \
         {"25.4", true, true, "New setting for backward compatibility with the old analyzer."}) \
+    DECLARE(Bool, implicit_merge_of_aggregate_function_states, true, R"(
+If an aggregate function is called with a single argument that is a state of the same aggregate function (a value of type [`AggregateFunction`](/reference/data-types/aggregatefunction)), the function merges the states, as if it was called with the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator: `sum(state)` is the same as `sumMerge(state)`.
+
+It also applies under other combinators: `sumIf(state, cond)` is the same as `sumMergeIf(state, cond)`, and `sumState(state)` is the same as `sumMergeState(state)`. Under the `-Tuple` combinator, the states are merged if every element of the tuple is a state of the function: `sumTuple((state1, state2))` is the same as `sumMergeTuple((state1, state2))`.
+
+The state must be compatible with the function, as for the `-Merge` combinator: `quantile(0.9)(state)` merges states of type `AggregateFunction(quantile(0.5), UInt64)`, while `uniqCombined(12)(state)` throws an exception for a state of type `AggregateFunction(uniqCombined(17), String)`.
+A state of another aggregate function is not merged: it is processed as an ordinary value by the functions that support it, or the query fails.
+To merge states regardless of the function, use the aggregate function [`merge`](/reference/functions/aggregate-functions/merge).
+
+The setting applies to the calls of aggregate functions in a query, including window functions. Functions that take the name of an aggregate function as an argument, such as `arrayReduce` and `initializeAggregation`, use the function exactly as it is named: pass `'sumMerge'` or `'merge'` to them to merge states.
+The setting does not apply to the query of a [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) either, because the parts store the result of this query: use the `-Merge` combinator in it. A query with `sum(state)` uses a projection with `sumMerge(state)`.
+
+If the setting is disabled, a state is always processed as an ordinary value, as in ClickHouse versions before 26.12.
+It makes a difference for the functions that accept values of any type: for a state of type `AggregateFunction(count)`, `count(state)` returns the merged count if the setting is enabled, and the number of rows if it is disabled.
+
+**Example**
+
+```sql
+SELECT sum(s), uniq(u), quantileExact(0.9)(q)
+FROM
+(
+    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+);
+```
+
+```text
+┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
+│   4950 │       7 │                    90 │
+└────────┴─────────┴───────────────────────┘
+```
+)", 0, \
+        {"26.12", false, true, "New setting: an aggregate function merges the states of the same aggregate function passed as its single argument, so `sum(state)` is the same as `sumMerge(state)`. Previously, a state was always processed as an ordinary value, which is restored by `compatibility` below 26.12."}) \
     DECLARE(Bool, aggregate_functions_null_for_empty, false, R"(
 Enables or disables rewriting all aggregate functions in a query, adding [-OrNull](/reference/functions/aggregate-functions/combinators#-ornull) suffix to them. Enable it for SQL standard compatibility.
 It is implemented via query rewrite (similar to [count_distinct_implementation](#count_distinct_implementation) setting) to get consistent results for distributed queries.
