@@ -57,11 +57,13 @@ INSERT INTO t_l10 SELECT number FROM numbers(10);
 SELECT sum(q.n)
 FROM (SELECT * FROM t_l10 WHERE k = 7) AS l
 ALL INNER JOIN (SELECT *, rowNumberInAllBlocks() AS n FROM t) AS q ON l.k = q.k
-SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 1;
+SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 1,
+    query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false';
 SELECT sum(q.n)
 FROM (SELECT * FROM t_l10 WHERE k = 7) AS l
 ALL INNER JOIN (SELECT *, rowNumberInAllBlocks() AS n FROM t) AS q ON l.k = q.k
-SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 0;
+SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 0,
+    query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false';
 
 -- A source that derives its rows from the filter.
 SELECT number, n FROM (SELECT number, rowNumberInAllBlocks() AS n FROM numbers(10)) WHERE number = 7;
@@ -77,9 +79,11 @@ DROP TABLE IF EXISTS t_l1;
 CREATE TABLE t_l1 (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_l1 VALUES (7);
 SELECT sum(q.n) FROM (SELECT k, rowNumberInAllBlocks() AS n FROM t) AS q INNER JOIN t_l1 AS l ON q.k = l.k
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 1;
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 1,
+    use_skip_indexes_on_data_read = 1, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false';
 SELECT sum(q.n) FROM (SELECT k, rowNumberInAllBlocks() AS n FROM t) AS q INNER JOIN t_l1 AS l ON q.k = l.k
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 0;
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 0,
+    use_skip_indexes_on_data_read = 1, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false';
 
 -- Lazy FINAL, with the function below the filter and in PREWHERE.
 DROP TABLE IF EXISTS t_rmt;
@@ -105,6 +109,23 @@ SELECT id FROM t_vec WHERE rowNumberInAllBlocks() >= 7 ORDER BY L2Distance(vec, 
 SETTINGS vector_search_filter_strategy = 'postfilter', vector_search_index_fetch_multiplier = 1, vector_search_with_rescoring = 1;
 SELECT id FROM t_vec WHERE rowNumberInAllBlocks() >= 7 ORDER BY L2Distance(vec, [7.0, 0.0]) LIMIT 1
 SETTINGS vector_search_filter_strategy = 'postfilter', vector_search_index_fetch_multiplier = 1, vector_search_with_rescoring = 1, use_skip_indexes = 0;
+
+-- Each optimization above applies to the same query without the stateful function.
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT e FROM (SELECT arr FROM t_arr) ARRAY JOIN arr AS e WHERE e = 'x7' SETTINGS use_skip_indexes_on_data_read = 0) WHERE explain ILIKE '%Name: idx%';
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT sum(q.k)
+FROM (SELECT * FROM t_l10 WHERE k = 7) AS l
+ALL INNER JOIN (SELECT * FROM t) AS q ON l.k = q.k
+SETTINGS enable_join_runtime_filters = 0, join_algorithm = 'hash', query_plan_propagate_predicate_across_join = 1,
+    query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false') WHERE explain ILIKE '%Condition: (k in [7, 7])%';
+SELECT count() FROM (EXPLAIN actions = 0 SELECT k FROM t_rmt FINAL WHERE v = 1 SETTINGS query_plan_optimize_lazy_final = 1) WHERE explain ILIKE '%InputSelector%';
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT id FROM t_vec ORDER BY L2Distance(vec, [7.0, 0.0]) LIMIT 1
+SETTINGS vector_search_filter_strategy = 'postfilter', vector_search_index_fetch_multiplier = 1, vector_search_with_rescoring = 1) WHERE explain ILIKE '%vector_similarity%';
+SELECT sum(q.k) FROM (SELECT k FROM t) AS q INNER JOIN t_l1 AS l ON q.k = l.k
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 1,
+    use_skip_indexes_on_data_read = 1, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'false', log_comment = '06037_runtime_filter_twin' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['RuntimeFilterGranulesDropped'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND log_comment = '06037_runtime_filter_twin' AND type = 'QueryFinish';
 
 DROP TABLE t_vec;
 DROP TABLE t_rmt;
