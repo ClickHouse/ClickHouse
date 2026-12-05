@@ -300,6 +300,17 @@ def test_pushdown(started_cluster):
             f"SELECT count() FROM numbers(1, 30000) WHERE {expected}"
         ), condition
 
+    # With `external_table_strict_query` a query is refused if Oracle does not execute its conditions on the columns
+    # of the table. This is also the case when the whole filter is executed by ClickHouse because of a constant
+    # that is not a condition in Oracle.
+    strict = {"external_table_strict_query": 1}
+    assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990", settings=strict) == "10\n"
+    assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990 AND 1", settings=strict) == "10\n"
+    for condition in ["ID > 29990 AND true", "ID > 29990 AND 5", "ID > 29990 AND GRP", "NAME = 'name7'"]:
+        assert "external_table_strict_query" in node.query_and_get_error(
+            f"SELECT count() FROM {numbers_table} WHERE {condition}", settings=strict
+        ), condition
+
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE NAME = 'name7' AND ID <= 1000") == "10\n"
     assert node.query(f"SELECT count() FROM (SELECT ID FROM {numbers_table} WHERE ID > 100 LIMIT 3)") == "3\n"
 

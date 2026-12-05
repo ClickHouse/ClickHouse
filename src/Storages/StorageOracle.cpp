@@ -54,6 +54,7 @@ namespace Setting
 {
     extern const SettingsBool enable_oracle;
     extern const SettingsBool external_table_functions_use_nulls;
+    extern const SettingsBool external_table_strict_query;
     extern const SettingsBool transform_null_in;
 }
 
@@ -282,7 +283,9 @@ struct ComparedConstants
 /// What is known about the filter of a query.
 struct FilterAnalysis
 {
-    /// The filter is not available as a query tree: nothing is known about its constants.
+    /// The query is not available as a query tree, so nothing is known about the constants and the conditions
+    /// of its filter, and nothing of the filter is sent. The queries of users always have a query tree:
+    /// this is about a caller inside the server that has analyzed a query with `TreeRewriter`.
     bool unknown = false;
 
     /// Oracle limits the number of the elements of a list.
@@ -571,9 +574,30 @@ private:
         const DateLUTImpl & session_time_zone = DateLUT::instance();
         const FilterAnalysis filter = analyzeFilter(query_info);
 
-        if (filter.has_invalid_condition_without_columns)
+        /// `NOT IN` and, with `transform_null_in`, `IN` treat `NULL` differently in ClickHouse and in Oracle,
+        /// which follows the three-valued logic. Strings are not compared by Oracle at all, so `LIKE` is not
+        /// needed. A comparison of row values has another syntax in Oracle.
+        NameSet unsupported_functions{"like", "notLike", "notIn", "tuple"};
+        if (filter.has_long_list || context->getSettingsRef()[Setting::transform_null_in])
+            unsupported_functions.insert("in");
+
+        if (filter.unknown || filter.has_invalid_condition_without_columns)
         {
             /// The whole filter is executed by ClickHouse, so there is no limit for Oracle either.
+            /// With `external_table_strict_query` a query is refused if it has conditions on the columns of the table
+            /// that Oracle does not execute. `transformQueryForExternalDatabase` does that when it may send no column
+            /// at all, and the query that it builds is not needed.
+            if (context->getSettingsRef()[Setting::external_table_strict_query])
+            {
+                NameSet all_columns = local_only_columns;
+                for (const auto & column : physical_columns)
+                    all_columns.insert(column.name);
+
+                std::optional<size_t> limit_of_unused_query;
+                [[maybe_unused]] const String unused_query
+                    = transformQuery(physical_columns, unsupported_functions, all_columns, limit_of_unused_query);
+            }
+
             /// The list of the columns is not empty: at least one column is always asked from a storage.
             WriteBufferFromOwnString out;
             out << "SELECT ";
@@ -598,11 +622,7 @@ private:
                 /// The constants that the column is compared with matter as well.
                 const WhichDataType which(removeNullable(column.type));
                 const bool is_time = which.isDateTime() || which.isDateTime64();
-                if (filter.unknown)
-                {
-                    safe = !which.isDecimal() && !is_time;
-                }
-                else if (const auto constants = filter.constants.find(column.name); constants != filter.constants.end())
+                if (const auto constants = filter.constants.find(column.name); constants != filter.constants.end())
                 {
                     /// A condition is sent only if every constant that the column is compared with is exact in Oracle.
                     /// A floating point constant is written in its shortest decimal form, which is another number
@@ -628,19 +648,27 @@ private:
                 local_only.insert(column.name);
         }
 
-        /// `NOT IN` and, with `transform_null_in`, `IN` treat `NULL` differently in ClickHouse and in Oracle,
-        /// which follows the three-valued logic. Strings are not compared by Oracle at all, so `LIKE` is not
-        /// needed. A comparison of row values has another syntax in Oracle.
-        NameSet unsupported_functions{"like", "notLike", "notIn", "tuple"};
-        if (filter.unknown || filter.has_long_list || context->getSettingsRef()[Setting::transform_null_in])
-            unsupported_functions.insert("in");
+        std::optional<size_t> limit_for_oracle;
+        String query = transformQuery(physical_columns, unsupported_functions, local_only, limit_for_oracle);
 
+        /// There is no `LIMIT` in Oracle.
+        if (limit_for_oracle)
+            query += fmt::format(" FETCH FIRST {} ROWS ONLY", *limit_for_oracle);
+        return query;
+    }
+
+    /// The query for Oracle with the conditions of the query that have none of the columns of `local_only`.
+    [[nodiscard]] String transformQuery(
+        const NamesAndTypesList & physical_columns,
+        const NameSet & unsupported_functions,
+        const NameSet & local_only,
+        std::optional<size_t> & limit_for_oracle) const
+    {
         std::optional<size_t> transform_query_limit;
         if (limit && !filter_actions_dag)
             transform_query_limit = limit;
 
-        std::optional<size_t> limit_for_oracle;
-        String query = transformQueryForExternalDatabase(
+        return transformQueryForExternalDatabase(
             query_info,
             required_source_columns,
             physical_columns,
@@ -658,11 +686,6 @@ private:
             /* require_dialect_neutral_literals= */ false,
             /* allow_limit_push_down= */ true,
             &limit_for_oracle);
-
-        /// There is no `LIMIT` in Oracle.
-        if (limit_for_oracle)
-            query += fmt::format(" FETCH FIRST {} ROWS ONLY", *limit_for_oracle);
-        return query;
     }
 
     LoggerPtr logger;
