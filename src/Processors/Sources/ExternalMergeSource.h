@@ -58,7 +58,7 @@ public:
     /// the final merge. Each merge, intermediate or final, then reads at most `max_fan_in` files at a time.
     static bool needsIntermediateMerges(size_t num_files, size_t max_fan_in) { return max_fan_in && num_files > max_fan_in; }
 
-    String getName() const override { return "ExternalMergeSource"; }
+    [[nodiscard]] String getName() const override { return "ExternalMergeSource"; }
     Status prepare() override;
     void work() override;
     void updatePipeline(PipelineUpdate & update) override;
