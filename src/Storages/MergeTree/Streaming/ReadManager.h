@@ -26,7 +26,7 @@ class ReadManager
 public:
     ReadManager(ReadRoundContextPtr context_, ReadBudgetPtr budget_);
 
-    [[nodiscard]] std::set<std::string> findExhaustedPartitions(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const;
+    [[nodiscard]] bool isReadExhausted() const;
     [[nodiscard]] ReadRound build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const;
 
 private:

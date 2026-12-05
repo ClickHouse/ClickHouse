@@ -5370,7 +5370,7 @@ Pipe ReadFromMergeTree::groupPartitionsByStreams(AnalysisResult &)
 #else
     const size_t num_streams = std::max<size_t>(1, requested_num_streams);
     const auto header = getOutputHeader();
-    const auto budget = tryCreateReadBudget(query_info);
+    const auto budget = tryCreateReadBudget(query_info, context);
 
     Pipes pipes;
     pipes.reserve(num_streams);

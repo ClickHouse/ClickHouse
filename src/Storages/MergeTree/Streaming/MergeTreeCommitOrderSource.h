@@ -26,9 +26,9 @@ class MergeTreeCommitOrderSource final : public IProcessor
 {
     Status handleRunningPipeline();
     Status handleShutdown();
-    Status handleReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
+    Status handleReconfiguration(const ClassifiedPartitions & partitions);
     Status handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated);
-    Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers, bool subscription_updated);
+    Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions);
     void startRound();
     void finishRound();
     void surfaceFinalCursor();

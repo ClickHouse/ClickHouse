@@ -125,7 +125,7 @@ IProcessor::Status MergeTreeCommitOrderSource::handleShutdown()
     return Status::Finished;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated)
+IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const ClassifiedPartitions & partitions)
 {
     auto & output = outputs.front();
 
@@ -141,7 +141,7 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
         return Status::Finished;
     }
 
-    if (subscription_updated && read_state.hasWork(partitions))
+    if (read_state.hasWork(partitions))
         return Status::Ready;
 
     if (finished_round.has_value())
@@ -152,10 +152,10 @@ IProcessor::Status MergeTreeCommitOrderSource::handleReconfiguration(const Class
 
 IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(const ClassifiedPartitions & partitions, bool subscription_updated)
 {
-    const auto result = handleReconfiguration(partitions, subscription_updated);
+    const auto result = handleReconfiguration(partitions);
 
-    // Finish after the first completed read round, or once the first enrichment shows nothing (more) to read.
-    if (subscription_updated && (finished_rounds > 0 || result == Status::Async))
+    const bool is_read_finished = subscription_updated && (finished_rounds > 0 || result == Status::Async);
+    if (is_read_finished)
     {
         surfaceFinalCursor();
         outputs.front().finish();
@@ -165,23 +165,18 @@ IProcessor::Status MergeTreeCommitOrderSource::handleBoundedReconfiguration(cons
     return result;
 }
 
-IProcessor::Status MergeTreeCommitOrderSource::handleUnboundedReconfiguration(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers, bool subscription_updated)
+IProcessor::Status MergeTreeCommitOrderSource::handleUnboundedReconfiguration(const ClassifiedPartitions & partitions)
 {
-    const auto result = handleReconfiguration(partitions, subscription_updated);
-    if (result != Status::Ready)
-        return result;
+    const auto result = handleReconfiguration(partitions);
 
-    const auto exhausted_partitions = read_manager.findExhaustedPartitions(read_state, partitions, safe_block_numbers);
-    const bool is_all_pending_exhausted = !exhausted_partitions.empty() && exhausted_partitions == partitions.pending_partitions;
-    if (!is_all_pending_exhausted)
-        return Status::Ready;
+    const bool is_read_exhausted = result == Status::Ready && read_manager.isReadExhausted();
+    if (is_read_exhausted)
+    {
+        outputs.front().finish();
+        return Status::Finished;
+    }
 
-    const bool is_waiting_for_data = !partitions.caught_up_partitions.empty();
-    if (is_waiting_for_data)
-        return finished_round.has_value() ? Status::UpdatePipeline : Status::Async;
-
-    outputs.front().finish();
-    return Status::Finished;
+    return result;
 }
 
 void MergeTreeCommitOrderSource::startRound()
@@ -274,7 +269,7 @@ IProcessor::Status MergeTreeCommitOrderSource::prepare()
     if (is_bounded_subscription)
         return handleBoundedReconfiguration(classification, subscription_updated);
 
-    return handleUnboundedReconfiguration(classification, safe_block_numbers, subscription_updated);
+    return handleUnboundedReconfiguration(classification);
 }
 
 void MergeTreeCommitOrderSource::work()

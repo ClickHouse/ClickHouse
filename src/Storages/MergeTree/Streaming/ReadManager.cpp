@@ -1,6 +1,8 @@
 #include <Storages/MergeTree/Streaming/ReadManager.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Processors/ISource.h>
+
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -27,15 +29,6 @@ struct ReadyPart
 bool isReadyPart(const IMergeTreeDataPart & part, Int64 cursor_block_number, Int64 end_block_number)
 {
     return part.info.max_block >= cursor_block_number && part.info.min_block <= end_block_number;
-}
-
-MergeTreeData::DataPartPtr findNextReadyPart(const MergeTreeData & storage, const String & partition_id, Int64 cursor_block_number, Int64 safe_block_number)
-{
-    for (const auto & part : storage.getDataPartsVectorInPartitionForInternalUsage(MergeTreeDataPartState::Active, partition_id))
-        if (isReadyPart(*part, cursor_block_number, safe_block_number))
-            return part;
-
-    return nullptr;
 }
 
 VectorWithMemoryTracking<ReadyPart> getReadyPartsOldestFirst(
@@ -86,9 +79,6 @@ void applyBudget(
 
     for (const auto & ready_part : getReadyPartsOldestFirst(storage, state, end_block_numbers))
     {
-        if (exhausted_partitions.contains(ready_part.partition_id))
-            continue;
-
         if (budget->tryAccount(ready_part.rows, ready_part.bytes))
             allowed_block_numbers[ready_part.partition_id] = ready_part.part->info.max_block;
         else
@@ -104,6 +94,13 @@ void applyBudget(
     }
 }
 
+void disableProgressReport(const Pipe & pipe)
+{
+    for (const auto & processor : pipe.getProcessors())
+        if (auto * source = dynamic_cast<ISource *>(processor.get()))
+            source->setReportProgress(/*report_progress_=*/false);
+}
+
 }
 
 ReadManager::ReadManager(ReadRoundContextPtr context_, ReadBudgetPtr budget_)
@@ -112,22 +109,9 @@ ReadManager::ReadManager(ReadRoundContextPtr context_, ReadBudgetPtr budget_)
 {
 }
 
-std::set<std::string> ReadManager::findExhaustedPartitions(const ReadState & state, const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers) const
+bool ReadManager::isReadExhausted() const
 {
-    if (!budget)
-        return {};
-
-    std::set<std::string> exhausted_partitions;
-    for (const auto & partition_id : partitions.pending_partitions)
-    {
-        const auto cursor = state.getPartitionCursor(partition_id);
-        const auto part = findNextReadyPart(context->storage, partition_id, cursor.block_number, safe_block_numbers.at(partition_id));
-
-        if (part && !budget->canAccount(part->rows_count, part->getBytesUncompressedOnDisk()))
-            exhausted_partitions.insert(partition_id);
-    }
-
-    return exhausted_partitions;
+    return budget && budget->isExhausted();
 }
 
 ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions partitions, std::map<std::string, int64_t> safe_block_numbers) const
@@ -139,6 +123,8 @@ ReadRound ReadManager::build(const ReadState & state, ClassifiedPartitions parti
         applyBudget(context->storage, budget, state, end_block_numbers);
 
     auto pipeline = buildReadRoundPipeline(*context, state, partitions, end_block_numbers);
+    if (budget && pipeline.has_value())
+        disableProgressReport(pipeline->pipe);
 
     return ReadRound{
         .pipeline = std::move(pipeline),

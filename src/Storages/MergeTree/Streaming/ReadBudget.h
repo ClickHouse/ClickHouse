@@ -2,7 +2,9 @@
 
 #include <Storages/SelectQueryInfo.h>
 
-#include <QueryPipeline/SizeLimits.h>
+#include <Interpreters/Context_fwd.h>
+
+#include <QueryPipeline/ReadProgressCallback.h>
 
 #include <base/defines.h>
 #include <base/types.h>
@@ -16,22 +18,21 @@ namespace DB
 class ReadBudget
 {
 public:
-    ReadBudget(SizeLimits break_limits_, SizeLimits throw_limits_);
+    ReadBudget(const ContextPtr & context, std::shared_ptr<const StorageLimitsList> limits_);
 
-    [[nodiscard]] bool canAccount(UInt64 rows, UInt64 bytes) const;
     [[nodiscard]] bool tryAccount(UInt64 rows, UInt64 bytes);
+    [[nodiscard]] bool isExhausted();
 
 private:
-    const SizeLimits break_limits;
-    const SizeLimits throw_limits;
+    const std::shared_ptr<const StorageLimitsList> limits;
 
-    mutable std::mutex mutex;
-    UInt64 accounted_rows TSA_GUARDED_BY(mutex) = 0;
-    UInt64 accounted_bytes TSA_GUARDED_BY(mutex) = 0;
+    std::mutex mutex;
+    ReadProgressCallback progress TSA_GUARDED_BY(mutex);
+    bool is_exhausted TSA_GUARDED_BY(mutex) = false;
 };
 
 using ReadBudgetPtr = std::shared_ptr<ReadBudget>;
 
-ReadBudgetPtr tryCreateReadBudget(const SelectQueryInfo & query_info);
+ReadBudgetPtr tryCreateReadBudget(const SelectQueryInfo & query_info, const ContextPtr & context);
 
 }

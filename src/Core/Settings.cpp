@@ -4014,14 +4014,13 @@ The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
 
-For a `STREAM` query over `MergeTree` the limit is applied to whole source parts before they are read,
-and all threads of the read share it. What happens to a part that does not fit depends on `read_overflow_mode`:
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
+and it is one limit for the whole query, as for a normal query: all its threads and all its reads share it.
+What happens when the limit is reached depends on `read_overflow_mode`:
 
-- `throw`: the query fails before it reads the part.
-- `break`: the query returns the rows of whole parts while they fit into the limit, at least one part.
-  A part that does not fit stops the read of its partition, and smaller parts of other partitions are still read.
-  An unbounded stream ends when none of its partitions can be read further; a partition that has no unread data
-  keeps the stream open, because new data for it may still fit.
+- `throw`: the query fails before it reads the part that passes the limit.
+- `break`: the query reads whole parts until the limit is reached. The part that reaches or passes the limit
+  is the last one, so at least one part is read. An unbounded stream stops reading then and ends.
   A refresh of an incremental refreshable materialized view is such a query: it reads up to the limit,
   and the next refresh continues from where it stopped.
 
@@ -4035,7 +4034,7 @@ The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
 
-For a `STREAM` query over `MergeTree` the limit is applied to whole source parts before they are read,
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
 like `max_rows_to_read`; it is estimated from the uncompressed size of the source parts.
 )", 0) \
     DECLARE(OverflowMode, read_overflow_mode, OverflowMode::THROW, R"(
