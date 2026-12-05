@@ -38,7 +38,7 @@ ColumnPtr groupEqualRows(
         for (const IColumn * column : columns)
             size += column->serializeValueIntoArena(row, arena, begin, /*settings=*/nullptr).size();
 
-        HashMapWithSavedHash<std::string_view, UInt32>::LookupResult group;
+        HashMapWithSavedHash<std::string_view, UInt32>::LookupResult group = nullptr;
         bool inserted = false;
         first_rows.emplace(std::string_view(begin, size), group, inserted);
         if (inserted)
@@ -71,7 +71,7 @@ bool FirstEqualRows::isFirst(UInt64 match_word, size_t row)
     for (const auto & column : columns)
         size += column->serializeValueIntoArena(row, arena, begin, /*settings=*/nullptr).size();
 
-    HashSetWithSavedHash<std::string_view>::LookupResult found;
+    HashSetWithSavedHash<std::string_view>::LookupResult found = nullptr;
     bool inserted = false;
     seen_rows.emplace(std::string_view(begin, size), found, inserted);
     if (!inserted)
