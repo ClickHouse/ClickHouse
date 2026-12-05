@@ -21,9 +21,10 @@ the runtime filter of an ANTI join
 3	48
 3	48
 a runtime filter ordered before the static condition
+1
 4	64
-4	64
-4	64
+5
+5
 control: no join
 3	48
 3	48

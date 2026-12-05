@@ -69,15 +69,21 @@ SELECT count(), sum(length(p.pad)) FROM probe AS p LEFT ANTI JOIN build AS b ON 
 SETTINGS use_query_condition_cache = 0;
 
 SELECT 'a runtime filter ordered before the static condition';
-CREATE TABLE probe_small_key (j UInt8, s String, pad String) ENGINE = MergeTree ORDER BY tuple()
+-- The IN list is on the sorting key, so PREWHERE runs the runtime filter first. The granule of '7000' (j = 0) also holds
+-- '7001'-'7003', which pass the runtime filter and fail the IN list: the runtime filter thinned it, so it is not recorded.
+CREATE TABLE probe_sorted (j UInt8, s String, pad String) ENGINE = MergeTree ORDER BY s
 SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
-INSERT INTO probe_small_key SELECT number % 200, toString(number), repeat('x', 16) FROM numbers(20000);
+INSERT INTO probe_sorted SELECT number % 200, toString(number), repeat('x', 16) FROM numbers(20000);
 CREATE TABLE build_small_key (j UInt8) ENGINE = Memory;
 INSERT INTO build_small_key VALUES (1), (2), (3);
-SELECT count(), sum(length(p.pad)) FROM probe_small_key AS p INNER JOIN build_small_key AS b ON p.j = b.j WHERE p.s IN ('1', '2', '202', '5003');
-SELECT count(), sum(length(p.pad)) FROM probe_small_key AS p INNER JOIN build_small_key AS b ON p.j = b.j WHERE p.s IN ('1', '2', '202', '5003');
-SELECT count(), sum(length(p.pad)) FROM probe_small_key AS p INNER JOIN build_small_key AS b ON p.j = b.j WHERE p.s IN ('1', '2', '202', '5003')
-SETTINGS use_query_condition_cache = 0;
+SELECT count() > 0 FROM (EXPLAIN actions = 1, pretty = 0
+    SELECT count(), sum(length(p.pad)) FROM probe_sorted AS p INNER JOIN build_small_key AS b ON p.j = b.j
+    WHERE p.s IN ('1', '2', '202', '5003', '7000') SETTINGS allow_reorder_prewhere_conditions = 1)
+WHERE explain ILIKE '%Prewhere filter column: and(\_\_applyFilter(%j), in(%s, %))%';
+SELECT count(), sum(length(p.pad)) FROM probe_sorted AS p INNER JOIN build_small_key AS b ON p.j = b.j
+WHERE p.s IN ('1', '2', '202', '5003', '7000') SETTINGS allow_reorder_prewhere_conditions = 1;
+SELECT count() FROM probe_sorted WHERE s IN ('1', '2', '202', '5003', '7000');
+SELECT count() FROM probe_sorted WHERE s IN ('1', '2', '202', '5003', '7000') SETTINGS use_query_condition_cache = 0;
 
 SELECT 'control: no join';
 SELECT count(), sum(length(pad)) FROM probe WHERE k IN (103, 5003, 12348) SETTINGS log_comment = 'qcc_no_join_1';
