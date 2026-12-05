@@ -407,6 +407,7 @@ void Session::authenticate(const Credentials & credentials_, const Poco::Net::So
     chassert(!auth_result.user_name.empty());
     prepared_client_info->current_user = auth_result.user_name;
     prepared_client_info->authenticated_user = auth_result.user_name;
+    prepared_client_info->authenticated_user_id = auth_result.user_id;
     prepared_client_info->current_address = Poco::Net::SocketAddress(address);
     prepared_client_info->connection_address = Poco::Net::SocketAddress(connection_address ? *connection_address : address);
 }

@@ -205,6 +205,8 @@ namespace DB
     ONCE(delta_lake_commit_fail_before_log_write) \
     ONCE(delta_lake_write_throw_before_commit) \
     PAUSEABLE_ONCE(query_metric_log_pause_before_finish) \
+    PAUSEABLE_ONCE(self_authentication_before_identity_lookup) \
+    PAUSEABLE_ONCE(self_authentication_before_update) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_final_multi) \
     PAUSEABLE_ONCE(rmt_restore_replica_pause_before_metadata_version_raise) \
