@@ -42,7 +42,8 @@ HTTPHeaderEntries AnthropicProvider::getHeaders() const
     return headers;
 }
 
-void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)
+void AnthropicProvider::call(
+    const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response, const RequestCallback & on_request)
 {
     response = {};
 
@@ -97,6 +98,9 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
         http_request.set(header.name, String(header.value));
     http_request.setContentLength(body.size());
 
+    if (on_request)
+        on_request(body);
+
     auto request_body = sendHTTPRequest(*session, http_request);
     writeString(body, *request_body);
     request_body->finalize();
@@ -104,12 +108,14 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
     Poco::Net::HTTPResponse http_response;
     auto response_stream = receiveHTTPResponse(*session, http_response);
 
+    auto status = http_response.getStatus();
+    response.http_status = static_cast<UInt16>(status);
+
     String response_body;
     readStringUntilEOF(response_body, *response_stream);
-
-    auto status = http_response.getStatus();
     if (status != Poco::Net::HTTPResponse::HTTP_OK)
     {
+        readAIErrorResponseUsage(response_body, response, true);
         throw AIProviderHTTPException(
             status,
             PreformattedMessage::create("Anthropic provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
@@ -119,21 +125,8 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
     auto json_result = parser.parse(response_body);
     const auto & json_obj = json_result.extract<Poco::JSON::Object::Ptr>();
 
-    /// A malformed body was still charged for, so read the usage before the checks below can throw.
-    if (json_obj->has("usage"))
-    {
-        auto usage = json_obj->getObject("usage");
-        if (usage)
-        {
-            response.input_tokens = usage->optValue<UInt64>("input_tokens", 0);
-            response.output_tokens = usage->optValue<UInt64>("output_tokens", 0);
-            response.cache_read_tokens = usage->optValue<UInt64>("cache_read_input_tokens", 0);
-            response.cache_write_tokens = usage->optValue<UInt64>("cache_creation_input_tokens", 0);
-
-            /// Anthropic reports uncached input separately from cache reads and writes.
-            response.input_tokens += response.cache_read_tokens + response.cache_write_tokens;
-        }
-    }
+    /// Usage must be available even when response validation fails below.
+    readAIResponseUsage(json_obj, response, true);
 
     /** Map Anthropic's `stop_reason` onto the canonical `FinishReason`.
       *

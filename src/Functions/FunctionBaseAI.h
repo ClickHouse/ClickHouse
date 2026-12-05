@@ -5,6 +5,7 @@
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/AI/AIRequestExecutor.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Core/Field.h>
@@ -89,12 +90,17 @@ public:
     /// parameter (it may be overridden via the map), so it is not part of the connection config.
     struct AINamedCollectionConfig
     {
+        NamedCollectionPtr source;
         String collection_name;
         String provider;
         String endpoint;
         SecretString api_key;
         String api_version;
     };
+
+    static String sanitizeForModel(std::string_view input);
+
+    static AINamedCollectionConfig resolveAINamedCollection(const ContextPtr & context, const String & credentials);
 
     /// Resolved parameters for one AI-function call: the named-collection connection config plus the
     /// per-parameter values (map override -> named collection -> declared default). Only keys that
@@ -131,6 +137,7 @@ public:
 
     /// Read the `ai_function_*` settings that govern how one provider request runs. The same policy
     /// applies to every request the query issues.
+    static ConnectionTimeouts getRequestTimeouts(const ContextPtr & context);
     static AIRequestPolicy makeRequestPolicy(const ContextPtr & context);
 
     /// Parameters accepted by the embedding functions (`aiEmbed`, `aiSimilarity`) in their optional trailing
@@ -146,6 +153,8 @@ public:
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
     static void throwIfNotAllowed(const ContextPtr & context);
+    /// Reject expressions that may run later without the querying user's context.
+    static void throwIfNotAllowedInBackground(const ContextPtr & context);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with

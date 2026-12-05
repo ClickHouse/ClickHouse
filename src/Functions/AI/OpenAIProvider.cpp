@@ -50,7 +50,8 @@ HTTPHeaderEntries OpenAIProvider::getHeaders() const
     return {{"Authorization", fmt::format("Bearer {}", api_key)}};
 }
 
-void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)
+void OpenAIProvider::call(
+    const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response, const RequestCallback & on_request)
 {
     response = {};
 
@@ -92,6 +93,9 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     setCommonHeaders(http_request, ai_request);
     http_request.setContentLength(body.size());
 
+    if (on_request)
+        on_request(body);
+
     auto request_body = sendHTTPRequest(*session, http_request);
     writeString(body, *request_body);
     request_body->finalize();
@@ -99,12 +103,14 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     Poco::Net::HTTPResponse http_response;
     auto response_stream = receiveHTTPResponse(*session, http_response);
 
+    auto status = http_response.getStatus();
+    response.http_status = static_cast<UInt16>(status);
+
     String response_body;
     readStringUntilEOF(response_body, *response_stream);
-
-    auto status = http_response.getStatus();
     if (status != Poco::Net::HTTPResponse::HTTP_OK)
     {
+        readAIErrorResponseUsage(response_body, response, false);
         throw AIProviderHTTPException(
             status,
             PreformattedMessage::create("AI provider error: {}", formatProviderError(static_cast<int>(status), response_body)));
@@ -114,18 +120,8 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     auto json_result = parser.parse(response_body);
     const auto & json_obj = json_result.extract<Poco::JSON::Object::Ptr>();
 
-    /// A malformed body was still charged for, so read the usage before the checks below can throw.
-    if (json_obj->has("usage"))
-    {
-        auto usage = json_obj->getObject("usage");
-        if (usage)
-        {
-            response.input_tokens = usage->optValue<UInt64>("prompt_tokens", 0);
-            response.output_tokens = usage->optValue<UInt64>("completion_tokens", 0);
-            if (const auto details = usage->getObject("prompt_tokens_details"))
-                response.cache_read_tokens = details->optValue<UInt64>("cached_tokens", 0);
-        }
-    }
+    /// Usage must be available even when response validation fails below.
+    readAIResponseUsage(json_obj, response, false);
 
     auto choices = json_obj->getArray("choices");
     if (!choices || choices->size() == 0)

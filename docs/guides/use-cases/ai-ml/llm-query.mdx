@@ -1,0 +1,93 @@
+---
+description: 'Call language models from SQL through shared deployment routes.'
+sidebarTitle: 'SQL LLM gateway'
+slug: /use-cases/AI/llm-query
+title: 'SQL LLM gateway'
+doc_type: 'guide'
+---
+
+# SQL LLM gateway {#sql-llm-gateway}
+
+`llmQuery(model, prompt[, params])` sends a synchronous request and returns a named `Tuple` of metadata, token usage, status and response.
+Keeper shares deployment configuration; `system.llm_query_log` records requests and results.
+
+## Enable {#enable}
+
+Configure Keeper and add this configuration on each server:
+
+```xml
+<clickhouse>
+    <allow_experimental_llm_query>true</allow_experimental_llm_query>
+    <llm_query>
+        <keeper_path>/clickhouse/llm_gateway/deployments</keeper_path>
+    </llm_query>
+    <named_collections_storage>
+        <type>keeper</type>
+        <path>/clickhouse/llm_gateway/credentials</path>
+    </named_collections_storage>
+    <llm_query_log>
+        <database>system</database>
+        <table>llm_query_log</table>
+    </llm_query_log>
+</clickhouse>
+```
+
+Use the same paths on participating servers. Changing the deployment path requires a restart. The credentials path must be separate from the deployment path.
+Changing the named-collection storage backend affects all SQL-created collections; migrate existing collections before changing it.
+
+## Configure and query {#configure-and-query}
+
+```sql
+CREATE NAMED COLLECTION provider_a AS
+    provider = 'openai',
+    endpoint = 'https://provider.example/v1/chat/completions',
+    api_key = '<provider-api-key>';
+
+INSERT INTO system.llm_deployments
+    (name, route, credentials, model, weight, max_requests_per_minute, max_concurrent_requests, max_tokens_per_minute)
+VALUES ('chat_a', 'gpt-5-mini', 'provider_a', 'upstream-model', 100, 600, 16, 90000);
+
+SELECT result.*
+FROM (SELECT llmQuery('gpt-5-mini', 'What is 2 + 2?') AS result);
+```
+
+`route` is the public model name; `model` is the upstream model name. For Anthropic, set `provider = 'anthropic'` and use a complete messages endpoint.
+Routing selects by weight among deployments with capacity; weight zero disables a deployment.
+Replace a deployment with `DELETE FROM system.llm_deployments WHERE name = 'chat_a'`, then insert its replacement.
+Changes take effect on subsequent blocks. Reading or changing configuration requires Keeper.
+
+The model name and parameter map must be constant; prompts can be a column. Each evaluated non-null row sends a request; `NULL` returns `NULL` without sending one.
+Execution requires `llmQuery` and `NAMED COLLECTION` privileges for every enabled deployment of that model. Existing AI endpoint policies apply.
+Select individual result fields such as `.response`, or use `INSERT INTO ... SELECT untuple(llmQuery(...))` to save all columns in an application table.
+
+## Limits and request records {#limits-and-request-records}
+
+RPM and TPM use fixed 60-second windows. RPM, TPM and concurrency limits apply independently on each server; zero means unlimited.
+TPM charges reported `input_tokens + output_tokens` to the completion window, including failures and replies from earlier windows.
+Cache tokens are included in input tokens. In-flight calls may exceed the limit; requests rejected before dispatch consume neither RPM nor TPM.
+With TPM enabled, dispatched calls without complete usage block further dispatch until the current TPM window ends, even on success. Counters reset on restart.
+The `ai_function_max_api_calls_per_query`, `ai_function_max_input_tokens_per_query`, and
+`ai_function_max_output_tokens_per_query` settings limit a query on each server. Token usage is known only after a response arrives.
+`max_threads` limits SQL pipeline parallelism; other resource limits can reduce it. It does not limit requests across queries or servers.
+`max_execution_time` stops further dispatch when observed, following the configured `throw`/`break` behavior. It does not immediately interrupt active HTTP requests; `ai_function_request_timeout_sec` bounds the response wait.
+
+`system.llm_query_log` stores `RequestStart` and a terminal `RequestFinish` or `RequestException`, linked by `request_id` and `query_id`.
+`request` stores the original model, prompt and parameters; `provider_request` stores the HTTP body without authentication headers. `usage_known` distinguishes reported zero usage from unknown usage.
+Logs flush asynchronously and may be lost on failure. Use `SYSTEM FLUSH LOGS llm_query_log` before inspecting them; restrict access and configure retention.
+
+```sql
+SELECT request_id, type, request, provider_request
+FROM system.llm_query_log
+WHERE query_id = '<query-id>'
+ORDER BY event_time_microseconds;
+```
+
+Request, permission, quota, configuration and provider failures return `status = 'error'`; completed calls return `success`.
+SQL type errors, cancellation and resource-limit failures follow ClickHouse execution semantics.
+Expressions that may execute in the background, such as mutations, `TTL` and projections, cannot use `llmQuery`.
+Calls are not automatically retried and do not have an exactly-once execution guarantee.
+
+## Roadmap {#roadmap}
+
+Planned extensions include streaming responses, longer queries with larger contexts, and durable background tasks running for days.
+The current function is synchronous; these extensions are not implemented.

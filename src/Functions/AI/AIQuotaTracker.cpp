@@ -2,6 +2,8 @@
 #include <Interpreters/ProcessList.h>
 #include <Common/Exception.h>
 
+#include <limits>
+
 namespace DB
 {
 
@@ -110,8 +112,10 @@ bool AIQuotaTracker::recordApiCall()
 void AIQuotaTracker::recordTokens(UInt64 in_tokens, UInt64 out_tokens)
 {
     std::lock_guard lock(mutex);
-    input_tokens += in_tokens;
-    output_tokens += out_tokens;
+    /// Provider-reported usage must never wrap a counter and reopen an exhausted quota.
+    constexpr auto maximum = std::numeric_limits<UInt64>::max();
+    input_tokens = in_tokens > maximum - input_tokens ? maximum : input_tokens + in_tokens;
+    output_tokens = out_tokens > maximum - output_tokens ? maximum : output_tokens + out_tokens;
 }
 
 }
