@@ -19,13 +19,18 @@ $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE shard_1;
     CREATE TABLE shard_0.ts_by_series ENGINE = TimeSeries;
     CREATE TABLE shard_1.ts_by_series ENGINE = TimeSeries;
+    CREATE TABLE shard_0.ts_by_tag ENGINE = TimeSeries;
+    CREATE TABLE shard_1.ts_by_tag ENGINE = TimeSeries;
     CREATE TABLE shard_0.ts_split ENGINE = TimeSeries;
     CREATE TABLE shard_1.ts_split ENGINE = TimeSeries;
     CREATE TABLE shard_0.ts_by_tags ENGINE = TimeSeries;
     CREATE TABLE shard_1.ts_by_tags ENGINE = TimeSeries;
-    -- The key reads a tag only, so each series is on one shard.
+    -- The key reads a label of the normalized tags only, so each series is on one shard.
     CREATE TABLE ts_by_series AS shard_0.ts_by_series
-        ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_by_series, cityHash64(tags['host']));
+        ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_by_series, cityHash64(timeSeriesTagsToMap(tags)['host']));
+    -- The key reads a label of the tags as inserted, which can differ for one series: `map('host', '', 'host', 'a')` reads ''.
+    CREATE TABLE ts_by_tag AS shard_0.ts_by_tag
+        ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_by_tag, cityHash64(tags['host']));
     -- A row of 2 samples goes to one shard and a row of 3 samples to the other, so each series is split.
     CREATE TABLE ts_split AS shard_0.ts_split
         ENGINE = Distributed(test_cluster_two_shards_different_databases, '', ts_split, length(samples));
@@ -40,17 +45,27 @@ $CLICKHOUSE_CLIENT -q "
         ('m', map('job', 'b', 'host', 'h3'), [(toDateTime64(100, 3), 100), (toDateTime64(110, 3), 150), (toDateTime64(120, 3), 175), (toDateTime64(130, 3), 300), (toDateTime64(140, 3), 310)]),
         ('m', map('job', 'b', 'host', 'h4'), [(toDateTime64(100, 3), 7), (toDateTime64(110, 3), 7), (toDateTime64(120, 3), 8), (toDateTime64(130, 3), 9), (toDateTime64(140, 3), 1)]);
     INSERT INTO ts_by_series (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_all;
+    INSERT INTO ts_by_tag (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_all;
     INSERT INTO ts_split (metric_name, tags, samples) SELECT metric_name, tags, arraySlice(samples, 1, 2) FROM ts_all;
     INSERT INTO ts_split (metric_name, tags, samples) SELECT metric_name, tags, arraySlice(samples, 3) FROM ts_all;
     INSERT INTO ts_by_tags (metric_name, tags, samples) SELECT metric_name, tags, arraySlice(samples, 1, 2) FROM ts_all;
     INSERT INTO ts_by_tags (metric_name, tags, samples) SELECT metric_name, mapConcat(tags, map('empty', '')), arraySlice(samples, 3) FROM ts_all;
 "
 
-echo "--- most shards holding one series of ts_by_series, least shards holding one series of ts_split and of ts_by_tags ---"
+# One series, whose second row has an empty duplicate of its label.
+for table in ts_all ts_by_series ts_by_tag; do
+    $CLICKHOUSE_CLIENT --distributed_foreground_insert 1 -q "
+        INSERT INTO $table (metric_name, tags, samples) VALUES
+            ('dup', map('host', 'a'), [(toDateTime64(100, 3), 1), (toDateTime64(110, 3), 2)]),
+            ('dup', map('host', '', 'host', 'a'), [(toDateTime64(120, 3), 3), (toDateTime64(130, 3), 4)])"
+done
+
+echo "--- most shards holding one series of ts_by_series, least shards holding one series of ts_split and of ts_by_tags, shards holding dup in ts_by_tag ---"
 $CLICKHOUSE_CLIENT -q "
     SELECT max(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_by_series GROUP BY tags);
     SELECT min(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_split GROUP BY tags);
     SELECT min(shards) FROM (SELECT uniqExact(_shard_num) AS shards FROM ts_by_tags GROUP BY tags);
+    SELECT uniqExact(_shard_num) FROM ts_by_tag WHERE metric_name = 'dup';
 "
 
 queries=(
@@ -86,6 +101,14 @@ checks+=$(check ts_by_tags 'rate(m[40s])' 1)
 cases+=("ts_by_tags	rate(m[40s])")
 checks+=$(check ts_by_series 'rate(m[40s])' 0)
 cases+=("ts_by_series	rate(m[40s]) with optimize_distributed_group_by_sharding_key = 0")
+for query in 'dup' 'rate(dup[60s])'; do
+    checks+=$(check ts_by_series "$query" 1)
+    cases+=("ts_by_series	$query")
+done
+for query in 'm' 'rate(m[40s])' 'dup' 'rate(dup[60s])'; do
+    checks+=$(check ts_by_tag "$query" 1)
+    cases+=("ts_by_tag	$query")
+done
 equal=$($CLICKHOUSE_CLIENT -q "$checks")
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
@@ -109,6 +132,7 @@ paste <(printf '%s\n' "${cases[@]}") <(echo "$equal") <(echo "$shards")
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE ts_by_series;
+    DROP TABLE ts_by_tag;
     DROP TABLE ts_split;
     DROP TABLE ts_by_tags;
     DROP TABLE ts_all;

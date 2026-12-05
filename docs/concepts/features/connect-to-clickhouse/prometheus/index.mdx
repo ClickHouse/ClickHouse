@@ -24,14 +24,14 @@ CREATE TABLE metrics_local ENGINE = TimeSeries;
 
 -- On the node that receives the queries:
 CREATE TABLE metrics AS metrics_local
-ENGINE = Distributed(my_cluster, currentDatabase(), metrics_local, cityHash64(metric_name));
+ENGINE = Distributed(my_cluster, currentDatabase(), metrics_local, cityHash64(timeSeriesTagsToMap(tags)['instance']));
 
 SELECT * FROM prometheusQuery(metrics, 'sum by (job) (rate(http_requests_total[5m]))', now());
 ```
 
 The samples matching each selector are read on every shard, and the PromQL expression is evaluated on the node that received the query. The result is the same as for one `TimeSeries` table that holds all of the data, as long as all samples of a series are stored on one shard.
 
-If the sharding key reads only `metric_name`, `tags`, `all_tags` or `id`, or the cluster has one shard, every series is on one shard, so the shards also evaluate the range functions (for example `rate` or `max_over_time`) and the lookback of instant selectors: they send one value per step of each series instead of its samples. As with `GROUP BY` over the sharding key, this relies on the data being on the shard its sharding key selects, and the setting [optimize_distributed_group_by_sharding_key](/reference/settings/session-settings/optimize#optimize_distributed_group_by_sharding_key) turns it off.
+If the sharding key reads only the values of labels other than `__name__` from the normalized tags, as `timeSeriesTagsToMap(tags)['instance']` does, or the cluster has one shard, every series is on one shard, so the shards also evaluate the range functions (for example `rate` or `max_over_time`) and the lookback of instant selectors: they send one value per step of each series instead of its samples. As with `GROUP BY` over the sharding key, this relies on the data being on the shard its sharding key selects, and the setting [optimize_distributed_group_by_sharding_key](/reference/settings/session-settings/optimize#optimize_distributed_group_by_sharding_key) turns it off. A key that reads `tags` directly, such as `tags['instance']`, does not qualify: rows are routed before the shard normalizes their tags, so two rows of one series can go to different shards.
 
 - Reading needs `SELECT` on the `Distributed` table and `READ ON REMOTE`; the table functions also need `CREATE TEMPORARY TABLE`, as they do over a `TimeSeries` table. If the node that receives the query is itself one of the shards, it reads its own shard as the querying user, who then also needs the grants for a PromQL query over that local `TimeSeries` table.
 - A row policy or an `additional_table_filters` entry on the `Distributed` table would not be applied, so a query is refused while one exists.

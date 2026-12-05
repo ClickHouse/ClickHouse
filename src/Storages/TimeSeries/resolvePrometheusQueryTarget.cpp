@@ -50,10 +50,13 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Whether the sharding key reads only the values `tags['<label>']` of the labels other than `__name__`.
-    /// The rows are routed before TimeSeriesSink normalizes their tags: it sorts them, drops the ones with empty values
-    /// and takes `__name__` from `metric_name`. That keeps the value of any other label, as `tags['<label>']` is '' for a missing one,
-    /// so such a key puts all the samples of a series on one shard, while a key of `metric_name` or of the whole `tags` may not.
+    bool isFunction(const ActionsDAG::Node & node, std::string_view name)
+    {
+        return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == name;
+    }
+
+    /// Whether the sharding key reads only `timeSeriesTagsToMap(tags)['<label>']` for labels other than `__name__`.
+    /// That function normalizes the tags as TimeSeriesSink does, so all rows of a series get one key, unlike with `tags['<label>']`.
     bool isShardingKeyOfLabelValues(const ActionsDAG & sharding_key)
     {
         for (const auto & node : sharding_key.getNodes())
@@ -63,14 +66,20 @@ namespace
 
             for (size_t i = 0; i < node.children.size(); ++i)
             {
-                if (node.children[i]->type != ActionsDAG::ActionType::INPUT)
-                    continue;
-                const auto * label = node.children.size() == 2 ? node.children[1] : nullptr;
-                bool is_label_value = i == 0 && label && node.type == ActionsDAG::ActionType::FUNCTION
-                    && node.function_base->getName() == "arrayElement" && label->type == ActionsDAG::ActionType::COLUMN
-                    && label->column->getDataColumn().getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
-                if (!is_label_value)
-                    return false;
+                const auto & child = *node.children[i];
+                if (child.type == ActionsDAG::ActionType::INPUT)
+                {
+                    if (!isFunction(node, "timeSeriesTagsToMap") || node.children.size() != 1)
+                        return false;
+                }
+                else if (isFunction(child, "timeSeriesTagsToMap"))
+                {
+                    const auto * label = node.children.size() == 2 ? node.children[1] : nullptr;
+                    bool is_label_value = i == 0 && label && isFunction(node, "arrayElement") && label->type == ActionsDAG::ActionType::COLUMN
+                        && label->column->getDataColumn().getDataAt(0) != std::string_view{TimeSeriesTagNames::MetricName};
+                    if (!is_label_value)
+                        return false;
+                }
             }
         }
         return true;
