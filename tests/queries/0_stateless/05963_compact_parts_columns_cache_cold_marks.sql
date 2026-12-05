@@ -13,7 +13,8 @@ SETTINGS index_granularity = 512, min_bytes_for_wide_part = '1Gi',
 INSERT INTO t_compact_cold_marks SELECT number, number FROM numbers(32768);
 
 SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1,
-    use_statistics_for_sum_avg_aggregation = 0, load_marks_asynchronously = 0, max_threads = 1;
+    use_statistics_for_sum_avg_aggregation = 0, load_marks_asynchronously = 0, max_threads = 1,
+    enable_parallel_replicas = 0; -- with parallel replicas the part is read by secondary queries
 
 SELECT sum(b) FROM t_compact_cold_marks;
 SYSTEM DROP MARK CACHE;
