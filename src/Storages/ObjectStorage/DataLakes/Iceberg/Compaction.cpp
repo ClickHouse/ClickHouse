@@ -51,8 +51,8 @@ namespace DB::ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int FILE_ALREADY_EXISTS;
-    extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
+    extern const int LIMIT_EXCEEDED;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
@@ -1415,7 +1415,7 @@ void compactIcebergManifests(
         }
     }
 
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest compaction failed to commit after {} attempts",
+    throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Manifest compaction failed to commit after {} attempts",
                 MAX_COMPACTION_RETRIES);
 }
 
