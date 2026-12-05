@@ -4216,6 +4216,13 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// A NULL input converts to NULL only when the target is Nullable.
     [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    /// A Nullable result is converted from the nested columns, except from a string, where a malformed value becomes NULL,
+    /// and in `toString`, which handles Nullable itself.
+    [[nodiscard]] bool isResultIndependentOfNullability(const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return !std::is_same_v<ToDataType, DataTypeString> && isNullableOrLowCardinalityNullable(result_type)
+            && !arguments.empty() && !isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+    }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override
     {

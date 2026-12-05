@@ -996,7 +996,10 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     }
 
     if (base && factory_handle)
+    {
         base->setFactoryHandle(factory_handle);
+        base->setFactoryContext(factory_context);
+    }
 
     return base;
 }
