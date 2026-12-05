@@ -50,6 +50,16 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
 }
 
 template <typename Entry>
+void HashTablesStatistics<Entry>::remove(const Params & params)
+{
+    if (!params.isCollectionAndUseEnabled())
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Collection and use of the statistics should be enabled.");
+
+    if (const auto cache = getHashTableStatsCache(params))
+        cache->remove(params.key);
+}
+
+template <typename Entry>
 std::optional<HashTablesCacheStatistics> HashTablesStatistics<Entry>::getCacheStats() const
 {
     std::lock_guard lock(mutex);

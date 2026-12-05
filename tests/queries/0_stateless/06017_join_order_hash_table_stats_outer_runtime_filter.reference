@@ -1,0 +1,67 @@
+400
+with runtime filters: the size of b that the runtime filter of the join with c reduced
+1
+without runtime filters: no size below the 250 rows of b
+0
+another query, in which no runtime filter reduces b: no size of b
+0
+with runtime filters, b not reduced in this plan: its layout not chosen by the reduced size
+1
+this query, b not reduced in this plan: its layout not chosen by the reduced size
+1
+after plans that did not run: still the reduced size of b
+1
+a reduced build of b after a build of all of b: its hash table not reserved for all of b
+1	1
+400
+after a run without runtime filters: the measured size of b
+1
+400
+after another run with runtime filters, with them: the reduced size of b
+1
+after another run with runtime filters, without them: still the measured size of b
+1	0
+400
+b read through Merge, with runtime filters: the reduced size of b
+1
+b read through Merge, without runtime filters: no size below the 250 rows of b
+0
+b read through Merge, another filter on b: no reduced size of b
+0
+after a build of all of bd with as many keys: the size of all of bd
+1	0
+after a build of all of bd that switched to a merge join: the size of all of bd
+1	0
+after an empty build of bd that switched to a grace hash join: the size of all of bd
+1	0
+1	1
+another constant outside b: the reduced size of b
+1
+another list of constants outside b: the reduced size of b
+1
+a predicate in indexHint outside b: another constant reads the reduced size of b, another predicate does not
+1
+0
+a top-N outside b: the same order reads the reduced size of b, the opposite one does not
+1
+0
+a LIMIT BY outside b: the same order reads the reduced size of b, the opposite one does not
+1
+0
+EXCEPT outside b: the same set operation reads the reduced size of b, the other one does not
+1
+0
+FINAL outside b: the same read reads the reduced size of b, a read without FINAL does not
+1
+0
+another remote table outside b: no reduced size of b
+0
+another Log table outside b: no reduced size of b
+0
+system.one outside b: the reduced size of b
+1
+cx read through Merge, another constant outside b: the reduced size of b
+1
+a setting that a function of the query takes: the same value reads the reduced size of b, another one does not
+1
+0

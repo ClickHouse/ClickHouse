@@ -358,6 +358,8 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// Whether a join runtime filter applied in `subtree` is built outside it.
+bool appliesJoinRuntimeFilterBuiltOutside(const QueryPlan::Node & subtree);
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
@@ -466,12 +468,19 @@ void calculateHashTableCacheKeys(
 UInt64 calculateJoinStepCacheKeyContribution(
     const JoinStepLogical & join_step, JoinTableSide side, bool for_autopr_plan_matching = false);
 
+/// A key of the tree of the topmost join `join_tree`, before reordering. Zero for query-local data or when it cannot be computed.
+UInt64 calculateJoinTreeQueryKey(const QueryPlan::Node & join_tree);
+
+/// A key of the filters that push-down moved into the `Merge` reads of `subtree`, which the keys of the reads do not include.
+/// Zero when it cannot be computed.
+UInt64 calculatePushedDownFiltersKey(const QueryPlan::Node & subtree);
+
 bool convertLogicalJoinToPhysical(
     QueryPlan::Node & node,
     QueryPlan::Nodes &,
     const QueryPlanOptimizationSettings & optimization_settings);
 
-void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
+void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, UInt64 query_key);
 
 /// Marks a logical join whose inputs are both stored sorted by one of its equality keys.
 void markJoinInputsSortedByKey(QueryPlan::Node & node);

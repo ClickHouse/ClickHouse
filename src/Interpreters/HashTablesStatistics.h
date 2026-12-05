@@ -41,6 +41,8 @@ struct HashJoinStatsCollectingParams
 {
     StatsCollectingParams build;
     StatsCollectingParams match;
+    /// Unreduced builds only: the entry of this join tree's reduced builds of the input, removed once the build runs.
+    StatsCollectingParams query_build;
 };
 
 struct AggregationEntry
@@ -118,7 +120,7 @@ struct HashJoinEntry
             || source_rows < new_entry.source_rows;
     }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}", ht_size); }
+    [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}, source_rows={}", ht_size, source_rows); }
 
     size_t ht_size; // the size of the shared hash table
     size_t source_rows; // the number of rows in the source table
@@ -177,6 +179,9 @@ public:
 
     /// Collection and use of the statistics should be enabled.
     void update(const Entry & new_entry, const Params & params);
+
+    /// Drops the entry of `params.key`, if there is one (collection and use of the statistics should be enabled).
+    void remove(const Params & params);
 
     std::optional<DB::HashTablesCacheStatistics> getCacheStats() const;
 
