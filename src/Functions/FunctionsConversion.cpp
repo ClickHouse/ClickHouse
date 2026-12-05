@@ -5135,10 +5135,10 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
             }
 
             const ColumnNullable * nullable_source = typeid_cast<const ColumnNullable *>(arguments.front().column.get());
-            const NullMap * source_null_map
-                = report_failures_as_null && exclude_source_nulls && nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
+            const NullMap * source_null_map = nullable_source ? nullable_source->tryGetNullMapData() : nullptr;
             ColumnPtr tmp_res;
-            if (source_null_map && !memoryIsZero(source_null_map->data(), 0, input_rows_count))
+            if (report_failures_as_null && exclude_source_nulls && source_null_map
+                && !memoryIsZero(source_null_map->data(), 0, input_rows_count))
                 tmp_res = convertNotNullRows(wrapper, tmp_args, *source_null_map, nested_type, input_rows_count);
             else
                 tmp_res = wrapper(tmp_args, nested_type, nullable_source, input_rows_count);
