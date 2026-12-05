@@ -17,8 +17,10 @@ FILE_B="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_prefixes.parquet"
 FILE_C="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_large.parquet"
 FILE_D="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_dense.parquet"
 FILE_E="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_one_eighth.parquet"
+FILE_F="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_pages_127.parquet"
+FILE_G="${CLICKHOUSE_DATABASE}/t_plain_bulk_scan_pages_128.parquet"
 
-# The counters below depend on where pages and row groups end, so files A, D and E pin the batch size and the row group size in bytes.
+# The counters below depend on where pages and row groups end, so files A, D to G pin the batch size and the row group size in bytes.
 $CLICKHOUSE_CLIENT -q "
 INSERT INTO FUNCTION file('$FILE_A', Parquet, 'k UInt64, s String')
 SELECT number, multiIf(number % 3 = 0, '', cityHash64(number) % 100 < 2, concat('xx needle ', toString(number)), concat('plain value ', toString(number)))
@@ -53,6 +55,16 @@ INSERT INTO FUNCTION file('$FILE_E', Parquet, 's String')
 SELECT if(number % 128 < 16, 'abc needle', 'zz') FROM numbers(40000)
 SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_max_dictionary_size = 0, output_format_parquet_row_group_size = 100000,
     output_format_parquet_batch_size = 1024, output_format_parquet_row_group_size_bytes = 536870912;
+
+INSERT INTO FUNCTION file('$FILE_F', Parquet, 's String')
+SELECT 'zz' FROM numbers(40000)
+SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_max_dictionary_size = 0, output_format_parquet_row_group_size = 100000,
+    output_format_parquet_batch_size = 127, output_format_parquet_row_group_size_bytes = 536870912, output_format_parquet_data_page_size = 1;
+
+INSERT INTO FUNCTION file('$FILE_G', Parquet, 's String')
+SELECT 'zz' FROM numbers(40000)
+SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_max_dictionary_size = 0, output_format_parquet_row_group_size = 100000,
+    output_format_parquet_batch_size = 128, output_format_parquet_row_group_size_bytes = 536870912, output_format_parquet_data_page_size = 1;
 "
 
 for cond in "s LIKE '%needle%'" "s LIKE '%needle%' AND s LIKE '%1%'" "s LIKE '%needle%' AND endsWith(s, '7')" "s LIKE '%value%'"; do
@@ -90,6 +102,10 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM file('$FILE_C', Parquet) PREWHERE k %
 # and 34992 are replaced.
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM file('$FILE_D', Parquet) PREWHERE s LIKE '%needle%' SETTINGS apply_string_filters_during_scan = 1, use_columns_cache = 0, use_query_condition_cache = 0, max_threads = 1, input_format_parquet_max_block_size = 65536, log_comment = '05407_dense_matches' FORMAT Null"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM file('$FILE_E', Parquet) PREWHERE s LIKE '%needle%' SETTINGS apply_string_filters_during_scan = 1, use_columns_cache = 0, use_query_condition_cache = 0, max_threads = 1, input_format_parquet_max_block_size = 65536, input_format_parquet_prefer_block_bytes = 0, log_comment = '05407_plain_bulk_scan_one_eighth' FORMAT Null"
+# With a page size of 1, every batch of 127 or 128 values is a page. Pages of fewer than 128 values are checked one by one, so
+# these short values turn the filter off after 8192 checks, while the 40000 values of the pages of 128 values are bulk-scanned.
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM file('$FILE_F', Parquet) PREWHERE s LIKE '%needle%' SETTINGS apply_string_filters_during_scan = 1, use_columns_cache = 0, use_query_condition_cache = 0, max_threads = 1, input_format_parquet_max_block_size = 65536, input_format_parquet_prefer_block_bytes = 0, log_comment = '05407_pages_127' FORMAT Null"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM file('$FILE_G', Parquet) PREWHERE s LIKE '%needle%' SETTINGS apply_string_filters_during_scan = 1, use_columns_cache = 0, use_query_condition_cache = 0, max_threads = 1, input_format_parquet_max_block_size = 65536, input_format_parquet_prefer_block_bytes = 0, log_comment = '05407_plain_bulk_scan_pages_128' FORMAT Null"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
@@ -106,8 +122,9 @@ GROUP BY log_comment;
 
 SELECT log_comment, sum(ProfileEvents['StringValueFilterValuesChecked']) BETWEEN 8192 AND 16383
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05407_dense_matches'
-GROUP BY log_comment;
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05407_dense_matches', '05407_pages_127')
+GROUP BY log_comment
+ORDER BY log_comment;
 "
 
 # A page read through the userspace page cache can be a span that ends where a cache cell ends, with no padding after it.
