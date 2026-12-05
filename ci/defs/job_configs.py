@@ -433,7 +433,11 @@ class JobConfigs:
         name=JobNames.CODE_REVIEW,
         runs_on=RunnerLabels.ARM_SMALL_REVIEW,
         command="python3 ./ci/jobs/codex_review_job.py",
-        allow_failure=True,
+        # Not allow_failure: a red review (unresolved blocking threads, or the AI
+        # review itself failing) must turn `Mergeable Check` red, so a PR cannot be
+        # merged without a passing review. The job still fails open at the pipeline
+        # level on an infrastructure error (`do_not_block_pipeline_on_failure` in
+        # `codex_review_job.py`), so the build/test matrix keeps running.
         enable_gh_auth=True,
     )
     fast_test = Job.Config(

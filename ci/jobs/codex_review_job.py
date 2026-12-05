@@ -32,6 +32,12 @@ import time
 import traceback
 import urllib.parse
 
+from ci.jobs.scripts.workflow_hooks.review_threads import (
+    AI_REVIEW_BOT_LOGIN,
+    fetch_live_labels,
+    get_unresolved_review_threads_count,
+    review_threads_gate_bypassed,
+)
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
 from ci.praktika.gh import GH
@@ -62,6 +68,13 @@ FALLBACK_MODEL = "gpt-5.4"
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 REVIEW_HEADER = "#### AI Review"
+# Hidden marker appended to the review summary comment as the very last step of a
+# completed review (after the model pass and the approval reconciliation). Its
+# presence for the head SHA proves a *complete* review exists, so a rerun can skip
+# the model pass and only re-check the threads. Inline comments or a partially
+# posted summary are not proof: a review that crashed mid-way leaves those but no
+# marker, so it is reviewed again.
+REVIEWED_COMMIT_MARKER = "codex-reviewed-commit:"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
 VERDICT_REQUEST_CHANGES = "⚠️ Request changes"
@@ -99,9 +112,9 @@ Review instructions:
 - Repo is checked out at PR head.
 - Post findings as individual inline review comments on specific lines.
 - Start the body of every new inline comment with its severity tag: `[Blocker]` for a `❌ Blockers`
-  finding, `[Major]` for a `⚠️ Majors` finding. The CI review-threads gate holds the full test suite
-  and the merge only on unresolved threads that are not tagged as non-blocking (`[Major]`, `[P2]`,
-  `[P3]`, `[Nit]`), see `ci/jobs/scripts/workflow_hooks/review_threads.py`.
+  finding, `[Major]` for a `⚠️ Majors` finding. This `Code Review` job turns red and holds the full
+  test suite and the merge only on unresolved threads that are not tagged as non-blocking (`[Major]`,
+  `[P2]`, `[P3]`, `[Nit]`), see `ci/jobs/scripts/workflow_hooks/review_threads.py`.
 """
 
 
@@ -264,6 +277,13 @@ def _pre_review_prompt(info):
         _pre_review_procedure(info.pr_url, repo_name),
         _pre_review_output(info.pr_url),
     )
+
+
+def _append_reviewed_commit_marker(sha):
+    """Append the hidden completion marker for `sha` to REVIEW_FILE, so the posted
+    summary comment records which commit this completed review covers."""
+    with open(REVIEW_FILE, "a", encoding="utf-8") as f:
+        f.write(f"\n\n<!-- {REVIEWED_COMMIT_MARKER} {sha} -->\n")
 
 
 def _post_review():
@@ -560,18 +580,105 @@ def _run(prompt, flagged_sessions):
 
     if flagged_sessions:
         _add_cyber_risk_note(flagged_sessions, review_model)
+    # The summary is posted by `review`, after the approval is reconciled, so its
+    # completion marker is written only once the whole review has finished.
 
-    # Post the summary from the job script so the job fails loudly if anything is broken.
-    _post_review()
+
+def _review_completed_for_commit(info):
+    """True if a *completed* AI review exists for the current head commit, proven
+    by the review summary comment carrying this SHA's completion marker. On such a
+    re-run (the reconciliation workflow re-running the pipeline, or a manual
+    re-run) the model pass is skipped and only the live blocking-thread verdict is
+    evaluated. Raises on API failure.
+
+    The marker is used rather than inline comments or submitted reviews: those are
+    posted *during* the review, so a review that crashed before finishing (before
+    the summary and approval) would leave them behind and make a rerun wrongly skip
+    the model. The marker is the summary comment's last write, after the model pass
+    and the approval reconciliation, so it is present only for a finished review.
+
+    Only a marker in a comment authored by the review app itself counts, so a
+    planted comment cannot skip the review and bypass the gate. The author is
+    matched exactly - a `Bot` whose login is the app's `<slug>[bot]` - not by
+    prefix: `startswith` would also accept an ordinary account such as
+    `clickhouse-gh-reviewer`. The `[bot]` login cannot belong to a user (GitHub
+    forbids the brackets), and `type == "Bot"` excludes user accounts entirely.
+    """
+    repo = _pr_repository(info)
+    marker = f"{REVIEWED_COMMIT_MARKER} {info.sha}"
+    out = GH.get_output_with_retries(
+        f"gh api repos/{repo}/issues/{info.pr_number}/comments --paginate "
+        f"--jq '.[] | select(.user.type == \"Bot\" and .user.login == \"{AI_REVIEW_BOT_LOGIN}[bot]\") | .body'",
+        verbose=True,
+        strict=True,
+    )
+    return marker in out
 
 
-def review():
-    info = Info()
-    if not info.pr_number:
-        print("Not a PR, skipping")
-        return
+def _review_threads_gate(info, bypass):
+    """(blocked, description) of the review-threads gate from live GitHub state.
 
+    The job turns red while the PR has unresolved blocking AI review threads,
+    unless the `ignore-unresolved-threads` label bypasses the gate, or `bypass`
+    is set. `bypass` is true on a re-run of an already-reviewed commit: re-running
+    the job (manually, or by the reconciliation workflow after the threads were
+    resolved) is an explicit decision to proceed, so the gate goes green and only
+    records in the description that the threads were bypassed. Raises on API
+    failure (handled as a fail-open infrastructure error by the caller)."""
+    if review_threads_gate_bypassed(fetch_live_labels(info)):
+        return False, "review threads gate bypassed by CI label"
+    count = get_unresolved_review_threads_count(pr=info.pr_number, repo=info.repo_name)
+    if count == 0:
+        return False, "all review threads resolved"
+    if bypass:
+        return False, f"{count} unresolved review thread(s) bypassed by re-run"
+    return True, f"{count} unresolved review thread(s)"
+
+
+def _is_empty_merge_commit(info):
+    """True if the head is a merge commit (>=2 parents) whose diff against its
+    first parent is empty - the base branch merged in with no net change (e.g.
+    the GitHub "Update branch" button). The reviewed code is then identical to
+    the previous head, so re-reviewing it would only repeat the previous review.
+
+    Resolved via the GitHub API, not local git: the CI checkout may be a shallow
+    clone lacking the merge commit's parents, and the commits endpoint reports
+    `.files` relative to the first parent. Returns False on any uncertainty, so
+    an API hiccup reviews the code rather than skipping the model pass."""
+    try:
+        out = GH.get_output_with_retries(
+            f"gh api repos/{_pr_repository(info)}/commits/{info.sha} "
+            "--jq '\"\\(.parents | length) \\(.files | length)\"'",
+            verbose=True,
+            strict=True,
+        ).split()
+    except Exception as e:  # noqa: BLE001 - uncertainty must not skip the review
+        print(f"WARNING: could not determine parents/files for commit {info.sha}: {e}")
+        return False
+    if len(out) != 2 or not all(s.isdigit() for s in out):
+        print(f"WARNING: could not determine parents/files for commit {info.sha}")
+        return False
+    num_parents, num_files = int(out[0]), int(out[1])
+    return num_parents >= 2 and num_files == 0
+
+
+def review(info, already_reviewed):
+    """Run the codex review for the current head commit, unless it was already
+    reviewed (a re-run) or is an empty merge commit, in which case the code is
+    unchanged and only the thread gate below applies."""
     os.makedirs("./ci/tmp", exist_ok=True)
+    if already_reviewed:
+        print(
+            f"Commit {info.sha} was already reviewed - skipping the codex pass, "
+            "evaluating the review threads only"
+        )
+        return
+    if _is_empty_merge_commit(info):
+        print(
+            f"Commit {info.sha} is an empty merge commit - skipping the codex pass, "
+            "evaluating the review threads only"
+        )
+        return
     prompt = _pre_review_prompt(info)
     flagged_sessions = []
     try:
@@ -582,17 +689,54 @@ def review():
             _update_approval(info, cyber_risk_flagged=True)
         raise
     _update_approval(info, bool(flagged_sessions))
+    # Post the summary last, carrying the completion marker for this commit: only
+    # now, after the model pass and the approval reconciliation have both finished,
+    # may a later rerun treat this commit as reviewed and skip the model. The job
+    # fails loudly if the post is broken.
+    _append_reviewed_commit_marker(info.sha)
+    _post_review()
 
 
 if __name__ == "__main__":
     status = Result.Status.OK
-    info = ""
-    try:
-        review()
-    except Exception as e:
-        info = f"ERROR: {e}"
-        print(info)
-        traceback.print_exc()
-        status = Result.Status.FAIL
+    info_str = ""
+    # The job is not `allow_failure` (see `job_configs.py`), so any non-OK status
+    # turns `Mergeable Check` red and blocks the merge - a PR cannot be merged
+    # without a passing review. `do_not_block_pipeline_on_failure` is a separate
+    # axis: it keeps `pipeline_status` at "success" so the failure does not drop
+    # the jobs that `run_after` this one. Left off for a real blocking verdict (so
+    # the downstream matrix is dropped too), on for an infrastructure failure (the
+    # build/test matrix still runs while the merge stays blocked).
+    do_not_block = False
+    pr_info = Info()
+    if not pr_info.pr_number:
+        print("Not a PR, skipping")
+    else:
+        try:
+            # A commit already reviewed is a re-run: skip the model pass, and
+            # treat the re-run as an explicit decision to proceed so the gate goes
+            # green even if blocking threads remain (recorded in the description).
+            already_reviewed = _review_completed_for_commit(pr_info)
+            review(pr_info, already_reviewed)
+            blocked, description = _review_threads_gate(pr_info, bypass=already_reviewed)
+            print(f"Review threads gate: blocked [{blocked}] ({description})")
+            info_str = description
+            if blocked:
+                status = Result.Status.FAIL
+        except Exception as e:
+            # An infrastructure failure (the model/provider or a GitHub API error)
+            # blocks the merge but must not drop the downstream matrix; the review
+            # is re-run on the next push or by the reconciliation workflow, and
+            # `retry_infra_failures.yml` leaves this failure alone.
+            info_str = f"ERROR: {e}"
+            print(info_str)
+            traceback.print_exc()
+            status = Result.Status.ERROR
+            do_not_block = True
 
-    Result.create_from(status=status, info=info).complete_job()
+    # `complete_job` exits non-zero on any non-OK status, so the GH check is red on
+    # both a block and an infra error; only the `do_not_block` flag above decides
+    # whether that failure also drops the downstream jobs.
+    Result.create_from(status=status, info=info_str).complete_job(
+        do_not_block_pipeline_on_failure=do_not_block
+    )

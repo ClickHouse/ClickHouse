@@ -357,14 +357,12 @@ def check_labels(category, info):
         info.remove_pr_label(label)
 
     if Labels.CI_FORCE_ALL in pr_labels_to_add:
-        # The `review_threads.py` pre-hook runs earlier and has already recorded
-        # the live `ci-force-all` state, which `ci/praktika/native_jobs.py`
-        # prefers over `info.pr_labels`. Update it, so that the label added
-        # here bypasses the filters, changed-file filtering and the cache
-        # lookup in this very run, consistently with `should_skip_job`.
-        from ci.jobs.scripts.workflow_hooks.review_threads import KV_FORCE_ALL
-
-        info.store_kv_data(KV_FORCE_ALL, True)
+        # `add_pr_label` above only updates the in-memory label set; persist the
+        # environment so that the `ci-force-all` added here reaches the config
+        # workflow (filters, changed-file filtering and the cache lookup read
+        # `Info().pr_labels` in a fresh process) and bypasses them in this very
+        # run, consistently with `should_skip_job`.
+        info.dump()
 
 
 BOT_AUTHORS = {"dependabot[bot]"}
