@@ -84,7 +84,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
     limit_prefix_columns = std::min(limit_prefix_columns_, group_by_description.size());
 }
 
-bool AggregatingInOrderTransform::isLimitPrefixBoundary(const Columns & key_columns, size_t row) const
+bool AggregatingInOrderTransform::isLimitPrefixBoundary(size_t row) const
 {
     for (size_t i = 0; i < limit_prefix_columns; ++i)
     {
@@ -123,28 +123,32 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
         is_consume_started = true;
     }
 
-    Columns materialized_columns;
-    Columns key_columns(params->params.keys_size);
-    for (size_t i = 0; i < params->params.keys_size; ++i)
+    if (first_row == 0)
     {
-        const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
-        materialized_columns.push_back(chunk.getColumns().at(pos)->convertToFullColumnIfConst());
-        key_columns[i] = materialized_columns.back();
+        materialized_columns.clear();
+        key_columns.clear();
+        key_columns.resize(params->params.keys_size);
+        nested_columns_holder.clear();
+
+        for (size_t i = 0; i < params->params.keys_size; ++i)
+        {
+            const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
+            materialized_columns.push_back(chunk.getColumns().at(pos)->convertToFullColumnIfConst());
+            key_columns[i] = materialized_columns.back();
+            if (group_by_key)
+                key_columns_raw[i] = materialized_columns.back().get();
+        }
+
+        /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+        /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
         if (group_by_key)
-            key_columns_raw[i] = materialized_columns.back().get();
-    }
+            replaceNegativeZeros(key_columns_raw, materialized_columns);
 
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
-    if (group_by_key)
-        replaceNegativeZeros(key_columns_raw, materialized_columns);
-
-    Aggregator::NestedColumnsHolder nested_columns_holder;
-    Aggregator::AggregateFunctionInstructions aggregate_function_instructions;
-    if (!params->params.only_merge)
-    {
-        params->aggregator.prepareAggregateInstructions(
-            columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
+        if (!params->params.only_merge)
+        {
+            params->aggregator.prepareAggregateInstructions(
+                columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
+        }
     }
 
     size_t key_end = first_row;
@@ -253,7 +257,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
             /// With `group_by_key`, `cur_block_size` counts runs of the sorted key columns rather than
             /// groups; the groups accumulated for the current block are the entries of the hash table.
             size_t cur_block_groups = group_by_key ? variants.size() : cur_block_size;
-            if (limit_hint && cur_block_groups + res_rows >= limit_hint && isLimitPrefixBoundary(key_columns, key_end))
+            if (limit_hint && cur_block_groups + res_rows >= limit_hint && isLimitPrefixBoundary(key_end))
                 limit_reached = true;
 
             /// If max_block_size or limit_hint is reached we have to stop consuming and generate the block. Keep the chunk to resume at `key_end`.
@@ -299,6 +303,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk, size_t first_row)
 
     cur_block_bytes += current_memory_usage;
     block_end_reached = false;
+
+    materialized_columns.clear();
+    key_columns.clear();
+    nested_columns_holder.clear();
+    aggregate_function_instructions.clear();
 }
 
 void AggregatingInOrderTransform::finalizeCurrentChunk(Chunk chunk, size_t key_end)

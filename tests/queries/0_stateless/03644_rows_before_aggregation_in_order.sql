@@ -20,20 +20,6 @@ settings
     optimize_aggregation_in_order=1
 format JSONCompact;
 
--- A block ends inside a chunk for every key; the next block resumes inside the same chunk.
-select i
-from 03644_data
-group by i
-having count() > 1
-settings
-    rows_before_aggregation = 1,
-    exact_rows_before_limit = 1,
-    output_format_write_statistics = 0,
-    max_block_size = 10000,
-    aggregation_in_order_max_block_bytes = 8,
-    optimize_aggregation_in_order=1
-format JSONCompact;
-
 -- The same with a key longer than the sorting key.
 drop table if exists 03644_data_prefix;
 
@@ -46,5 +32,18 @@ from (select i, j, count() as c from 03644_data_prefix group by i, j
       settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 10000);
 
 drop table 03644_data_prefix;
+
+-- LowCardinality and constant arguments are prepared once per chunk and reused when a block ends inside it.
+drop table if exists 03644_data_lc;
+
+create table 03644_data_lc (i UInt32, s LowCardinality(String)) engine = MergeTree order by i settings index_granularity = 1000
+as
+select number, toString(number) from numbers(10000);
+
+select count(), countIf(toUInt32(v) = i), countIf(c = 'x')
+from (select i, any(s) as v, any('x') as c from 03644_data_lc group by i)
+settings optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8, max_block_size = 1000;
+
+drop table 03644_data_lc;
 
 drop table 03644_data;

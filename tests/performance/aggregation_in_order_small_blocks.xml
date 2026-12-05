@@ -1,14 +1,15 @@
 <test>
     <settings><max_threads>1</max_threads></settings>
 
-    <create_query>CREATE TABLE agg_in_order_small_blocks (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a</create_query>
-    <fill_query>INSERT INTO agg_in_order_small_blocks SELECT number, number * 7 FROM numbers_mt(2000000)</fill_query>
+    <create_query>CREATE TABLE agg_in_order_small_blocks (a UInt64, b UInt64, s LowCardinality(String)) ENGINE = MergeTree ORDER BY a</create_query>
+    <fill_query>INSERT INTO agg_in_order_small_blocks SELECT number, number * 7, concat('s', toString(number % 1000), '_', repeat('x', 16)) FROM numbers_mt(2000000)</fill_query>
     <fill_query>OPTIMIZE TABLE agg_in_order_small_blocks FINAL</fill_query>
 
     <!-- A small aggregation_in_order_max_block_bytes ends a block every few keys, inside an input chunk. -->
     <query>SELECT a, sum(b) FROM agg_in_order_small_blocks WHERE a &lt; 100000 GROUP BY a SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 10000 FORMAT Null</query>
     <query>SELECT a, b, count() FROM agg_in_order_small_blocks WHERE a &lt; 50000 GROUP BY a, b SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 4000 FORMAT Null</query>
     <query>SELECT a, sum(b) FROM agg_in_order_small_blocks GROUP BY a SETTINGS optimize_aggregation_in_order = 1 FORMAT Null</query>
+    <query>SELECT a, any(s) FROM agg_in_order_small_blocks WHERE a &lt; 30000 GROUP BY a SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 6000 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS agg_in_order_small_blocks</drop_query>
 </test>
