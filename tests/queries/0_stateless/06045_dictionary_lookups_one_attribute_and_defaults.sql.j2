@@ -9,7 +9,7 @@
     ("i16", "Int16", "toInt16(-42)", "toInt16(number * 257)"),
     ("f32", "Float32", "toFloat32(0.5)", "if(number % 7 = 0, nan, toFloat32(number / 7 - 50))"),
     ("d64", "Decimal64(5)", "toDecimal64(-2.5, 5)", "toDecimal64(toInt64(cityHash64(number, 8) % 1000000000000) - 500000000000, 5) / 3"),
-    ("uuid", "UUID", "toUUID('00000000-0000-0000-0000-000000000001')", "reinterpretAsUUID(MD5(toString(number)))"),
+    ("uuid", "UUID", "toUUID('00000000-0000-0000-0000-000000000001')", "reinterpretAsUUID(sipHash128(toString(number)))"),
     ("i256", "Int256", "toInt256(-7)", "toInt256(toInt64(cityHash64(number, 7))) * toInt256('1000000000000000000000000000057') - number"),
     ("s", "String", "'def'", "if(number % 11 = 0, '', concat('s', toString(cityHash64(number, 12) % 1000)))"),
     ("arr", "Array(Int32)", "[toInt32(1), 2]", "arrayMap(x -> toInt32(x * number), range(number % 5))"),
