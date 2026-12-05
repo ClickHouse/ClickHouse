@@ -8,6 +8,7 @@ SET distributed_foreground_insert = 1;
 SET prefer_localhost_replica = 0;
 SET prefer_global_in_and_join = 0;
 SET distributed_product_mode = 'deny';
+SET serialize_query_plan = 0;
 
 CREATE DATABASE IF NOT EXISTS shard_0;
 CREATE DATABASE IF NOT EXISTS shard_1;
