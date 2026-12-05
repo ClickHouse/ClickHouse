@@ -167,8 +167,6 @@ void DataTypesCache::clearIfQueryContextChanged()
             return;
     }
 
-    timezone_value_version = current_timezone_value_version;
-
     ContextPtr current_query_context = CurrentThread::tryGetQueryContext();
 
     /// Owner-based identity comparison. It does not lock the weak_ptr, and since we hold
@@ -186,14 +184,20 @@ void DataTypesCache::clearIfQueryContextChanged()
         = current_session_timezone ? *current_session_timezone == session_timezone : session_timezone.empty();
 
     if (same_query_context && same_session_timezone)
+    {
+        timezone_value_version = current_timezone_value_version;
         return;
+    }
 
     /// The thread is now serving a different query, or `session_timezone` changed in place
     /// on the same context. Cached types/serializations may depend on the previous query's
     /// context (e.g. `session_timezone` captured by DateTime types), so they must not be reused.
+    /// The copy is the only step that can throw; nothing is changed before it, so the next lookup repeats this check.
+    String new_session_timezone = current_session_timezone ? *current_session_timezone : String();
     cache.clear();
     query_context = current_query_context;
-    session_timezone = current_session_timezone ? *current_session_timezone : String();
+    session_timezone = std::move(new_session_timezone);
+    timezone_value_version = current_timezone_value_version;
 }
 
 const DataTypesCache::Element & DataTypesCache::getCacheElement(const String & type_name, const DataTypePtr * known_type)

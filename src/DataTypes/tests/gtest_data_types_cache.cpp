@@ -1,14 +1,25 @@
 #include <gtest/gtest.h>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
 #include <Common/QueryScope.h>
 #include <Common/ThreadStatus.h>
 #include <Common/assert_cast.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/tests/gtest_global_context.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesCache.h>
 #include <Interpreters/Context.h>
+
+#include <limits>
+
+namespace DB::ErrorCodes
+{
+    extern const int MEMORY_LIMIT_EXCEEDED;
+}
 
 using namespace DB;
 
@@ -43,6 +54,35 @@ String cachedDateTimeTimezone()
 {
     auto type = getDataTypesCache().getType("DateTime");
     return assert_cast<const DataTypeDateTime &>(*type).getTimeZone().getTimeZone();
+}
+
+/// Looks up `DateTime` with every allocation failing, as under a memory limit, and returns the error code.
+int lookUpWithFailingAllocations(ThreadStatus & thread_status)
+{
+    const Int64 saved_untracked_limit = thread_status.untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_status.memory_tracker.getHardLimit();
+    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    SCOPE_EXIT_SAFE({
+        thread_status.memory_tracker.setHardLimit(saved_hard_limit);
+        thread_status.untracked_memory_limit = saved_untracked_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+    });
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    thread_status.untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    /// Negative, so that every allocation exceeds it, whatever the lookup frees first.
+    thread_status.memory_tracker.setHardLimit(std::numeric_limits<Int64>::min());
+
+    try
+    {
+        getDataTypesCache().getType("DateTime");
+    }
+    catch (const Exception & e)
+    {
+        return e.code();
+    }
+    return 0;
 }
 
 }
@@ -170,6 +210,47 @@ TEST(DataTypesCache, InvalidatedOnSettingsReplacedWithinOneContext)
     client_context->setSettings(other_context->getSettingsRef());
 
     ASSERT_EQ(cachedDateTimeTimezone(), "Europe/Amsterdam");
+}
+
+TEST(DataTypesCache, InvalidatedOnSessionTimezoneChangeAfterFailedRefresh)
+{
+    ResetCurrentThreadGuard reset_current_thread;
+    ThreadStatus thread_status;
+
+    auto client_context = makeQueryContext("data_types_cache_test_failed_refresh", "UTC");
+    auto query_scope = QueryScope::create(client_context);
+
+    ASSERT_EQ(cachedDateTimeTimezone(), "UTC");
+
+    client_context->setSetting("session_timezone", String("America/Argentina/Buenos_Aires"));
+    ASSERT_EQ(lookUpWithFailingAllocations(thread_status), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    /// The retry refills the cache in the new time zone, and the change back to the old one must not keep those entries.
+    ASSERT_EQ(cachedDateTimeTimezone(), "America/Argentina/Buenos_Aires");
+    client_context->setSetting("session_timezone", String("UTC"));
+    ASSERT_EQ(cachedDateTimeTimezone(), "UTC");
+}
+
+TEST(DataTypesCache, InvalidatedOnQueryContextChangeAfterFailedRefresh)
+{
+    ResetCurrentThreadGuard reset_current_thread;
+    ThreadStatus thread_status;
+
+    /// Both contexts are created before the first query, so no setting changes between the two queries.
+    auto first_context = makeQueryContext("data_types_cache_test_failed_refresh_query_1", "UTC");
+    auto second_context = makeQueryContext("data_types_cache_test_failed_refresh_query_2", "America/Argentina/Buenos_Aires");
+
+    {
+        auto query_scope = QueryScope::create(first_context);
+        ASSERT_EQ(cachedDateTimeTimezone(), "UTC");
+    }
+
+    auto query_scope = QueryScope::create(second_context);
+    ASSERT_EQ(lookUpWithFailingAllocations(thread_status), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    ASSERT_EQ(cachedDateTimeTimezone(), "America/Argentina/Buenos_Aires");
+    second_context->setSetting("session_timezone", String("UTC"));
+    ASSERT_EQ(cachedDateTimeTimezone(), "UTC");
 }
 
 TEST(DataTypesCache, InvalidatedOnQueryContextChangeWithoutSettingsChanges)
