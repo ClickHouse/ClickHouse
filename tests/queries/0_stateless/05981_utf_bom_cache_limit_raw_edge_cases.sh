@@ -46,10 +46,11 @@ printf '{"x":1}\n' > "${TMP_BUDGET_DIR}/02_b.jsonl"
 
 for limit in 10 11; do
     if ${CLICKHOUSE_LOCAL} -q "
-        DESC file('${TMP_BUDGET_DIR}/*.jsonl', JSONEachRow)
+        DESC file('${TMP_BUDGET_DIR}/{01_a,02_b}.jsonl', JSONEachRow)
         SETTINGS input_format_max_bytes_to_read_for_schema_inference = ${limit},
                  input_format_json_infer_incomplete_types_as_strings = 0,
                  schema_inference_use_cache_for_file = 0,
+                 schema_inference_mode = 'default',
                  schema_inference_make_columns_nullable = 1
     " >/dev/null 2>&1; then
         echo "unexpected_success_${limit}"
@@ -59,9 +60,10 @@ for limit in 10 11; do
 done
 
 ${CLICKHOUSE_LOCAL} -q "
-    DESC file('${TMP_BUDGET_DIR}/*.jsonl', JSONEachRow)
+    DESC file('${TMP_BUDGET_DIR}/{01_a,02_b}.jsonl', JSONEachRow)
     SETTINGS input_format_max_bytes_to_read_for_schema_inference = 20,
              input_format_json_infer_incomplete_types_as_strings = 0,
              schema_inference_use_cache_for_file = 0,
+             schema_inference_mode = 'default',
              schema_inference_make_columns_nullable = 1
 " | cut -f1,2
