@@ -1,14 +1,19 @@
+#include <array>
 #include <functional>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <Formats/FormatFactory.h>
+#include <Functions/FunctionsMiscellaneous.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -28,6 +33,7 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/ObjectFilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -252,6 +258,19 @@ static bool subtreeIsShippable(const QueryPlan::Node * node)
 /// too, so a subplan held by a step (`ReadFromMerge`) is not invisible.
 static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::function<bool(const ActionsDAG &)> & predicate);
 
+static const FutureSetFromSubquery * tryGetSubquerySet(const DataTypePtr & type, const IColumn & column)
+{
+    if (!WhichDataType(type).isSet())
+        return nullptr;
+    const IColumn * set_column = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(set_column))
+        set_column = &column_const->getDataColumn();
+    const auto * column_set = typeid_cast<const ColumnSet *>(set_column);
+    if (!column_set)
+        return nullptr;
+    return typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get());
+}
+
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. This path always
 /// ships such a set as its subquery plan, never as data: `serializeSets` takes the `SubqueryPlan` branch
 /// unless `sets_must_be_ready` is set, which only `QueryPlan::serializeForDistributedTask` (the worker-task
@@ -274,13 +293,9 @@ static bool dagReferencesUnshippableSubquerySet(const ActionsDAG & dag, Unordere
 {
     for (const auto & node : dag.getNodes())
     {
-        if (!node.column || !WhichDataType(node.result_type).isSet())
+        if (!node.column)
             continue;
-        const auto * column_set = typeid_cast<const ColumnSet *>(node.column->getDataColumnPtr().get());
-        if (!column_set)
-            continue;
-        const auto future_set = column_set->getData();
-        const auto * from_subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+        const auto * from_subquery = tryGetSubquerySet(node.result_type, *node.column);
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
 
@@ -343,6 +358,11 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     else if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
     {
         if (predicate(expression->getExpression()))
+            return true;
+    }
+    else if (const auto * object_filter = typeid_cast<const ObjectFilterStep *>(step))
+    {
+        if (predicate(object_filter->getExpression()))
             return true;
     }
     else if (const auto * join = typeid_cast<const JoinStepLogical *>(step))
@@ -413,6 +433,147 @@ static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
     return checkQueryPlanActionDAGs(node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, visited); });
+}
+
+/// Settings that change the value of a rebuilt function or set and that neither hash in `ShippedSettings` covers.
+static constexpr std::array<std::string_view, 10> extra_value_settings{
+    "json_extract_named_tuples_as_objects",
+    "transform_null_in",
+    "qbit_one_bit_symmetric_distance",
+    "to_start_of_interval_preserves_argument_type",
+    "ai_function_throw_on_error",
+    "ai_function_text_default_credentials",
+    "ai_function_embedding_default_credentials",
+    "max_rows_in_set",
+    "max_bytes_in_set",
+    "set_overflow_mode"};
+
+namespace
+{
+
+/// The values the replicas rebuild the fragment's functions and sets with, as far as they change what those compute.
+struct ShippedSettings
+{
+    explicit ShippedSettings(const Settings & settings)
+        : salt(queryConditionCacheSettingsSalt(settings))
+        , format_hash(getFormatSettingsHash(settings))
+    {
+        for (size_t i = 0; i < extra_value_settings.size(); ++i)
+            extras[i] = settings.get(extra_value_settings[i]);
+    }
+
+    UInt64 salt;
+    UInt64 format_hash;
+    std::array<Field, extra_value_settings.size()> extras;
+};
+
+}
+
+/// What differs between `scope` and `shipped` in a way that changes what the replicas compute, or empty.
+static String findSettingThatChangesResult(const Settings & scope, const ShippedSettings & shipped)
+{
+    if (queryConditionCacheSettingsSalt(scope) != shipped.salt)
+        return "a setting of queryConditionCacheSettingsSalt";
+    if (getFormatSettingsHash(scope) != shipped.format_hash)
+        return "a format setting";
+    for (size_t i = 0; i < extra_value_settings.size(); ++i)
+        if (scope.get(extra_value_settings[i]) != shipped.extras[i])
+            return fmt::format("setting '{}'", extra_value_settings[i]);
+    return {};
+}
+
+using VisitedSubquerySets = UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *>;
+
+static bool planHasScopeWithOtherSettings(const QueryPlan & plan, const ShippedSettings & shipped, VisitedSubquerySets & visited);
+static bool dagHasScopeWithOtherSettings(const ActionsDAG & dag, const ShippedSettings & shipped, VisitedSubquerySets & visited);
+
+/// Follows a constant the way `ActionsDAG::serialize` ships it: a set as its subquery plan, a lambda as its DAG and captures.
+static bool constantHasScopeWithOtherSettings(
+    const DataTypePtr & type, const IColumn & column, const ShippedSettings & shipped, VisitedSubquerySets & visited)
+{
+    if (const auto * subquery_set = tryGetSubquerySet(type, column))
+    {
+        const auto * subquery_plan = subquery_set->getQueryPlan();
+        return visited.insert(subquery_set).second && subquery_plan && planHasScopeWithOtherSettings(*subquery_plan, shipped, visited);
+    }
+
+    if (!WhichDataType(type).isFunction())
+        return false;
+
+    const IColumn * function_column = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(function_column))
+        function_column = &column_const->getDataColumn();
+    const auto * column_function = typeid_cast<const ColumnFunction *>(function_column);
+    if (!column_function)
+        return false;
+
+    if (const auto * expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get()))
+        if (dagHasScopeWithOtherSettings(expression->getAcionsDAG(), shipped, visited))
+            return true;
+
+    for (const auto & captured : column_function->getCapturedColumns())
+        if (captured.column && constantHasScopeWithOtherSettings(captured.type, *captured.column, shipped, visited))
+            return true;
+    return false;
+}
+
+static bool dagHasScopeWithOtherSettings(const ActionsDAG & dag, const ShippedSettings & shipped, VisitedSubquerySets & visited)
+{
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.column && constantHasScopeWithOtherSettings(node.result_type, *node.column, shipped, visited))
+            return true;
+        if (const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get()))
+            if (dagHasScopeWithOtherSettings(capture->getAcionsDAG(), shipped, visited))
+                return true;
+    }
+    return false;
+}
+
+static bool registryHasScopeWithOtherSettings(const QueryPlan & plan, const ShippedSettings & shipped);
+
+static bool childPlansHaveScopeWithOtherSettings(const QueryPlan::Node * node, const ShippedSettings & shipped)
+{
+    for (auto * child_plan : node->step->getChildPlans(/*for_explain=*/ false))
+        if (child_plan && registryHasScopeWithOtherSettings(*child_plan, shipped))
+            return true;
+
+    for (const auto * child : node->children)
+        if (childPlansHaveScopeWithOtherSettings(child, shipped))
+            return true;
+    return false;
+}
+
+/// Every planner registers the context of its scope in the plan, and a cloned subtree keeps the registry of its source plan.
+static bool registryHasScopeWithOtherSettings(const QueryPlan & plan, const ShippedSettings & shipped)
+{
+    for (const auto & scope_context : plan.getInterpretersContexts())
+    {
+        if (const auto what = findSettingThatChangesResult(scope_context->getSettingsRef(), shipped); !what.empty())
+        {
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Keeping the plan fragment local: a subquery or view of the query has its own value of {}",
+                what);
+            return true;
+        }
+    }
+    return plan.getRootNode() && childPlansHaveScopeWithOtherSettings(plan.getRootNode(), shipped);
+}
+
+static bool planHasScopeWithOtherSettings(const QueryPlan & plan, const ShippedSettings & shipped, VisitedSubquerySets & visited)
+{
+    return registryHasScopeWithOtherSettings(plan, shipped)
+        || checkQueryPlanActionDAGs(
+               plan.getRootNode(), [&](const ActionsDAG & dag) { return dagHasScopeWithOtherSettings(dag, shipped, visited); });
+}
+
+/// True if a scope of the query has its own value of a setting that changes what the rebuilt functions and sets compute.
+static bool fragmentHasScopeWithOtherSettings(const QueryPlan & fragment, const Settings & settings)
+{
+    const ShippedSettings shipped(settings);
+    VisitedSubquerySets visited;
+    return planHasScopeWithOtherSettings(fragment, shipped, visited);
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
@@ -802,6 +963,9 @@ public:
         /// fragment unserializable. Keep it local: leaving the split marker unconverted makes it a
         /// pass-through, so the read runs single-node.
         if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode()))
+            return;
+
+        if (context && fragmentHasScopeWithOtherSettings(*plan_fragment, context->getSettingsRef()))
             return;
 
         auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);
