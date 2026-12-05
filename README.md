@@ -22,5 +22,8 @@ The numbers are in the description and in the comments of the pull request, whic
 - `minlz_entropy_x86_compression_speed_vs_ratio.png`, `minlz_entropy_x86_decompression_speed_vs_ratio.png`: the same
   on x86-64 (AWS c7i.16xlarge, Intel Xeon Platinum 8488C), with the kernels with AVX2 of the entropy coder; the
   hollow points are the levels 4 to 7 of the Rust library, which has kernels with AVX-512.
+- `minlz_avx512_x86_compression_speed_vs_ratio.png`, `minlz_avx512_x86_decompression_speed_vs_ratio.png`: the same
+  machine, with the kernels with AVX-512 of the levels 4 to 7, chosen when the code runs; the hollow points are
+  the levels 4 to 7 of the Rust library with its kernels with AVX-512. These are the current ones for x86-64.
 
 This branch holds only the images and is not meant to be merged.
