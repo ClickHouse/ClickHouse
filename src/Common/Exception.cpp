@@ -238,6 +238,15 @@ void Exception::addMessage(const MessageMasked & msg_masked)
         ErrorCodes::extendedMessage(code(), remote, error_index, message());
 }
 
+void Exception::setMissingTable(std::string database, std::string table, bool in_current_database)
+{
+    /// Do not send the names that match `query_masking_rules`.
+    if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(database + '.' + table))
+        return;
+
+    missing_table = std::make_shared<const MissingTable>(std::move(database), std::move(table), in_current_database);
+}
+
 
 std::string getExceptionStackTraceString(const std::exception & e)
 {

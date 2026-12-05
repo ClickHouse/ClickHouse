@@ -1240,7 +1240,7 @@ void TCPHandler::runImpl()
                     out->sync();
                 }
                 else
-                    sendException(*exception, send_exception_with_stack_trace);
+                    sendException(*exception, send_exception_with_stack_trace, query_state->query_context);
             }
             catch (...)
             {
@@ -3503,13 +3503,17 @@ void TCPHandler::sendTableColumns(QueryState & state, const ColumnsDescription &
 }
 
 
-void TCPHandler::sendException(const Exception & e, bool with_stack_trace)
+void TCPHandler::sendException(const Exception & e, bool with_stack_trace, const ContextPtr & query_context)
 {
     if (out->isCanceled())
         return;
 
+    /// In interserver mode every query starts with setting `default_database`, and this step can be the one that failed.
+    const bool use_default_database = !query_context || (is_interserver_mode && !default_database.empty());
+    const String current_database = use_default_database ? default_database : query_context->getCurrentDatabase();
+
     writeVarUInt(Protocol::Server::Exception, *out);
-    writeException(e, *out, with_stack_trace);
+    writeException(e, *out, with_stack_trace, client_tcp_protocol_version, current_database);
 
     out->finishChunk();
     out->sync();

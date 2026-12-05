@@ -1,4 +1,5 @@
 #include <Core/Defines.h>
+#include <Core/ProtocolDefines.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/Hex.h>
 #include <Common/PODArray.h>
@@ -2186,7 +2187,7 @@ Exception readException(ReadBuffer & buf, const String & additional_message, boo
     String name;
     String message;
     String stack_trace;
-    bool has_nested = false;    /// Obsolete
+    UInt8 flags = 0;
 
     readBinaryLittleEndian(code, buf);
     /// This is the first thing read from a server during the handshake, and the sizes of these
@@ -2194,7 +2195,7 @@ Exception readException(ReadBuffer & buf, const String & additional_message, boo
     readStringBinaryGrowing(name, buf);
     readStringBinaryGrowing(message, buf);
     readStringBinaryGrowing(stack_trace, buf);
-    readBinary(has_nested, buf);
+    readBinary(flags, buf);
 
     WriteBufferFromOwnString out;
 
@@ -2209,7 +2210,20 @@ Exception readException(ReadBuffer & buf, const String & additional_message, boo
     if (!stack_trace.empty())
         out << " Stack trace:\n\n" << stack_trace;
 
-    return Exception::createDeprecated(out.str(), code, remote_exception);
+    auto exception = Exception::createDeprecated(out.str(), code, remote_exception);
+
+    if (flags & DBMS_EXCEPTION_FLAG_MISSING_TABLE)
+    {
+        String database;
+        String table;
+        bool in_current_database = false;
+        readStringBinaryGrowing(database, buf);
+        readStringBinaryGrowing(table, buf);
+        readBinary(in_current_database, buf);
+        exception.setMissingTable(std::move(database), std::move(table), in_current_database);
+    }
+
+    return exception;
 }
 
 void readAndThrowException(ReadBuffer & buf, const String & additional_message)

@@ -1,5 +1,6 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 
+#include <Interpreters/StorageID.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -9,6 +10,16 @@ namespace ErrorCodes
 {
     extern const int ALL_CONNECTION_TRIES_FAILED;
     extern const int TOO_MANY_UNAVAILABLE_SHARDS;
+}
+
+bool isTableMissingOnShard(const Exception & e, const StorageID & table)
+{
+    const auto * missing_table = e.getMissingTable();
+    if (!missing_table || !e.isRemoteException())
+        return false;
+
+    const bool same_database = table.hasDatabase() ? missing_table->database == table.database_name : missing_table->in_current_database;
+    return same_database && (missing_table->table.empty() || missing_table->table == table.table_name);
 }
 
 void UnavailableShardTracker::registerExtraUnits(size_t extra)

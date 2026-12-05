@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <exception>
+#include <memory>
 #include <vector>
 
 #include <fmt/format.h>
@@ -58,6 +59,7 @@ public:
         error_index = o.error_index;
         message_format_string = o.message_format_string;
         message_format_string_args = o.message_format_string_args;
+        missing_table = o.missing_table;
         capture_thread_frame_pointers = o.capture_thread_frame_pointers;
     }
 
@@ -68,6 +70,7 @@ public:
         error_index = o.error_index;
         message_format_string = o.message_format_string;
         message_format_string_args = std::move(o.message_format_string_args);
+        missing_table = std::move(o.missing_table);
         capture_thread_frame_pointers = std::move(o.capture_thread_frame_pointers);
         Poco::Exception::operator=(std::move(o));
     }
@@ -81,6 +84,7 @@ public:
             error_index = o.error_index;
             message_format_string = o.message_format_string;
             message_format_string_args = o.message_format_string_args;
+            missing_table = o.missing_table;
             capture_thread_frame_pointers = o.capture_thread_frame_pointers;
             Poco::Exception::operator=(o);
         }
@@ -97,6 +101,7 @@ public:
             error_index = o.error_index;
             message_format_string = o.message_format_string;
             message_format_string_args = std::move(o.message_format_string_args);
+            missing_table = std::move(o.missing_table);
             capture_thread_frame_pointers = std::move(o.capture_thread_frame_pointers);
             Poco::Exception::operator=(std::move(o));
         }
@@ -246,6 +251,19 @@ public:
     void setRemoteException(bool remote_ = true) { remote = remote_; }
     bool isRemoteException() const { return remote; }
 
+    /// What `UNKNOWN_TABLE` or `UNKNOWN_DATABASE` is about. The initiator of a distributed query needs it from the shards.
+    struct MissingTable
+    {
+        std::string database;
+        /// Empty if the database itself is missing.
+        std::string table;
+        /// `database` is where the names without a database are looked up.
+        bool in_current_database = false;
+    };
+
+    void setMissingTable(std::string database, std::string table, bool in_current_database = false);
+    const MissingTable * getMissingTable() const { return missing_table.get(); }
+
     std::string getStackTraceString() const;
     /// Used for system.errors
     Trace getStackFramePointers() const;
@@ -278,6 +296,8 @@ private:
 
     /// Number of this error among errors with the same code and `remote` flag, or why it has no index.
     size_t error_index = static_cast<size_t>(ErrorIndexState::NotRecorded);
+
+    std::shared_ptr<const MissingTable> missing_table;
 
     const char * className() const noexcept override { return "DB::Exception"; }
 

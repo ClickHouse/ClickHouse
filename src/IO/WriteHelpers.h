@@ -1628,7 +1628,9 @@ void writeText(const V & x, WriteBuffer & buf)
 
 
 /// Serialize exception (so that it can be transferred over the network)
-void writeException(const Exception & e, WriteBuffer & buf, bool with_stack_trace);
+/// `current_database` is the current database of the query that failed, it matters only with `client_revision`.
+void writeException(
+    const Exception & e, WriteBuffer & buf, bool with_stack_trace, UInt64 client_revision = 0, std::string_view current_database = {});
 
 
 /// An easy-to-use method for converting something to a string in text form.

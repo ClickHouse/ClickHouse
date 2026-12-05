@@ -879,6 +879,9 @@ void ReadFromRemote::addLazyPipe(
         /// `max_skip_unavailable_shards_num` / `max_skip_unavailable_shards_ratio`, like the non-lazy path.
         remote_query_executor->setUnavailableShardTracker(my_unavailable_shard_tracker);
 
+        if (!my_table_func_ptr)
+            remote_query_executor->addShardTable(my_shard.main_table ? my_shard.main_table : my_main_table);
+
         auto pipe = createRemoteSourcePipe(
             remote_query_executor, add_agg_info, add_totals, add_extremes, async_read, async_query_sending, parallel_marshalling_threads);
         QueryPipelineBuilder builder;

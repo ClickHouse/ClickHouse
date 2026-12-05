@@ -1,4 +1,5 @@
 #include <IO/WriteHelpers.h>
+#include <Core/ProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <base/DecomposedFloat.h>
 #include <Common/Hex.h>
@@ -75,7 +76,7 @@ void writeIPv6Text(const IPv6 & ip, WriteBuffer & buf)
     buf.write(addr, paddr - addr);
 }
 
-void writeException(const Exception & e, WriteBuffer & buf, bool with_stack_trace)
+void writeException(const Exception & e, WriteBuffer & buf, bool with_stack_trace, UInt64 client_revision, std::string_view current_database)
 {
     writeBinaryLittleEndian(e.code(), buf);
     writeBinary(String(e.name()), buf);
@@ -86,8 +87,24 @@ void writeException(const Exception & e, WriteBuffer & buf, bool with_stack_trac
     else
         writeBinary(String(), buf);
 
-    bool has_nested = false;
-    writeBinary(has_nested, buf);
+    /// An exception received from another server is about the tables of that server.
+    const auto * missing_table = e.isRemoteException() ? nullptr : e.getMissingTable();
+    const bool in_current_database = missing_table && missing_table->database == current_database;
+
+    /// The current database of something else, like the source of a dictionary. The message may not name it.
+    if (missing_table && missing_table->in_current_database && !in_current_database)
+        missing_table = nullptr;
+
+    if (!missing_table || client_revision < DBMS_MIN_REVISION_WITH_MISSING_TABLE_IN_EXCEPTION)
+    {
+        writeBinary(UInt8(0), buf);
+        return;
+    }
+
+    writeBinary(UInt8(DBMS_EXCEPTION_FLAG_MISSING_TABLE), buf);
+    writeBinary(missing_table->database, buf);
+    writeBinary(missing_table->table, buf);
+    writeBinary(in_current_database, buf);
 }
 
 

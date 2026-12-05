@@ -142,6 +142,28 @@ private:
     const DatabaseCatalog & database_catalog;
 };
 
+static Exception makeUnknownDatabaseException(const DatabaseCatalog & database_catalog, const String & database_name)
+{
+    DatabaseNameHints hints(database_catalog);
+    auto names = hints.getHints(database_name);
+    auto exception = names.empty()
+        ? Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name))
+        : Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist. Maybe you meant {}?", backQuoteIfNeed(database_name), backQuoteIfNeed(names[0]));
+    exception.setMissingTable(database_name, "");
+    return exception;
+}
+
+static Exception makeUnknownTableException(const DatabaseCatalog & database_catalog, const StorageID & table_id, ContextPtr context)
+{
+    TableNameHints hints(database_catalog.tryGetDatabase(table_id.getDatabaseName()), context);
+    auto [hint_db_name, hint_table_name] = hints.getHintForTable(table_id.getTableName());
+    auto exception = hint_db_name.empty()
+        ? Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist", table_id.getNameForLogs())
+        : Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist. Maybe you meant {}.{}?", table_id.getNameForLogs(), backQuoteIfNeed(hint_db_name), backQuoteIfNeed(hint_table_name));
+    exception.setMissingTable(table_id.database_name, table_id.table_name);
+    return exception;
+}
+
 TemporaryTableHolder::TemporaryTableHolder(ContextPtr context_, const TemporaryTableHolder::Creator & creator, const ASTPtr & query)
     : WithContext(context_->getGlobalContext())
     , temporary_tables(DatabaseCatalog::instance().getDatabaseForTemporaryTables())
@@ -505,14 +527,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
             }
             chassert(!db_and_table.first && !db_and_table.second);
             if (exception)
-            {
-                TableNameHints hints(this->tryGetDatabase(table_id.getDatabaseName()), context_);
-                auto [hint_db_name, hint_table_name] = hints.getHintForTable(table_id.getTableName());
-                if (hint_db_name.empty())
-                    exception->emplace(Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist", table_id.getNameForLogs()));
-                else
-                    exception->emplace(Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist. Maybe you meant {}.{}?", table_id.getNameForLogs(), backQuoteIfNeed(hint_db_name), backQuoteIfNeed(hint_table_name)));
-            }
+                exception->emplace(makeUnknownTableException(*this, table_id, context_));
             return {};
         }
         else
@@ -572,18 +587,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
     if (!database)
     {
         if (exception)
-        {
-            DatabaseNameHints hints(*this);
-            auto names = hints.getHints(table_id.getDatabaseName());
-            if (names.empty())
-            {
-                exception->emplace(Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(table_id.getDatabaseName())));
-            }
-            else
-            {
-                exception->emplace(Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist. Maybe you meant {}?", backQuoteIfNeed(table_id.getDatabaseName()), backQuoteIfNeed(names[0])));
-            }
-        }
+            exception->emplace(makeUnknownDatabaseException(*this, table_id.getDatabaseName()));
         return {};
     }
 
@@ -605,18 +609,7 @@ DatabaseAndTable DatabaseCatalog::getTableImpl(
     }
 
     if (!table && exception && !exception->has_value())
-    {
-        TableNameHints hints(this->tryGetDatabase(table_id.getDatabaseName()), context_);
-        auto [hint_db_name, hint_table_name] = hints.getHintForTable(table_id.getTableName());
-        if (hint_db_name.empty())
-        {
-            exception->emplace(Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist", table_id.getNameForLogs()));
-        }
-        else
-        {
-            exception->emplace(Exception(ErrorCodes::UNKNOWN_TABLE, "Table {} does not exist. Maybe you meant {}.{}?", table_id.getNameForLogs(), backQuoteIfNeed(hint_db_name), backQuoteIfNeed(hint_table_name)));
-        }
-    }
+        exception->emplace(makeUnknownTableException(*this, table_id, context_));
     if (!table)
         database = nullptr;
 
@@ -680,20 +673,7 @@ void DatabaseCatalog::assertDatabaseExists(const String & database_name) const
             db = it->second;
     }
     if (!db)
-    {
-        DatabaseNameHints hints(*this);
-        auto names = hints.getHints(database_name);
-        if (names.empty())
-        {
-            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name));
-        }
-
-        throw Exception(
-            ErrorCodes::UNKNOWN_DATABASE,
-            "Database {} does not exist. Maybe you meant {}?",
-            backQuoteIfNeed(database_name),
-            backQuoteIfNeed(names[0]));
-    }
+        throw makeUnknownDatabaseException(*this, database_name);
 }
 
 bool DatabaseCatalog::hasDatalakeCatalogs() const
@@ -775,20 +755,7 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
             databases_without_remote.erase(it);
     }
     if (!db)
-    {
-        DatabaseNameHints hints(*this);
-        auto names = hints.getHints(database_name);
-        if (names.empty())
-        {
-            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name));
-        }
-
-        throw Exception(
-            ErrorCodes::UNKNOWN_DATABASE,
-            "Database {} does not exist. Maybe you meant {}?",
-            backQuoteIfNeed(database_name),
-            backQuoteIfNeed(names[0]));
-    }
+        throw makeUnknownDatabaseException(*this, database_name);
     if (check_empty)
     {
         try
@@ -950,20 +917,7 @@ DatabasePtr DatabaseCatalog::getDatabase(std::string_view database_name) const
     }
 
     if (!db)
-    {
-        DatabaseNameHints hints(*this);
-        auto names = hints.getHints(std::string{database_name});
-        if (names.empty())
-        {
-            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(database_name));
-        }
-
-        throw Exception(
-            ErrorCodes::UNKNOWN_DATABASE,
-            "Database {} does not exist. Maybe you meant {}?",
-            backQuoteIfNeed(database_name),
-            backQuoteIfNeed(names[0]));
-    }
+        throw makeUnknownDatabaseException(*this, String{database_name});
     return db;
 }
 

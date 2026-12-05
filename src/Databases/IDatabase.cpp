@@ -42,15 +42,18 @@ StoragePtr IDatabase::getTable(const String & name, ContextPtr context) const
     /// hint is a pair which holds a single database_name and table_name suggestion for the given table name.
     auto hint = hints.getHintForTable(name);
 
-    if (hint.first.empty())
-        throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} does not exist", backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
-    throw Exception(
-        ErrorCodes::UNKNOWN_TABLE,
-        "Table {}.{} does not exist. Maybe you meant {}.{}?",
-        backQuoteIfNeed(getDatabaseName()),
-        backQuoteIfNeed(name),
-        backQuoteIfNeed(hint.first),
-        backQuoteIfNeed(hint.second));
+    const auto current_name = getDatabaseName();
+    auto exception = hint.first.empty()
+        ? Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} does not exist", backQuoteIfNeed(current_name), backQuoteIfNeed(name))
+        : Exception(
+            ErrorCodes::UNKNOWN_TABLE,
+            "Table {}.{} does not exist. Maybe you meant {}.{}?",
+            backQuoteIfNeed(current_name),
+            backQuoteIfNeed(name),
+            backQuoteIfNeed(hint.first),
+            backQuoteIfNeed(hint.second));
+    exception.setMissingTable(current_name, name);
+    throw exception; /// NOLINT
 }
 
 ASTPtr IDatabase::getCreateTableQuery(const String & name, ContextPtr context) const
