@@ -467,6 +467,9 @@ fi
 if check_clickhouse_version 26.1; then
     ln -sf $SRC_PATH/users.d/distributed_index_analysis.yaml $DEST_SERVER_PATH/users.d/
 fi
+if check_clickhouse_version 26.8; then
+    ln -sf $SRC_PATH/users.d/enable_cascades_optimizer.yaml $DEST_SERVER_PATH/users.d/
+fi
 # Only the Fast test job, whose runner already gives each test file a 60 second wall-clock
 # budget, so a 60 second per-query limit cannot be the first thing to fire on a healthy
 # test there. Other jobs that satisfy is_fast_build run the long tests that Fast test skips.
