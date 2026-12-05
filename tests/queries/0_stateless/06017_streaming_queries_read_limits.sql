@@ -21,8 +21,8 @@ INSERT INTO t_stream_limits SELECT number % 4, number + 40 FROM numbers(40);
 SELECT 'break rows 30', count() FROM t_stream_limits STREAM BOUNDED
 SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1;
 
--- At least one part is read.
-SELECT 'break bytes 1', count() FROM t_stream_limits STREAM BOUNDED
+-- At least one part is read. Only the columns that the query reads are counted, so it reads `k`.
+SELECT 'break bytes 1', uniqExact(k) FROM t_stream_limits STREAM BOUNDED
 SETTINGS max_bytes_to_read = 1, read_overflow_mode = 'break', max_threads = 1;
 
 -- All threads share the limit. Threads that reach it at the same moment can each read one part more.
@@ -37,6 +37,38 @@ SETTINGS max_rows_to_read = 100, read_overflow_mode = 'break', max_threads = 1;
 SELECT count()
 FROM (SELECT k FROM t_stream_limits STREAM BOUNDED UNION ALL SELECT k FROM t_stream_limits STREAM BOUNDED)
 SETTINGS max_rows_to_read = 100, read_overflow_mode = 'throw'; -- { serverError TOO_MANY_ROWS }
+
+-- The speed limits are checked while the parts are read: a slow read fails.
+SELECT k FROM t_stream_limits STREAM BOUNDED PREWHERE sleepEachRow(0.1) = 0
+SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1,
+    min_execution_speed = 100, timeout_before_checking_execution_speed = 0.5
+FORMAT Null; -- { serverError TOO_SLOW }
+
+-- A fast read is slowed down to `max_execution_speed`: 30 rows at 10 rows per second do not fit into one second.
+SELECT k FROM t_stream_limits STREAM BOUNDED
+SETTINGS max_rows_to_read = 30, read_overflow_mode = 'break', max_threads = 1,
+    max_execution_speed = 10, timeout_before_checking_execution_speed = 0, max_execution_time = 1
+FORMAT Null; -- { serverError TIMEOUT_EXCEEDED }
+
+-- `max_bytes_to_read` counts only the columns that the query reads. The part is wide, so the size of every column is known.
+CREATE TABLE t_stream_limits_columns (k UInt64, payload String)
+ENGINE = MergeTree ORDER BY k
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0;
+
+INSERT INTO t_stream_limits_columns SELECT number, repeat('x', 10000) FROM numbers(10);
+
+SELECT 'read columns', sum(k) FROM t_stream_limits_columns STREAM BOUNDED
+SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw', log_comment = '06017_read_columns';
+
+SELECT payload FROM t_stream_limits_columns STREAM BOUNDED
+SETTINGS max_bytes_to_read = 10000, read_overflow_mode = 'throw'
+FORMAT Null; -- { serverError TOO_MANY_BYTES }
+
+-- A query reports as read the rows it read and the bytes of the columns it read, not the whole part.
+SYSTEM FLUSH LOGS query_log;
+SELECT 'read stats', read_rows, read_bytes < 10000 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase()
+    AND type = 'QueryFinish' AND log_comment = '06017_read_columns';
 
 -- An unbounded stream ends when the limit is reached, also the threads that have nothing to read.
 -- It does not support aggregation, so its rows are collected into a table first.
