@@ -1,0 +1,9 @@
+-- document into Map(String, UInt8)
+explanation missing
+{'x':1,'y':2}
+-- array into Array(UInt8)
+explanation missing
+[1,2]
+-- named_document into Tuple(a UInt8, b String)
+explanation missing
+(1,'text')
