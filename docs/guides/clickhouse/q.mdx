@@ -61,7 +61,7 @@ and a lone `\` outside of a block comment ends the script: the rest of the text 
 - Tables: table literals (`([] a: 1 2; b: `x`y)`), keyed tables (`([k: 1 2] v: 3 4)`, `` `k xkey t ``, `1!t`),
   `xasc`, `xdesc`, `xcol`, `xcols`, `cols`, `meta`, `count`, `n#t`, `t1,t2`.
 - Joins: `lj`, `ij`, `ej`, `uj`, `aj` and `aj0` (an `ASOF JOIN`; `aj0` returns the time of the matched row),
-  and `cross`.
+  `ljf`, `ijf`, and `ujf` (a null of the right table does not replace a value of the left one), and `cross`.
 - `.ch.sql "SELECT ..."` uses the result of a ClickHouse query as a table. The query can have query parameters
   (`{name:Type}`), which are taken from the request.
 
@@ -163,5 +163,11 @@ digits it is a timestamp.
 - The equal items keep their order in a grade (`iasc`, `idesc`), as in q.
 - A list in a select phrase without aggregates is the column of the result: `select y:10 20 from t` returns two rows,
   and an atom of the same phrase is repeated for each of them.
+- `uj` and `,` of two keyed tables are an upsert: a record of the right table updates the record of the left table
+  with the same key, and the records with the other keys are added after them.
+- `first` and `last` of an empty list or of no rows are the null of the type: `first 0#1` is `0N`. `all` of nothing
+  is true, and `any` of nothing is false.
+- A scan without a seed of an empty list is an empty list. An over without a seed of an empty list is the empty list
+  in q, which does not have the type of the result here, so it is an exception.
 - `prds` of a column collects the rows before every row, so its memory grows with the square of the number of the rows
   of a group: ClickHouse has no running product. `prds` of a list does not have this cost.
