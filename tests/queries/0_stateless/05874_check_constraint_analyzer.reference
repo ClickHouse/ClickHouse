@@ -16,3 +16,5 @@ flag	1
 quoted	1	1	(1)
 func_name	0	100
 ident_name	1	1	[5]
+arg_nullable	5	[1]
+arg_narrow	5	[50]

@@ -138,3 +138,19 @@ INSERT INTO t_ident_name VALUES (1, -1, [5]); -- { serverError VIOLATED_CONSTRAI
 INSERT INTO t_ident_name VALUES (50, 1, [5]); -- { serverError VIOLATED_CONSTRAINT }
 INSERT INTO t_ident_name VALUES (1, 1, [500]); -- { serverError VIOLATED_CONSTRAINT }
 SELECT 'ident_name', * FROM t_ident_name;
+
+-- A lambda argument named as the planner's identifier of a column.
+CREATE TABLE t_arg_nullable
+(
+    x Nullable(Int32),
+    arr Array(UInt8),
+    CONSTRAINT c CHECK x >= 0 AND arrayAll(`__table1.x` -> isNotNull(x) AND `__table1.x` > 0, arr)
+) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_arg_nullable VALUES (5, [1]);
+SELECT 'arg_nullable', * FROM t_arg_nullable;
+
+-- The verdict was wrong only with compiled expressions.
+CREATE TABLE t_arg_narrow (x Int8, arr Array(Int64), CONSTRAINT c CHECK arrayAll(`__table1.x` -> x >= 0 AND `__table1.x` < 100, arr)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_arg_narrow SETTINGS async_insert = 0, compile_expressions = 1, min_count_to_compile_expression = 0 VALUES (5, [100000]); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO t_arg_narrow SETTINGS async_insert = 0, compile_expressions = 1, min_count_to_compile_expression = 0 VALUES (5, [50]);
+SELECT 'arg_narrow', * FROM t_arg_narrow;

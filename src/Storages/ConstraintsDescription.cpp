@@ -22,6 +22,8 @@
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/Passes/CNF.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
@@ -178,6 +180,38 @@ std::unique_ptr<ComparisonGraph<ASTPtr>> ConstraintsDescription::buildGraph() co
     return std::make_unique<ComparisonGraph<ASTPtr>>(constraints_for_graph);
 }
 
+namespace
+{
+
+class CollectLambdaArgumentNamesVisitor : public ConstInDepthQueryTreeVisitor<CollectLambdaArgumentNamesVisitor>
+{
+public:
+    void visitImpl(const QueryTreeNodePtr & node)
+    {
+        if (const auto * lambda_arguments = node->as<LambdaArgumentsNode>())
+            names.insert(names.end(), lambda_arguments->getNames().begin(), lambda_arguments->getNames().end());
+    }
+
+    Names names;
+};
+
+/// `__table<n>` such that no lambda argument is named as an identifier of a column, or as a function over one.
+String chooseFakeTableAlias(const QueryTreeNodePtr & expression)
+{
+    CollectLambdaArgumentNamesVisitor visitor;
+    visitor.visit(expression);
+
+    for (size_t n = 1;; ++n)
+    {
+        String alias = fmt::format("__table{}", n);
+        String prefix = alias + ".";
+        if (std::ranges::none_of(visitor.names, [&](const String & name) { return name.contains(prefix); }))
+            return alias;
+    }
+}
+
+}
+
 ConstraintsExpressions ConstraintsDescription::getExpressions(
     ContextMutablePtr context, const NamesAndTypesList & source_columns_, const StorageID & table_id) const
 {
@@ -227,8 +261,8 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(
                 /*view_source_in_subqueries_=*/ false,
                 /*allow_compound_table_identifier_qualification_=*/ false);
             analyzer.resolve(expression, fake_table_expression, context);
-            /// The planner tells a column from a lambda argument of the same name by the alias of its table.
-            fake_table_expression->setAlias("__table1");
+            /// The planner names a column by the alias of its table; no lambda argument may have such a name.
+            fake_table_expression->setAlias(chooseFakeTableAlias(expression));
 
             /// A guard: no SQL path is known to give several expressions here.
             if (expression->as<ListNode &>().getNodes().size() != 1)
