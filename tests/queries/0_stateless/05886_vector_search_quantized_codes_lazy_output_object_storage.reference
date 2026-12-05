@@ -1,0 +1,30 @@
+No cache, narrow columns
+Lazily read columns: id, text, vec
+No cache, wide columns
+Lazily read columns: vec
+Lazily read columns: id, doc
+Cache, narrow columns
+Lazily read columns: vec
+Lazily read columns: id, text
+Cache disabled, narrow columns
+Lazily read columns: id, text, vec
+Rows
+123	row-123-	doc-123-
+2587	row-2587	doc-2587
+101	row-101-	doc-101-
+123	doc-123-
+2587	doc-2587
+101	doc-101-
+123	row-123-
+2587	row-2587
+101	row-101-
+Rows, setting disabled
+123	row-123-	doc-123-
+2587	row-2587	doc-2587
+101	row-101-	doc-101-
+123	doc-123-
+2587	doc-2587
+101	doc-101-
+123	row-123-
+2587	row-2587
+101	row-101-
