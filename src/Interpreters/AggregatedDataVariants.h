@@ -603,6 +603,8 @@ struct AggregatedDataVariants : private boost::noncopyable
     /// the bytes of string keys) and the states' pointers, or the states themselves where they are
     /// stored inline.
     size_t hashTableBufferBytes() const;
+    /// Cells of the active method's hash-table buffer, or 0 for a method that does not count them.
+    size_t hashTableBufferCells() const;
     /// Bytes that the keys and states took in the arenas. Unlike the arenas' allocated bytes,
     /// which grow by whole chunks of doubling size, they follow every allocation.
     size_t usedArenaBytes() const;

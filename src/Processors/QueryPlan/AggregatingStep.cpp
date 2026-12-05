@@ -654,6 +654,23 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
     params.enable_adaptive_aggregator = use_adaptive_aggregator;
 
+    /// A lone producer with [T, 2T) keys in its previous run freezes at 2T, so its table is merged by cell index in parallel,
+    /// if a table of all those keys stays under the byte bound and the external-aggregation threshold.
+    if (use_adaptive_aggregator && pipeline.getNumStreams() == 1 && params.enable_parallel_single_level_merge
+        && params.enable_parallel_single_level_merge_by_index && params.stats_collecting_params.isCollectionAndUseEnabled())
+    {
+        const UInt64 threshold = params.adaptive_aggregator_freeze_threshold;
+        const auto hint = getHashTablesStatistics<AdaptiveLoneProducerEntry>().getSizeHint(params.stats_collecting_params);
+        const auto fits = [&](size_t bound) { return bound == 0 || hint->bytes < bound; };
+        if (hint && hint->keys >= threshold && hint->keys - threshold < threshold
+            && fits(params.adaptive_aggregator_freeze_threshold_bytes) && fits(params.max_bytes_before_external_group_by))
+        {
+            params.adaptive_aggregator_freeze_threshold = 2 * threshold;
+            LOG_TRACE(getLogger("AggregatingStep"), "The lone producer freezes at {} keys: its previous run had {} ({} bytes)",
+                params.adaptive_aggregator_freeze_threshold, hint->keys, hint->bytes);
+        }
+    }
+
     /** Two-level aggregation is useful in two cases:
       * 1. Parallel aggregation is done, and the results should be merged in parallel.
       * 2. An aggregation is done with store of temporary data on the disk, and they need to be merged in a memory efficient way.
