@@ -117,8 +117,7 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
-    /// Whether the chunks of a result can be squashed without copying aggregate states one by one: a partial result holds
-    /// them, and so can a column of a final one, by its type or at run time in `Dynamic` and `JSON`.
+    /// Squashing copies states one by one: a partial result holds them, and a final one can, also inside `Dynamic` or `JSON`.
     bool resultSquashesWithoutStates(const AggregatingTransformParams & params)
     {
         return params.final
@@ -438,12 +437,10 @@ private:
 /// Worker of the adaptive bucket merge: claims the buckets in the order of the session, which takes the heaviest first
 /// under the top-K pruning, and converts each into chunks of at least `max_block_size` rows and a last one of the rows
 /// left, or into one chunk per merge unit when the result holds aggregate states (see
-/// `Aggregator::mergeAndConvertAdaptiveBucket`). Without states, a chunk below an output stream's share of a block,
-/// `max_block_size / output_streams` rows or `block_bytes / output_streams` bytes, is squashed with those of the next
-/// buckets that the worker claims until it reaches that share, never past `max_block_size` rows. The chunks are handed
-/// out one per call, and the next bucket is claimed once the previous one's chunks are gone; the downstream transform
-/// forwards them as they come, since the adaptive output order is free. The task keeps the table of the bucket merged
-/// last, which the next bucket takes over.
+/// `Aggregator::mergeAndConvertAdaptiveBucket`). The chunks are handed out one per call, and the next bucket is claimed
+/// once the previous one's chunks are gone; the downstream transform forwards them as they come, since the adaptive
+/// output order is free. The task keeps the table of the bucket merged last, which the next bucket takes over.
+/// Without states, chunks below an output stream's share of a block are squashed across the worker's buckets.
 class AdaptiveBucketMergingSource final : public ISource
 {
 public:
@@ -552,7 +549,7 @@ private:
     DequeWithMemoryTracking<Chunk> chunks;
     AdaptiveMergeTask task;
 
-    /// The size of a block in bytes, as for the squashing of a result that is not merged (see `initGenerate`).
+    /// As for the squashing of a result that is not merged (see `initGenerate`).
     static constexpr size_t block_bytes = 1024 * 1024;
 
     size_t output_streams;
