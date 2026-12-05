@@ -11,6 +11,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ISlotControl.h>
 #include <Common/Logger.h>
+#include <Common/OpenTelemetryTraceContext.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -81,8 +82,8 @@ using CPULeaseAllocationPtr = std::shared_ptr<CPULeaseAllocation>;
  *    for acquiring or renewing CPU quanta. Requests are preallocated
  *    in a circular buffer and reused according to lifecycle:
  *     not-used -> enqueued -> in consumption -> not-used.
- *  - Only one request is enqueued at a time, but multiple requests
- *    can be in consumption state.
+ *  - A bounded window of requests may be pending, while multiple requests
+ *    can be in consumption state. Grants are processed in enqueue order.
  *  - There is no one-to-one mapping between requests and threads,
  *    instead all consumed CPU goes to the oldest request and it finishes
  *    consumption when total consumed CPU exceeds quantum.
@@ -104,6 +105,8 @@ using CPULeaseAllocationPtr = std::shared_ptr<CPULeaseAllocation>;
 class CPULeaseAllocation final : public ISlotAllocation
 {
 private:
+    friend class CPULeaseAllocationTest;
+
     /// Controls a cpu slot of one specific thread.
     class Lease;
     friend class Lease; // for renew() and release()
@@ -127,10 +130,19 @@ private:
 
     /// Represents a resource request for a cpu slot.
     /// Request is send to the scheduler every time lease requires to be renewed.
-    /// Only one request may be enqueued at a time.
-    /// Multiple requests may be in consumption state.
+    /// Multiple requests may be in flight or in consumption state.
     class Request;
     friend class Request; // for failed() and grant()
+
+    enum class RequestState : uint8_t
+    {
+        FREE,        /// Not currently in use
+        INFLIGHT,    /// Enqueued to the scheduler queue, waiting for callback
+        GRANTED,     /// Granted by scheduler (or noncompeting), waiting for in-order processing
+        FAILED,      /// Failed by scheduler, waiting to be skipped in-order
+        CONSUMING,   /// Granted and currently in consumption
+    };
+
     class Request final : public ResourceRequest
     {
     public:
@@ -141,20 +153,24 @@ private:
         void execute() override
         {
             chassert(lease);
-            lease->grant();
+            lease->grant(this);
         }
 
         /// Callback to trigger an error in case if resource is unavailable.
         void failed(const std::exception_ptr & ptr) override
         {
             chassert(lease);
-            lease->failed(ptr);
+            lease->failed(ptr, this);
         }
 
         CPULeaseAllocation * lease = nullptr;
         ResourceCost max_consumed = 0; /// Maximum consumption value for this request before it should be finished
         bool is_master_slot = false; /// (true) master or (false) worker slot
         bool is_noncompeting = false; /// Noncompeting slot has `ResourceLink::queue == nullptr` and is granted immediately w/o scheduling
+        RequestState state = RequestState::FREE;
+        UInt64 enqueue_time_ns = 0;
+        UInt64 grant_time_ns = 0;
+        size_t request_seq = 0;
     };
 
 public:
@@ -182,9 +198,9 @@ public:
     [[nodiscard]] AcquiredSlotPtr acquire() override;
 
     /// Raise (or lower) the soft ceiling on the number of slots to request from the scheduler.
-    /// Growing the ceiling kicks off scheduling for the additional capacity (one request at a
-    /// time, the natural grant chain fills the rest). Shrinking does not reclaim already-
-    /// granted slots — it only caps the next round of scheduling. Hard-capped by `max_threads`.
+    /// Growing the ceiling fills the pending request window for the additional capacity.
+    /// Shrinking does not reclaim granted slots — it only caps the next round of scheduling.
+    /// Hard-capped by `max_threads`.
     void setMax(SlotCount new_max) override;
 
     // For tests only. Returns true iff resource request is enqueued in the scheduler
@@ -227,11 +243,13 @@ private:
     }
 
     /// Resource request failed.
-    void failed(const std::exception_ptr & ptr);
-    void failImpl(std::unique_lock<std::mutex> & lock, const std::exception_ptr & ptr);
+    void failed(const std::exception_ptr & ptr, Request * request);
+
+    /// Record a scheduler error and wake query threads. Requires `mutex` to be held.
+    void setException(const std::exception_ptr & ptr) noexcept;
 
     /// Grant a slot and enqueue another resource request if necessary.
-    void grant();
+    void grant(Request * request);
     void grantImpl(std::unique_lock<std::mutex> & lock);
 
     /// Report real CPU consumption by a thread.
@@ -347,7 +365,7 @@ private:
     /// `granted > 0` implies a free slot_id exists, which `upscale()` relies on.
     Int64 granted = 0;
     ResourceCost consumed_ns = 0; /// Real consumption accumulated from renew() calls
-    ResourceCost requested_ns = 0; /// Consumption requested from the scheduler (requested <= consumed + quantum)
+    ResourceCost requested_ns = 0; /// CPU credit requested from the scheduler, excluding canceled and returned credit
 
     /// Soft ceiling on the number of slots to request from the scheduler. Initialised
     /// from the constructor's `initial_max_slots_` argument (or `max_threads` for the
@@ -359,7 +377,7 @@ private:
     /// A size-limited cyclic buffer of requests that are sent to the scheduler.
     /// It may contain:
     ///  - from 0 up to `max_threads` requests in "consuming" state (i.e. allocated by the scheduler);
-    ///  - 0 or 1 request in "enqueued" state (i.e. sent to the scheduler, but not yet granted);
+    ///  - a bounded window of pending requests, including out-of-order grants;
     /// RATIONALE:
     /// The scheduler works with is a ResourceRequest. Old non-preemptive `CPUSlotsAllocation` has one-to-one mapping with a CPU slot.
     /// But `CPULeaseAllocation` interact with the scheduler more intensively. Every consumed quantum (10ms) is reported to the scheduler.
@@ -375,32 +393,70 @@ private:
     class RequestChain
     {
     public:
+        static constexpr size_t max_inflight_requests = 4;
+
         RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink master_link_, ResourceLink worker_link_);
-        void finish();
-        void granted();
+        void finish(bool return_unused = false);
         bool enqueue(ResourceCost cost, ResourceCost requested_ns_);
-        /// Returns true if the pending request was removed before the scheduler processed it
-        bool cancel(std::unique_lock<std::mutex> & lock);
-        void scheduled();
-        [[nodiscard]] ResourceCost getMaxConsumed() const { return tail->max_consumed; }
-        [[nodiscard]] bool hasEnqueued() const { return enqueued; }
+        void cancel(std::unique_lock<std::mutex> & lock);
+        void markGranted(Request * request);
+        void markFailed(Request * request);
+        [[nodiscard]] bool hasGrantReady() const { return next_grant->state == RequestState::GRANTED || next_grant->state == RequestState::FAILED; }
+        Request & peekNextGrant() { return *next_grant; }
+        void advanceGrant(bool was_granted)
+        {
+            chassert(pending_count > 0);
+            if (next_grant->is_master_slot)
+                master_pending = false;
+            if (was_granted)
+                traceGrant(*next_grant);
+            --pending_count;
+            next_grant->state = was_granted ? RequestState::CONSUMING : RequestState::FREE;
+            next_grant = next(next_grant);
+        }
+        [[nodiscard]] ResourceCost getMaxConsumed() const;
+        [[nodiscard]] bool hasEnqueued() const { return enqueued_count > 0; }
+        [[nodiscard]] bool canEnqueue() const
+        {
+            return cancelers == 0 && pending_count < max_inflight_requests && next_enqueue->state == RequestState::FREE
+                && (!master_pending || master_link == worker_link);
+        }
+        [[nodiscard]] size_t getPendingCount() const { return pending_count; }
+        [[nodiscard]] bool isNonCompeting(size_t slot_id) const { return !(slot_id == 0 ? master_link.queue : worker_link.queue); }
 
     private:
+        void traceGrant(const Request & request) const;
+        void removeCredit(const Request & request, ResourceCost amount);
+
+        using Requests = std::vector<Request>;
+        template <typename It>
+        [[nodiscard]] It next(It it) const
+        {
+            ++it;
+            if (it == requests.end())
+                it -= requests.size();
+            return it;
+        }
+
+        CPULeaseAllocation * lease_ptr = nullptr;
         // Configuration
         const ResourceLink master_link; /// Resource link to use for master thread resource requests
         const ResourceLink worker_link; /// Resource link to use for worker threads resource requests
 
         // Current state
-        using Requests = std::vector<Request>;
         Requests requests; /// Circular buffer of requests per every slot
-        Requests::iterator head; /// Next request to be enqueued
+        Requests::iterator next_enqueue; /// Next request to be enqueued
+        Requests::iterator next_grant; /// Next request to be granted
         Requests::iterator tail; /// Next request to be finished
-        bool enqueued = false; /// True if the next request is already enqueued to the scheduler
+        size_t enqueued_count = 0; /// Number of requests currently enqueued to the scheduler
+        size_t pending_count = 0; /// Enqueued requests plus callbacks waiting for in-order processing
         bool request_master_slot = true; /// The next request should use (true) master_link or (false) worker_link
+        bool master_pending = false; /// Separate worker resources must wait for the master grant
+        size_t request_seq_counter = 0;
 
-        // Bumped on every detach; several parking threads may wait in `cancel` at once
+        // Several parking threads may wait in `cancel` at once.
         std::condition_variable cancel_cv;
-        UInt64 cancel_generation = 0;
+        size_t cancelers = 0; /// Blocks refilling while any cancellation releases the lease mutex
     } requests;
 
     std::exception_ptr exception; /// Exception from the scheduler
@@ -419,6 +475,7 @@ private:
     std::shared_ptr<ThreadGroup> wait_thread_group;
     ProfileEvents::Counters * wait_counters = &ProfileEvents::global_counters;
     std::optional<ProfileEvents::Timer> wait_timer;
+    std::optional<OpenTelemetry::TracingContextOnThread> trace_context; /// Query context for scheduler callbacks
     const size_t lease_id; /// Unique identifier for this lease allocation, used for tracing
     static std::atomic<size_t> lease_counter;
 };
