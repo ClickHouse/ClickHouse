@@ -38,7 +38,8 @@ class TwoLevelHashTableBucketAllocator : private Base
     TwoLevelHashTableArena * arena = nullptr;
 
     /// `buf` and `size` are the buffer of this bucket inside the arena.
-    void release(void * buf, size_t size)
+    /// `give_back_part` is false when the other buckets of the arena are about to leave it as well.
+    void release(void * buf, size_t size, bool give_back_part = true)
     {
         chassert(arena);
 
@@ -46,7 +47,7 @@ class TwoLevelHashTableBucketAllocator : private Base
         /// when the grouped growth stops, the buckets leave one by one as they grow, and the arena must not stay
         /// in memory along with all of their new buffers. Two buckets may both see that they are not the last one;
         /// then both release their parts, and that is fine, because the parts do not overlap.
-        if (arena->refs.load(std::memory_order_relaxed) > 1)
+        if (give_back_part && arena->refs.load(std::memory_order_relaxed) > 1)
             arena->released.fetch_add(HugePageAllocator::releasePart(arena->data, arena->size, buf, size), std::memory_order_relaxed);
 
         if (arena->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
@@ -90,6 +91,17 @@ public:
     {
         if (arena)
             release(buf, size);
+        else
+            Base::free(buf, size, alignment);
+    }
+
+    /// The same as `free`, but for the case when all buckets of the table leave their arenas at once
+    /// (`TwoLevelHashTable::growAllBuckets`): the arena will be unmapped as a whole right after that,
+    /// so giving back the part of each bucket separately with `madvise` is only a waste of time.
+    void freeLeavingArenaTogether(void * buf, size_t size, size_t alignment = 0)
+    {
+        if (arena)
+            release(buf, size, /*give_back_part=*/ false);
         else
             Base::free(buf, size, alignment);
     }

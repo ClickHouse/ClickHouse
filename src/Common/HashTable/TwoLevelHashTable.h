@@ -251,8 +251,11 @@ protected:
             /// `fits` guarantees that the bucket did not grow on its own while it was being moved.
             chassert(impl.buf == arena_cells + i * cells_per_bucket);
 
-            /// The old buffer is either private or the bucket's share of the previous arena.
-            impl.getAllocator().free(old_buf, old_bytes);
+            /// The old buffer is either private or the bucket's share of the previous arena. Every bucket leaves
+            /// the previous arena in this loop, so it is unmapped as a whole after the last one, without releasing
+            /// the share of each bucket separately. (If some buckets of that arena were moved to another table,
+            /// the arena stays until they leave it, and it is still accounted for in the memory tracker.)
+            impl.getAllocator().freeLeavingArenaTogether(old_buf, old_bytes);
             impl.getAllocator().adoptArena(arena);
         }
         return true;
