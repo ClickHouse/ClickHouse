@@ -75,6 +75,10 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     size_t processed_rows = JoinProbe::probeBlock<KIND, STRICTNESS, MapsTemplate>(
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());
+    const auto & offsets = added_columns.offsets_to_replicate;
+    if (!left_block_state.avg_left_bytes_per_row && join.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
+        left_block_state.avg_left_bytes_per_row = HashJoinResult::getAvgBytesPerRow(block.getSourceBlock());
+    const size_t avg_left_bytes_per_row = left_block_state.avg_left_bytes_per_row.value_or(0);
     if (processed_rows == block.rows())
         left_block_state = {};
 
@@ -121,6 +125,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
             emit_bytes_per_row,
             emit_dictionary_bytes,
             emit_dictionary_bytes_per_row,
+            avg_left_bytes_per_row,
             join_features.need_filter,
             is_join_get,
             join.joined_block_split_single_row,
