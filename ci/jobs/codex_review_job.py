@@ -68,6 +68,13 @@ FALLBACK_MODEL = "gpt-5.4"
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 MODEL_AT_CAPACITY = "Selected model is at capacity"
 REVIEW_HEADER = "#### AI Review"
+# Hidden marker appended to the review summary comment as the very last step of a
+# completed review (after the model pass and the approval reconciliation). Its
+# presence for the head SHA proves a *complete* review exists, so a rerun can skip
+# the model pass and only re-check the threads. Inline comments or a partially
+# posted summary are not proof: a review that crashed mid-way leaves those but no
+# marker, so it is reviewed again.
+REVIEWED_COMMIT_MARKER = "codex-reviewed-commit:"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
 VERDICT_REQUEST_CHANGES = "⚠️ Request changes"
@@ -270,6 +277,13 @@ def _pre_review_prompt(info):
         _pre_review_procedure(info.pr_url, repo_name),
         _pre_review_output(info.pr_url),
     )
+
+
+def _append_reviewed_commit_marker(sha):
+    """Append the hidden completion marker for `sha` to REVIEW_FILE, so the posted
+    summary comment records which commit this completed review covers."""
+    with open(REVIEW_FILE, "a", encoding="utf-8") as f:
+        f.write(f"\n\n<!-- {REVIEWED_COMMIT_MARKER} {sha} -->\n")
 
 
 def _post_review():
@@ -566,40 +580,34 @@ def _run(prompt, flagged_sessions):
 
     if flagged_sessions:
         _add_cyber_risk_note(flagged_sessions, review_model)
+    # The summary is posted by `review`, after the approval is reconciled, so its
+    # completion marker is written only once the whole review has finished.
 
-    # Post the summary from the job script so the job fails loudly if anything is broken.
-    _post_review()
 
+def _review_completed_for_commit(info):
+    """True if a *completed* AI review exists for the current head commit, proven
+    by the review summary comment carrying this SHA's completion marker. On such a
+    re-run (the reconciliation workflow re-running the pipeline, or a manual
+    re-run) the model pass is skipped and only the live blocking-thread verdict is
+    evaluated. Raises on API failure.
 
-def _already_reviewed_commit(info):
-    """True if the AI review bot already produced output for the current head
-    commit: an app review recorded on this SHA, or an inline review comment made
-    on this SHA. On such a re-run (the reconciliation workflow re-running the
-    pipeline, or a manual re-run) the codex pass is skipped and only the live
-    blocking-thread verdict is evaluated. Checked against GitHub rather than the
-    run attempt so that re-running a run whose first attempt never reached the
-    review (e.g. an infra failure earlier in the pipeline) still reviews the
-    commit. Raises on API failure.
-
-    An inline comment's commit is read from `original_commit_id`, not
-    `commit_id`: `commit_id` is the comment's *current* diff association, which
-    GitHub migrates to the new head on a later push even without a new review,
-    so it would report a not-yet-reviewed head as reviewed. `original_commit_id`
-    (and a submitted review's `commit_id`) stay pinned to the reviewed commit.
+    The marker is used rather than inline comments or submitted reviews: those are
+    posted *during* the review, so a review that crashed before finishing (before
+    the summary and approval) would leave them behind and make a rerun wrongly skip
+    the model. The marker is the summary comment's last write, after the model pass
+    and the approval reconciliation, so it is present only for a finished review.
+    Only a marker authored by the review app counts, so a planted comment cannot
+    skip the review.
     """
     repo = _pr_repository(info)
-    for endpoint, field in (("comments", "original_commit_id"), ("reviews", "commit_id")):
-        out = GH.get_output_with_retries(
-            f"gh api repos/{repo}/pulls/{info.pr_number}/{endpoint} --paginate "
-            f"--jq '.[] | \"\\(.user.login) \\(.{field})\"'",
-            verbose=True,
-            strict=True,
-        )
-        for line in out.splitlines():
-            login, _, commit_id = line.partition(" ")
-            if commit_id == info.sha and login.startswith(AI_REVIEW_BOT_LOGIN):
-                return True
-    return False
+    marker = f"{REVIEWED_COMMIT_MARKER} {info.sha}"
+    out = GH.get_output_with_retries(
+        f"gh api repos/{repo}/issues/{info.pr_number}/comments --paginate "
+        f"--jq '.[] | select(.user.login | startswith(\"{AI_REVIEW_BOT_LOGIN}\")) | .body'",
+        verbose=True,
+        strict=True,
+    )
+    return marker in out
 
 
 def _review_threads_gate(info):
@@ -648,7 +656,7 @@ def review(info):
     reviewed or is an empty merge commit, in which case the code is unchanged and
     only the thread gate below applies."""
     os.makedirs("./ci/tmp", exist_ok=True)
-    if _already_reviewed_commit(info):
+    if _review_completed_for_commit(info):
         print(
             f"Commit {info.sha} was already reviewed - skipping the codex pass, "
             "evaluating the review threads only"
@@ -670,6 +678,12 @@ def review(info):
             _update_approval(info, cyber_risk_flagged=True)
         raise
     _update_approval(info, bool(flagged_sessions))
+    # Post the summary last, carrying the completion marker for this commit: only
+    # now, after the model pass and the approval reconciliation have both finished,
+    # may a later rerun treat this commit as reviewed and skip the model. The job
+    # fails loudly if the post is broken.
+    _append_reviewed_commit_marker(info.sha)
+    _post_review()
 
 
 if __name__ == "__main__":
