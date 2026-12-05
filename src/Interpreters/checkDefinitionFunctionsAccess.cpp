@@ -6,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/evaluateConstantExpression.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -33,8 +34,8 @@ namespace
 /// `checkAccessOnBuild` does not see the arguments.
 void checkObjectArgumentAccess(const ASTFunction & function, const String & name, const ContextPtr & context)
 {
-    const bool is_dictionary_function = name.starts_with("dictGet") || name == "dictHas" || name == "dictIsIn";
-    const bool is_join_get = name.starts_with("joinGet");
+    const bool is_dictionary_function = functionIsDictGet(name);
+    const bool is_join_get = functionIsJoinGet(name);
     if (!is_dictionary_function && !is_join_get)
         return;
 
