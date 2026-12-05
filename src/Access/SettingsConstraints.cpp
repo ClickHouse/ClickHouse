@@ -584,7 +584,13 @@ void SettingsConstraints::checkOrClamp(const Settings & current_settings, Settin
     bool ignore_unchanged_settings = has_compatibility_setting || reaction == CLAMP_ON_VIOLATION_THROW_ON_INVALID;
     std::erase_if(changes, [&](SettingChange & change)
     {
-        return !checkImpl(current_settings, change, reaction, source, ignore_unchanged_settings);
+        /// An explicit setting equal to the current value must still be marked as changed (e.g. `group_by_overflow_mode`).
+        /// Not if it already is, nor for `MaxThreads`: its `Field` is the number of threads, so reapplying it would turn
+        /// an automatic value into a fixed one.
+        const bool keep_unchanged = ignore_unchanged_settings
+            || (reaction == THROW_ON_VIOLATION && !current_settings.isChanged(change.name)
+                && !(Settings::hasBuiltin(change.name) && current_settings.getTypeName(change.name) == "MaxThreads"));
+        return !checkImpl(current_settings, change, reaction, source, keep_unchanged);
     });
 }
 
