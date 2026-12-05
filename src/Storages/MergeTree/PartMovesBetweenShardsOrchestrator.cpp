@@ -94,10 +94,7 @@ void PartMovesBetweenShardsOrchestrator::syncStateFromZK()
 
     auto zk = storage.getZooKeeper();
 
-    /// A replicated table whose Keeper tree is absent stays attached in read-only mode instead of
-    /// failing to attach, so it can have no task node at all, and then it has no moves to report.
-    Strings task_names;
-    zk->tryGetChildren(entries_znode_path, task_names);
+    Strings task_names = zk->getChildren(entries_znode_path);
     for (auto const & task_name : task_names)
     {
         PartMovesBetweenShardsOrchestrator::Entry e;
@@ -480,7 +477,10 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             auto part = storage.getActiveContainingPart(entry.part_name);
             /// The pin blocks only merges and DROP PART, so the part can be removed, e.g. by TRUNCATE or DROP PARTITION.
-            if (!part)
+            /// A mutation can replace the pinned part with a part covering it, so a covering part with a different
+            /// name means the part we cloned is gone. Attaching it would attach the wrong checksum and then drop
+            /// the mutated part from the source, losing rows.
+            if (!part || part->name != entry.part_name)
                 throw Exception(
                     ErrorCodes::NO_SUCH_DATA_PART,
                     "Part {} is not active on replica {}, it cannot be attached on shard {}",
