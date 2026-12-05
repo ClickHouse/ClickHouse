@@ -586,6 +586,15 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// snapshot here, and the later flush - which does refresh the metadata - would reject the parsed block.
     table->updateExternalDynamicMetadataIfExists(query_context);
     const auto metadata_snapshot = table->getInMemoryMetadataPtr(query_context, false);
+
+    /// The sink, and with it the access check the storage itself performs, is created later in a
+    /// background flush: by then the query has already returned success to the user (with
+    /// `wait_for_async_insert = 0`) and the user's privileges may have changed. So the check is done here,
+    /// before the columns are expanded, as on the synchronous path (`InterpreterInsertQuery::execute`).
+    bool storage_insert_access_checked
+        = InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+            insert_query, table, metadata_snapshot, query_context, /* check_insert_grant */ true);
+
     auto sample_block = InterpreterInsertQuery::getSampleBlock(
         insert_query,
         table,
@@ -613,10 +622,8 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     if (insert_query.table_id)
     {
         query_context->checkAccess(AccessType::INSERT, insert_query.table_id, sample_block.getNames());
-        /// The sink, and with it the access check the storage itself performs, is created later in a
-        /// background flush: by then the query has already returned success to the user (with
-        /// `wait_for_async_insert = 0`) and the user's privileges may have changed.
-        table->checkInsertIsAllowed(query_context);
+        if (!storage_insert_access_checked)
+            table->checkInsertIsAllowed(query_context);
     }
 
     insert_query.columns = make_intrusive<ASTExpressionList>();

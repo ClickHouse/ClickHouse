@@ -6,6 +6,7 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -236,6 +237,46 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
     /// The insert path reads engine facts the proxy of an unloaded table cannot answer.
     return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
+}
+
+bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+    const ASTInsertQuery & query,
+    const StoragePtr & table,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context_,
+    bool check_insert_grant)
+{
+    /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
+    if (query.table_function || !query.table_id)
+        return false;
+
+    /// The storage check may name what the storage guards (e.g. the target of an `Alias` table), and an error of the
+    /// column expansion may name the columns. So a user who cannot insert into any column of the table is denied here,
+    /// on the table itself, before either is reached. A grant on some of the columns is enough to pass: the exact
+    /// columns are checked after the expansion.
+    if (check_insert_grant)
+    {
+        const auto access = context_->getAccess();
+        const auto & database = query.table_id.getDatabaseName();
+        const auto & table_name = query.table_id.getTableName();
+        bool granted = access->isGranted(AccessType::INSERT, database, table_name);
+        if (!granted)
+        {
+            for (const auto & column : metadata_snapshot->getColumns().getAll())
+            {
+                if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
+                {
+                    granted = true;
+                    break;
+                }
+            }
+        }
+        if (!granted)
+            context_->checkAccess(AccessType::INSERT, query.table_id);
+    }
+
+    table->checkInsertIsAllowed(context_);
+    return true;
 }
 
 Block InterpreterInsertQuery::getSampleBlock(
@@ -1653,6 +1694,16 @@ BlockIO InterpreterInsertQuery::execute()
 
     table->updateExternalDynamicMetadataIfExists(context);
     auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+
+    /// Access the storage itself guards the write with (e.g. the source access of a table of a
+    /// `URL` database, or the grant on the target of an `Alias` table). It is also checked when the
+    /// sink is created, but that happens in a background flush for asynchronous inserts, so the check
+    /// has to be repeated here. It is done before the columns are expanded: the column list of an
+    /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
+    /// transformer) would otherwise show it to a user without access to the target.
+    bool storage_insert_access_checked
+        = checkStorageInsertAccessBeforeColumnExpansion(query, table, metadata_snapshot, context, !skip_target_insert_access_check);
+
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing
     /// getTable() -> ITableFunction::execute().
@@ -1663,10 +1714,7 @@ BlockIO InterpreterInsertQuery::execute()
     if (!query.table_function && !skip_target_insert_access_check)
         context->checkAccess(AccessType::INSERT, query.table_id, query_sample_block.getNames());
 
-    /// Access the storage itself guards the write with (e.g. the source access of a table of a
-    /// `URL` database). It is also checked when the sink is created, but that happens in a
-    /// background flush for asynchronous inserts, so the check has to be repeated here.
-    if (!query.table_function)
+    if (!query.table_function && !storage_insert_access_checked)
         table->checkInsertIsAllowed(context);
 
     /// The RETURNING query reads the inserted data instead of the table, so the access checks and the row policies
