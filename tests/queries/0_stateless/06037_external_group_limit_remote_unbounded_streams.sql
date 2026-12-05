@@ -34,7 +34,7 @@ SELECT countIf(explain LIKE '%MultiwayMergeJoin%') = 1 FROM
 
 -- Remote streams that end still spill, also with a skipped shard and with unused parallel replicas cancelled.
 DROP TABLE IF EXISTS t_bounded;
-CREATE TABLE t_bounded (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE t_bounded (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 INSERT INTO t_bounded SELECT number FROM numbers(1000);
 
 SELECT count() FROM (SELECT row_number() OVER () AS rn FROM remote('127.0.0.{1,2}', currentDatabase(), t_bounded) LIMIT 1 BY rn % 10)
@@ -44,7 +44,7 @@ SETTINGS log_comment = '06037/distinct';
 SELECT count() FROM (SELECT row_number() OVER () AS rn FROM remote('127.0.0.{1,2},127.0.0.1:1', currentDatabase(), t_bounded) LIMIT 1 BY rn % 10)
 SETTINGS skip_unavailable_shards = 1, send_logs_level = 'fatal', log_comment = '06037/skipped_shard';
 SELECT count() FROM (SELECT row_number() OVER () AS rn FROM t_bounded LIMIT 1 BY rn % 10)
-SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, log_comment = '06037/parallel_replicas';
 
 SYSTEM FLUSH LOGS query_log;
