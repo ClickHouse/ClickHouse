@@ -470,7 +470,7 @@ AI 助手需要一个模型后端，并按以下顺序进行选择：
 
 1. 客户端配置文件中配置的 AI 服务提供商 (见下文) 。
 2. 通过 `? login` 选择的提供商 (参见[以交互方式选择提供商](#ai-sql-generation-login)) 。
-3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `ANTHROPIC_AUTH_TOKEN` 环境变量。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY` 或 `GEMINI_API_KEY` 环境变量。
 4. 当前所连接服务器 (或 `clickhouse-local`) 的 [`aiGenerate`](/zh/sql-reference/functions/ai-functions) 函数。当客户端没有可用的提供商，且服务器已为 AI 函数配置了默认凭证 (`ai_function_text_default_credentials` 设置) 并且未禁用 AI 函数 (`allow_ai_functions` 设置，默认启用) 时，将采用此方式。这样一来，只要服务器管理员已设置好 AI 函数，AI 助手无需任何客户端配置即可使用。
 
 如果以上方式均不可用，会话中的第一个问题会引导您设置提供商，效果与 `? login` 相同。
@@ -493,6 +493,7 @@ looks up in the schema to the provider you choose.
   Ollama at http://127.0.0.1:11434
   Anthropic: an API key
   OpenAI: an API key
+  Google: an API key
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
@@ -503,7 +504,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **Anthropic 的 `ant` 命令行工具** (如已安装) 。它会在浏览器中登录 Claude 控制台账户，用量计入该账户，计费方式与使用 API key 相同。如果尚未登录，客户端会提议替你运行 `ant auth login`。客户端只保存用于输出短期访问令牌的命令 (`ant auth print-credentials --access-token`) ，从不保存令牌本身：每当需要令牌时，它都会运行该命令。
 * **你自己的模型服务器**：[Ollama](https://ollama.com) (地址取自 `OLLAMA_HOST` 环境变量，默认为 `127.0.0.1:11434`) 或 [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。本机上的服务器只有在响应时才会列出。如果 `OLLAMA_HOST` 指向另一台机器，则会直接列出该机器上的 Ollama，而不会向其发送请求，只有在你选中它时客户端才会访问它。客户端会列出该服务器上的模型供你选择。Assistant 需要支持工具调用的模型。
-* Anthropic 或 OpenAI 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。
+* Anthropic、OpenAI 或 Google Gemini API 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。
 
 随后，客户端会询问是否在以后的会话中保留此选择。如果同意，该选择会写入客户端配置目录 (`~/.config/clickhouse/` 或 `$XDG_CONFIG_HOME/clickhouse/`) 中的 `ai.xml`，该文件仅你本人可读。文件中包含一个 `ai` 分组，其设置与客户端配置文件中的相同。旁边的空文件 `ai.xml.lock` 用作锁：多个客户端可能同时运行，每个客户端在修改 `ai.xml` 时都会持有该锁。如果拒绝，该选择仅在本次客户端运行期间有效。
 
@@ -563,7 +564,8 @@ The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 1. 首先检查 `OPENAI_API_KEY` 环境变量。
 2. 若未找到，则检查 `ANTHROPIC_API_KEY` 环境变量。
 3. 若仍未找到，则检查 `ANTHROPIC_AUTH_TOKEN` 环境变量：该变量是用于 Anthropic API 或其前置 gateway 的 Bearer 令牌，以 `Authorization: Bearer` 形式发送，而不像 API key 那样通过 `x-api-key` 请求头发送。
-4. 若均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
+4. 若仍未找到，则依次检查 `GOOGLE_API_KEY` 和 `GEMINI_API_KEY` 环境变量：二者均为 Google Gemini API 的密钥。如果两者均已设置，则使用 `GOOGLE_API_KEY`，这与 Google 的 SDK 的行为一致。
+5. 若均未找到，则尝试使用服务端的 `aiGenerate` 函数 (前提是服务器已设置 `ai_function_text_default_credentials` 并启用了 `allow_ai_functions`，后者默认启用) 。
 
 这样无需配置文件即可快速完成设置：
 
@@ -575,7 +577,13 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+如果设置了多个提供商的凭证，则使用上述顺序中的第一个，客户端在请求确认时会列出其他提供商。若要改用其他提供商，请在配置文件中设置 `provider`。
 
 当凭证来自环境变量时，请求的发送地址由 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量指定，这与这些提供商的 SDK 的行为一致：
 
@@ -585,6 +593,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+`google` 提供商没有此类环境变量：Gemini API 前置 gateway 的地址需通过配置文件中的 `base_url` 设置。
 
 #### 配置文件 {#ai-sql-generation-configuration-file}
 
@@ -599,13 +609,13 @@ clickhouse-client
             <!-- 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中 -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- 提供商类型（openai、anthropic） -->
+            <!-- 提供商类型（openai、anthropic、google） -->
             <provider>anthropic</provider>
 
             <!-- 要使用的模型（默认值因提供商而异） -->
             <model>claude-sonnet-5-5</model>
 
-            <!-- 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 前面的 gateway -->
+            <!-- 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 或 Gemini API 前面的 gateway -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询（默认值：true） -->
@@ -636,13 +646,13 @@ clickhouse-client
       # 或者使用一个输出该 key 的命令，以便将其保存在密码管理器中
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # 提供商类型（openai、anthropic）
+      # 提供商类型（openai、anthropic、google）
       provider: anthropic
 
       # 要使用的模型
       model: claude-sonnet-5-5
 
-      # 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 前面的 gateway
+      # 可选：自定义 API 端点——可以是兼容 OpenAI 的服务，也可以是部署在 Anthropic API 或 Gemini API 前面的 gateway
       # base_url: https://openrouter.ai/api/v1
 
       # 允许助手使用 schema 工具，并执行无需确认的 schema 元数据查询
@@ -702,8 +712,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
-#  aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -714,15 +724,16 @@ ai:
 ### 参数 {#ai-sql-generation-parameters}
 
 <Accordion title="提供商与模型">
-  * `provider` - AI 服务提供商：`openai` 或 `anthropic`。如果省略，则优先使用通过 `? login` 选择的提供商；其次根据可用的环境变量自动回退；最后使用服务端的 `aiGenerate` 函数。
-  * `api_key` - AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY` 或 `ANTHROPIC_API_KEY`) 设置，则可以省略；配置文件的优先级高于环境变量。
-  * `auth_token` - 用于 `anthropic` 提供商的 bearer 令牌，用来代替 API key，并以 `Authorization: Bearer` 形式发送：可以是 Anthropic API 的 OAuth 访问令牌，也可以是 LLM gateway 的令牌。如果已通过 `ANTHROPIC_AUTH_TOKEN` 环境变量设置，则可以省略；在环境变量中，API key 的优先级高于令牌。`openai` 提供商没有此设置，因为其 API key 本身就是以 bearer 令牌形式发送的。
+  * `provider` - AI 服务提供商：`openai`、`anthropic` 或 `google` (Google 的 Gemini API) 。如果省略，则优先使用通过 `? login` 选择的提供商；其次根据可用的环境变量自动回退；最后使用服务端的 `aiGenerate` 函数。
+  * `api_key` - AI 服务的 API key。如果已通过环境变量 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`，或用于 `google` 提供商的 `GOOGLE_API_KEY` 和 `GEMINI_API_KEY`) 设置，则可以省略；配置文件的优先级高于环境变量。
+  * `auth_token` - 用于 `anthropic` 提供商的 bearer 令牌，用来代替 API key，并以 `Authorization: Bearer` 形式发送：可以是 Anthropic API 的 OAuth 访问令牌，也可以是 LLM gateway 的令牌。如果已通过 `ANTHROPIC_AUTH_TOKEN` 环境变量设置，则可以省略；在环境变量中，API key 的优先级高于令牌。`openai` 提供商没有此设置，因为其 API key 本身就是以 bearer 令牌形式发送的；`google` 提供商也没有此设置，因为它使用的是 API key。
   * `api_key_command`、`auth_token_command` - 用于输出 API key 或 bearer 令牌的 shell 命令，适用于保存在密码管理器中 (`op read ...`、`pass show ...`) 或短期有效 (`ant auth print-credentials --access-token`) 的凭证。客户端会在助手首次需要该凭证时运行此命令，并在提供商拒绝该凭证时再次运行，以便续期已过期的令牌。`api_key`、`auth_token`、`api_key_command` 和 `auth_token_command` 只能设置其中之一，且使用命令时必须设置 `provider`。
   * `model` - 要使用的模型。`? model` 会列出提供商的可用模型，并可直接选定模型而无需编辑文件 (参见[选择模型](#ai-sql-generation-model)) 。如果省略，则使用提供商的默认模型：
     * OpenAI：`gpt-6.2-sol`。其他模型：`gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` 等。
     * Anthropic：`claude-sonnet-5-5`。其他模型：`claude-opus-5-5`、`claude-haiku-5-5` 等。
+    * Google：`gemini-4-hydrogen`。`? model` 会列出该 key 可使用的其他模型。
     * 兼容 OpenAI 的服务有各自的模型，因此需要显式设置模型：例如按 OpenRouter 的命名方式设为 `anthropic/claude-3.5-sonnet`，或在自建模型服务器上设为 `qwen3`。
-  * `base_url` - 自定义 API 端点 (可选) ：配合 `openai` 提供商时指向兼容 OpenAI 的服务，配合 `anthropic` 提供商时指向部署在 Anthropic API 前面的 gateway。必须同时设置 `provider`。末尾的 `/v1` 可有可无：`https://openrouter.ai/api` 和 `https://openrouter.ai/api/v1` 是同一个端点。当凭证来自环境变量且未设置 `base_url` 时，将使用 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量。
+  * `base_url` - 自定义 API 端点 (可选) ：配合 `openai` 提供商时指向兼容 OpenAI 的服务，配合 `anthropic` 提供商时指向部署在 Anthropic API 前面的 gateway，配合 `google` 提供商时指向部署在 Gemini API 前面的 gateway。必须同时设置 `provider`。末尾的 `/v1` 可有可无：`https://openrouter.ai/api` 和 `https://openrouter.ai/api/v1` 是同一个端点。对于 `google` 提供商，末尾的 `/v1beta` 同样可有可无，因为其 API 位于该路径下。当凭证来自环境变量且未设置 `base_url` 时，将使用 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 环境变量。
   * `api` - 指定 `openai` 提供商使用哪种 API：`responses` (Responses API，`/v1/responses`) 或 `chat_completions` (Chat Completions API，`/v1/chat/completions`) 。默认情况下，直连 OpenAI 时使用 Responses API，因为 OpenAI 当前的模型在该 API 中支持工具调用；使用自定义 `base_url` 时则使用 Chat Completions，因为兼容 OpenAI 的服务实现的正是该 API。如果 OpenAI 前面的 gateway 提供 Responses API，或希望在 OpenAI 上继续使用 Chat Completions，请设置此项。必须将 `provider` 设置为 `openai`。无论使用哪种 API，每个请求都会携带完整对话，因此助手不会在提供商处保留对话。此外，助手还会要求 OpenAI 不存储请求和回答 (`store: false`) 。对于自定义 `base_url` 上的服务，通过 Responses API 时也会提出同样的要求；而通过 Chat Completions 时则不会附带任何存储相关的指示，因为兼容服务可能不接受该参数：请求是否会被保留由该服务自行决定。
 </Accordion>
 

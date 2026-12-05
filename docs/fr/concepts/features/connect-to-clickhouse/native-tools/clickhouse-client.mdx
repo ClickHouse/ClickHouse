@@ -470,7 +470,7 @@ L’assistant a besoin d’un backend de modèle. Il le sélectionne dans l’or
 
 1. Un fournisseur d’IA configuré dans le fichier de configuration du client (voir ci-dessous).
 2. Le fournisseur que vous avez choisi avec `? login` (voir [Choisir un fournisseur de manière interactive](#ai-sql-generation-login)).
-3. Une variable d’environnement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` ou `ANTHROPIC_AUTH_TOKEN`.
+3. Une variable d’environnement `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GOOGLE_API_KEY` ou `GEMINI_API_KEY`.
 4. La fonction [`aiGenerate`](/fr/sql-reference/functions/ai-functions) du serveur auquel vous êtes connecté (ou de `clickhouse-local`). Elle est utilisée lorsqu’aucun fournisseur client-side n’est disponible, que le serveur dispose d’identifiants par défaut configurés pour les fonctions d’IA (paramètre `ai_function_text_default_credentials`) et qu’il ne les a pas désactivées (paramètre `allow_ai_functions`, activé par défaut). L’assistant peut ainsi fonctionner sans aucune configuration client-side lorsque l’administrateur du serveur a déjà configuré les fonctions d’IA.
 
 Si aucune de ces options n’est disponible, la première question de la session propose de configurer un fournisseur, comme le fait `? login`.
@@ -493,6 +493,7 @@ looks up in the schema to the provider you choose.
   Ollama at http://127.0.0.1:11434
   Anthropic: an API key
   OpenAI: an API key
+  Google: an API key
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
@@ -503,7 +504,7 @@ Il s&#39;agit d&#39;un menu : les touches `Up` et `Down` déplacent la sélectio
 
 * **L&#39;outil en ligne de commande `ant` d&#39;Anthropic**, s&#39;il est installé. Il se connecte à un compte Claude Console dans le navigateur, et l&#39;utilisation est facturée à ce compte, comme avec une API key. Si personne n&#39;est connecté, le client propose d&#39;exécuter `ant auth login` à votre place. Le client conserve la commande qui affiche un jeton d&#39;accès de courte durée (`ant auth print-credentials --access-token`), jamais le jeton lui-même : il exécute la commande chaque fois qu&#39;il en a besoin.
 * **Votre propre serveur de modèles** : [Ollama](https://ollama.com) (à l&#39;adresse indiquée par la variable d&#39;environnement `OLLAMA_HOST`, `127.0.0.1:11434` par défaut) ou [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). Un serveur local est proposé s&#39;il répond. Si `OLLAMA_HOST` désigne une autre machine, l&#39;instance Ollama qui s&#39;y trouve est proposée sans qu&#39;aucune requête ne lui soit envoyée, et le client ne l&#39;interroge que si vous la choisissez. Le client affiche la liste des modèles du serveur pour que vous en choisissiez un. L&#39;assistant nécessite un modèle prenant en charge l&#39;appel d&#39;outils.
-* **Une API key** d&#39;Anthropic ou d&#39;OpenAI, que vous saisissez ou collez. La clé n&#39;est pas affichée : chacun de ses caractères est remplacé par une puce.
+* **Une API key** d&#39;Anthropic, d&#39;OpenAI ou de l&#39;API Gemini de Google, que vous saisissez ou collez. La clé n&#39;est pas affichée : chacun de ses caractères est remplacé par une puce.
 
 Le client demande ensuite s&#39;il faut conserver ce choix pour les sessions futures. Si vous acceptez, il est écrit dans `ai.xml`, dans le répertoire de configuration du client (`~/.config/clickhouse/` ou `$XDG_CONFIG_HOME/clickhouse/`), un fichier lisible par vous seul. Il contient une section `ai` avec les mêmes paramètres que le fichier de configuration du client. Le fichier vide `ai.xml.lock` situé à côté sert de verrou : plusieurs clients peuvent s&#39;exécuter simultanément, et chacun d&#39;eux le détient pendant qu&#39;il modifie `ai.xml`. Si vous refusez, le choix reste valable jusqu&#39;à la fermeture du client.
 
@@ -563,7 +564,8 @@ Si aucun fournisseur d’IA n’est défini dans le fichier de configuration et 
 1. Il recherche d’abord la variable d’environnement `OPENAI_API_KEY`.
 2. À défaut, il recherche la variable d’environnement `ANTHROPIC_API_KEY`.
 3. À défaut, il recherche la variable d’environnement `ANTHROPIC_AUTH_TOKEN` : un jeton bearer destiné à l’API Anthropic ou à une passerelle placée en amont de celle-ci, envoyé sous la forme `Authorization: Bearer` au lieu de l’en-tête `x-api-key` utilisé avec une API key.
-4. Si aucune n’est définie, il tente d’utiliser la fonction côté serveur `aiGenerate` (disponible lorsque `ai_function_text_default_credentials` est défini et `allow_ai_functions` activé sur le serveur, ce qui est le cas par défaut).
+4. À défaut, il recherche la variable d’environnement `GOOGLE_API_KEY`, puis `GEMINI_API_KEY` : une clé de l’API Gemini de Google. Si les deux sont définies, `GOOGLE_API_KEY` est utilisée, comme dans les SDK de Google.
+5. Si aucune n’est définie, il tente d’utiliser la fonction côté serveur `aiGenerate` (disponible lorsque `ai_function_text_default_credentials` est défini et `allow_ai_functions` activé sur le serveur, ce qui est le cas par défaut).
 
 Vous pouvez ainsi effectuer une configuration rapide sans fichier de configuration :
 
@@ -575,7 +577,13 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+Si les identifiants de plusieurs fournisseurs sont définis, le premier dans l’ordre ci-dessus est utilisé, et le client mentionne les autres lorsqu’il demande une confirmation. Pour en utiliser un autre, définissez `provider` dans le fichier de configuration.
 
 Lorsque l’information d’authentification provient de l’environnement, la variable d’environnement `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL` détermine la destination des requêtes, comme c’est le cas pour les SDK de ces fournisseurs :
 
@@ -585,6 +593,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+Le fournisseur `google` ne dispose d’aucune variable de ce type : l’adresse d’une passerelle placée en amont de l’API Gemini se définit avec `base_url` dans le fichier de configuration.
 
 #### Fichier de configuration {#ai-sql-generation-configuration-file}
 
@@ -599,13 +609,13 @@ clickhouse-client
             <!-- Ou une commande qui affiche la clé, pour la conserver dans un gestionnaire de mots de passe -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- Type de fournisseur (openai, anthropic) -->
+            <!-- Type de fournisseur (openai, anthropic, google) -->
             <provider>anthropic</provider>
 
             <!-- Modèle à utiliser (les valeurs par défaut varient selon le fournisseur) -->
             <model>claude-sonnet-5-5</model>
 
-            <!-- Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic -->
+            <!-- Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic ou l'API Gemini -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- Autoriser l'assistant à utiliser les outils de schéma et à exécuter sans confirmation les requêtes sur les métadonnées de schéma (par défaut : true) -->
@@ -636,13 +646,13 @@ clickhouse-client
       # Ou une commande qui affiche la clé, pour la conserver dans un gestionnaire de mots de passe
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # Type de fournisseur (openai, anthropic)
+      # Type de fournisseur (openai, anthropic, google)
       provider: anthropic
 
       # Modèle à utiliser
       model: claude-sonnet-5-5
 
-      # Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic
+      # Facultatif : endpoint API personnalisé - un service compatible avec OpenAI, ou une passerelle placée devant l'API Anthropic ou l'API Gemini
       # base_url: https://openrouter.ai/api/v1
 
       # Autoriser l'assistant à utiliser les outils de schéma et à exécuter sans confirmation les requêtes sur les métadonnées de schéma
@@ -702,8 +712,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
-#  aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -714,15 +724,16 @@ ai:
 ### Paramètres {#ai-sql-generation-parameters}
 
 <Accordion title="Fournisseur et modèle">
-  * `provider` - Le fournisseur d’IA : `openai` ou `anthropic`. S’il est omis, le fournisseur choisi avec `? login` est utilisé, puis un repli automatique selon les variables d’environnement disponibles, et enfin la fonction côté serveur `aiGenerate`.
-  * `api_key` - Votre API key pour le service d’IA. Peut être omise si elle est définie via une variable d’environnement (`OPENAI_API_KEY` ou `ANTHROPIC_API_KEY`) ; le fichier de configuration a priorité sur la variable d’environnement.
-  * `auth_token` - Un jeton bearer pour le fournisseur `anthropic`, utilisé à la place d’une API key et envoyé sous la forme `Authorization: Bearer` : un jeton d’accès OAuth de l’API Anthropic, ou le jeton d’une passerelle LLM. Peut être omis s’il est défini via la variable d’environnement `ANTHROPIC_AUTH_TOKEN` ; dans ce cas, une API key a priorité sur un jeton. Le fournisseur `openai` ne dispose pas d’un tel paramètre, car son API key est déjà envoyée comme jeton bearer.
+  * `provider` - Le fournisseur d’IA : `openai`, `anthropic` ou `google` (l’API Gemini de Google). S’il est omis, le fournisseur choisi avec `? login` est utilisé, puis un repli automatique selon les variables d’environnement disponibles, et enfin la fonction côté serveur `aiGenerate`.
+  * `api_key` - Votre API key pour le service d’IA. Peut être omise si elle est définie via une variable d’environnement (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ou `GOOGLE_API_KEY` et `GEMINI_API_KEY` pour le fournisseur `google`) ; le fichier de configuration a priorité sur la variable d’environnement.
+  * `auth_token` - Un jeton bearer pour le fournisseur `anthropic`, utilisé à la place d’une API key et envoyé sous la forme `Authorization: Bearer` : un jeton d’accès OAuth de l’API Anthropic, ou le jeton d’une passerelle LLM. Peut être omis s’il est défini via la variable d’environnement `ANTHROPIC_AUTH_TOKEN` ; dans ce cas, une API key a priorité sur un jeton. Le fournisseur `openai` ne dispose pas d’un tel paramètre, car son API key est déjà envoyée comme jeton bearer, pas plus que le fournisseur `google`, qui utilise une API key.
   * `api_key_command`, `auth_token_command` - Une commande shell qui affiche l’API key ou le jeton bearer, pour une information d’authentification conservée dans un gestionnaire de mots de passe (`op read ...`, `pass show ...`) ou à durée de vie courte (`ant auth print-credentials --access-token`). Le client exécute la commande la première fois que l’assistant a besoin de l’information d’authentification, puis de nouveau lorsque le fournisseur la rejette, afin qu’un jeton expiré soit renouvelé. Un seul des paramètres `api_key`, `auth_token`, `api_key_command` et `auth_token_command` peut être défini, et les commandes nécessitent `provider`.
   * `model` - Le modèle à utiliser. `? model` liste les modèles du fournisseur et permet d’en choisir un sans modifier le fichier (voir [Choisir un modèle](#ai-sql-generation-model)). S’il est omis, le modèle par défaut du fournisseur est utilisé :
     * OpenAI : `gpt-6.2-sol`. Autres modèles : `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`, etc.
     * Anthropic : `claude-sonnet-5-5`. Autres modèles : `claude-opus-5-5`, `claude-haiku-5-5`, etc.
+    * Google : `gemini-4-hydrogen`. `? model` liste les autres modèles que la clé peut utiliser.
     * Un service compatible avec OpenAI possède ses propres modèles ; définissez donc le modèle : `anthropic/claude-3.5-sonnet` selon la nomenclature d’OpenRouter, `qwen3` sur votre propre serveur de modèles.
-  * `base_url` - Point de terminaison API personnalisé (facultatif) : un service compatible avec OpenAI avec le fournisseur `openai`, ou une passerelle placée devant l’API Anthropic avec le fournisseur `anthropic`. Nécessite `provider`. Le suffixe final `/v1` est facultatif : `https://openrouter.ai/api` et `https://openrouter.ai/api/v1` désignent le même endpoint. Lorsque l’information d’authentification provient de l’environnement et que `base_url` n’est pas défini, la variable d’environnement `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL` est utilisée.
+  * `base_url` - Point de terminaison API personnalisé (facultatif) : un service compatible avec OpenAI avec le fournisseur `openai`, ou une passerelle placée devant l’API Anthropic avec le fournisseur `anthropic` ou devant l’API Gemini avec le fournisseur `google`. Nécessite `provider`. Le suffixe final `/v1` est facultatif : `https://openrouter.ai/api` et `https://openrouter.ai/api/v1` désignent le même endpoint. Il en va de même pour un suffixe final `/v1beta` avec le fournisseur `google`, dont l’API se trouve sous ce chemin. Lorsque l’information d’authentification provient de l’environnement et que `base_url` n’est pas défini, la variable d’environnement `OPENAI_BASE_URL` ou `ANTHROPIC_BASE_URL` est utilisée.
   * `api` - L’API du fournisseur `openai` à utiliser : `responses` (l’API Responses, `/v1/responses`) ou `chat_completions` (l’API Chat Completions, `/v1/chat/completions`). Par défaut, OpenAI est interrogé via l’API Responses, avec laquelle ses modèles actuels prennent en charge l’appel d’outils, et un `base_url` personnalisé via Chat Completions, l’API qu’implémentent les services compatibles avec OpenAI. Définissez ce paramètre pour une passerelle placée devant OpenAI qui expose l’API Responses, ou pour continuer à utiliser Chat Completions avec OpenAI. Nécessite que `provider` soit défini sur `openai`. Quelle que soit l’API, chaque requête transmet l’intégralité de la conversation ; l’assistant ne conserve donc aucune conversation chez le fournisseur. Il demande également à OpenAI de ne stocker ni la requête ni la réponse (`store: false`). La même demande est adressée via l’API Responses à un service situé à un `base_url` personnalisé. Via Chat Completions, aucune consigne de stockage n’est transmise, car un service compatible peut ne pas accepter ce paramètre : la conservation des requêtes dépend alors de ce service.
 </Accordion>
 

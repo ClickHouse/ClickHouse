@@ -470,7 +470,7 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 
 1. مزود خدمات الذكاء الاصطناعي المُهيّأ في ملف تهيئة العميل (انظر أدناه).
 2. المزوّد الذي اخترته باستخدام `? login` (انظر [اختيار مزوّد بشكل تفاعلي](#ai-sql-generation-login)).
-3. متغير البيئة `OPENAI_API_KEY` أو `ANTHROPIC_API_KEY` أو `ANTHROPIC_AUTH_TOKEN`.
+3. متغير البيئة `OPENAI_API_KEY` أو `ANTHROPIC_API_KEY` أو `ANTHROPIC_AUTH_TOKEN` أو `GOOGLE_API_KEY` أو `GEMINI_API_KEY`.
 4. الدالة [`aiGenerate`](/ar/sql-reference/functions/ai-functions) على الخادم الذي تتصل به (أو على `clickhouse-local`)، وتُستخدم عندما لا يتوفر أي مزوّد من جهة العميل، ويكون الخادم قد هيّأ بيانات اعتماد افتراضية لدوال الذكاء الاصطناعي (الإعداد `ai_function_text_default_credentials`) ولم يعطّلها (الإعداد `allow_ai_functions`، وهو مفعّل افتراضيًا). يتيح ذلك للمساعد العمل دون أي تهيئة من جهة العميل إذا كان مسؤول الخادم قد أعدّ دوال الذكاء الاصطناعي مسبقًا.
 
 إذا لم يتوفر أيٌّ من هذه الخيارات، فإن أول سؤال تطرحه في الـ session يعرض عليك إعداد مزوّد، كما يفعل `? login`.
@@ -493,6 +493,7 @@ looks up in the schema to the provider you choose.
   Ollama at http://127.0.0.1:11434
   Anthropic: an API key
   OpenAI: an API key
+  Google: an API key
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
@@ -503,7 +504,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **أداة سطر الأوامر `ant` من Anthropic**، إذا كانت مثبّتة. تسجّل هذه الأداة الدخول إلى حساب Claude Console عبر المتصفح، ويُحتسب الاستخدام على ذلك الحساب كما هو الحال عند استخدام مفتاح API. وإذا لم يكن أحد قد سجّل الدخول، يعرض العميل تشغيل `ant auth login` نيابةً عنك. يحتفظ العميل بالأمر الذي يطبع رمز وصول قصير الأجل (`ant auth print-credentials --access-token`) ولا يحتفظ بالرمز نفسه أبدًا: إذ يشغّل الأمر كلما احتاج إلى رمز.
 * **خادم نماذج خاص بك**: [Ollama](https://ollama.com) (على العنوان المحدد في متغير البيئة `OLLAMA_HOST`، وهو `127.0.0.1:11434` افتراضيًا) أو [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`). يُعرض الخادم الموجود على جهازك إذا استجاب. وإذا كان `OLLAMA_HOST` يشير إلى جهاز آخر، يُعرض Ollama الموجود عليه دون إرسال أي طلب إليه، ولا يتواصل العميل معه إلا عندما تختاره. يسرد العميل نماذج الخادم لتختار أحدها. ويحتاج المساعد إلى نموذج يدعم استدعاء الأدوات.
-* **مفتاح API** من Anthropic أو OpenAI، تكتبه أو تلصقه. لا يظهر المفتاح: إذ تُعرض نقطة مكان كل محرف منه.
+* **مفتاح API** من Anthropic أو OpenAI أو Gemini API من Google، تكتبه أو تلصقه. لا يظهر المفتاح: إذ تُعرض نقطة مكان كل محرف منه.
 
 يسألك العميل بعد ذلك عمّا إذا كنت تريد الاحتفاظ بهذا الاختيار للجلسات القادمة. إذا وافقت، يُكتب الاختيار في `ai.xml` ضمن دليل التهيئة الخاص بالعميل (`~/.config/clickhouse/`، أو `$XDG_CONFIG_HOME/clickhouse/`)، وهو ملف لا يستطيع قراءته أحد سواك. ويحتوي هذا الملف على قسم `ai` بالإعدادات نفسها الموجودة في ملف تهيئة العميل. أما الملف الفارغ `ai.xml.lock` المجاور له فهو قفل: إذ قد تعمل عدة نسخ من العميل في آنٍ واحد، وتحتفظ كلٌّ منها بالقفل أثناء تعديلها `ai.xml`. وإذا رفضت، يظل الاختيار مستخدمًا إلى أن يُغلق العميل.
 
@@ -563,7 +564,8 @@ The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 1. يتحقق أولًا من وجود متغير البيئة `OPENAI_API_KEY`.
 2. إذا لم يعثر عليه، يتحقق من وجود متغير البيئة `ANTHROPIC_API_KEY`.
 3. إذا لم يعثر عليه، يتحقق من وجود متغير البيئة `ANTHROPIC_AUTH_TOKEN`، وهو رمز حامل لواجهة برمجة تطبيقات Anthropic أو لبوابة تعمل أمامها، ويُرسَل بصيغة `Authorization: Bearer` بدلًا من الترويسة `x-api-key` المستخدمة مع مفتاح API.
-4. إذا لم يعثر على أيٍّ منها، يحاول استخدام الدالة `aiGenerate` من جهة الخادم (server-side)، وهي متاحة عندما يكون الإعداد `ai_function_text_default_credentials` مضبوطًا على الخادم والإعداد `allow_ai_functions` مفعّلًا، وهو الوضع الافتراضي.
+4. إذا لم يعثر عليه، يتحقق من وجود متغير البيئة `GOOGLE_API_KEY` ثم من وجود متغير البيئة `GEMINI_API_KEY`، وهو مفتاح لواجهة برمجة تطبيقات Gemini من Google. وإذا كان كلاهما مضبوطًا، فسيُستخدم `GOOGLE_API_KEY`، كما هو الحال في حِزم SDKS الخاصة بـ Google.
+5. إذا لم يعثر على أيٍّ منها، يحاول استخدام الدالة `aiGenerate` من جهة الخادم (server-side)، وهي متاحة عندما يكون الإعداد `ai_function_text_default_credentials` مضبوطًا على الخادم والإعداد `allow_ai_functions` مفعّلًا، وهو الوضع الافتراضي.
 
 يتيح ذلك إعدادًا سريعًا دون الحاجة إلى ملف تهيئة:
 
@@ -575,7 +577,13 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+إذا كانت بيانات اعتماد عدة مزوّدين مضبوطة، فسيُستخدَم أولها وفق الترتيب أعلاه، ويذكر العميل أسماء المزوّدين الآخرين عند طلب التأكيد. لاستخدام مزوّد آخر، اضبط `provider` في ملف التهيئة.
 
 عندما تُستمَد بيانات الاعتماد من البيئة، يحدد متغير البيئة `OPENAI_BASE_URL` أو `ANTHROPIC_BASE_URL` الوجهة التي تُرسَل إليها الطلبات، كما هو الحال في حِزم SDKS الخاصة بمزوّدي الخدمات هؤلاء:
 
@@ -585,6 +593,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+لا يتوفر مثل هذا المتغير للمزوّد `google`، إذ يُحدَّد عنوان البوابة التي تعمل أمام واجهة برمجة تطبيقات Gemini باستخدام `base_url` في ملف التهيئة.
 
 #### ملف التهيئة {#ai-sql-generation-configuration-file}
 
@@ -599,13 +609,13 @@ clickhouse-client
             <!-- أو أمر يطبع المفتاح، لتتمكن من الاحتفاظ به في مدير كلمات المرور -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- نوع المزوّد (openai، anthropic) -->
+            <!-- نوع المزوّد (openai، anthropic، google) -->
             <provider>anthropic</provider>
 
             <!-- النموذج المستخدم (تختلف القيمة الافتراضية باختلاف المزوّد) -->
             <model>claude-sonnet-5-5</model>
 
-            <!-- اختياري: نقطة نهاية API مخصصة - خدمة متوافقة مع OpenAI، أو بوابة أمام Anthropic API -->
+            <!-- اختياري: نقطة نهاية API مخصصة - خدمة متوافقة مع OpenAI، أو بوابة أمام Anthropic API أو Gemini API -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- السماح للمساعد باستخدام أدوات المخطط وتنفيذ استعلامات البيانات الوصفية للمخطط دون طلب تأكيد (الافتراضي: true) -->
@@ -636,13 +646,13 @@ clickhouse-client
       # أو أمر يطبع المفتاح، لتتمكن من الاحتفاظ به في مدير كلمات المرور
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # نوع المزوّد (openai، anthropic)
+      # نوع المزوّد (openai، anthropic، google)
       provider: anthropic
 
       # النموذج المستخدم
       model: claude-sonnet-5-5
 
-      # اختياري: نقطة نهاية API مخصصة - خدمة متوافقة مع OpenAI، أو بوابة أمام Anthropic API
+      # اختياري: نقطة نهاية API مخصصة - خدمة متوافقة مع OpenAI، أو بوابة أمام Anthropic API أو Gemini API
       # base_url: https://openrouter.ai/api/v1
 
       # السماح للمساعد باستخدام أدوات المخطط وتنفيذ استعلامات البيانات الوصفية للمخطط دون طلب تأكيد
@@ -702,8 +712,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
-#  aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -714,15 +724,16 @@ ai:
 ### المعلمات {#ai-sql-generation-parameters}
 
 <Accordion title="المزوّد والنموذج">
-  * `provider` - مزود خدمات الذكاء الاصطناعي: `openai` أو `anthropic`. إذا لم يُحدَّد، فسيُستخدم المزوّد الذي اخترته باستخدام `? login`، ثم آلية احتياطية تلقائية تعتمد على متغيرات البيئة المتاحة، ثم الدالة `aiGenerate` من جهة server-side.
-  * `api_key` - مفتاح API الخاص بك لخدمة الذكاء الاصطناعي. يمكن إغفاله إذا عُيِّن عبر متغير بيئة (`OPENAI_API_KEY` أو `ANTHROPIC_API_KEY`)؛ وتكون الأسبقية لملف الإعدادات على متغير البيئة.
-  * `auth_token` - رمز حامل للمزوّد `anthropic`، يُستخدم بدلًا من مفتاح API ويُرسَل بصيغة `Authorization: Bearer`: وهو إما رمز وصول OAuth لواجهة Anthropic API، وإما رمز بوابة LLM. يمكن إغفاله إذا عُيِّن عبر متغير البيئة `ANTHROPIC_AUTH_TOKEN`؛ وفي هذه الحالة تكون الأسبقية لمفتاح API على الرمز. لا يتضمن المزوّد `openai` إعدادًا كهذا، لأن مفتاح API الخاص به يُرسَل أصلًا كرمز حامل.
+  * `provider` - مزود خدمات الذكاء الاصطناعي: `openai` أو `anthropic` أو `google` (واجهة Gemini API من Google). إذا لم يُحدَّد، فسيُستخدم المزوّد الذي اخترته باستخدام `? login`، ثم آلية احتياطية تلقائية تعتمد على متغيرات البيئة المتاحة، ثم الدالة `aiGenerate` من جهة server-side.
+  * `api_key` - مفتاح API الخاص بك لخدمة الذكاء الاصطناعي. يمكن إغفاله إذا عُيِّن عبر متغير بيئة (`OPENAI_API_KEY` أو `ANTHROPIC_API_KEY`، أو `GOOGLE_API_KEY` و`GEMINI_API_KEY` للمزوّد `google`)؛ وتكون الأسبقية لملف الإعدادات على متغير البيئة.
+  * `auth_token` - رمز حامل للمزوّد `anthropic`، يُستخدم بدلًا من مفتاح API ويُرسَل بصيغة `Authorization: Bearer`: وهو إما رمز وصول OAuth لواجهة Anthropic API، وإما رمز بوابة LLM. يمكن إغفاله إذا عُيِّن عبر متغير البيئة `ANTHROPIC_AUTH_TOKEN`؛ وفي هذه الحالة تكون الأسبقية لمفتاح API على الرمز. لا يتضمن المزوّد `openai` إعدادًا كهذا، لأن مفتاح API الخاص به يُرسَل أصلًا كرمز حامل، ولا يتضمنه كذلك المزوّد `google` الذي يأخذ مفتاح API.
   * `api_key_command`، `auth_token_command` - أمر shell يطبع مفتاح API أو الرمز الحامل، وذلك لبيانات اعتماد محفوظة في مدير كلمات المرور (`op read ...`، `pass show ...`) أو قصيرة الأجل (`ant auth print-credentials --access-token`). يشغّل العميل الأمر عندما يحتاج المساعد إلى بيانات الاعتماد لأول مرة، ثم مجددًا عندما يرفضها المزوّد، فيُجدَّد بذلك الرمز المنتهي الصلاحية. لا يمكن تعيين سوى واحد فقط من `api_key` و`auth_token` و`api_key_command` و`auth_token_command`، وتتطلب الأوامر تعيين `provider`.
   * `model` - النموذج المراد استخدامه. يعرض `? model` نماذج المزوّد ويعيّن أحدها دون تحرير الملف (راجع [اختيار نموذج](#ai-sql-generation-model)). إذا لم يُحدَّد، فسيُستخدم النموذج الافتراضي للمزوّد:
     * OpenAI: `gpt-6.2-sol`. ومن النماذج الأخرى: `gpt-6.2-astra`، `gpt-6.1-terra`، `gpt-6-luna`، وغيرها.
     * Anthropic: `claude-sonnet-5-5`. ومن النماذج الأخرى: `claude-opus-5-5`، `claude-haiku-5-5`، وغيرها.
+    * Google: `gemini-4-hydrogen`. يعرض `? model` النماذج الأخرى التي يمكن للمفتاح استخدامها.
     * للخدمة المتوافقة مع OpenAI نماذجها الخاصة، لذا عيّن النموذج صراحةً: `anthropic/claude-3.5-sonnet` وفق تسمية OpenRouter، أو `qwen3` على خادم نماذج خاص بك.
-  * `base_url` - نقطة نهاية API مخصصة (اختياري): خدمة متوافقة مع OpenAI مع المزوّد `openai`، أو بوابة أمام Anthropic API مع المزوّد `anthropic`. يتطلب `provider`. اللاحقة `/v1` اختيارية: فـ `https://openrouter.ai/api` و`https://openrouter.ai/api/v1` هما نقطة النهاية نفسها. عندما تأتي بيانات الاعتماد من البيئة ولا يكون `base_url` معيَّنًا، يُستخدم متغير البيئة `OPENAI_BASE_URL` أو `ANTHROPIC_BASE_URL`.
+  * `base_url` - نقطة نهاية API مخصصة (اختياري): خدمة متوافقة مع OpenAI مع المزوّد `openai`، أو بوابة أمام Anthropic API مع المزوّد `anthropic` أو أمام Gemini API مع المزوّد `google`. يتطلب `provider`. اللاحقة `/v1` اختيارية: فـ `https://openrouter.ai/api` و`https://openrouter.ai/api/v1` هما نقطة النهاية نفسها. وكذلك اللاحقة `/v1beta` مع المزوّد `google`، الذي تقع واجهته تحت هذا المسار. عندما تأتي بيانات الاعتماد من البيئة ولا يكون `base_url` معيَّنًا، يُستخدم متغير البيئة `OPENAI_BASE_URL` أو `ANTHROPIC_BASE_URL`.
   * `api` - واجهة برمجة التطبيقات المراد استخدامها مع المزوّد `openai`: `responses` (واجهة Responses API، `/v1/responses`) أو `chat_completions` (واجهة Chat Completions API، `/v1/chat/completions`). افتراضيًا، تُرسَل الطلبات إلى OpenAI نفسها عبر Responses API، إذ تدعم نماذجها الحالية فيها استدعاء الأدوات، وإلى `base_url` المخصص عبر Chat Completions، وهي الواجهة التي تنفّذها الخدمات المتوافقة مع OpenAI. عيّنه عند استخدام بوابة أمام OpenAI تقدّم Responses API، أو للإبقاء على Chat Completions مع OpenAI. يتطلب تعيين `provider` إلى `openai`. أيًّا كانت الواجهة المستخدمة، يحمل كل طلب المحادثة بأكملها، فلا يحتفظ المساعد بأي محادثة لدى المزوّد. كما يطلب من OpenAI عدم تخزين الطلب والإجابة (`store: false`). ويُطلب الأمر نفسه من الخدمة الموجودة على `base_url` مخصص عبر Responses API. أما عبر Chat Completions فلا تُبلَّغ الخدمة بشيء بشأن التخزين، لأن الخدمة المتوافقة قد لا تقبل هذه المعلمة: فالاحتفاظ بالطلبات من عدمه متروك لتلك الخدمة.
 </Accordion>
 

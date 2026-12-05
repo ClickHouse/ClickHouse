@@ -470,7 +470,7 @@ Electronics led last month with $184,320.50 in revenue, about twice the Home cat
 
 1. クライアントの設定ファイルで設定済みのAIプロバイダー (後述) 。
 2. `? login` で選択したプロバイダー ([対話的にプロバイダーを選択する](#ai-sql-generation-login) を参照) 。
-3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` または `ANTHROPIC_AUTH_TOKEN` 環境変数。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY` または `GEMINI_API_KEY` 環境変数。
 4. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもアシスタントを利用できます。
 
 いずれも利用できない場合は、session の最初の質問時に、`? login` と同様にプロバイダーのセットアップが提案されます。
@@ -493,6 +493,7 @@ looks up in the schema to the provider you choose.
   Ollama at http://127.0.0.1:11434
   Anthropic: an API key
   OpenAI: an API key
+  Google: an API key
 
 A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
@@ -503,7 +504,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **Anthropic の `ant` コマンドラインツール** (インストールされている場合) 。ブラウザで Claude Console アカウントにサインインし、使用量は APIキーでの使用と同様にそのアカウントに課金されます。サインインしているアカウントがない場合、クライアントは `ant auth login` の実行を提案します。クライアントが保持するのは有効期間の短いアクセストークンを出力するコマンド (`ant auth print-credentials --access-token`) であり、トークン自体は保持しません。トークンが必要になるたびにこのコマンドを実行します。
 * **独自のモデルサーバー**: [Ollama](https://ollama.com) (`OLLAMA_HOST` 環境変数のアドレス、デフォルトは `127.0.0.1:11434`) または [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。お使いのマシン上のサーバーは、応答があった場合に表示されます。`OLLAMA_HOST` が別のマシンを指している場合、そのマシン上の Ollama にはリクエストを送らずに選択肢として表示され、選択した時点で初めてクライアントが問い合わせます。クライアントはサーバー上のモデルを一覧表示するので、その中から 1 つを選択します。アシスタントには、ツール呼び出しに対応したモデルが必要です。
-* **Anthropic または OpenAI の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
+* **Anthropic、OpenAI、または Google の Gemini API の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
 
 続いてクライアントは、選択内容を今後のセッションでも保持するかどうかを尋ねます。同意すると、選択内容はクライアントの設定ディレクトリ (`~/.config/clickhouse/` または `$XDG_CONFIG_HOME/clickhouse/`) にある `ai.xml` に書き込まれます。このファイルはご自身のみが読み取れます。ファイルには、クライアントの設定ファイルと同じ設定項目を持つ `ai` セクションが含まれます。同じ場所にある空の `ai.xml.lock` ファイルはロック用です。複数のクライアントが同時に実行されることがあるため、各クライアントは `ai.xml` を変更する間このロックを保持します。拒否した場合、選択内容はクライアントが終了するまでのみ使用されます。
 
@@ -563,7 +564,8 @@ The AI agent uses openai (gpt-6.2-sol). The models to choose from:
 1. まず `OPENAI_API_KEY` 環境変数を確認します。
 2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します。
 3. 見つからない場合は、`ANTHROPIC_AUTH_TOKEN` 環境変数を確認します。これは Anthropic API、またはその前段に置かれたゲートウェイ向けの Bearerトークンで、APIキーで使用する `x-api-key` ヘッダーの代わりに `Authorization: Bearer` として送信されます。
-4. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
+4. 見つからない場合は、`GOOGLE_API_KEY` 環境変数、次に `GEMINI_API_KEY` 環境変数を確認します。いずれも Google の Gemini API のキーです。両方が設定されている場合は、Google の SDK と同様に `GOOGLE_API_KEY` が使用されます。
+5. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
 
 これにより、設定ファイルを用意しなくてもすばやくセットアップできます。
 
@@ -575,7 +577,13 @@ clickhouse-client
 # Using Anthropic
 export ANTHROPIC_API_KEY=your-anthropic-key
 clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
 ```
+
+複数のプロバイダの認証情報が設定されている場合は、上記の順序で最初に見つかったものが使用され、クライアントは確認を求める際にほかのプロバイダ名を示します。別のプロバイダを使用するには、設定ファイルで `provider` を設定してください。
 
 認証情報を環境変数から取得する場合、これらのプロバイダの SDK と同様に、リクエストの送信先は `OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数によって決まります：
 
@@ -585,6 +593,8 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
+
+`google` プロバイダーにはこのような環境変数はありません。Gemini API の前段に置かれたゲートウェイのアドレスは、設定ファイルの `base_url` で指定します。
 
 #### 設定ファイル {#ai-sql-generation-configuration-file}
 
@@ -599,13 +609,13 @@ clickhouse-client
             <!-- または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合) -->
             <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
 
-            <!-- プロバイダーの種類 (openai, anthropic) -->
+            <!-- プロバイダーの種類 (openai, anthropic, google) -->
             <provider>anthropic</provider>
 
             <!-- 使用するモデル(デフォルトはプロバイダーによって異なります) -->
             <model>claude-sonnet-5-5</model>
 
-            <!-- 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API の前段に配置したゲートウェイ -->
+            <!-- 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API もしくは Gemini API の前段に配置したゲートウェイ -->
             <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
 
             <!-- アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可(デフォルト: true) -->
@@ -636,13 +646,13 @@ clickhouse-client
       # または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合)
       # api_key_command: op read "op://Private/Anthropic/credential"
 
-      # プロバイダーの種類 (openai, anthropic)
+      # プロバイダーの種類 (openai, anthropic, google)
       provider: anthropic
 
       # 使用するモデル
       model: claude-sonnet-5-5
 
-      # 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API の前段に配置したゲートウェイ
+      # 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API もしくは Gemini API の前段に配置したゲートウェイ
       # base_url: https://openrouter.ai/api/v1
 
       # アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可
@@ -702,8 +712,8 @@ ai:
 
 # No config at all - automatic fallback
 # (Empty or no ai section: uses the provider chosen with `? login`, then tries
-#  OPENAI_API_KEY, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, then the server-side
-#  aiGenerate function)
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY and
+#  GEMINI_API_KEY, then the server-side aiGenerate function)
 
 # Only override the model - uses env var for the API key
 ai:
@@ -714,15 +724,16 @@ ai:
 ### パラメータ {#ai-sql-generation-parameters}
 
 <Accordion title="プロバイダーとモデル">
-  * `provider` - AIプロバイダー: `openai` または `anthropic`。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
-  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY` または `ANTHROPIC_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。
-  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。
+  * `provider` - AIプロバイダー: `openai`、`anthropic`、または `google` (Google の Gemini API)。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
+  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、または `google` プロバイダーの場合は `GOOGLE_API_KEY` と `GEMINI_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。
+  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。また、APIキーを使用する `google` プロバイダーにもこの設定はありません。
   * `api_key_command`, `auth_token_command` - APIキーまたはBearerトークンを出力するシェルコマンド。パスワードマネージャーに保管されている認証情報 (`op read ...`、`pass show ...`) や、有効期間の短い認証情報 (`ant auth print-credentials --access-token`) に使用します。クライアントは、アシスタントが初めて認証情報を必要としたときと、プロバイダーに認証情報を拒否されたときにコマンドを実行するため、期限切れのトークンも自動的に更新されます。`api_key`、`auth_token`、`api_key_command`、`auth_token_command` のうち設定できるのは 1 つだけです。また、コマンドを使用する場合は `provider` の指定が必要です。
   * `model` - 使用するモデル。`? model` を使うと、ファイルを編集せずにプロバイダーのモデルを一覧表示して設定できます ([モデルの選択](#ai-sql-generation-model) を参照)。省略した場合は、プロバイダーのデフォルトモデルが使用されます:
     * OpenAI: `gpt-6.2-sol`。その他のモデル: `gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` など。
     * Anthropic: `claude-sonnet-5-5`。その他のモデル: `claude-opus-5-5`、`claude-haiku-5-5` など。
+    * Google: `gemini-4-hydrogen`。そのキーで使用できるその他のモデルは `? model` で一覧表示できます。
     * OpenAI-compatible なサービスは独自のモデルを提供しているため、モデルを明示的に設定してください。例: OpenRouter の命名規則では `anthropic/claude-3.5-sonnet`、独自のモデルサーバーでは `qwen3`。
-  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
+  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイ、`google` プロバイダーでは Gemini API の前段にあるゲートウェイを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。`google` プロバイダーでは API が `/v1beta` パス配下にあるため、末尾の `/v1beta` も同様に省略可能です。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
   * `api` - `openai` プロバイダーで使用する API: `responses` (Responses API、`/v1/responses`) または `chat_completions` (Chat Completions API、`/v1/chat/completions`)。デフォルトでは、OpenAI 本体に対しては Responses API (現行モデルがツール呼び出しに対応している API) を使用し、カスタムの `base_url` に対しては OpenAI-compatible なサービスが実装している Chat Completions を使用します。OpenAI の前段に Responses API を提供するゲートウェイを置く場合や、OpenAI で引き続き Chat Completions を使用したい場合に設定してください。`provider` を `openai` に設定する必要があります。どちらの API でも各リクエストに会話全体が含まれるため、アシスタントがプロバイダー側に会話を保持させることはありません。また、リクエストと回答を保存しないよう OpenAI に要求します (`store: false`)。カスタムの `base_url` のサービスに対しても、Responses API 経由の場合は同様に要求します。Chat Completions 経由の場合は、互換サービスがこのパラメータを受け付けない可能性があるため、保存について何も指定しません。リクエストが保持されるかどうかは、そのサービス次第です。
 </Accordion>
 
