@@ -645,7 +645,7 @@ size_t partitionFullNEON(UInt8 * ranks, size_t count, UInt8 * __restrict right, 
         const uint8x8_t masks_vector = masksOf64(values, threshold, weights);
         const UInt64 masks = vget_lane_u64(vreinterpret_u64_u8(masks_vector), 0);
         const UInt64 counts = vget_lane_u64(vreinterpret_u64_u8(vcnt_u8(masks_vector)), 0);
-        unalignedStore<UInt64>(bitmap + (i >> 3), masks);
+        unalignedStoreLittleEndian<UInt64>(bitmap + (i >> 3), masks);
         /// The byte `j` is the number of the ranks that go right in the first `8 * j` ranks of the step.
         const UInt64 before = countsBefore(counts);
         for (size_t g = 0; g < 4; ++g)
@@ -682,7 +682,7 @@ size_t partitionRightNEON(
         const uint8x8_t masks_vector = masksOf64(values, threshold, weights);
         const UInt64 masks = vget_lane_u64(vreinterpret_u64_u8(masks_vector), 0);
         const UInt64 counts = vget_lane_u64(vreinterpret_u64_u8(vcnt_u8(masks_vector)), 0);
-        unalignedStore<UInt64>(bitmap + (i >> 3), masks);
+        unalignedStoreLittleEndian<UInt64>(bitmap + (i >> 3), masks);
         const UInt64 before = countsBefore(counts);
         for (size_t h = 0; h < 8; ++h)
         {
@@ -983,9 +983,11 @@ ALWAYS_INLINE __m128i loadExact(const UInt8 * p, size_t size)
 
     UInt64 bytes = 0;
     if (size >= 4)
-        bytes = unalignedLoad<UInt32>(p) | (static_cast<UInt64>(unalignedLoad<UInt32>(p + size - 4)) << (8 * (size - 4)));
+        bytes = unalignedLoadLittleEndian<UInt32>(p)
+            | (static_cast<UInt64>(unalignedLoadLittleEndian<UInt32>(p + size - 4)) << (8 * (size - 4)));
     else if (size >= 2)
-        bytes = unalignedLoad<UInt16>(p) | (static_cast<UInt64>(unalignedLoad<UInt16>(p + size - 2)) << (8 * (size - 2)));
+        bytes = unalignedLoadLittleEndian<UInt16>(p)
+            | (static_cast<UInt64>(unalignedLoadLittleEndian<UInt16>(p + size - 2)) << (8 * (size - 2)));
     else if (size == 1)
         bytes = *p;
     return _mm_cvtsi64_si128(static_cast<Int64>(bytes));
@@ -1005,13 +1007,13 @@ ALWAYS_INLINE void storeExact(UInt8 * p, size_t size, __m128i v)
     const UInt64 bytes = static_cast<UInt64>(_mm_cvtsi128_si64(v));
     if (size >= 4)
     {
-        unalignedStore<UInt32>(p, static_cast<UInt32>(bytes));
-        unalignedStore<UInt32>(p + size - 4, static_cast<UInt32>(bytes >> (8 * (size - 4))));
+        unalignedStoreLittleEndian<UInt32>(p, static_cast<UInt32>(bytes));
+        unalignedStoreLittleEndian<UInt32>(p + size - 4, static_cast<UInt32>(bytes >> (8 * (size - 4))));
     }
     else if (size >= 2)
     {
-        unalignedStore<UInt16>(p, static_cast<UInt16>(bytes));
-        unalignedStore<UInt16>(p + size - 2, static_cast<UInt16>(bytes >> (8 * (size - 2))));
+        unalignedStoreLittleEndian<UInt16>(p, static_cast<UInt16>(bytes));
+        unalignedStoreLittleEndian<UInt16>(p + size - 2, static_cast<UInt16>(bytes >> (8 * (size - 2))));
     }
     else if (size == 1)
         *p = static_cast<UInt8>(bytes);
@@ -1036,10 +1038,10 @@ NO_INLINE UInt8 gatherAVX2(UInt8 * __restrict ranks, const UInt8 * __restrict sr
         {
             for (size_t pair = 0; pair < 8; pair += 2)
             {
-                const UInt16 first = unalignedLoad<UInt16>(src + i + pair);
-                unalignedStore<UInt16>(ranks + i + pair, static_cast<UInt16>(value_to_rank[first & 0xFF] + upper[first >> 8]));
-                const UInt16 second = unalignedLoad<UInt16>(src + i + 8 + pair);
-                unalignedStore<UInt16>(
+                const UInt16 first = unalignedLoadLittleEndian<UInt16>(src + i + pair);
+                unalignedStoreLittleEndian<UInt16>(ranks + i + pair, static_cast<UInt16>(value_to_rank[first & 0xFF] + upper[first >> 8]));
+                const UInt16 second = unalignedLoadLittleEndian<UInt16>(src + i + 8 + pair);
+                unalignedStoreLittleEndian<UInt16>(
                     ranks + i + 8 + pair, static_cast<UInt16>(value_to_rank[second & 0xFF] + upper[second >> 8]));
             }
         }
@@ -1140,7 +1142,7 @@ ALWAYS_INLINE size_t partitionAVX2(const UInt8 * ranks, UInt8 * left, UInt8 * ri
     {
         const __m256i values = load256(ranks + i);
         const UInt32 mask = maskOf32(values, threshold);
-        unalignedStore<UInt32>(bitmap + (i >> 3), mask);
+        unalignedStoreLittleEndian<UInt32>(bitmap + (i >> 3), mask);
         if constexpr (KIND != PartitionKind::None)
         {
             const __m128i values_low = _mm256_castsi256_si128(values);
@@ -1170,7 +1172,7 @@ ALWAYS_INLINE size_t partitionAVX2(const UInt8 * ranks, UInt8 * left, UInt8 * ri
     {
         const __m128i values = load128(ranks + i);
         const UInt32 mask = maskOf16(values, threshold_16);
-        unalignedStore<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
+        unalignedStoreLittleEndian<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
         if constexpr (KIND == PartitionKind::Full)
         {
             const __m128i split = splitOf16(values, mask);
@@ -1192,7 +1194,7 @@ ALWAYS_INLINE size_t partitionAVX2(const UInt8 * ranks, UInt8 * left, UInt8 * ri
         const __m128i values = i == 0 ? loadExact(ranks, rest) : _mm_shuffle_epi8(last, load128(LANE_SHIFTS + 32 - rest));
         const UInt32 mask = maskOf16(values, threshold_16);
         /// Two bytes where the bitmap has one or two.
-        unalignedStore<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
+        unalignedStoreLittleEndian<UInt16>(bitmap + (i >> 3), static_cast<UInt16>(mask));
         const size_t rest_right = static_cast<size_t>(std::popcount(mask));
         if constexpr (KIND == PartitionKind::Full)
         {
@@ -1329,12 +1331,12 @@ ALWAYS_INLINE void storeFirst(UInt8 * p, __m128i v)
     }
     else if constexpr (SIZE == 4)
     {
-        unalignedStore<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
+        unalignedStoreLittleEndian<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
     }
     else if constexpr (SIZE == 6)
     {
-        unalignedStore<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
-        unalignedStore<UInt32>(p + 2, static_cast<UInt32>(_mm_cvtsi128_si32(_mm_srli_si128(v, 2))));
+        unalignedStoreLittleEndian<UInt32>(p, static_cast<UInt32>(_mm_cvtsi128_si32(v)));
+        unalignedStoreLittleEndian<UInt32>(p + 2, static_cast<UInt32>(_mm_cvtsi128_si32(_mm_srli_si128(v, 2))));
     }
     else
     {

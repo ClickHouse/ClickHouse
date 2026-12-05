@@ -16,7 +16,7 @@ bool Table::setLengths(const UInt8 * lengths_)
     /// `build` reads the lengths as 4 bits.
     UInt64 combined = 0;
     for (size_t i = 0; i < 256; i += 8)
-        combined |= unalignedLoad<UInt64>(lengths_ + i);
+        combined |= unalignedLoadLittleEndian<UInt64>(lengths_ + i);
     if (combined & 0xF0F0F0F0F0F0F0F0ULL)
         return false;
 
@@ -131,19 +131,20 @@ bool Table::build()
     /// added as bytes inside 64-bit words. A cursor reaches 256, and carries into the cursor of the next length,
     /// only when no value of this segment or a later one has its length and no value is longer, so only the cursors
     /// that are not used go wrong. The lowest byte sums the counts of the values without a code (at most 224);
-    /// their cursors are kept apart.
+    /// their cursors are kept apart. The words are little-endian on every CPU: the cursor of a length is the byte
+    /// of the word with that number, and a carry goes to the cursor of the next length.
     alignas(8) UInt8 cursors[8][16];
-    UInt64 low = unalignedLoad<UInt64>(base);
-    UInt64 high = unalignedLoad<UInt64>(base + 8);
+    UInt64 low = unalignedLoadLittleEndian<UInt64>(base);
+    UInt64 high = unalignedLoadLittleEndian<UInt64>(base + 8);
     UInt8 unused = static_cast<UInt8>(num_values);
     for (size_t segment = 0; segment < 8; ++segment)
     {
-        unalignedStore<UInt64>(cursors[segment], low);
-        unalignedStore<UInt64>(cursors[segment] + 8, high);
+        unalignedStoreLittleEndian<UInt64>(cursors[segment], low);
+        unalignedStoreLittleEndian<UInt64>(cursors[segment] + 8, high);
         cursors[segment][0] = unused;
         unused = static_cast<UInt8>(unused + histogram[segment][0]);
-        low += unalignedLoad<UInt64>(histogram[segment]);
-        high += unalignedLoad<UInt64>(histogram[segment] + 8);
+        low += unalignedLoadLittleEndian<UInt64>(histogram[segment]);
+        high += unalignedLoadLittleEndian<UInt64>(histogram[segment] + 8);
     }
 
     UInt8 items[256];

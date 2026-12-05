@@ -119,8 +119,11 @@ struct Program
     const UInt8 * input_end;
 };
 
-ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoad<UInt64>(p); }
-ALWAYS_INLINE void store64(UInt8 * p, UInt64 v) { unalignedStore<UInt64>(p, v); }
+/// The numbers of the format are little-endian, and the kernels take the bytes of a word as lanes: the byte i
+/// of the memory is the bits from 8 * i of the word. So every word is loaded and stored as little-endian,
+/// which is a plain load or store where the CPU is little-endian, and the code is the same for a big-endian one.
+ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<UInt64>(p); }
+ALWAYS_INLINE void store64(UInt8 * p, UInt64 v) { unalignedStoreLittleEndian<UInt64>(p, v); }
 
 constexpr UInt64 ONES = 0x0101010101010101ULL;
 
@@ -379,19 +382,19 @@ ALWAYS_INLINE void storeTail(UInt8 * out, size_t count, Halves halves)
     UInt64 word = halves.low;
     if (count & 8)
     {
-        unalignedStore<UInt64>(out, word);
+        unalignedStoreLittleEndian<UInt64>(out, word);
         out += 8;
         word = halves.high;
     }
     if (count & 4)
     {
-        unalignedStore<UInt32>(out, static_cast<UInt32>(word));
+        unalignedStoreLittleEndian<UInt32>(out, static_cast<UInt32>(word));
         out += 4;
         word >>= 32;
     }
     if (count & 2)
     {
-        unalignedStore<UInt16>(out, static_cast<UInt16>(word));
+        unalignedStoreLittleEndian<UInt16>(out, static_cast<UInt16>(word));
         out += 2;
         word >>= 16;
     }
@@ -413,13 +416,13 @@ ALWAYS_INLINE Halves loadExactly(const UInt8 * p, size_t count)
     UInt32 shift = 0;
     if (count & 4)
     {
-        high = unalignedLoad<UInt32>(p);
+        high = unalignedLoadLittleEndian<UInt32>(p);
         p += 4;
         shift = 32;
     }
     if (count & 2)
     {
-        high |= static_cast<UInt64>(unalignedLoad<UInt16>(p)) << shift;
+        high |= static_cast<UInt64>(unalignedLoadLittleEndian<UInt16>(p)) << shift;
         p += 2;
         shift += 16;
     }
@@ -545,7 +548,7 @@ ALWAYS_INLINE bool mergeNEON(
     }
     while (count - position >= 16)
     {
-        const UInt64 bits = unalignedLoad<UInt16>(bitmap);
+        const UInt64 bits = unalignedLoadLittleEndian<UInt16>(bitmap);
         storeVector(out + position, merge16(bits, position - from_right, from_right));
         position += 16;
         from_right += static_cast<size_t>(std::popcount(bits));
@@ -582,7 +585,7 @@ ALWAYS_INLINE void selectNEON(UInt8 * out, size_t count, const UInt8 * bitmap, U
 
     size_t position = 0;
     for (; count - position >= 16; position += 16)
-        storeVector(out + position, spread(unalignedLoad<UInt16>(bitmap + position / 8)));
+        storeVector(out + position, spread(unalignedLoadLittleEndian<UInt16>(bitmap + position / 8)));
     if (position < count)
         storeTail(
             out + position, count - position, halvesOf(spread(static_cast<UInt16>(tailBits(bitmap + position / 8, count - position)))));
@@ -950,7 +953,7 @@ ALWAYS_INLINE bool mergeAVX2(
     }
     if (count - position >= 32)
     {
-        const UInt64 bits = unalignedLoad<UInt32>(bitmap);
+        const UInt64 bits = unalignedLoadLittleEndian<UInt32>(bitmap);
         store256(out + position, merge32(bits, position - from_right, from_right, countBits(bits & 0xFFFF)));
         position += 32;
         from_right += countBits(bits);
@@ -958,7 +961,7 @@ ALWAYS_INLINE bool mergeAVX2(
     }
     if (count - position >= 16)
     {
-        const UInt64 bits = unalignedLoad<UInt16>(bitmap);
+        const UInt64 bits = unalignedLoadLittleEndian<UInt16>(bitmap);
         store128(out + position, merge16(bits, position - from_right, from_right));
         position += 16;
         from_right += countBits(bits);
@@ -998,10 +1001,10 @@ ALWAYS_INLINE void selectAVX2(UInt8 * out, size_t count, const UInt8 * bitmap, U
 
     size_t position = 0;
     for (; count - position >= 32; position += 32)
-        store256(out + position, spread(unalignedLoad<UInt32>(bitmap + position / 8)));
+        store256(out + position, spread(unalignedLoadLittleEndian<UInt32>(bitmap + position / 8)));
     if (count - position >= 16)
     {
-        store128(out + position, lowerHalf(spread(unalignedLoad<UInt16>(bitmap + position / 8))));
+        store128(out + position, lowerHalf(spread(unalignedLoadLittleEndian<UInt16>(bitmap + position / 8))));
         position += 16;
     }
     if (position < count)
@@ -1352,7 +1355,7 @@ private:
     {
         if (input_size - position < 2)
             return false;
-        right_count = unalignedLoad<UInt16>(input + position);
+        right_count = unalignedLoadLittleEndian<UInt16>(input + position);
         position += 2;
         return right_count <= count;
     }

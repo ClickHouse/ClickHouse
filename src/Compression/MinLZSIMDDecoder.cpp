@@ -94,7 +94,9 @@ constexpr UInt64 ONES = 0x0101010101010101ULL;
 constexpr UInt64 LOW_BITS = 0x7F7F7F7F7F7F7F7FULL;
 constexpr UInt64 HIGH_BITS = 0x8080808080808080ULL;
 
-ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoad<UInt64>(p); }
+/// The numbers of the format are little-endian, and so are the words that the loops take as 8 bytes of a stream
+/// (the byte i of the memory is the bits from 8 * i): a plain load where the CPU is little-endian.
+ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<UInt64>(p); }
 
 /// A multiplication that keeps the lower 64 bits on purpose: sums of the bytes of a word.
 ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW UInt64 multiplyWithWraparound(UInt64 a, UInt64 b) { return a * b; }
@@ -1635,7 +1637,7 @@ bool BlockDecoder::readEntry(Reader & reader, size_t stream, size_t min_count, s
     {
         if (size < 2)
             return false;
-        entry.count = unalignedLoad<UInt16>(data);
+        entry.count = unalignedLoadLittleEndian<UInt16>(data);
         entry.data += 2;
         entry.size -= 2;
         if (entry.count < min_count || entry.count > max_count)
@@ -1666,7 +1668,7 @@ bool BlockDecoder::readChunkStream(
     if (!Pivco::decode(buffer, entry.count, entry.data, entry.size, tables[stream], pivco_scratch))
         return false;
     /// The loops read up to 8 bytes after the values and use some of them as indexes before they drop the result.
-    unalignedStore<UInt64>(buffer + entry.count, 0);
+    unalignedStoreLittleEndian<UInt64>(buffer + entry.count, 0);
     values = buffer;
     return true;
 }
@@ -1713,7 +1715,7 @@ void BlockDecoder::measureLiterals(Reader reader)
             if (static_cast<size_t>(reader.records_end - reader.records) < table_size)
                 break;
             reader.records += table_size;
-            count = unalignedLoad<UInt16>(reader.data + reader.position);
+            count = unalignedLoadLittleEndian<UInt16>(reader.data + reader.position);
         }
         if (count == 0 || count > std::min(Pivco::MAX_BLOCK_SIZE, dst_size - total))
             break;
@@ -1760,7 +1762,7 @@ void BlockDecoder::measureChunks(Reader reader, size_t limit)
             {
                 if (mode != MODE_STORED && size < 2)
                     return;
-                num_tokens = mode == MODE_STORED ? size : unalignedLoad<UInt16>(reader.data + reader.position);
+                num_tokens = mode == MODE_STORED ? size : unalignedLoadLittleEndian<UInt16>(reader.data + reader.position);
                 /// Every operation writes at least one byte: a chunk with more operations than the data has bytes
                 /// is rejected once its streams are read.
                 if (num_tokens == 0 || num_tokens > limit || num_tokens > dst_size)
