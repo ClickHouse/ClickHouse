@@ -19,47 +19,45 @@ DROP TABLE IF EXISTS t_string;
 DROP TABLE IF EXISTS t_function_settings;
 DROP TABLE IF EXISTS t_limit;
 
+-- Every INSERT writes one block, so one part.
+SET max_threads = 1, max_insert_threads = 1, max_block_size = 20000, min_insert_block_size_rows = 20000, min_insert_block_size_bytes = 0, max_insert_block_size = 20000;
+
 CREATE TABLE t_one_part (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
-INSERT INTO t_one_part SELECT intDiv(number, 10), number FROM numbers(200000);
-OPTIMIZE TABLE t_one_part FINAL;
+INSERT INTO t_one_part SELECT intDiv(number, 10), number FROM numbers(20000);
 
 CREATE TABLE t_overlapping (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 SYSTEM STOP MERGES t_overlapping;
-INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(200000) WHERE number % 2 = 0;
-INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(200000) WHERE number % 2 = 1;
+INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(20000) WHERE number % 2 = 0;
+INSERT INTO t_overlapping SELECT intDiv(number, 10), number FROM numbers(20000) WHERE number % 2 = 1;
 
--- Four parts of consecutive ranges of the key: one block per insert.
+-- Four parts of consecutive ranges of the key.
 CREATE TABLE t_disjoint (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 SYSTEM STOP MERGES t_disjoint;
-INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(0, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
-INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(50000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
-INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(100000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
-INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(150000, 50000) SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 50000, min_insert_block_size_rows = 50000, min_insert_block_size_bytes = 0, max_insert_block_size = 50000;
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(0, 5000);
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(5000, 5000);
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(10000, 5000);
+INSERT INTO t_disjoint SELECT intDiv(number, 10), number FROM numbers(15000, 5000);
 
 CREATE TABLE t_skewed (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
-INSERT INTO t_skewed SELECT if(number < 100000, 0, intDiv(number, 10)), number FROM numbers(200000);
-OPTIMIZE TABLE t_skewed FINAL;
+INSERT INTO t_skewed SELECT if(number < 10000, 0, intDiv(number, 10)), number FROM numbers(20000);
 
 CREATE TABLE t_prefix (a UInt8, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY (a, b)
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
-INSERT INTO t_prefix SELECT number % 2, intDiv(number, 10), number FROM numbers(200000);
-OPTIMIZE TABLE t_prefix FINAL;
+INSERT INTO t_prefix SELECT number % 2, intDiv(number, 10), number FROM numbers(20000);
 
 CREATE TABLE t_string (k String, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
-INSERT INTO t_string SELECT toString(intDiv(number, 10)), number FROM numbers(200000);
-OPTIMIZE TABLE t_string FINAL;
+INSERT INTO t_string SELECT toString(intDiv(number, 10)), number FROM numbers(20000);
 
 -- The stored key is a month name, while the query computes minutes with the same function.
 SET formatdatetime_parsedatetime_m_is_month_name = 1;
 CREATE TABLE t_function_settings (dt DateTime('UTC'), b UInt32) ENGINE = MergeTree ORDER BY (formatDateTime(dt, '%M'), b)
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
 INSERT INTO t_function_settings SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + (number % 12) * 32 * 86400 + intDiv(number, 12) % 60 * 60, number FROM numbers(20000);
-OPTIMIZE TABLE t_function_settings FINAL;
 SET formatdatetime_parsedatetime_m_is_month_name = 0;
 
 -- A `LIMIT` is pushed into the aggregation only when the `ORDER BY` follows the stored order of the key. The other
@@ -67,9 +65,11 @@ SET formatdatetime_parsedatetime_m_is_month_name = 0;
 SET force_primary_key_reverse_order = 0;
 CREATE TABLE t_limit (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, index_granularity_bytes = '10Mi';
-INSERT INTO t_limit SELECT intDiv(number, 10), number FROM numbers(200000);
-OPTIMIZE TABLE t_limit FINAL;
+INSERT INTO t_limit SELECT intDiv(number, 10), number FROM numbers(20000);
 
+SET max_threads = 4, max_block_size = 1000;
+
+SELECT 'one part: number of parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_one_part' AND active;
 SELECT 'one part', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_one_part GROUP BY k);
 SELECT 'overlapping parts', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_overlapping GROUP BY k);
 SELECT 'disjoint parts: number of parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_disjoint' AND active;
@@ -84,7 +84,7 @@ SELECT 'string key', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN act
 SELECT 'function of the key', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT formatDateTime(dt, '%M') AS m, count() FROM t_function_settings GROUP BY m);
 SELECT 'function of the key and its argument', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT formatDateTime(dt, '%M') AS m, dt, count() FROM t_function_settings GROUP BY m, dt);
 SELECT 'function of the key and a key column', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT formatDateTime(dt, '%M') AS m, b, count() FROM t_function_settings GROUP BY m, b);
-SELECT 'limit of several blocks', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_limit GROUP BY k ORDER BY k LIMIT 5000);
+SELECT 'limit of several blocks', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_limit GROUP BY k ORDER BY k LIMIT 1500);
 SELECT 'limit of one block', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_limit GROUP BY k ORDER BY k LIMIT 10);
 SELECT 'max_rows_to_group_by', countIf(explain LIKE '%Skip merging: 1%') FROM (EXPLAIN actions = 1 SELECT k, sum(v) FROM t_one_part GROUP BY k SETTINGS max_rows_to_group_by = 1000000);
 
@@ -106,10 +106,10 @@ SELECT count(), sum(s), sum(cityHash64(k, s)) FROM (SELECT k, sum(v) AS s FROM t
 SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM remote('127.0.0.{1,2}', currentDatabase(), t_one_part) GROUP BY k);
 SELECT k, sum(v) FROM t_one_part GROUP BY k WITH TOTALS ORDER BY k LIMIT 1;
 SELECT groupArray(k) = arraySort(groupArray(k)), count() FROM (SELECT k, sum(v) FROM t_one_part GROUP BY k ORDER BY k);
-SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t_limit GROUP BY k ORDER BY k LIMIT 5000);
+SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t_limit GROUP BY k ORDER BY k LIMIT 1500);
 SELECT k, sum(v) FROM t_one_part GROUP BY k ORDER BY k LIMIT 3;
 SELECT k, sum(v) FROM t_one_part GROUP BY k ORDER BY k DESC LIMIT 3;
-SELECT k, max(v) AS m FROM t_one_part GROUP BY k HAVING m % 9999 = 0 ORDER BY k;
+SELECT k, max(v) AS m FROM t_one_part GROUP BY k HAVING m % 999 = 0 ORDER BY k;
 SELECT a, sum(s) FROM (SELECT a, b, sum(v) AS s FROM t_prefix GROUP BY a, b WITH ROLLUP) GROUP BY a ORDER BY a;
 SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t_one_part GROUP BY k) SETTINGS max_threads = 1;
 SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t_one_part GROUP BY k) SETTINGS max_threads = 16;
