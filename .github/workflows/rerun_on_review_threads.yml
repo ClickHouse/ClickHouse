@@ -7,11 +7,13 @@
 # dropped jobs block the merge. Once the threads are resolved (or the
 # `ignore-unresolved-threads` label is added), the recorded verdict - the
 # `Code Review` job of the last `PR` run concluding `failure` - is stale: the
-# review passes now. This workflow re-runs that `PR` run. The re-run restores the
-# previously-succeeded jobs from the CI cache and runs only the dropped ones; its
-# `Code Review` sees the head commit already reviewed, checks the live threads
-# only, and turns green, releasing the matrix. No new commit is needed, so a
-# finding answered and dismissed by hand is enough.
+# review passes now. This workflow re-runs the failed jobs of that `PR` run.
+# GitHub re-runs every failed job and its dependents, so the failed `Code Review`
+# (which sees the head commit already reviewed and only re-checks the live
+# threads) turns green and GitHub re-runs its whole downstream - the dropped
+# build/test matrix and the `Finish Workflow` that reposts `Mergeable Check`. The
+# green upstream jobs are kept, not re-run. No new commit is needed, so a finding
+# answered and dismissed by hand is enough.
 #
 # GitHub Actions has no trigger for review-thread resolution, so three events
 # drive it: a `PR` workflow completion (threads resolved while CI was in flight),
@@ -315,8 +317,14 @@ jobs:
           fi
 
           # The recorded block is stale (no unresolved blocking threads, or the
-          # override label): re-run the whole run so the previously-dropped jobs
-          # run and `Code Review` re-evaluates the live threads and turns green.
+          # override label): re-run the failed jobs of the run. GitHub re-runs
+          # every failed job and its dependents, so the failed `Code Review`
+          # re-evaluates the now-resolved threads and turns green, and GitHub
+          # re-runs its whole downstream - the dropped build/test matrix and the
+          # `Finish Workflow` that reposts `Mergeable Check`. The green upstream
+          # (config, style check, fast test, docker builds) is kept, not re-run.
+          # Only `Code Review` and `Finish Workflow` fail in a gate-blocked run:
+          # everything downstream of the gate is `skipped`, not `failed`.
           if [ "$run_attempt" -ge "$MAX_ATTEMPTS" ]; then
             echo "Run $run_id already has $run_attempt attempts (safety cap) - not re-running."
             exit 0
@@ -327,8 +335,8 @@ jobs:
             exit 0
           fi
 
-          echo "Re-running PR workflow run $run_id (attempt $run_attempt) to re-evaluate the resolved review threads..."
-          if ! gh run rerun "$run_id" --repo "$GH_REPO"; then
+          echo "Re-running the failed jobs of PR run $run_id (attempt $run_attempt) to re-evaluate the resolved review threads..."
+          if ! api_with_retries --method POST "repos/$GH_REPO/actions/runs/$run_id/rerun-failed-jobs" >/dev/null; then
             echo "Failed to trigger the re-run of $run_id (it may already be rerunning)." >&2
             exit 0
           fi
