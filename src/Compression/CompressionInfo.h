@@ -75,6 +75,7 @@ enum class CompressionMethodByte : uint8_t
     PCO             = 0xa0,
     GDeflate        = 0xa1,
     Wallaby         = 0xa2,
+    MISA77          = 0xa3,
 };
 
 }

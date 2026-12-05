@@ -393,6 +393,9 @@ CompressionCodecFactory::CompressionCodecFactory()
     registerCodecPco(*this);
 #endif
     registerCodecWallaby(*this);
+#if USE_MISA77
+    registerCodecMISA77(*this);
+#endif
 
     default_codec = get("ZSTD", 3);
 }

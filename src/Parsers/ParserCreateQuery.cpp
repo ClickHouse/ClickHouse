@@ -2917,6 +2917,48 @@ High compression levels are useful for asymmetric scenarios, like compress once,
 This codec is in beta and requires `SET enable_zxc_codec = 1` to use.
 </Note>
 
+### MISA77 {#misa77}
+
+<ExperimentalBadge/>
+
+`MISA77[(level)]` — [`misa77` compression algorithm](https://github.com/welcome-to-the-sunny-side/misa77) with configurable `level`. Possible levels: \[1, 6\] and \[11, 13\]. Default level: 3.
+
+`MISA77` is a codec for the compress-once, decompress-many pattern, like `ZXC`: it spends more CPU time on compression to decompress faster. The two ranges of levels are two kinds of compressors, and within a range a higher level compresses better and slower:
+
+- Levels 1 to 6 are pure LZ, like `LZ4`, `LZ4HC` and `ZXC`. With levels 1 to 5, a match is at most 32 bytes long, so the data cannot become more than about 10 times smaller, however repetitive it is: columns of long runs of equal values are compressed worse than with `LZ4`. Level 6 does not have this limit, and it is the slowest one to compress.
+- Levels 11 to 13 add entropy coding, like `ZSTD`. They also find values of a fixed width that change slowly and encode their differences, like the `Delta` codec. A column of equal values cannot become more than 150 to 230 times smaller.
+
+The geometric mean over samples of the five tables of the [detailed comparison](#detailed-comparison-on-five-tables) below, on AWS Graviton4, with the speed in MB of uncompressed data per second on one CPU core:
+
+| Codec | Compression ratio | Compression speed | Decompression speed |
+|---|---:|---:|---:|
+| `LZ4` | 3.10 | 1105 | 4000 |
+| `LZ4HC` | 4.16 | 43.1 | 4288 |
+| `ZXC(3)` | 3.21 | 401 | 9487 |
+| `ZXC(7)` | 5.28 | 11.4 | 5636 |
+| `ZSTD(1)` | 5.16 | 647 | 2022 |
+| `ZSTD(3)` | 5.44 | 537 | 2249 |
+| `ZSTD(12)` | 5.83 | 33.6 | 2526 |
+| `ZSTD(22)` | 6.48 | 5.36 | 2203 |
+| `MISA77(1)` | 2.78 | 458 | 8147 |
+| `MISA77(2)` | 2.92 | 319 | 8211 |
+| `MISA77(3)` | 3.03 | 161 | 9744 |
+| `MISA77(4)` | 3.14 | 64.6 | 8690 |
+| `MISA77(5)` | 3.34 | 16.5 | 8137 |
+| `MISA77(6)` | 4.47 | 3.39 | 7408 |
+| `MISA77(11)` | 6.07 | 40.5 | 3473 |
+| `MISA77(12)` | 6.31 | 7.36 | 3740 |
+| `MISA77(13)` | 6.74 | 3.05 | 3941 |
+
+- The pure LZ levels have no advantage over `ZXC` on these tables as a whole: `ZXC(3)` compresses slightly better than `MISA77(3)` and 2.5 times faster, and decompresses about as fast. `MISA77(3)` is at its best on text, which it decompresses up to 1.8 times faster than `ZXC(3)` and 2.5 to 4 times faster than `LZ4`. It is at its worst on columns of numbers with many repeated values, which it compresses several times worse than `LZ4` and `ZXC(3)`.
+- The levels with entropy coding compress as slow as the high levels of `ZSTD` (level 11 is close to `ZSTD(12)`), and decompress about 1.5 times faster than `ZSTD`: from 0.9 to 2 times, depending on the table. With level 11, a table is from 6% larger to 39% smaller than with `ZSTD(3)`. The gain is the largest on columns of numbers that change slowly. `ZSTD` compresses such columns better still after the `Delta` codec: `CODEC(Delta, ZSTD)`.
+
+Compression allocates its working memory for every block. For a block of 1 MiB, it is from 0.1 to 3 MiB with levels 1 to 4, from 28 to 35 MiB with levels 5, 6 and 11, and from 50 to 65 MiB with levels 12 and 13. With levels 1, 2 and 4, this memory does not depend on the size of the block, which makes them slow on small blocks. The levels with entropy coding are made for large blocks: level 11 compresses blocks of 64 KiB and less worse than `ZSTD(1)`.
+
+<Note>
+This codec is experimental and requires `SET enable_misa77_codec = 1` to use. The `misa77` library does not promise a stable format of the compressed data before its version 1.0. The codec is not available in builds for big-endian platforms.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge/>
